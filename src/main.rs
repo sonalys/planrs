@@ -1,28 +1,30 @@
 use std::sync::Arc;
 
 use planrs::{
-    adapters,
-    controller::{controller::Controller, onboarding::Onboarding},
-    ports::repository::AccountRepository,
+    adapters::repository,
+    controller::{
+        onboarding::Onboarding,
+        router::{self, Dependencies},
+    },
 };
 
-use tracing::{debug, info};
+use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer())
         .init();
 
     info!("Starting application");
 
-    let account_repository = adapters::repository::InMemoryAccountRepository::new();
-    let onboarding_repository = adapters::repository::InMemoryOnboardingRepository::new();
+    let account_repository = Arc::new(repository::InMemoryAccountRepository::new());
+    let onboarding_repository = Arc::new(repository::InMemoryOnboardingRepository::new());
 
     let onboarding = Onboarding::builder()
-        .account_repository(Arc::new(account_repository) as Arc<dyn AccountRepository>)
-        .onboarding_repository(Arc::new(onboarding_repository))
+        .account_repository(account_repository.clone())
+        .onboarding_repository(onboarding_repository)
         .build();
 
     match onboarding.run().await {
@@ -31,22 +33,17 @@ async fn main() {
         Err(e) => eprintln!("Onboarding error: {}", e),
     }
 
-    let controller = Controller::new();
+    let router = router::router(Dependencies { account_repository });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    info!("Listening on {}", listener.local_addr()?);
 
-    let controller_loop = tokio::spawn(async move {
-        if let Err(e) = controller.run().await {
-            eprintln!("Controller error: {:?}", e);
-        }
-    });
-
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            debug!("Received Ctrl+C signal");
-        }
-        _ = controller_loop => {
-            debug!("Controller loop has finished");
-        }
-    }
-
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            tokio::signal::ctrl_c()
+                .await
+                .expect("failed to listen for Ctrl+C");
+        })
+        .await?;
     info!("Shutdown successful");
+    Ok(())
 }

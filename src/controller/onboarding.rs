@@ -38,14 +38,14 @@ impl Onboarding {
                 let account = ports::repository::Account::builder()
                     .id("1".to_string())
                     .username(random_username)
-                    .password(random_password)
+                    .password(random_password.clone())
                     .build();
 
                 match self.account_repository.create_account(&account).await {
                     Ok(_) => {
                         info!(
                             username = account.username.clone(),
-                            password = account.password.clone(),
+                            password = random_password.clone(),
                             "Created onboarding account",
                         );
 
