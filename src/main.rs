@@ -1,11 +1,12 @@
+use std::sync::Arc;
+
 use planrs::{
     adapters,
-    controller::controller,
-    ports::{self, repository::AccountRepository},
+    controller::{controller::Controller, onboarding::Onboarding},
+    ports::repository::AccountRepository,
 };
 
-use rand::distr::{Alphanumeric, SampleString};
-use tracing::info;
+use tracing::{debug, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[tokio::main]
@@ -16,7 +17,21 @@ async fn main() {
 
     info!("Starting application");
 
-    let controller = controller::Controller::new();
+    let account_repository = adapters::repository::InMemoryAccountRepository::new();
+    let onboarding_repository = adapters::repository::InMemoryOnboardingRepository::new();
+
+    let onboarding = Onboarding::builder()
+        .account_repository(Arc::new(account_repository) as Arc<dyn AccountRepository>)
+        .onboarding_repository(Arc::new(onboarding_repository))
+        .build();
+
+    match onboarding.run().await {
+        Ok(false) => {}
+        Ok(true) => info!("Onboarding completed successfully"),
+        Err(e) => eprintln!("Onboarding error: {}", e),
+    }
+
+    let controller = Controller::new();
 
     let controller_loop = tokio::spawn(async move {
         if let Err(e) = controller.run().await {
@@ -24,34 +39,12 @@ async fn main() {
         }
     });
 
-    let repository = adapters::repository::InMemoryAccountRepository::new();
-
-    let random_username = Alphanumeric.sample_string(&mut rand::rng(), 5);
-    let random_password = Alphanumeric.sample_string(&mut rand::rng(), 5);
-
-    let account = ports::repository::Account::builder()
-        .id("1".to_string())
-        .username(random_username)
-        .password(random_password)
-        .build();
-
-    info!(
-        username = account.username.clone(),
-        password = account.password.clone(),
-        "Created onboarding account",
-    );
-
-    match repository.create_account(account).await {
-        Ok(_) => info!("Created account successfully"),
-        Err(e) => eprintln!("Failed to create account: {}", e),
-    }
-
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
-            info!("Received Ctrl+C signal");
+            debug!("Received Ctrl+C signal");
         }
         _ = controller_loop => {
-            info!("Controller loop has finished");
+            debug!("Controller loop has finished");
         }
     }
 
