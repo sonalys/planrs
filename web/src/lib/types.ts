@@ -135,10 +135,38 @@ export interface Shape {
   sections: Record<string, SectionType>
 }
 
+export interface TableColumnConfig {
+  id: string
+  name: string
+  type: string
+}
+
+export interface TableRowConfig {
+  $ref: string
+}
+
+export interface TableCellConfig {
+  $ref: string
+  path: string
+}
+
+export interface TableSectionConfig {
+  columns: TableColumnConfig[]
+  rows: TableRowConfig[]
+  cells: Record<string, TableCellConfig>
+}
+
+export interface ViewSectionConfig {
+  $ref: string
+  section: 'checklist' | 'table'
+}
+
 export interface PageSectionEntry {
   id: string
-  type: 'text' | 'checklist' | 'view'
+  type: 'text' | 'checklist' | 'view' | 'table'
   value?: string
+  table?: TableSectionConfig
+  view?: ViewSectionConfig
 }
 
 export interface Snapshot {

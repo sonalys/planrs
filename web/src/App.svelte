@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { ApiError, api } from './lib/api'
   import { CHUNK_SIZE } from './lib/chunks'
   import {
@@ -20,6 +20,19 @@
   } from './lib/router'
   import PropertyValueEditor from './lib/PropertyValueEditor.svelte'
   import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
+  import FieldDropdown from './lib/FieldDropdown.svelte'
+  import PagePicker from './lib/PagePicker.svelte'
+  import Breadcrumb from './lib/Breadcrumb.svelte'
+  import PresenceAvatars from './lib/PresenceAvatars.svelte'
+  import {
+    createTable,
+    FlexRender,
+    renderSnippet,
+    tableFeatures,
+    type CellContext,
+    type ColumnDef,
+    type HeaderContext,
+  } from '@tanstack/svelte-table'
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
   import { fuzzyScore } from './lib/search'
   import {
@@ -121,17 +134,47 @@
     checklist: ChecklistEntryOptions[]
     extraText?: Array<{ id: string; value: string }>
     linkedChecklist?: { id: string; section: string }
+    table?: TableSectionConfig
+    includeChecklist?: boolean
     properties?: Record<string, string>
     userProperties?: Record<string, unknown>
   }
 
   type PageSectionKey = string
-  type PageSectionType = 'text' | 'checklist' | 'view'
+  type PageSectionType = 'text' | 'checklist' | 'view' | 'table'
+
+  interface TableColumnConfig {
+    id: string
+    name: string
+    type: string
+  }
+
+  interface TableRowConfig {
+    $ref: string
+  }
+
+  interface TableCellConfig {
+    $ref: string
+    path: string
+  }
+
+  interface TableSectionConfig {
+    columns: TableColumnConfig[]
+    rows: TableRowConfig[]
+    cells: Record<string, TableCellConfig>
+  }
 
   interface PageSectionEntry {
     id: string
     type: PageSectionType
     value?: string
+    table?: TableSectionConfig
+    view?: ViewSectionConfig
+  }
+
+  interface ViewSectionConfig {
+    $ref: string
+    section: 'checklist' | 'table'
   }
 
   interface PageReference {
@@ -234,7 +277,12 @@
   const DEV_TOOLS_ENABLED =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('devtools')
-  const PAGE_SECTION_TYPES: PageSectionType[] = ['text', 'checklist', 'view']
+  const PAGE_SECTION_TYPES: PageSectionType[] = [
+    'text',
+    'checklist',
+    'view',
+    'table',
+  ]
   const DEFAULT_PAGE_SECTIONS: PageSectionEntry[] = [
     { id: 'text', type: 'text', value: '' },
     { id: 'checklist', type: 'checklist' },
@@ -273,16 +321,34 @@
   const INTERNAL_PROPERTY_KEYS = new Set([
     ...STRUCTURAL_PROPERTY_KEYS,
     'checklist_created',
+    'table_created',
   ])
+  const PROPERTY_LABELS: Record<string, string> = {
+    title: 'Title',
+    content_type: 'Content type',
+    folder: 'Folder',
+    parent: 'Parent',
+    checklist_created: 'Checklist created',
+    table_created: 'Table created',
+    done: 'Done',
+  }
+
+  function propertyLabel(name: string): string {
+    const segments = name.split('.').filter((segment) => segment !== '')
+    const last = segments[segments.length - 1] ?? name
+    return PROPERTY_LABELS[name] ?? PROPERTY_LABELS[last] ?? name
+  }
   const PAGE_SECTION_LABELS: Record<PageSectionType, string> = {
     text: 'Text',
     checklist: 'Checklist',
     view: 'View',
+    table: 'Table',
   }
   const NEW_SECTION_COMMANDS = [
     { id: 'text', label: 'Text', icon: '¶' },
     { id: 'checklist', label: 'Checklist', icon: '☑' },
-    { id: 'view', label: 'Checklist view', icon: '▤' },
+    { id: 'view', label: 'View', icon: '▤' },
+    { id: 'table', label: 'Table', icon: '▦' },
   ] as const
   type NewSectionCommandId = (typeof NEW_SECTION_COMMANDS)[number]['id']
   const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
@@ -678,21 +744,18 @@
   let checklistSourceSection = $derived(
     checklistSourceRef?.section ?? 'checklist',
   )
-  let viewSourceOptions = $derived.by(() => {
-    const options = propertyDocumentOptions.filter(
-      (option) => option.id !== selectedId,
-    )
-    if (
-      checklistSourceId !== '' &&
-      !options.some((option) => option.id === checklistSourceId)
-    ) {
-      options.unshift({
-        id: checklistSourceId,
-        title: pageTitle(checklistSourceId),
-      })
-    }
-    return options
-  })
+  let viewSection = $derived(
+    pageSections.find((section) => section.type === 'view') ?? null,
+  )
+  let viewLink = $derived(viewSection?.view ?? null)
+  let viewSourceId = $derived(viewLink?.$ref ?? checklistSourceId)
+  let viewSourceKind = $derived(viewLink?.section ?? 'checklist')
+  let viewTableSourceId = $derived(
+    viewSourceKind === 'table' ? viewSourceId : '',
+  )
+  let viewSourcePageOptions = $derived(
+    propertyDocumentOptions.filter((option) => option.id !== selectedId),
+  )
   let linkedChecklistAnnotations = $state<ReferenceAnnotation[]>([])
   let linkedChecklistItemValues = $state<
     Record<string, Record<string, unknown>>
@@ -705,8 +768,6 @@
     key: string | null
     index: number | null
     targetId: string
-    query: string
-    searching: boolean
     loading: boolean
     fields: Array<{ path: string; label: string; type: string }>
     label: string
@@ -715,10 +776,56 @@
     newPropertyName: string
     error: string
   } | null>(null)
-  let checklistEntryDocDropUp = $state(false)
   let checklistMigrationPage = $state<string | null>(null)
   let pendingChecklistFocus = $state<string | null>(null)
   const ownedChecklistPages = new Set<string>()
+  let tableDocValues = $state<Record<string, Record<string, unknown>>>({})
+  let tableDocRedacted = $state<Record<string, boolean>>({})
+  const tableDocSockets = new Map<string, DocumentSocket>()
+  let tableCellEdit = $state<{
+    rowRef: string
+    columnId: string
+  } | null>(null)
+  let tableColumnEditor = $state<{
+    mode: 'new' | 'edit'
+    columnId: string | null
+    anchor: string
+    name: string
+    type: PropertyType
+    insertIndex: number | null
+    error: string
+  } | null>(null)
+  let tableCellSetup = $state<{
+    rowRef: string
+    columnId: string
+    anchor: string
+    docId: string
+    loading: boolean
+    fields: Array<{ path: string; label: string; type: string }>
+    path: string
+    newPropertyOpen: boolean
+    newPropertyName: string
+    newPropertyType: PropertyType
+    error: string
+  } | null>(null)
+  let tableRowSearch = $state<{
+    query: string
+  } | null>(null)
+  let viewTableConfig = $state<TableSectionConfig | null>(null)
+  let viewTableStatus = $state<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  let viewTableError = $state('')
+  let viewTableSocket: DocumentSocket | null = null
+  let viewTableDocument: WasmCrdtDocument | null = null
+  let viewSourceEditor = $state<{
+    anchor: string
+    docId: string
+    section: 'checklist' | 'table'
+    availableSections: Array<'checklist' | 'table'>
+    loading: boolean
+    loadingSections: boolean
+    error: string
+  } | null>(null)
+  const ownedTablePages = new Set<string>()
   let isTemplatePage = $derived(
     snapshot.shape !== null && 'checklist' in snapshot.shape.sections,
   )
@@ -875,48 +982,23 @@
   )
   let checklistEntryPageOptions = $derived.by(() => {
     const editor = checklistEntryEditor
-    if (!editor || !editor.searching) return []
-    const query = editor.query.trim()
+    if (!editor) return []
     const existing = new Set(
       checklistItems
         .filter((item) => item.key !== editor.key)
         .map((item) => item.targetId),
     )
-    const pages = sortedDocuments.filter(
-      (document) =>
-        document.id !== selectedId &&
-        !existing.has(document.id) &&
-        canReadReference(document.id),
-    )
-    if (query === '') {
-      return pages.slice(0, 12).map((document) => ({
-        id: document.id,
-        title: pageTitle(document.id),
-      }))
-    }
-    return pages
+    return sortedDocuments
+      .filter(
+        (document) =>
+          document.id !== selectedId &&
+          !existing.has(document.id) &&
+          canReadReference(document.id),
+      )
       .map((document) => ({
         id: document.id,
         title: pageTitle(document.id),
-        score: fuzzyScore(pageTitle(document.id), query),
       }))
-      .filter((option) => option.score !== null)
-      .sort(
-        (left, right) =>
-          (right.score ?? 0) - (left.score ?? 0) ||
-          left.title.localeCompare(right.title),
-      )
-      .slice(0, 12)
-      .map(({ id, title }) => ({ id, title }))
-  })
-  let checklistEntryTargetTitle = $derived.by(() => {
-    const editor = checklistEntryEditor
-    if (!editor?.targetId) return ''
-    if (editor.mode === 'edit') {
-      const item = checklistItems.find((entry) => entry.key === editor.key)
-      if (item?.label) return richTextToPlainText(item.label)
-    }
-    return pageTitle(editor.targetId)
   })
   let checklistEntryLabelFields = $derived.by(() => {
     const editor = checklistEntryEditor
@@ -954,6 +1036,159 @@
         rank(left) - rank(right) || left.label.localeCompare(right.label)
       )
     })
+  })
+  let checklistEntryLabelOptions = $derived(
+    checklistEntryLabelFields.map((field) => ({
+      value: field.path,
+      label: field.label,
+      type: field.type,
+      note: field.path.includes('.') ? field.path : '',
+    })),
+  )
+  let checklistEntryDoneOptions = $derived(
+    checklistEntryDoneFields.map((field) => ({
+      value: field.path,
+      label: field.label,
+      type: field.type,
+      note: field.path.includes('.') ? field.path : '',
+    })),
+  )
+  let tableCellAttributeOptions = $derived.by(() => {
+    const setup = tableCellSetup
+    if (!setup) return []
+    return [...setup.fields]
+      .sort((left, right) => {
+        const rank = (field: { path: string; type: string }) =>
+          field.path === 'title' ? 0 : field.type === 'string' ? 1 : 2
+        return (
+          rank(left) - rank(right) || left.label.localeCompare(right.label)
+        )
+      })
+      .map((field) => ({
+        value: field.path,
+        label: field.label,
+        type: field.type,
+        note: field.path.includes('.') ? field.path : '',
+      }))
+  })
+  let tableSection = $derived(
+    pageSections.find((section) => section.type === 'table') ?? null,
+  )
+  let tableConfig = $derived<TableSectionConfig>(
+    tableSection?.table ?? { columns: [], rows: [], cells: {} },
+  )
+  const tableFeatureSet = tableFeatures({})
+  let tableColumns = $derived.by(() => {
+    const columns: Array<ColumnDef<typeof tableFeatureSet, TableRowConfig>> =
+      tableConfig.columns.map((column) => ({
+        id: column.id,
+        header: (context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>) =>
+          renderSnippet(tableHeaderSnippet, context),
+        cell: (context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>) =>
+          renderSnippet(tableCellSnippet, context),
+      }))
+    if (pageCanWrite) {
+      columns.push({
+        id: '__tools',
+        header: () => renderSnippet(tableToolsHeaderSnippet),
+        cell: (context) => renderSnippet(tableActionsSnippet, context),
+      })
+    }
+    return columns
+  })
+  const dataTable = createTable({
+    features: tableFeatureSet,
+    get columns() {
+      return tableColumns
+    },
+    get data() {
+      return tableConfig.rows
+    },
+  })
+  let viewTableColumns = $derived.by(() => {
+    const config = viewTableConfig
+    if (!config) {
+      return [] as Array<
+        ColumnDef<typeof tableFeatureSet, TableRowConfig>
+      >
+    }
+    return config.columns.map((column) => ({
+      id: column.id,
+      header: (
+        context: HeaderContext<
+          typeof tableFeatureSet,
+          TableRowConfig,
+          unknown
+        >,
+      ) => renderSnippet(viewTableHeaderSnippet, context),
+      cell: (
+        context: CellContext<
+          typeof tableFeatureSet,
+          TableRowConfig,
+          unknown
+        >,
+      ) => renderSnippet(viewTableCellSnippet, context),
+    }))
+  })
+  const viewDataTable = createTable({
+    features: tableFeatureSet,
+    get columns() {
+      return viewTableColumns
+    },
+    get data() {
+      return viewTableConfig?.rows ?? []
+    },
+  })
+  let tableRowLinkOptions = $derived.by(() => {
+    if (!tableRowSearch) return []
+    const existing = new Set(tableConfig.rows.map((row) => row.$ref))
+    const query = tableRowSearch.query.trim()
+    const pages = sortedDocuments.filter(
+      (document) =>
+        document.id !== selectedId &&
+        !existing.has(document.id) &&
+        canReadReference(document.id),
+    )
+    if (query === '') {
+      return pages.slice(0, 12).map((document) => ({
+        id: document.id,
+        title: pageTitle(document.id),
+      }))
+    }
+    return pages
+      .map((document) => ({
+        id: document.id,
+        title: pageTitle(document.id),
+        score: fuzzyScore(pageTitle(document.id), query),
+      }))
+      .filter((option) => option.score !== null)
+      .sort(
+        (left, right) =>
+          (right.score ?? 0) - (left.score ?? 0) ||
+          left.title.localeCompare(right.title),
+      )
+      .slice(0, 12)
+      .map(({ id, title }) => ({ id, title }))
+  })
+  let tableCellDocOptions = $derived.by(() => {
+    const setup = tableCellSetup
+    if (!setup) return []
+    const options = sortedDocuments
+      .filter((document) => canReadReference(document.id))
+      .map((document) => ({
+        id: document.id,
+        title: pageTitle(document.id),
+      }))
+    if (
+      setup.docId !== '' &&
+      !options.some((option) => option.id === setup.docId)
+    ) {
+      options.unshift({
+        id: setup.docId,
+        title: tableRowLabel(setup.docId),
+      })
+    }
+    return options
   })
   let linkOptions = $derived(buildLinkOptions())
   let pageEditedLabel = $derived(
@@ -1000,6 +1235,38 @@
     ),
   )
   let workspaceTitle = $derived(indexTitle || 'planrs')
+  let breadcrumbItems = $derived.by(() => {
+    const items: Array<{
+      id: string
+      label: string
+      icon?: string
+      documents?: Array<{ id: string; label: string }>
+    }> = [
+      {
+        id: 'workspace',
+        label: workspaceTitle,
+        ...(pageTree[0] ? { documents: folderDocuments(pageTree[0]) } : {}),
+      },
+    ]
+    const pageId = selectedDocument?.id ?? null
+    const folderId = pageId
+      ? (pageFolderMap[pageId] ?? null)
+      : (selectedFolder?.id ?? null)
+    for (const folder of folderTrail(pageTree, folderId)) {
+      items.push({
+        id: `folder:${folder.id}`,
+        label: folder.name,
+        icon: folder.icon,
+        documents: folderDocuments(folder),
+      })
+    }
+    if (pageId) {
+      items.push({ id: `page:${pageId}`, label: pageTitle(pageId) })
+    } else if (items.length === 1) {
+      items.push({ id: 'pages', label: 'Pages' })
+    }
+    return items
+  })
   let isAdmin = $derived(
     accessControl ? accessControl.isAdmin() : session?.role === 'admin',
   )
@@ -1089,6 +1356,11 @@
     const hash = routeHash(folderRouteKey(folder), selectedId)
     applyRouteUrl(hash)
     void copyLinkHash(hash, 'Page link copied.')
+  }
+
+  function copyFolderLink(folder: ResolvedFolder): void {
+    const hash = routeHash(folderRouteKey(folder), null)
+    void copyLinkHash(hash, 'Folder link copied.')
   }
 
   function copySectionLink(focusKey: string): void {
@@ -1617,6 +1889,71 @@
     return DEFAULT_PAGE_SECTIONS.map((section) => ({ ...section }))
   }
 
+  function normalizeTableConfig(value: unknown): TableSectionConfig {
+    const config: TableSectionConfig = { columns: [], rows: [], cells: {} }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return config
+    }
+    const record = value as Record<string, unknown>
+    const columns = Array.isArray(record.columns) ? record.columns : []
+    const columnIds = new Set<string>()
+    for (const item of columns) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const column = item as Record<string, unknown>
+      const id = typeof column.id === 'string' ? column.id.trim() : ''
+      const name = typeof column.name === 'string' ? column.name.trim() : ''
+      if (id === '' || columnIds.has(id)) continue
+      columnIds.add(id)
+      config.columns.push({
+        id,
+        name: name || 'Untitled',
+        type:
+          typeof column.type === 'string' && column.type.trim() !== ''
+            ? column.type
+            : 'string',
+      })
+    }
+    const rows = Array.isArray(record.rows) ? record.rows : []
+    const rowIds = new Set<string>()
+    for (const item of rows) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const row = item as Record<string, unknown>
+      const ref = typeof row.$ref === 'string' ? row.$ref.trim() : ''
+      if (ref === '' || rowIds.has(ref)) continue
+      rowIds.add(ref)
+      config.rows.push({ $ref: ref })
+    }
+    const cells =
+      record.cells && typeof record.cells === 'object' && !Array.isArray(record.cells)
+        ? (record.cells as Record<string, unknown>)
+        : {}
+    for (const [key, item] of Object.entries(cells)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const cell = item as Record<string, unknown>
+      const ref = typeof cell.$ref === 'string' ? cell.$ref.trim() : ''
+      const path = typeof cell.path === 'string' ? cell.path.trim() : ''
+      if (ref === '') continue
+      config.cells[key] = { $ref: ref, path }
+    }
+    return config
+  }
+
+  function normalizeViewSection(
+    value: unknown,
+  ): ViewSectionConfig | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return undefined
+    }
+    const record = value as Record<string, unknown>
+    const ref = typeof record.$ref === 'string' ? record.$ref.trim() : ''
+    const section =
+      record.section === 'checklist' || record.section === 'table'
+        ? record.section
+        : null
+    if (ref === '' || section === null) return undefined
+    return { $ref: ref, section }
+  }
+
   function normalizePageSections(value: unknown): PageSectionEntry[] {
     if (!Array.isArray(value)) return defaultPageSections()
     const sections: PageSectionEntry[] = []
@@ -1640,6 +1977,10 @@
       const section: PageSectionEntry = { id, type }
       if (type === 'text') {
         section.value = typeof record.value === 'string' ? record.value : ''
+      } else if (type === 'table') {
+        section.table = normalizeTableConfig(record.table)
+      } else if (type === 'view') {
+        section.view = normalizeViewSection(record.view)
       }
       sections.push(section)
     }
@@ -1824,10 +2165,11 @@
       const raw = propertyValueAtPath(properties, path)
       return {
         path,
-        label:
+        label: propertyLabel(
           depth === 0
             ? (segments[0] ?? path)
             : (segments[segments.length - 1] ?? path),
+        ),
         depth,
         value: propertyPathLabel(properties, path),
         type:
@@ -1889,9 +2231,7 @@
               ? 'Checklist'
               : key === 'label'
                 ? 'Label'
-                : key === 'done'
-                  ? 'Done'
-                  : key,
+                : propertyLabel(key),
           type: typeof shape === 'string' ? shape : typeof raw,
         }
       })
@@ -1959,10 +2299,32 @@
     return null
   }
 
+  function folderTrail(
+    folders: ResolvedFolder[],
+    id: string | null,
+  ): ResolvedFolder[] {
+    if (!id) return []
+    for (const folder of folders) {
+      if (folder.id === id) return [folder]
+      const trail = folderTrail(folder.children, id)
+      if (trail.length > 0) return [folder, ...trail]
+    }
+    return []
+  }
+
+  function folderDocuments(
+    folder: ResolvedFolder | null,
+  ): Array<{ id: string; label: string }> {
+    if (!folder) return []
+    return folder.pages.map((page) => ({
+      id: page.id,
+      label: pageTitle(page.id),
+    }))
+  }
+
   function firstFolderWithFilter(
     folders: ResolvedFolder[],
-  ): ResolvedFolder | null {
-    for (const folder of folders) {
+  ): ResolvedFolder | null {    for (const folder of folders) {
       if (Object.keys(folder.filter).length > 0) return folder
       const found = firstFolderWithFilter(folder.children)
       if (found) return found
@@ -2034,10 +2396,6 @@
     node.focus()
   }
 
-  function focusWhen(node: HTMLElement, shouldFocus: boolean): void {
-    if (shouldFocus) node.focus()
-  }
-
   function floatChecklistEntryPanel(node: HTMLElement): {
     destroy(): void
   } {
@@ -2096,6 +2454,74 @@
     window.addEventListener('scroll', schedule, true)
     window.addEventListener('resize', schedule)
     return {
+      destroy() {
+        if (frame !== 0) cancelAnimationFrame(frame)
+        observer.disconnect()
+        window.removeEventListener('scroll', schedule, true)
+        window.removeEventListener('resize', schedule)
+      },
+    }
+  }
+
+  function floatAnchoredPanel(
+    node: HTMLElement,
+    anchorSelector: string,
+  ): {
+    update(next: string): void
+    destroy(): void
+  } {
+    let frame = 0
+    let selector = anchorSelector
+    node.style.visibility = 'hidden'
+    const update = () => {
+      const anchor = document.querySelector<HTMLElement>(selector)
+      if (!anchor) return
+      const anchorRect = anchor.getBoundingClientRect()
+      const margin = 10
+      const gap = 6
+      const height = Math.min(
+        node.offsetHeight,
+        window.innerHeight - margin * 2,
+      )
+      const width = Math.min(
+        Math.max(node.offsetWidth, 300),
+        window.innerWidth - margin * 2,
+      )
+      let left = anchorRect.left
+      left = Math.max(
+        margin,
+        Math.min(left, window.innerWidth - width - margin),
+      )
+      let top = anchorRect.bottom + gap
+      if (top + height > window.innerHeight - margin) {
+        top = anchorRect.top - height - gap
+      }
+      top = Math.max(
+        margin,
+        Math.min(top, window.innerHeight - height - margin),
+      )
+      node.style.left = `${left}px`
+      node.style.top = `${top}px`
+      node.style.width = `${width}px`
+      node.style.visibility = ''
+    }
+    const schedule = () => {
+      if (frame !== 0) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        update()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(node)
+    schedule()
+    window.addEventListener('scroll', schedule, true)
+    window.addEventListener('resize', schedule)
+    return {
+      update(next: string) {
+        selector = next
+        schedule()
+      },
       destroy() {
         if (frame !== 0) cancelAnimationFrame(frame)
         observer.disconnect()
@@ -3390,21 +3816,6 @@
     }
   })
 
-  $effect(() => {
-    const editor = checklistEntryEditor
-    if (!editor?.searching) return
-    editor.query
-    checklistEntryPageOptions.length
-    const update = () => updateChecklistEntryDocDropDirection()
-    window.addEventListener('scroll', update, true)
-    window.addEventListener('resize', update)
-    void tick().then(update)
-    return () => {
-      window.removeEventListener('scroll', update, true)
-      window.removeEventListener('resize', update)
-    }
-  })
-
   async function updateLinkedChecklistArray(
     annotations: ReferenceAnnotation[],
   ): Promise<void> {
@@ -3569,14 +3980,11 @@
       showNotice('You have read-only access to this checklist.')
       return
     }
-    checklistEntryDocDropUp = false
     checklistEntryEditor = {
       mode: 'new',
       key: null,
       index: null,
       targetId: '',
-      query: '',
-      searching: true,
       loading: false,
       fields: [],
       label: '',
@@ -3595,14 +4003,11 @@
       closeChecklistEntryEditor()
       return
     }
-    checklistEntryDocDropUp = false
     checklistEntryEditor = {
       mode: 'edit',
       key: item.key,
       index: item.index,
       targetId: item.targetId,
-      query: '',
-      searching: false,
       loading: true,
       fields: [],
       label: item.mapping.label,
@@ -3616,59 +4021,6 @@
 
   function closeChecklistEntryEditor(): void {
     checklistEntryEditor = null
-    checklistEntryDocDropUp = false
-  }
-
-  function openChecklistEntryDocDropdown(): void {
-    const editor = checklistEntryEditor
-    if (!editor) return
-    if (editor.searching) return
-    editor.searching = true
-    editor.query = ''
-    const input = document.querySelector<HTMLElement>(
-      '.check-entry-doc-input',
-    )
-    if (input) {
-      const rect = input.getBoundingClientRect()
-      checklistEntryDocDropUp =
-        rect.bottom + 240 + 10 > window.innerHeight
-    }
-    void tick().then(updateChecklistEntryDocDropDirection)
-  }
-
-  function closeChecklistEntryDocDropdown(): void {
-    const editor = checklistEntryEditor
-    if (!editor) return
-    editor.searching = false
-    editor.query = ''
-    checklistEntryDocDropUp = false
-  }
-
-  function updateChecklistEntryDocDropDirection(): void {
-    if (!checklistEntryEditor?.searching) return
-    const input = document.querySelector<HTMLElement>(
-      '.check-entry-doc-input',
-    )
-    if (!input) return
-    const rect = input.getBoundingClientRect()
-    const menu = document.querySelector<HTMLElement>(
-      '.check-entry-doc-menu',
-    )
-    const menuHeight = menu?.offsetHeight ?? 240
-    checklistEntryDocDropUp =
-      rect.bottom + menuHeight + 10 > window.innerHeight
-  }
-
-  async function toggleChecklistEntryDocDropdown(): Promise<void> {
-    const editor = checklistEntryEditor
-    if (!editor) return
-    if (editor.searching) {
-      closeChecklistEntryDocDropdown()
-      return
-    }
-    openChecklistEntryDocDropdown()
-    await tick()
-    document.querySelector<HTMLInputElement>('.check-entry-doc-input')?.focus()
   }
 
   async function loadChecklistEntryTarget(
@@ -3687,7 +4039,7 @@
       const fields = [...details.fields]
       for (const path of [editor.label, editor.done]) {
         if (path === '' || fields.some((field) => field.path === path)) continue
-        fields.push({ path, label: path, type: 'field' })
+        fields.push({ path, label: propertyLabel(path), type: 'field' })
       }
       editor.fields = fields
       if (!preserve) {
@@ -3719,14 +4071,12 @@
     const editor = checklistEntryEditor
     if (!editor) return
     editor.targetId = targetId
-    editor.searching = false
     editor.fields = []
     editor.label = ''
     editor.done = ''
     editor.newPropertyOpen = false
     editor.newPropertyName = ''
     editor.error = ''
-    checklistEntryDocDropUp = false
     void loadChecklistEntryTarget(targetId, false)
   }
 
@@ -3882,6 +4232,813 @@
     return {
       $ref: annotation.$ref,
       properties: { label: 'label', done: 'done' },
+    }
+  }
+
+  function tableColumnType(value: string): PropertyType {
+    return (PROPERTY_TYPES as readonly string[]).includes(value)
+      ? (value as PropertyType)
+      : 'string'
+  }
+
+  function defaultTablePropertyValue(type: string): unknown {
+    const value = tableColumnType(type)
+    if (value === 'list') return { type: value, item_type: 'string', value: [] }
+    if (value === 'dict') return { type: value, value: {} }
+    if (value === 'integer' || value === 'float') {
+      return { type: value, value: 0 }
+    }
+    if (value === 'reference' || value === 'user' || value === 'coordinates') {
+      return { type: value, value: null }
+    }
+    return { type: value, value: '' }
+  }
+
+  function tableRowLabel(ref: string): string {
+    if (tableDocRedacted[ref]) return REDACTED_REFERENCE
+    const title = propertyValueAtPath(tableDocValues[ref] ?? {}, 'title')
+    const text = typeof title === 'string' ? richTextToPlainText(title) : ''
+    if (text.trim() !== '') return text
+    return pageTitle(ref)
+  }
+
+  function tableCellKey(rowRef: string, columnId: string): string {
+    return `${rowRef}|${columnId}`
+  }
+
+  function tableCellConfig(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): TableCellConfig | null {
+    return tableConfig.cells[tableCellKey(rowRef, column.id)] ?? null
+  }
+
+  function tableCellSourceId(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): string {
+    return tableCellConfig(rowRef, column)?.$ref ?? ''
+  }
+
+  function tableCellValue(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): unknown {
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) return undefined
+    if (cell.path === '' || cell.path === 'title') {
+      return { type: 'reference', value: { $ref: cell.$ref } }
+    }
+    return propertyValueAtPath(tableDocValues[cell.$ref] ?? {}, cell.path)
+  }
+
+  function viewTableCellValue(
+    config: TableSectionConfig,
+    rowRef: string,
+    column: TableColumnConfig,
+  ): unknown {
+    const cell = config.cells[tableCellKey(rowRef, column.id)]
+    if (!cell) return undefined
+    if (cell.path === '' || cell.path === 'title') {
+      return { type: 'reference', value: { $ref: cell.$ref } }
+    }
+    return propertyValueAtPath(tableDocValues[cell.$ref] ?? {}, cell.path)
+  }
+
+  function tableCellEditorValue(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): unknown {
+    const value = tableCellValue(rowRef, column)
+    return value === undefined
+      ? defaultTablePropertyValue(column.type)
+      : value
+  }
+
+  function tableCellCanWrite(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): boolean {
+    const source = tableCellSourceId(rowRef, column)
+    return source !== '' && canWriteReference(source)
+  }
+
+  function startTableCellEdit(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): void {
+    if (!requirePageWrite()) return
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) {
+      openTableCellSetup(rowRef, column)
+      return
+    }
+    if (cell.path === '' || cell.path === 'title') {
+      return
+    }
+    if (!tableCellCanWrite(rowRef, column)) {
+      showNotice('You do not have write access to that document.')
+      return
+    }
+    tableCellSetup = null
+    tableCellEdit = { rowRef, columnId: column.id }
+  }
+
+  function finishTableCellEdit(): void {
+    tableCellEdit = null
+  }
+
+  async function saveTableCell(
+    rowRef: string,
+    column: TableColumnConfig,
+    value: unknown,
+  ): Promise<void> {
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) {
+      openTableCellSetup(rowRef, column)
+      return
+    }
+    if (!canWriteReference(cell.$ref)) {
+      showNotice('You do not have write access to that document.')
+      return
+    }
+    const existing = tableDocValues[cell.$ref]?.[cell.path]
+    const existingIsTyped =
+      !!existing &&
+      typeof existing === 'object' &&
+      !Array.isArray(existing) &&
+      'type' in existing
+    const scalar = propertyEntry(value).value
+    const next =
+      cell.path === 'title'
+        ? typeof scalar === 'string'
+          ? scalar
+          : String(scalar ?? '')
+        : existing !== undefined && !existingIsTyped
+          ? scalar
+          : value
+    try {
+      await withDocumentSocket(
+        cell.$ref,
+        (document, socket) => {
+          const update = document.setProperty(
+            cell.path,
+            JSON.stringify(next),
+          )
+          if (update.length > 0) socket.sendUpdate(update)
+        },
+        'properties',
+      )
+      tableDocValues = {
+        ...tableDocValues,
+        [cell.$ref]: {
+          ...(tableDocValues[cell.$ref] ?? {}),
+          [cell.path]: next,
+        },
+      }
+      if (cell.path === 'title') {
+        const title = typeof next === 'string' ? next : ''
+        pageTitles = {
+          ...pageTitles,
+          [cell.$ref]: title.trim() === '' ? '📄 Untitled' : title,
+        }
+        documents = documents.map((document) =>
+          document.id === cell.$ref
+            ? {
+                ...document,
+                properties: { ...document.properties, title: next },
+              }
+            : document,
+        )
+      }
+      tableCellEdit = null
+    } catch (error) {
+      editorError = errorText(error)
+    }
+  }
+
+  function stopTableSubscriptions(): void {
+    if (
+      tableDocSockets.size === 0 &&
+      Object.keys(tableDocValues).length === 0 &&
+      Object.keys(tableDocRedacted).length === 0
+    ) {
+      return
+    }
+    for (const socket of tableDocSockets.values()) socket.close()
+    tableDocSockets.clear()
+    tableDocValues = {}
+    tableDocRedacted = {}
+  }
+
+  function syncTableSubscriptions(
+    ...configs: TableSectionConfig[]
+  ): void {
+    const required = new Set<string>()
+    for (const config of configs) {
+      for (const row of config.rows) required.add(row.$ref)
+      for (const cell of Object.values(config.cells)) {
+        required.add(cell.$ref)
+      }
+    }
+    for (const [id, socket] of [...tableDocSockets]) {
+      if (required.has(id)) continue
+      socket.close()
+      tableDocSockets.delete(id)
+      const values = { ...tableDocValues }
+      delete values[id]
+      tableDocValues = values
+      const redacted = { ...tableDocRedacted }
+      delete redacted[id]
+      tableDocRedacted = redacted
+    }
+    for (const id of required) {
+      if (tableDocSockets.has(id)) continue
+      if (!canReadReference(id, selectedId ?? undefined)) {
+        tableDocRedacted = { ...tableDocRedacted, [id]: true }
+        continue
+      }
+      const socket = new DocumentSocket(
+        id,
+        { kind: 'sections', sections: ['properties'] },
+        {
+          canWrite: () => false,
+          onSectionEvent(event) {
+            if (event.section !== 'properties') return
+            const properties =
+              event.present &&
+              event.value &&
+              typeof event.value === 'object' &&
+              !Array.isArray(event.value)
+                ? (event.value as Record<string, unknown>)
+                : {}
+            tableDocValues = { ...tableDocValues, [id]: properties }
+            if (tableDocRedacted[id]) {
+              const redacted = { ...tableDocRedacted }
+              delete redacted[id]
+              tableDocRedacted = redacted
+            }
+          },
+        },
+      )
+      tableDocSockets.set(id, socket)
+      socket.connect()
+    }
+  }
+
+  $effect(() => {
+    const page = selectedId
+    const section = tableSection
+    const config = tableConfig
+    const view = viewTableConfig
+    tableDocValues
+    if (!page || (!section && !view)) {
+      stopTableSubscriptions()
+      return
+    }
+    syncTableSubscriptions(config, ...(view ? [view] : []))
+  })
+
+  $effect(() => {
+    selectedId
+    return () => stopTableSubscriptions()
+  })
+
+  function stopViewTable(): void {
+    viewTableSocket?.close()
+    viewTableSocket = null
+    viewTableDocument = null
+    viewTableConfig = null
+    viewTableStatus = 'idle'
+    viewTableError = ''
+  }
+
+  function refreshViewTable(): void {
+    const document = viewTableDocument
+    if (!document) return
+    try {
+      const snapshot = parseSnapshot(document)
+      const sections = normalizePageSections(snapshot.page_sections)
+      const table = sections.find(
+        (section) => section.type === 'table' && section.table,
+      )
+      if (!table?.table) {
+        viewTableConfig = null
+        viewTableStatus = 'error'
+        viewTableError = 'The linked page has no table section.'
+        return
+      }
+      viewTableConfig = table.table
+      viewTableStatus = 'ready'
+      viewTableError = ''
+    } catch (error) {
+      viewTableConfig = null
+      viewTableStatus = 'error'
+      viewTableError = errorText(error)
+    }
+  }
+
+  function startViewTable(id: string): void {
+    stopViewTable()
+    viewTableStatus = 'loading'
+    const socket = new DocumentSocket(
+      id,
+      { kind: 'stream' },
+      {
+        canWrite: () => false,
+        onInitial(state) {
+          if (viewTableSocket !== socket) return
+          try {
+            const document = new WasmCrdtDocument()
+            document.loadSnapshot(state)
+            viewTableDocument = document
+            refreshViewTable()
+          } catch (error) {
+            viewTableStatus = 'error'
+            viewTableError = errorText(error)
+          }
+        },
+        onUpdate(update) {
+          if (viewTableSocket !== socket) return
+          if (!viewTableDocument) return
+          try {
+            viewTableDocument.applyUpdate(update)
+            refreshViewTable()
+          } catch (error) {
+            viewTableStatus = 'error'
+            viewTableError = errorText(error)
+          }
+        },
+        onError(message) {
+          if (viewTableSocket !== socket) return
+          viewTableStatus = 'error'
+          viewTableError = message
+        },
+      },
+    )
+    viewTableSocket = socket
+    socket.connect()
+  }
+
+  $effect(() => {
+    const page = selectedId
+    const source = viewTableSourceId
+    untrack(() => {
+      if (!page || source === '') {
+        stopViewTable()
+        return
+      }
+      startViewTable(source)
+    })
+    return () => untrack(stopViewTable)
+  })
+
+  async function fetchPageSections(id: string): Promise<PageSectionEntry[]> {
+    if (!canReadReference(id)) {
+      throw new Error('You do not have access to that page.')
+    }
+    const socket = new DocumentSocket(id, { kind: 'stream' }, {
+      canWrite: () => false,
+    })
+    socket.connect()
+    try {
+      const initial = await socket.waitForInitial(15_000)
+      const document = new WasmCrdtDocument()
+      document.loadSnapshot(initial)
+      return normalizePageSections(parseSnapshot(document).page_sections)
+    } finally {
+      socket.close()
+    }
+  }
+
+  async function saveTableConfig(
+    config: TableSectionConfig,
+  ): Promise<boolean> {
+    const section = tableSection
+    if (!section) return false
+    return savePageSection({ id: section.id, type: 'table', table: config })
+  }
+
+  async function createTableRowDocument(
+    parentId?: string,
+  ): Promise<string> {
+    const document = await api.createDocument({
+      content_type: PAGE_CONTENT_TYPE,
+      ...(parentId ? { parent: parentId } : {}),
+    })
+    await withDocumentSocket(
+      document.id,
+      (tableDocument, tableSocket) => {
+        const titleUpdate = tableDocument.setProperty(
+          'title',
+          JSON.stringify(''),
+        )
+        if (titleUpdate.length > 0) tableSocket.sendUpdate(titleUpdate)
+        const createdUpdate = tableDocument.setProperty(
+          'table_created',
+          JSON.stringify(true),
+        )
+        if (createdUpdate.length > 0) tableSocket.sendUpdate(createdUpdate)
+      },
+      'properties',
+    )
+    ownedTablePages.add(document.id)
+    documents = [
+      {
+        ...document,
+        properties: {
+          ...document.properties,
+          title: '',
+          table_created: true,
+        },
+      },
+      ...documents.filter((entry) => entry.id !== document.id),
+    ]
+    pageTitles = { ...pageTitles, [document.id]: '' }
+    return document.id
+  }
+
+  async function addTableRow(): Promise<void> {
+    if (!requirePageWrite()) return
+    if (!requireOnline('Adding a table row')) return
+    if (!tableSection) return
+    try {
+      const id = await createTableRowDocument(selectedId ?? undefined)
+      await saveTableConfig({
+        ...tableConfig,
+        rows: [...tableConfig.rows, { $ref: id }],
+      })
+      tableRowSearch = null
+    } catch (error) {
+      editorError = errorText(error)
+    }
+  }
+
+  function openTableRowSearch(): void {
+    if (!requirePageWrite()) return
+    tableRowSearch = { query: '' }
+    void tick().then(() => {
+      document
+        .querySelector<HTMLInputElement>('.table-row-link-input')
+        ?.focus()
+    })
+  }
+
+  function closeTableRowSearch(): void {
+    tableRowSearch = null
+  }
+
+  function linkTableRow(id: string): void {
+    if (id === '') return
+    if (tableConfig.rows.some((row) => row.$ref === id)) {
+      closeTableRowSearch()
+      return
+    }
+    void saveTableConfig({
+      ...tableConfig,
+      rows: [...tableConfig.rows, { $ref: id }],
+    })
+    closeTableRowSearch()
+  }
+
+  async function removeTableRow(row: TableRowConfig): Promise<void> {
+    if (!requirePageWrite()) return
+    const cells = Object.fromEntries(
+      Object.entries(tableConfig.cells).filter(
+        ([key]) => !key.startsWith(`${row.$ref}|`),
+      ),
+    )
+    await saveTableConfig({
+      ...tableConfig,
+      rows: tableConfig.rows.filter((entry) => entry.$ref !== row.$ref),
+      cells,
+    })
+    if (tableCellEdit?.rowRef === row.$ref) tableCellEdit = null
+    if (tableCellSetup?.rowRef === row.$ref) tableCellSetup = null
+    const properties = tableDocValues[row.$ref] ?? {}
+    const ownsPage =
+      ownedTablePages.has(row.$ref) || properties.table_created === true
+    if (!ownsPage) return
+    try {
+      await api.deleteDocument(row.$ref)
+      ownedTablePages.delete(row.$ref)
+      documents = documents.filter((document) => document.id !== row.$ref)
+      const titles = { ...pageTitles }
+      delete titles[row.$ref]
+      pageTitles = titles
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) {
+        editorError = errorText(error)
+      }
+    }
+  }
+
+  function openNewTableColumn(
+    insertIndex: number | null = null,
+    anchor = '[data-table-add-column]',
+  ): void {
+    if (!requirePageWrite()) return
+    tableColumnEditor = {
+      mode: 'new',
+      columnId: null,
+      anchor,
+      name: '',
+      type: 'string',
+      insertIndex,
+      error: '',
+    }
+  }
+
+  function openEditTableColumn(column: TableColumnConfig): void {
+    if (!pageCanWrite) return
+    if (tableColumnEditor?.columnId === column.id) {
+      closeTableColumnEditor()
+      return
+    }
+    tableColumnEditor = {
+      mode: 'edit',
+      columnId: column.id,
+      anchor: `[data-table-column="${CSS.escape(column.id)}"]`,
+      name: column.name,
+      type: tableColumnType(column.type),
+      insertIndex: null,
+      error: '',
+    }
+  }
+
+  function closeTableColumnEditor(): void {
+    tableColumnEditor = null
+  }
+
+  async function saveTableColumn(): Promise<void> {
+    const editor = tableColumnEditor
+    if (!editor) return
+    const name = editor.name.trim()
+    if (name === '') {
+      editor.error = 'Give the column a name.'
+      return
+    }
+    const column: TableColumnConfig = {
+      id: editor.columnId ?? crypto.randomUUID(),
+      name,
+      type: editor.type,
+    }
+    let columns: TableColumnConfig[]
+    if (editor.mode === 'edit' && editor.columnId) {
+      columns = tableConfig.columns.map((current) =>
+        current.id === editor.columnId ? column : current,
+      )
+    } else {
+      columns = [...tableConfig.columns]
+      const index = Math.max(
+        0,
+        Math.min(editor.insertIndex ?? columns.length, columns.length),
+      )
+      columns.splice(index, 0, column)
+    }
+    const saved = await saveTableConfig({ ...tableConfig, columns })
+    if (saved) closeTableColumnEditor()
+    else editor.error = 'Could not save the column.'
+  }
+
+  function removeTableColumn(): void {
+    const editor = tableColumnEditor
+    if (!editor?.columnId) return
+    const columnId = editor.columnId
+    requestConfirm({
+      title: 'Remove column?',
+      message:
+        'The column is removed from the table. Property values on the row documents are kept.',
+      confirmLabel: 'Remove column',
+      action: async () => {
+        const cells = Object.fromEntries(
+          Object.entries(tableConfig.cells).filter(
+            ([key]) => !key.endsWith(`|${columnId}`),
+          ),
+        )
+        await saveTableConfig({
+          ...tableConfig,
+          columns: tableConfig.columns.filter(
+            (column) => column.id !== columnId,
+          ),
+          cells,
+        })
+        if (tableColumnEditor?.columnId === columnId) {
+          closeTableColumnEditor()
+        }
+        if (tableCellSetup?.columnId === columnId) tableCellSetup = null
+        if (tableCellEdit?.columnId === columnId) tableCellEdit = null
+      },
+    })
+  }
+
+  function openTableCellSetup(
+    rowRef: string,
+    column: TableColumnConfig,
+  ): void {
+    if (!requirePageWrite()) return
+    if (!tableSection) return
+    const existing = tableCellConfig(rowRef, column)
+    tableCellEdit = null
+    tableCellSetup = {
+      rowRef,
+      columnId: column.id,
+      anchor: `[data-table-cell="${CSS.escape(
+        tableCellKey(rowRef, column.id),
+      )}"]`,
+      docId: existing?.$ref ?? rowRef,
+      loading: true,
+      fields: [],
+      path: existing?.path ?? '',
+      newPropertyOpen: false,
+      newPropertyName: '',
+      newPropertyType: 'string',
+      error: '',
+    }
+    void loadTableCellFields(tableCellSetup.docId)
+  }
+
+  function closeTableCellSetup(): void {
+    tableCellSetup = null
+  }
+
+  async function loadTableCellFields(docId: string): Promise<void> {
+    const setup = tableCellSetup
+    if (!setup) return
+    if (docId === '') {
+      setup.fields = []
+      setup.loading = false
+      return
+    }
+    if (!canReadReference(docId)) {
+      setup.fields = []
+      setup.loading = false
+      setup.error = 'You do not have access to that page.'
+      return
+    }
+    setup.loading = true
+    setup.error = ''
+    try {
+      const details = await loadReferenceTarget(docId)
+      if (tableCellSetup !== setup) return
+      setup.fields = details.properties
+        .filter((field) => !field.path.includes('.'))
+        .map((field) => ({
+          path: field.path,
+          label: field.label,
+          type: field.type,
+        }))
+      if (
+        setup.path !== '' &&
+        !setup.fields.some((field) => field.path === setup.path)
+      ) {
+        setup.fields.push({
+          path: setup.path,
+          label: propertyLabel(setup.path),
+          type: 'field',
+        })
+      }
+    } catch (error) {
+      if (tableCellSetup === setup) setup.error = errorText(error)
+    } finally {
+      if (tableCellSetup === setup) setup.loading = false
+    }
+  }
+
+  function chooseTableCellDoc(id: string): void {
+    const setup = tableCellSetup
+    if (!setup) return
+    setup.docId = id
+    setup.path = ''
+    setup.error = ''
+    void loadTableCellFields(id)
+  }
+
+  function chooseTableCellProperty(path: string): void {
+    const setup = tableCellSetup
+    if (!setup) return
+    setup.path = path
+    setup.error = ''
+  }
+
+  function openTableCellNewProperty(): void {
+    const setup = tableCellSetup
+    if (!setup) return
+    const existing = new Set(setup.fields.map((field) => field.path))
+    let name = 'property'
+    let index = 2
+    while (existing.has(name)) {
+      name = `property-${index}`
+      index += 1
+    }
+    setup.newPropertyName = name
+    setup.newPropertyType = 'string'
+    setup.newPropertyOpen = true
+    setup.error = ''
+  }
+
+  function closeTableCellNewProperty(): void {
+    if (!tableCellSetup) return
+    tableCellSetup.newPropertyOpen = false
+    tableCellSetup.error = ''
+  }
+
+  async function createTableCellProperty(): Promise<void> {
+    const setup = tableCellSetup
+    if (!setup) return
+    const name = setup.newPropertyName.trim()
+    if (name === '') return
+    if (INTERNAL_PROPERTY_KEYS.has(name)) {
+      setup.error = 'That property name is reserved.'
+      return
+    }
+    if (setup.fields.some((field) => field.path === name)) {
+      setup.error = 'That property already exists.'
+      return
+    }
+    if (!canWriteReference(setup.docId)) {
+      setup.error = 'You do not have write access to that page.'
+      return
+    }
+    const type = setup.newPropertyType
+    setup.error = ''
+    try {
+      await withDocumentSocket(
+        setup.docId,
+        (document, socket) => {
+          const update = document.setProperty(
+            name,
+            JSON.stringify(defaultTablePropertyValue(type)),
+          )
+          if (update.length > 0) socket.sendUpdate(update)
+        },
+        'properties',
+      )
+      if (tableCellSetup !== setup) return
+      setup.newPropertyOpen = false
+      await loadTableCellFields(setup.docId)
+      if (tableCellSetup !== setup) return
+      setup.path = name
+    } catch (error) {
+      if (tableCellSetup === setup) setup.error = errorText(error)
+    }
+  }
+
+  async function linkTableCellProperty(): Promise<void> {
+    const setup = tableCellSetup
+    if (!setup) return
+    const documentOnly = setup.path === ''
+    const referenceLink = documentOnly || setup.path === 'title'
+    if (setup.docId === '') {
+      setup.error = 'Choose a page.'
+      return
+    }
+    const field = documentOnly
+      ? undefined
+      : setup.fields.find((entry) => entry.path === setup.path)
+    const key = tableCellKey(setup.rowRef, setup.columnId)
+    const cells = {
+      ...tableConfig.cells,
+      [key]: {
+        $ref: setup.docId,
+        path: documentOnly ? '' : setup.path,
+      },
+    }
+    const columns = tableConfig.columns.map((column) => {
+      if (column.id !== setup.columnId) return column
+      if (documentOnly) return { ...column, type: 'reference' }
+      if (!field) return column
+      if (field.path === 'title') return { ...column, type: 'reference' }
+      return { ...column, type: tableColumnType(field.type) }
+    })
+    const saved = await saveTableConfig({
+      ...tableConfig,
+      cells,
+      columns,
+    })
+    if (!saved) {
+      setup.error = 'Could not link the cell.'
+      return
+    }
+    const rowRef = setup.rowRef
+    const columnId = setup.columnId
+    tableCellSetup = null
+    tableCellEdit = referenceLink ? null : { rowRef, columnId }
+  }
+
+  async function clearTableCellProperty(): Promise<void> {
+    const setup = tableCellSetup
+    if (!setup) return
+    const key = tableCellKey(setup.rowRef, setup.columnId)
+    const cells = { ...tableConfig.cells }
+    delete cells[key]
+    await saveTableConfig({ ...tableConfig, cells })
+    closeTableCellSetup()
+    if (
+      tableCellEdit?.rowRef === setup.rowRef &&
+      tableCellEdit.columnId === setup.columnId
+    ) {
+      tableCellEdit = null
     }
   }
 
@@ -4253,6 +5410,14 @@
     editingProperty = null
   }
 
+  function referenceIdOf(value: unknown): string {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
+    const entry = propertyEntry(value)
+    const reference = entry.value as { $ref?: unknown } | null
+    const id = reference?.$ref
+    return typeof id === 'string' ? id : ''
+  }
+
   function propertyEntry(value: unknown): {
     type: PropertyType
     value: unknown
@@ -4617,15 +5782,9 @@
     const draft = newSectionDraft.trim()
     if (!draft.startsWith('/')) return []
     const query = draft.slice(1).trim().toLowerCase()
-    const hasChecklist = pageSections.some(
-      (section) => section.type === 'checklist',
-    )
-    const hasView = pageSections.some((section) => section.type === 'view')
+    const hasTable = pageSections.some((section) => section.type === 'table')
     return NEW_SECTION_COMMANDS.filter((command) => {
-      if (command.id === 'checklist' && (hasChecklist || hasView)) {
-        return false
-      }
-      if (command.id === 'view' && hasView) return false
+      if (command.id === 'table' && hasTable) return false
       return query === '' || command.label.toLowerCase().includes(query)
     })
   }
@@ -4640,7 +5799,7 @@
     }
     if (id === 'view') {
       if (pageSections.some((section) => section.type === 'view')) {
-        showNotice('This page already has a checklist view.')
+        showNotice('This page already has a view.')
         return
       }
       const checklist = pageSections.find(
@@ -4669,7 +5828,9 @@
     const index = pageSectionIndex(afterKey)
     await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
-      { id, type: id },
+      id === 'table'
+        ? { id, type: id, table: { columns: [], rows: [], cells: {} } }
+        : { id, type: id },
     )
   }
 
@@ -4956,29 +6117,134 @@
     ])
   }
 
-  function chooseViewSource(event: Event): void {
-    const id = (event.currentTarget as HTMLSelectElement).value
-    if (id === '') {
-      if (checklistSourceId) {
-        void applySectionValues([['checklist', []]])
+  function openViewSourceEditor(sectionId: string): void {
+    if (!pageCanWrite) return
+    const docId = viewSourceId
+    viewSourceEditor = {
+      anchor: `[data-view-link="${sectionId}"]`,
+      docId,
+      section: viewSourceKind,
+      availableSections: ['checklist', 'table'],
+      loading: false,
+      loadingSections: false,
+      error: '',
+    }
+    if (docId !== '') void refreshViewSourceSections(docId)
+  }
+
+  async function refreshViewSourceSections(docId: string): Promise<void> {
+    const editor = viewSourceEditor
+    if (!editor) return
+    editor.loadingSections = true
+    editor.error = ''
+    try {
+      const sections = await fetchPageSections(docId)
+      if (viewSourceEditor !== editor || editor.docId !== docId) return
+      const available: Array<'checklist' | 'table'> = []
+      if (sections.some((section) => section.type === 'checklist')) {
+        available.push('checklist')
       }
-      return
+      if (sections.some((section) => section.type === 'table' && section.table)) {
+        available.push('table')
+      }
+      editor.availableSections = available
+      if (
+        available.length > 0 &&
+        !available.includes(editor.section)
+      ) {
+        editor.section = available[0]!
+      }
+    } catch (error) {
+      if (viewSourceEditor === editor && editor.docId === docId) {
+        editor.error = errorText(error)
+      }
+    } finally {
+      if (viewSourceEditor === editor) {
+        editor.loadingSections = false
+      }
     }
-    const option = viewSourceOptions.find((entry) => entry.id === id) ?? {
-      id,
-      title: pageTitle(id),
-    }
-    if (!checklistSourceId && checklistRefs.length > 0) {
-      requestConfirm({
-        title: 'Use a source checklist?',
-        message:
-          'The local checklist entries on this page will be replaced by the source checklist.',
-        confirmLabel: 'Use source',
-        action: () => linkChecklistSource(option),
-      })
-      return
+  }
+
+  async function applyViewChecklistSource(
+    option: { id: string; title: string },
+    sectionId: string,
+  ): Promise<void> {
+    const editor = viewSourceEditor
+    if (editor) {
+      editor.loading = true
+      editor.error = ''
     }
     linkChecklistSource(option)
+    const saved = await savePageSection({
+      id: sectionId,
+      type: 'view',
+      view: { $ref: option.id, section: 'checklist' },
+    })
+    if (saved) {
+      viewSourceEditor = null
+    } else if (editor) {
+      editor.loading = false
+      editor.error = 'Could not update the view.'
+    }
+  }
+
+  async function saveViewSource(): Promise<void> {
+    const editor = viewSourceEditor
+    if (!editor || editor.loading || editor.loadingSections) return
+    if (editor.docId === '') {
+      editor.error = 'Choose a page.'
+      return
+    }
+    const section = viewSection
+    if (!section) return
+    const option = { id: editor.docId, title: pageTitle(editor.docId) }
+    if (editor.section === 'checklist') {
+      if (!editor.availableSections.includes('checklist')) {
+        editor.error = 'That page has no checklist section.'
+        return
+      }
+      if (!checklistSourceId && checklistRefs.length > 0) {
+        requestConfirm({
+          title: 'Use a source checklist?',
+          message:
+            'The local checklist entries on this page will be replaced by the source checklist.',
+          confirmLabel: 'Use source',
+          action: () => void applyViewChecklistSource(option, section.id),
+        })
+        return
+      }
+      await applyViewChecklistSource(option, section.id)
+      return
+    }
+    editor.loading = true
+    editor.error = ''
+    try {
+      const sections = await fetchPageSections(editor.docId)
+      if (!sections.some((entry) => entry.type === 'table' && entry.table)) {
+        editor.error = 'That page has no table section.'
+        return
+      }
+      const saved = await savePageSection({
+        id: section.id,
+        type: 'view',
+        view: { $ref: editor.docId, section: 'table' },
+      })
+      if (saved) viewSourceEditor = null
+    } catch (error) {
+      editor.error = errorText(error)
+    } finally {
+      editor.loading = false
+    }
+  }
+
+  async function clearViewSource(): Promise<void> {
+    const section = viewSection
+    if (!section) return
+    if (checklistSourceId) {
+      void applySectionValues([['checklist', []]])
+    }
+    const saved = await savePageSection({ id: section.id, type: 'view' })
+    if (saved) viewSourceEditor = null
   }
 
   async function addSectionAfter(
@@ -5047,6 +6313,13 @@
       for (const item of checklistItems) {
         removeRichTextReferences(`checklist:${item.targetId}`)
       }
+    }
+    if (section.type === 'table') {
+      tableCellEdit = null
+      tableColumnEditor = null
+      tableCellSetup = null
+      tableRowSearch = null
+      stopTableSubscriptions()
     }
     await removePageSection(section.id)
   }
@@ -5873,6 +7146,9 @@
     pendingChecklistFocus = null
     stopReferenceValueSubscriptions()
     stopReferenceResolvers(true)
+    stopViewTable()
+    stopTableSubscriptions()
+    viewSourceEditor = null
   }
 
   async function cleanupOrphanedPages(
@@ -7277,6 +8553,33 @@
     void selectPage(pageId)
   }
 
+  function openFolder(folder: ResolvedFolder): void {
+    if (selectedId) closeSelectedPage()
+    clearSelection()
+    selectedFolderId = folder.id
+    folderSelectionAnchorId = folder.id
+    pushRoute(null, folder.id)
+    mobileSidebarOpen = false
+  }
+
+  function openBreadcrumbPage(pageId: string): void {
+    void openDocumentReference(pageId)
+  }
+
+  function navigateBreadcrumb(item: { id: string }): void {
+    if (item.id === 'workspace') {
+      const folder = pageTree[0] ?? null
+      if (folder) openFolder(folder)
+      return
+    }
+    if (!item.id.startsWith('folder:')) return
+    const folder = findFolderById(
+      pageTree,
+      item.id.slice('folder:'.length),
+    )
+    if (folder) openFolder(folder)
+  }
+
   function handleFolderClick(
     event: MouseEvent | KeyboardEvent,
     folder: ResolvedFolder,
@@ -7291,11 +8594,7 @@
       selectFolderRange(folder.id)
       return
     }
-    clearSelection()
-    selectedFolderId = folder.id
-    folderSelectionAnchorId = folder.id
-    pushRoute(selectedId, folder.id)
-    mobileSidebarOpen = false
+    openFolder(folder)
   }
 
   function openFolderContextMenu(
@@ -7670,6 +8969,10 @@
     closeChecklistEntryEditor()
     checklistMigrationPage = null
     pendingChecklistFocus = null
+    tableCellEdit = null
+    tableColumnEditor = null
+    tableCellSetup = null
+    tableRowSearch = null
     await connectDocument(id)
     await loadHistory(null, false)
   }
@@ -7784,10 +9087,21 @@
         type: 'text' as const,
         value: section.value,
       })),
-      options.linkedChecklist
-        ? { id: 'view', type: 'view' }
-        : { id: 'checklist', type: 'checklist' },
     ]
+    if (options.table) {
+      pageSections.push({
+        id: 'table',
+        type: 'table',
+        table: options.table,
+      })
+    }
+    if (options.includeChecklist !== false) {
+      pageSections.push(
+        options.linkedChecklist
+          ? { id: 'view', type: 'view' }
+          : { id: 'checklist', type: 'checklist' },
+      )
+    }
     await withPageSocket(page.id, async (document, pageSocket) => {
       definePageTemplate(document, pageSocket)
       writeTemplateProperties(document, pageSocket, {
@@ -7795,6 +9109,7 @@
         ...(options.userProperties ?? {}),
       })
       writeTemplatePageSections(document, pageSocket, pageSections)
+      if (options.includeChecklist === false) return
       if (options.linkedChecklist) {
         writeTemplateSection(document, pageSocket, 'checklist', [
           {
@@ -7982,6 +9297,47 @@
         properties: { ...projectFolder.filter },
       })
 
+      const tracker = await createTemplatePage({
+        title: 'Release tracker',
+        icon: '📊',
+        intro:
+          '<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value, or use the link action to relink it.</p>',
+        checklist: [],
+        includeChecklist: false,
+        table: {
+          columns: [
+            { id: 'title', name: 'Title', type: 'reference' },
+            { id: 'status', name: 'Status', type: 'string' },
+            { id: 'due', name: 'Due', type: 'date' },
+          ],
+          rows: [{ $ref: launch.id }, { $ref: project.id }],
+          cells: {
+            [`${launch.id}|title`]: {
+              $ref: launch.id,
+              path: 'title',
+            },
+            [`${launch.id}|status`]: {
+              $ref: launch.id,
+              path: 'Status',
+            },
+            [`${launch.id}|due`]: { $ref: launch.id, path: 'Due' },
+            [`${project.id}|title`]: {
+              $ref: project.id,
+              path: 'title',
+            },
+            [`${project.id}|status`]: {
+              $ref: project.id,
+              path: 'Status',
+            },
+            [`${project.id}|due`]: {
+              $ref: project.id,
+              path: 'Launch date',
+            },
+          },
+        },
+        properties: { ...projectFolder.filter },
+      })
+
       const privateNotes = await createTemplatePage({
         title: 'Private notes',
         icon: '🔒',
@@ -8018,7 +9374,7 @@
         extraText: [
           {
             id: 'try-these',
-            value: `<h2>Try these features</h2><ul><li>Type <code>/</code> in a text block to add a section.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${richTextReference(shared.id, '🌐 Shared resources')} page through its public link.</li><li>Compare it with ${richTextReference(privateNotes.id, '🔒 Private notes')} while signed out.</li></ul>`,
+            value: `<h2>Try these features</h2><ul><li>Type <code>/</code> in a text block to add a section, including a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${richTextReference(tracker.id, '📊 Release tracker')} to see table cells linking properties from different documents.</li><li>Open the ${richTextReference(shared.id, '🌐 Shared resources')} page through its public link.</li><li>Compare it with ${richTextReference(privateNotes.id, '🔒 Private notes')} while signed out.</li></ul>`,
           },
           {
             id: 'sharing',
@@ -8451,6 +9807,7 @@
       metadataSockets.clear()
       stopReferenceValueSubscriptions()
       stopReferenceResolvers(true)
+      stopTableSubscriptions()
       destroyCollaboration()
     }
   })
@@ -8476,15 +9833,18 @@
 {#snippet pencilIcon()}
   <svg
     class="pencil-icon"
-    viewBox="0 0 16 16"
-    width="12"
-    height="12"
+    viewBox="0 0 24 24"
+    width="16"
+    height="16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
     aria-hidden="true"
   >
-    <path
-      fill="currentColor"
-      d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"
-    />
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
   </svg>
 {/snippet}
 
@@ -8513,85 +9873,14 @@
         : 'New checklist entry'}
       use:floatChecklistEntryPanel
     >
-      <div class="check-entry-doc">
-        <div class="check-entry-doc-control">
-          <input
-            class="check-entry-doc-input"
-            value={checklistEntryEditor.searching
-              ? checklistEntryEditor.query
-              : checklistEntryTargetTitle}
-            placeholder="Search pages…"
-            aria-label="Search pages"
-            role="combobox"
-            aria-controls="checklist-entry-doc-menu"
-            aria-expanded={checklistEntryEditor.searching}
-            autocomplete="off"
-            use:focusWhen={checklistEntryEditor.mode === 'new'}
-            onfocus={openChecklistEntryDocDropdown}
-            oninput={(event) => {
-              if (!checklistEntryEditor) return
-              checklistEntryEditor.searching = true
-              checklistEntryEditor.query = event.currentTarget.value
-            }}
-            onblur={(event) => {
-              const next = event.relatedTarget
-              if (
-                next instanceof Node &&
-                event.currentTarget
-                  .closest('.check-entry-doc')
-                  ?.contains(next)
-              ) {
-                return
-              }
-              closeChecklistEntryDocDropdown()
-            }}
-            onkeydown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault()
-                event.stopPropagation()
-                closeChecklistEntryDocDropdown()
-              } else if (event.key === 'Enter') {
-                const option = checklistEntryPageOptions[0]
-                if (!option) return
-                event.preventDefault()
-                chooseChecklistEntryPage(option.id)
-              }
-            }}
-          />
-          <button
-            type="button"
-            class="check-entry-doc-toggle"
-            aria-label="Toggle page dropdown"
-            onclick={() => void toggleChecklistEntryDocDropdown()}
-          >
-            ▾
-          </button>
-        </div>
-        {#if checklistEntryEditor.searching}
-          <div
-            id="checklist-entry-doc-menu"
-            class="check-entry-doc-menu"
-            class:drop-up={checklistEntryDocDropUp}
-            role="listbox"
-          >
-            {#if checklistEntryPageOptions.length === 0}
-              <p class="muted small">No pages found.</p>
-            {:else}
-              {#each checklistEntryPageOptions as option (option.id)}
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={checklistEntryEditor.targetId === option.id}
-                  onmousedown={(event) => event.preventDefault()}
-                  onclick={() => chooseChecklistEntryPage(option.id)}
-                >
-                  {option.title}
-                </button>
-              {/each}
-            {/if}
-          </div>
-        {/if}
-      </div>
+      <PagePicker
+        value={checklistEntryEditor.targetId}
+        options={checklistEntryPageOptions}
+        placeholder="Search pages…"
+        ariaLabel="Search pages"
+        autoOpen={checklistEntryEditor.mode === 'new'}
+        onchange={chooseChecklistEntryPage}
+      />
       {#if checklistEntryEditor.targetId !== ''}
         {#if checklistEntryEditor.loading}
           <p class="muted small">Loading properties…</p>
@@ -8600,30 +9889,28 @@
         {:else}
           <label>
             <span>Label</span>
-            <select bind:value={checklistEntryEditor.label}>
-              <option value="">Choose a property…</option>
-              {#each checklistEntryLabelFields as field (field.path)}
-                <option value={field.path}>
-                  {field.label}{field.label === field.path
-                    ? ''
-                    : ` (${field.path})`} · {field.type}
-                </option>
-              {/each}
-            </select>
+            <FieldDropdown
+              value={checklistEntryEditor.label}
+              options={checklistEntryLabelOptions}
+              placeholder="Choose a property…"
+              ariaLabel="Label property"
+              onchange={(value) => {
+                if (checklistEntryEditor) checklistEntryEditor.label = value
+              }}
+            />
           </label>
           <div class="checklist-page-field">
             <span>Checked</span>
             <div class="checklist-page-field-row">
-              <select bind:value={checklistEntryEditor.done}>
-                <option value="">Choose a property…</option>
-                {#each checklistEntryDoneFields as field (field.path)}
-                  <option value={field.path}>
-                    {field.label}{field.label === field.path
-                      ? ''
-                      : ` (${field.path})`} · {field.type}
-                  </option>
-                {/each}
-              </select>
+              <FieldDropdown
+                value={checklistEntryEditor.done}
+                options={checklistEntryDoneOptions}
+                placeholder="Choose a property…"
+                ariaLabel="Checked property"
+                onchange={(value) => {
+                  if (checklistEntryEditor) checklistEntryEditor.done = value
+                }}
+              />
               {#if canWriteReference(checklistEntryEditor.targetId)}
                 <button
                   type="button"
@@ -8690,6 +9977,545 @@
   {/if}
 {/snippet}
 
+{#snippet tableHeaderSnippet(context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
+  {@const column = tableConfig.columns.find(
+    (entry) => entry.id === context.column.id,
+  )}
+  {@const columnIndex = tableConfig.columns.findIndex(
+    (entry) => entry.id === context.column.id,
+  )}
+  {#if column}
+    <div class="table-column-head">
+      {#if pageCanWrite}
+        <button
+          type="button"
+          class="table-column-button"
+          data-table-column={column.id}
+          title="Edit column"
+          aria-label={`Edit column ${column.name}`}
+          onclick={() => openEditTableColumn(column)}
+        >
+          <span class="table-column-name">{column.name}</span>
+          <span class="table-column-meta">{column.type}</span>
+        </button>
+      {:else}
+        <div class="table-column-button">
+          <span class="table-column-name">{column.name}</span>
+          <span class="table-column-meta">{column.type}</span>
+        </div>
+      {/if}
+    </div>
+    {#if pageCanWrite &&
+      columnIndex >= 0 &&
+      columnIndex < tableConfig.columns.length - 1}
+      <button
+        type="button"
+        class="table-column-handle"
+        data-table-column-handle={columnIndex}
+        title="Add column here"
+        aria-label={`Add column after ${column.name}`}
+        onclick={() =>
+          openNewTableColumn(
+            columnIndex + 1,
+            `[data-table-column-handle="${columnIndex}"]`,
+          )}
+      >
+        +
+      </button>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet tableToolsHeaderSnippet()}
+  {#if pageCanWrite}
+    <button
+      type="button"
+      class="table-ghost-add"
+      data-table-add-column
+      title="Add column"
+      aria-label="Add column"
+      onclick={() => openNewTableColumn()}
+    >
+      +
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet tableActionsSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
+  {@const row = context.row.original}
+  {#if pageCanWrite}
+    <button
+      type="button"
+      class="row-action table-row-delete"
+      title="Remove row"
+      aria-label="Remove table row"
+      onclick={() => void removeTableRow(row)}
+    >
+      {@render trashIcon()}
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet viewTableHeaderSnippet(context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
+  {@const config = viewTableConfig}
+  {@const column = config?.columns.find(
+    (entry) => entry.id === context.column.id,
+  )}
+  {#if column}
+    <div class="table-column-head">
+      <div class="table-column-button">
+        <span class="table-column-name">{column.name}</span>
+        <span class="table-column-meta">{column.type}</span>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet viewTableCellSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
+  {@const config = viewTableConfig}
+  {@const row = context.row.original}
+  {@const column = config?.columns.find(
+    (entry) => entry.id === context.column.id,
+  )}
+  {#if config && column}
+    {@const cellValue = viewTableCellValue(config, row.$ref, column)}
+    <div class="table-cell">
+      {#if cellValue === undefined}
+        <span class="muted">—</span>
+      {:else}
+        <PropertyValueDisplay
+          value={cellValue}
+          documents={propertyDocumentOptions}
+          users={propertyUserOptions}
+          onOpenDocument={(id) => void openDocumentReference(id)}
+        />
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet tableCellSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
+  {@const row = context.row.original}
+  {@const column = tableConfig.columns.find(
+    (entry) => entry.id === context.column.id,
+  )}
+  {#if column}
+    {@const cellValue = tableCellValue(row.$ref, column)}
+    {@const editing =
+      tableCellEdit?.rowRef === row.$ref &&
+      tableCellEdit.columnId === column.id}
+    {#if editing}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="table-cell-editor"
+        role="group"
+        aria-label="Edit cell value"
+        onfocusout={(event) => {
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            finishTableCellEdit()
+          }
+        }}
+        onkeydown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            finishTableCellEdit()
+          }
+        }}
+      >
+        <PropertyValueEditor
+          value={tableCellEditorValue(row.$ref, column)}
+          documents={propertyDocumentOptions}
+          users={propertyUserOptions}
+          readOnly={!tableCellCanWrite(row.$ref, column)}
+          showType={false}
+          onchange={(next) => void saveTableCell(row.$ref, column, next)}
+        />
+      </div>
+    {:else}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="table-cell"
+        data-table-cell={tableCellKey(row.$ref, column.id)}
+        role="button"
+        tabindex="0"
+        title={cellValue === undefined ? 'Link a property' : 'Edit value'}
+        onclick={(event) => {
+          const target = event.target as HTMLElement | null
+          if (target?.closest('a, button, input, select, textarea')) return
+          startTableCellEdit(row.$ref, column)
+        }}
+        onkeydown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            startTableCellEdit(row.$ref, column)
+          }
+        }}
+      >
+        {#if cellValue === undefined}
+          <span class="muted">—</span>
+        {:else}
+          <PropertyValueDisplay
+            value={cellValue}
+            documents={propertyDocumentOptions}
+            users={propertyUserOptions}
+            onOpenDocument={(id) => void openDocumentReference(id)}
+          />
+        {/if}
+        {#if tableCellConfig(row.$ref, column) && pageCanWrite}
+          <button
+            type="button"
+            class="table-cell-link-action"
+            title="Change linked property"
+            aria-label="Change linked property"
+            onclick={(event) => {
+              event.stopPropagation()
+              openTableCellSetup(row.$ref, column)
+            }}
+          >
+            {@render clipIcon()}
+          </button>
+        {/if}
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet tableColumnEditorPanel()}
+  {#if tableColumnEditor}
+    <div
+      class="table-column-editor floating"
+      role="group"
+      aria-label={tableColumnEditor.mode === 'edit'
+        ? 'Edit table column'
+        : 'New table column'}
+      use:floatAnchoredPanel={tableColumnEditor.anchor}
+    >
+      <label class="checklist-page-field">
+        <span>Column name</span>
+        <input
+          bind:value={tableColumnEditor.name}
+          placeholder="Status"
+          aria-label="Column name"
+          use:focusOnMount
+        />
+      </label>
+      <label class="checklist-page-field">
+        <span>Type</span>
+        <select
+          value={tableColumnEditor.type}
+          aria-label="Column type"
+          onchange={(event) => {
+            if (tableColumnEditor) {
+              tableColumnEditor.type = tableColumnType(
+                event.currentTarget.value,
+              )
+            }
+          }}
+        >
+          {#each PROPERTY_TYPES as type (type)}
+            <option value={type}>{type}</option>
+          {/each}
+        </select>
+      </label>
+      {#if tableColumnEditor.error}
+        <p class="error small">{tableColumnEditor.error}</p>
+      {/if}
+      <div class="checklist-page-actions">
+        {#if tableColumnEditor.mode === 'edit'}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={removeTableColumn}
+          >
+            Delete
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={closeTableColumnEditor}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="small"
+          disabled={tableColumnEditor.name.trim() === ''}
+          onclick={() => void saveTableColumn()}
+        >
+          {tableColumnEditor.mode === 'edit' ? 'Save' : 'Add column'}
+        </button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet tableCellSetupPanel()}
+  {#if tableCellSetup}
+    <div
+      class="table-cell-setup floating"
+      role="group"
+      aria-label="Link a table cell value"
+      use:floatAnchoredPanel={tableCellSetup.anchor}
+    >
+      <PagePicker
+        value={tableCellSetup.docId}
+        options={tableCellDocOptions}
+        placeholder="Search pages…"
+        ariaLabel="Search pages"
+        onchange={chooseTableCellDoc}
+      />
+      {#if tableCellSetup.loading}
+        <p class="muted small">Loading properties…</p>
+      {:else}
+        <label class="checklist-page-field">
+          <span>Property</span>
+          <FieldDropdown
+            value={tableCellSetup.path}
+            options={tableCellAttributeOptions}
+            placeholder="Choose a property…"
+            ariaLabel="Cell property"
+            onchange={chooseTableCellProperty}
+          />
+        </label>
+        <div class="table-cell-setup-actions">
+          <button
+            type="button"
+            class="secondary small"
+            onclick={openTableCellNewProperty}
+          >
+            New property
+          </button>
+          {#if tableConfig.cells[
+            tableCellKey(tableCellSetup.rowRef, tableCellSetup.columnId)
+          ]}
+            <button
+              type="button"
+              class="secondary small"
+              onclick={() => void clearTableCellProperty()}
+            >
+              Unlink
+            </button>
+          {/if}
+        </div>
+      {/if}
+      {#if tableCellSetup.newPropertyOpen}
+        <div class="checklist-page-new-property">
+          <input
+            bind:value={tableCellSetup.newPropertyName}
+            placeholder="property"
+            aria-label="New property name"
+            use:focusOnMount
+          />
+          <select
+            bind:value={tableCellSetup.newPropertyType}
+            aria-label="New property type"
+          >
+            {#each PROPERTY_TYPES as type (type)}
+              <option value={type}>{type}</option>
+            {/each}
+          </select>
+          <button
+            type="button"
+            class="small"
+            disabled={tableCellSetup.newPropertyName.trim() === ''}
+            onclick={() => void createTableCellProperty()}
+          >
+            Create
+          </button>
+          <button
+            type="button"
+            class="secondary small"
+            onclick={closeTableCellNewProperty}
+          >
+            Cancel
+          </button>
+        </div>
+      {/if}
+      {#if tableCellSetup.error}
+        <p class="error small">{tableCellSetup.error}</p>
+      {/if}
+      <div class="checklist-page-actions">
+        <button
+          type="button"
+          class="secondary small"
+          onclick={closeTableCellSetup}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="small"
+          disabled={tableCellSetup.loading || tableCellSetup.docId === ''}
+          onclick={() => void linkTableCellProperty()}
+        >
+          {tableCellSetup.path === '' ? 'Link reference' : 'Link property'}
+        </button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet viewSourceEditorPanel()}
+  {#if viewSourceEditor}
+    <div
+      class="table-cell-setup floating"
+      role="group"
+      aria-label="Link view source"
+      use:floatAnchoredPanel={viewSourceEditor.anchor}
+    >
+      <label class="checklist-page-field">
+        <span>Source document</span>
+        <PagePicker
+          value={viewSourceEditor.docId}
+          options={viewSourcePageOptions}
+          placeholder="Search pages…"
+          ariaLabel="Search view source pages"
+          onchange={(id) => {
+            if (!viewSourceEditor) return
+            viewSourceEditor.docId = id
+            viewSourceEditor.error = ''
+            viewSourceEditor.availableSections = []
+            if (id !== '') void refreshViewSourceSections(id)
+          }}
+        />
+      </label>
+      <label class="checklist-page-field">
+        <span>Section</span>
+        <FieldDropdown
+          value={viewSourceEditor.section}
+          options={viewSourceEditor.availableSections.map((value) => ({
+            value,
+            label: value === 'table' ? 'Table' : 'Checklist',
+          }))}
+          placeholder={
+            viewSourceEditor.loadingSections
+              ? 'Loading sections…'
+              : 'No sections'
+          }
+          disabled={
+            viewSourceEditor.loadingSections ||
+            viewSourceEditor.availableSections.length === 0
+          }
+          showType={false}
+          allowEmpty={false}
+          ariaLabel="View source section"
+          onchange={(value) => {
+            if (viewSourceEditor) {
+              viewSourceEditor.section =
+                value === 'table' ? 'table' : 'checklist'
+              viewSourceEditor.error = ''
+            }
+          }}
+        />
+      </label>
+      {#if viewSourceEditor.loadingSections}
+        <p class="muted small">Reading sections…</p>
+      {/if}
+      {#if viewSourceEditor.error}
+        <p class="error small">{viewSourceEditor.error}</p>
+      {/if}
+      <div class="checklist-page-actions">
+        {#if viewSourceId !== ''}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => void clearViewSource()}
+          >
+            Unlink
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={() => (viewSourceEditor = null)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="small"
+          disabled={viewSourceEditor.loading ||
+            viewSourceEditor.loadingSections ||
+            viewSourceEditor.docId === '' ||
+            viewSourceEditor.availableSections.length === 0}
+          onclick={() => void saveViewSource()}
+        >
+          Link
+        </button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet tableRowSearchPanel()}
+  {#if tableRowSearch}
+    <div
+      class="table-row-link floating"
+      role="group"
+      aria-label="Link a row"
+      use:floatAnchoredPanel={'[data-table-link-row]'}
+    >
+      <input
+        class="table-row-link-input"
+        bind:value={tableRowSearch.query}
+        placeholder="Search pages…"
+        aria-label="Search pages for a row"
+        autocomplete="off"
+        use:focusOnMount
+        onkeydown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            closeTableRowSearch()
+          } else if (event.key === 'Enter') {
+            const option = tableRowLinkOptions[0]
+            if (!option) return
+            event.preventDefault()
+            linkTableRow(option.id)
+          }
+        }}
+      />
+      <div class="table-row-link-list" role="listbox">
+        {#if tableRowLinkOptions.length === 0}
+          <p class="muted small">No pages found.</p>
+        {:else}
+          {#each tableRowLinkOptions as option (option.id)}
+            <button
+              type="button"
+              role="option"
+              aria-selected="false"
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => linkTableRow(option.id)}
+            >
+              {option.title}
+            </button>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet trashIcon()}
+  <svg
+    viewBox="0 0 24 24"
+    width="16"
+    height="16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M4 7h16" />
+    <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
+    <path d="M6 7v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7" />
+  </svg>
+{/snippet}
+
 {#snippet closeIcon()}
   <svg
     viewBox="0 0 16 16"
@@ -8702,6 +10528,42 @@
     aria-hidden="true"
   >
     <path d="M4 4l8 8M12 4l-8 8" />
+  </svg>
+{/snippet}
+
+{#snippet shareIcon()}
+  <svg
+    viewBox="0 0 24 24"
+    width="16"
+    height="16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="4" />
+    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </svg>
+{/snippet}
+
+{#snippet copyIcon()}
+  <svg
+    viewBox="0 0 24 24"
+    width="16"
+    height="16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15V5a2 2 0 0 1 2-2h10" />
   </svg>
 {/snippet}
 
@@ -8718,7 +10580,10 @@
     aria-hidden="true"
   >
     <path
-      d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+      d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
+    />
+    <path
+      d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
     />
   </svg>
 {/snippet}
@@ -8732,7 +10597,22 @@
       aria-label="Delete section"
       onclick={() => confirmRemoveSection(key)}
     >
-      {@render closeIcon()}
+      {@render trashIcon()}
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet pageSectionViewLinkButton(key: PageSectionKey)}
+  {#if pageCanWrite}
+    <button
+      type="button"
+      class="page-block-link"
+      data-view-link={key}
+      title="Change linked source"
+      aria-label="Change linked source"
+      onclick={() => openViewSourceEditor(key)}
+    >
+      {@render clipIcon()}
     </button>
   {/if}
 {/snippet}
@@ -8748,7 +10628,7 @@
       onmousedown={(event) => event.preventDefault()}
       onclick={() => copySectionLink(focusKey)}
     >
-      {@render clipIcon()}
+      {@render copyIcon()}
     </button>
   {/if}
 {/snippet}
@@ -8808,6 +10688,22 @@
       }
       if (checklistEntryEditor) {
         closeChecklistEntryEditor()
+        return
+      }
+      if (tableColumnEditor) {
+        closeTableColumnEditor()
+        return
+      }
+      if (tableCellSetup) {
+        closeTableCellSetup()
+        return
+      }
+      if (tableRowSearch) {
+        closeTableRowSearch()
+        return
+      }
+      if (tableCellEdit) {
+        finishTableCellEdit()
         return
       }
       if (emojiPicker) {
@@ -9360,67 +11256,35 @@
             <path d="M4 7h16M4 12h16M4 17h16" />
           </svg>
         </button>
-        <div class="breadcrumb">
-          <span class="breadcrumb-root">{workspaceTitle}</span>
-          <span class="breadcrumb-separator">/</span>
-          <span>
-            {selectedDocument
-              ? pageTitle(selectedDocument.id)
-              : (selectedFolder?.name ?? 'Pages')}
-          </span>
-        </div>
+        <Breadcrumb
+          items={breadcrumbItems}
+          onselect={navigateBreadcrumb}
+          onopenpage={openBreadcrumbPage}
+        />
         {#if awarenessUsers.length > 0}
-          <div
-            class="collaborator-stack"
-            aria-label="People viewing this page"
-          >
-            {#each awarenessUsers as user (user.clientId)}
-              <span
-                class="collaborator-avatar"
-                style={`background: ${user.color}`}
-                title={`${user.name} is viewing this page`}
-              >
-                {user.name.slice(0, 1).toUpperCase()}
-              </span>
-            {/each}
-          </div>
+          <PresenceAvatars users={awarenessUsers} />
         {/if}
       </div>
       <div class="topbar-actions">
         {#if selectedId}
           {#if isAdmin}
             <button
-              class="icon-button"
+              class="icon-button borderless"
               title="Share page"
               aria-label="Share page"
               onclick={shareCurrentPage}
             >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
+              {@render shareIcon()}
             </button>
           {/if}
           <button
-            class="icon-button"
+            class="icon-button borderless"
             title="Copy link to page"
             aria-label="Copy link to page"
             onmousedown={(event) => event.preventDefault()}
             onclick={copyPageLink}
           >
-            {@render clipIcon()}
+            {@render copyIcon()}
           </button>
           {#if session && pageCanWrite}
           <button
@@ -9430,23 +11294,38 @@
             disabled={bulkBusy}
             onclick={() => void trashCurrentPage()}
           >
-            <svg
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3 6h18" />
-              <path d="M8 6V4h8v2" />
-              <path d="M19 6l-1 14H6L5 6" />
-              <path d="M10 11v5M14 11v5" />
-            </svg>
+            {@render trashIcon()}
           </button>
+          {/if}
+        {:else if selectedFolder}
+          {#if isAdmin}
+            <button
+              class="icon-button borderless"
+              title="Share folder"
+              aria-label="Share folder"
+              onclick={() => shareFolder(selectedFolder)}
+            >
+              {@render shareIcon()}
+            </button>
+          {/if}
+          <button
+            class="icon-button borderless"
+            title="Copy link to folder"
+            aria-label="Copy link to folder"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => copyFolderLink(selectedFolder)}
+          >
+            {@render copyIcon()}
+          </button>
+          {#if isAdmin}
+            <button
+              class="icon-button danger"
+              title="Delete folder"
+              aria-label="Delete folder"
+              onclick={() => confirmDeleteFolder(selectedFolder)}
+            >
+              {@render trashIcon()}
+            </button>
           {/if}
         {/if}
         {#if DEV_TOOLS_ENABLED}
@@ -9522,43 +11401,134 @@
         <p class="muted">Creating a welcome page, a checklist, and a reference property.</p>
       </div>
     {:else if !selectedId}
-      <div class="empty-workspace">
-        <div class="empty-icon">📄</div>
-        <h2>No page selected</h2>
-        <p class="muted">
-          {#if selectedFolder}
-            Create a page in <strong>{selectedFolder.name}</strong> or open one
-            from the sidebar.
-          {:else}
-            The page index has no folders yet. Create a folder from the
-            sidebar to get started.
+      {#if selectedFolder}
+        <section class="folder-view">
+          <header class="folder-view-header">
+            <span class="folder-view-icon" aria-hidden="true"
+              >{selectedFolder.icon}</span
+            >
+            <div class="folder-view-heading">
+              <h2>{selectedFolder.name}</h2>
+              <p class="muted">
+                {selectedFolder.pages.length}
+                {selectedFolder.pages.length === 1 ? 'document' : 'documents'}
+              </p>
+            </div>
+            <div class="folder-view-toolbar">
+              {#if session}
+                <button
+                  class="folder-view-new"
+                  onclick={() => void newPage()}
+                  disabled={creatingPage}
+                >
+                  + New page
+                </button>
+              {/if}
+            </div>
+          </header>
+          {#if selectedFolder.children.length > 0}
+            <section class="folder-section">
+              <h3 class="folder-section-title">Subfolders</h3>
+              <div class="folder-card-grid">
+                {#each selectedFolder.children as child (child.id)}
+                  <button
+                    type="button"
+                    class="folder-card"
+                    onclick={() => openFolder(child)}
+                  >
+                    <span class="folder-card-icon" aria-hidden="true"
+                      >{child.icon}</span
+                    >
+                    <span class="folder-card-body">
+                      <span class="folder-card-name">{child.name}</span>
+                      <span class="folder-card-count">
+                        {child.pages.length}
+                        {child.pages.length === 1
+                          ? 'document'
+                          : 'documents'}
+                      </span>
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            </section>
           {/if}
-        </p>
-        {#if indexError}
-          <p class="error">{indexError}</p>
-        {/if}
-        {#if treeError}
-          <p class="error">{treeError}</p>
-        {/if}
-        {#if seedError}
-          <p class="error">{seedError}</p>
-        {/if}
-        {#if session}
-          <div class="row">
-            <button
-              onclick={() => void newPage()}
-              disabled={creatingPage || !selectedFolder}
-            >
-              New page
-            </button>
-            <button
-              class="secondary"
-              onclick={() => void seedStarterWorkspace()}
-              disabled={seeding || seededOnce || !selectedFolder}
-            >
-              Create starter pages
-            </button>
-            {#if DEV_TOOLS_ENABLED}
+          <section class="folder-section">
+            <h3 class="folder-section-title">Documents</h3>
+            {#if selectedFolder.pages.length === 0}
+              <p class="folder-view-empty muted">
+                No documents in this folder yet.
+              </p>
+            {:else}
+              <ul class="folder-document-list">
+                {#each selectedFolder.pages as page (page.id)}
+                  <li>
+                    <button
+                      type="button"
+                      class="folder-document"
+                      onclick={() => void openDocumentReference(page.id)}
+                    >
+                      <span class="folder-document-title"
+                        >{pageTitle(page.id)}</span
+                      >
+                      <span class="folder-document-meta"
+                        >{formatTime(page.updated_at)}</span
+                      >
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </section>
+          {#if indexError}
+            <p class="error">{indexError}</p>
+          {/if}
+          {#if treeError}
+            <p class="error">{treeError}</p>
+          {/if}
+          {#if seedError}
+            <p class="error">{seedError}</p>
+          {/if}
+          {#if session && !seededOnce}
+            <div class="folder-view-actions">
+              <button
+                class="secondary"
+                onclick={() => void seedStarterWorkspace()}
+                disabled={seeding}
+              >
+                Create starter pages
+              </button>
+              {#if DEV_TOOLS_ENABLED}
+                <button
+                  class="secondary button-with-icon"
+                  onclick={openDevTools}
+                >
+                  {@render pencilIcon()}
+                  Edit page index
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </section>
+      {:else}
+        <div class="empty-workspace">
+          <div class="empty-icon">📁</div>
+          <h2>No folders yet</h2>
+          <p class="muted">
+            The page index has no folders yet. Create a folder from the sidebar
+            to get started.
+          </p>
+          {#if indexError}
+            <p class="error">{indexError}</p>
+          {/if}
+          {#if treeError}
+            <p class="error">{treeError}</p>
+          {/if}
+          {#if seedError}
+            <p class="error">{seedError}</p>
+          {/if}
+          {#if DEV_TOOLS_ENABLED}
+            <div class="row">
               <button
                 class="secondary button-with-icon"
                 onclick={openDevTools}
@@ -9566,10 +11536,10 @@
                 {@render pencilIcon()}
                 Edit page index
               </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     {:else}
       {#key selectedId}
       <article class="page">
@@ -9742,7 +11712,7 @@
                             aria-label={`Delete property ${name}`}
                             onclick={() => confirmRemovePageProperty(name)}
                           >
-                            ×
+                            {@render trashIcon()}
                           </button>
                         {:else if pageCanWrite}
                           <button
@@ -9846,7 +11816,8 @@
           {#if isTemplatePage}
             {#each pageSections as section, index (section.id)}
               {@render pageSectionDropzone(index)}
-              {#if section.type === 'checklist' || section.type === 'view'}
+              {#if section.type === 'checklist' ||
+                (section.type === 'view' && viewTableSourceId === '')}
                 <section
                   class="block checklist-block page-block"
                   class:view-block={section.type === 'view'}
@@ -9864,23 +11835,6 @@
                 >
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content">
-                  {#if section.type === 'view'}
-                    <div class="block-heading view-heading">
-                      <span class="view-heading-title">▤ Checklist view</span>
-                      <select
-                        class="view-source-select"
-                        value={checklistSourceId}
-                        disabled={!pageCanWrite}
-                        aria-label="Checklist source"
-                        onchange={chooseViewSource}
-                      >
-                        <option value="">Local entries</option>
-                        {#each viewSourceOptions as option (option.id)}
-                          <option value={option.id}>{option.title}</option>
-                        {/each}
-                      </select>
-                    </div>
-                  {:else}
                     <div
                       class="block-heading block-heading-rich"
                       data-focus-key="checklist:heading"
@@ -9900,7 +11854,6 @@
                         />
                       {/await}
                     </div>
-                  {/if}
               {#if checklistSupported}
                 <div class="checklist" role="list">
                   {#each checklistItems as item (item.key)}
@@ -10024,7 +11977,7 @@
                           aria-label="Remove checklist item"
                           onclick={() => void removeChecklistItem(item)}
                         >
-                          ×
+                          {@render trashIcon()}
                         </button>
                       {/if}
                     </div>
@@ -10064,8 +12017,165 @@
                 </p>
               {/if}
                 </div>
+                {#if section.type === 'view'}
+                  {@render pageSectionViewLinkButton(section.id)}
+                {/if}
                 {@render pageSectionCopyButton(section.id)}
                 {@render pageSectionRemoveButton(section.id)}
+                </section>
+              {:else if section.type === 'view'}
+                <section
+                  class="block table-block page-block view-block"
+                  class:dragging={pageSectionDrag === section.id}
+                  role="group"
+                  aria-label={pageSectionLabel(section)}
+                  ondragover={(event) => {
+                    if (pageSectionDrag) event.preventDefault()
+                  }}
+                  ondrop={(event) => {
+                    if (!pageSectionDrag) return
+                    event.preventDefault()
+                    endPageSectionDrag()
+                  }}
+                >
+                  {@render pageSectionRail(section.id)}
+                  <div class="page-block-content">
+                    <div class="table-heading">
+                      <span class="table-heading-title">▦ Table</span>
+                    </div>
+                    {#if viewTableStatus === 'error'}
+                      <p class="muted small">{viewTableError}</p>
+                    {:else if viewTableConfig}
+                      <div class="data-table-wrap">
+                        <table class="data-table">
+                          <thead>
+                            {#each viewDataTable.getHeaderGroups() as group (group.id)}
+                              <tr>
+                                {#each group.headers as header (header.id)}
+                                  {#if !header.isPlaceholder}
+                                    <th>
+                                      <FlexRender {header} />
+                                    </th>
+                                  {/if}
+                                {/each}
+                              </tr>
+                            {/each}
+                          </thead>
+                          <tbody>
+                            {#each viewDataTable.getRowModel().rows as row (row.id)}
+                              <tr>
+                                {#each row.getAllCells() as cell (cell.id)}
+                                  <td>
+                                    <FlexRender {cell} />
+                                  </td>
+                                {/each}
+                              </tr>
+                            {/each}
+                          </tbody>
+                        </table>
+                      </div>
+                    {:else}
+                      <p class="muted small">Loading linked table…</p>
+                    {/if}
+                  </div>
+                  {@render pageSectionViewLinkButton(section.id)}
+                  {@render pageSectionCopyButton(section.id)}
+                  {@render pageSectionRemoveButton(section.id)}
+                </section>
+              {:else if section.type === 'table'}
+                <section
+                  class="block table-block page-block"
+                  class:dragging={pageSectionDrag === section.id}
+                  role="group"
+                  aria-label={pageSectionLabel(section)}
+                  ondragover={(event) => {
+                    if (pageSectionDrag) event.preventDefault()
+                  }}
+                  ondrop={(event) => {
+                    if (!pageSectionDrag) return
+                    event.preventDefault()
+                    endPageSectionDrag()
+                  }}
+                >
+                  {@render pageSectionRail(section.id)}
+                  <div class="page-block-content">
+                    <div class="table-heading">
+                      <span class="table-heading-title">▦ Table</span>
+                    </div>
+                    <div class="data-table-wrap">
+                      <table class="data-table">
+                        <thead>
+                          {#each dataTable.getHeaderGroups() as group (group.id)}
+                            <tr>
+                              {#each group.headers as header (header.id)}
+                                {#if !header.isPlaceholder}
+                                  <th
+                                    class:table-tools-head={header.column.id ===
+                                      '__tools'}
+                                  >
+                                    <FlexRender {header} />
+                                  </th>
+                                {/if}
+                              {/each}
+                            </tr>
+                          {/each}
+                        </thead>
+                        <tbody>
+                          {#each dataTable.getRowModel().rows as row (row.id)}
+                            <tr>
+                              {#each row.getAllCells() as cell (cell.id)}
+                                <td
+                                  class:table-tools-cell={cell.column.id ===
+                                    '__tools'}
+                                >
+                                  <FlexRender {cell} />
+                                </td>
+                              {/each}
+                              {#if row.getAllCells().length === 0}
+                                <td class="table-empty-row-cell"></td>
+                              {/if}
+                            </tr>
+                          {/each}
+                          {#if pageCanWrite}
+                            <tr class="table-ghost-row">
+                              <td
+                                class="table-ghost-row-cell"
+                                colspan={Math.max(
+                                  1,
+                                  tableConfig.columns.length + 1,
+                                )}
+                              >
+                                <div class="table-ghost-row-actions">
+                                  <button
+                                    type="button"
+                                    class="table-ghost-add"
+                                    onclick={() => void addTableRow()}
+                                  >
+                                    + New row
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="table-ghost-link"
+                                    data-table-link-row
+                                    title="Link an existing page as a row"
+                                    aria-label="Link an existing page as a row"
+                                    onclick={openTableRowSearch}
+                                  >
+                                    # Link page
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          {/if}
+                        </tbody>
+                      </table>
+                    </div>
+                    {@render tableRowSearchPanel()}
+                  </div>
+                  {@render pageSectionCopyButton(section.id)}
+                  {@render pageSectionRemoveButton(section.id)}
+                  {@render tableColumnEditorPanel()}
+                  {@render tableCellSetupPanel()}
                 </section>
               {:else}
                 <section
@@ -10166,6 +12276,7 @@
                 </div>
               {/if}
             {/each}
+            {@render viewSourceEditorPanel()}
             {@render pageSectionDropzone(pageSections.length)}
           {:else}
             <section class="block legacy-block">

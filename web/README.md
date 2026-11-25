@@ -74,6 +74,23 @@ The index tree is written back through the index document’s `tree` section, so
 other tabs update live. The Dev tools tree editor remains available for bulk
 edits.
 
+### Folder view and breadcrumb
+
+Clicking a folder opens a folder page instead of just highlighting it. The page
+lists the folder’s direct subfolders as cards and all readable documents in
+that folder, newest first. Selecting a card or document opens it, and **+ New
+page** creates a page in the open folder. The topbar exposes the same share,
+copy-link, and delete actions as a document page; copy uses the folder route and
+delete uses the folder confirmation flow.
+
+The topbar breadcrumb mirrors the resolved index path, for example
+**planrs / 🏠 Workspace / 🚀 Projects / 📊 Release tracker**. Folder crumbs are
+clickable and reopen the folder page. Deep paths collapse their middle into an
+ellipsis that expands inline. Every folder crumb also has a chevron menu listing
+that folder’s documents, anchored below the chevron with a viewport-limited
+height and scrolling. Copy buttons use the double-card icon; the chain icon is
+reserved for relinking properties and view sources.
+
 ### Selection and bulk actions
 
 - Ctrl/Cmd+click toggles an item, Shift+click selects a range, and Ctrl/Cmd+A
@@ -182,8 +199,8 @@ Page section layout is independent of the shape:
   uses `text`, and the checklist uses `checklist`.
 - Sections have no title metadata. The UI derives a generic label from the
   section kind.
-- The CRDT layer does not enumerate section kinds. `text`, `checklist`, and
-  `view` are front-end interpretations for now.
+- The CRDT layer does not enumerate section kinds. `text`, `checklist`,
+  `view`, and `table` are front-end interpretations for now.
 - A page link is a typed reference property, not a special section.
 
 The initial text section stores its HTML in the section value and mirrors edits
@@ -223,18 +240,59 @@ Drag an entry by its handle to reorder it, or focus the handle and press
 Alt+↑/↓. Reordering writes only the page’s reference array, not the referenced
 pages.
 
-A view can also source another page’s checklist. Adding a View block with
-`/view` and choosing a source page stores a section reference in the checklist
-array (new pages use a one-element array; legacy view pages use a single
-reference):
+A view can also source another page’s checklist or table. Adding a View block
+with `/view` and choosing a source renders the same block as the original,
+including its title editor and rows. Checklist views keep using the checklist
+reference annotation for compatibility. Table views store the link on the view
+section:
 
 ```json
-[{"$ref":"<source-page-uuid>","section":"checklist"}]
+{"id":"view","type":"view","view":{"$ref":"<source-page-uuid>","section":"table"}}
 ```
 
-The front end resolves the source array and routes add/remove/reorder operations
-back to the source section, using each entry’s own property mapping. Choosing
-**Local entries** clears the source and uses the page’s own checklist array.
+A chain action in the block gutter reopens the source picker; the picker reads
+the selected document and offers only the section types it actually has.
+Choosing **Unlink** returns the view to local entries. Checklist
+add/remove/reorder operations route back to the source section, using each
+entry’s own property mapping. Table views render the source table read-only with
+the same TanStack model and formatting.
+
+A table is another generic `page_sections` entry. Each row is a page document
+and columns are simple definitions without sources. There is no implicit
+row-title column; add a document column (an empty `path`) or a property column
+if you want the row page name or another attribute visible:
+
+```json
+{
+  "columns": [{ "id": "<column-uuid>", "name": "Status", "type": "string" }],
+  "rows": [{ "$ref": "<row-page-uuid>" }],
+  "cells": {
+    "<row-page-uuid>|<column-uuid>": {
+      "$ref": "<page-uuid>",
+      "path": "Status"
+    }
+  }
+}
+```
+
+Each cell independently links the attribute it displays, so one row can surface
+properties from several documents. An empty `path` and the `title` property both
+render as a page reference to the source document; clicking the reference text
+opens the document, while clicking elsewhere in the cell does not navigate.
+`/table` adds a table block with a ghost column header (`+`) and a ghost row
+(`+ New row`). Hovering a column header reveals a `+` handle on its right edge
+to insert a column at that position; the trailing ghost `+` appends a column.
+The ghost column header spans the whole header and its body cells hold the
+per-row delete action on hover. Clicking a column header edits only its label
+and type. Clicking an empty cell opens the same searchable page picker and
+property picker used by checklist entries. Selecting a property links it;
+leaving the property empty links the selected document itself. Property links
+open the value editor inline, while document, `title`, and reference properties
+render as page references. Clicking a linked value cell edits it; clicking
+reference text opens the document; the chain icon re-links or unlinks the cell.
+New rows are ordinary pages with a `table_created` marker, while linked rows
+keep their existing pages when removed. The front end uses TanStack Table for
+the table model and renders headers and cells with Svelte snippets.
 
 The page section vector can be reordered by dragging a section handle or with
 Alt+↑/↓. Reordering only moves the section id in `page_section_order`; section
@@ -245,14 +303,15 @@ Hovering a page section reveals a `+` button at the end of its left-side drag
 lane. It opens a local draft below that section. Typing plain text and pressing
 Enter creates a text section; typing `/` at the beginning of the draft opens a
 section-type menu for Text, Checklist, or View. Choosing View replaces a local
-checklist block with a view block. The view can keep local entries or use a
-source checklist selected at the top. Nothing is written to the page until the
-draft is committed, so cancelling the draft creates nothing.
+checklist block with a view block. The view renders the same block as its
+source, with a chain action in the right gutter to pick another checklist or
+table source. Nothing is written to the page until the draft is committed, so
+cancelling the draft creates nothing.
 
 Text sections are generic id/value entries in the `page_sections` map. Each
 section ID is stable and sections are addressed by that ID directly. Sections
-can be reordered or removed the same way. Every section exposes a delete `×` in
-the right gutter; deleting a built-in section removes it from the order after
+can be reordered or removed the same way. Every section exposes a trash action
+in the right gutter; deleting a built-in section removes it from the order after
 confirmation, while an empty text section deletes immediately.
 
 The checklist heading is a compact rich-text editor. New checklists start with
@@ -520,10 +579,15 @@ creates one. If there are no page documents either, it seeds a demo workspace:
 - **Project hub** in `workspace/projects`, with a live checklist view sourced
   from **Launch checklist**
 - **Feature tour** and **Launch checklist** in `workspace/projects`
+- **Release tracker** in `workspace/projects`, with table rows backed by the
+  launch and project pages and user-defined Title, Status, and Due columns; the
+  Title cells link the row documents themselves, while Status and Due link
+  their properties
 - **Shared resources** and **Private notes** in `workspace/resources`
 
-The demo covers multiple text sections, a linked checklist view, inline page and
-property references, all property types, and folder-level sharing. The
+The demo covers multiple text sections, a linked checklist view, a document-backed
+table with per-cell property links, inline page and property references, all
+property types, and folder-level sharing. The
 Resources folder is public to anyone with the link, while Private notes has a
 blocked public relation, so guests see its reference redacted and cannot open
 it. The welcome page is selected on first load.
