@@ -37,6 +37,7 @@ export default defineConfig({
       '/login': 'http://127.0.0.1:3000',
       '/whoami': 'http://127.0.0.1:3000',
       '/accounts': 'http://127.0.0.1:3000',
+      '/users': 'http://127.0.0.1:3000',
       '/access': 'http://127.0.0.1:3000',
       '/documents': 'http://127.0.0.1:3000',
       '/ws': {

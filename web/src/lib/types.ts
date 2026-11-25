@@ -80,11 +80,6 @@ export interface DocumentSummary {
   properties: Record<string, unknown>
 }
 
-export interface DocumentSearchResult extends DocumentSummary {
-  score: number
-  matched: 'title' | 'folder' | 'both'
-}
-
 export interface Page<T> {
   items: T[]
   next_cursor: string | null
@@ -109,6 +104,11 @@ export interface AccountSummary {
   role: string
 }
 
+export interface UserSummary {
+  id: string
+  username: string
+}
+
 export interface ActivityPerson {
   id: string
   username: string | null
@@ -121,19 +121,6 @@ export interface DocumentActivity {
   last_editor_at: string | null
   deleted_by: ActivityPerson | null
   deleted_at: string | null
-}
-
-export interface AuditEntry {
-  id: number
-  action: string
-  detail: string | null
-  actor: ActivityPerson | null
-  created_at: string
-}
-
-export interface DocumentAudit {
-  entries: AuditEntry[]
-  actors: ActivityPerson[]
 }
 
 export interface AccessRelation {
@@ -166,7 +153,7 @@ export interface ReferenceAnnotation {
   section?: string
   sections?: string[]
   property?: string
-  properties?: string[]
+  properties?: string[] | Record<string, string>
 }
 
 export const SIMPLE_SECTION_TYPES: SimpleSectionType[] = [
@@ -212,11 +199,25 @@ export function isReferenceAnnotation(value: unknown): value is ReferenceAnnotat
       )
     )
   }
-  return (
-    Array.isArray(record.properties) &&
-    record.properties.length > 0 &&
-    record.properties.every(
-      (property) => typeof property === 'string' && property.trim() !== '',
+  if (Array.isArray(record.properties)) {
+    return (
+      record.properties.length > 0 &&
+      record.properties.every(
+        (property) => typeof property === 'string' && property.trim() !== '',
+      )
     )
-  )
+  }
+  if (record.properties && typeof record.properties === 'object') {
+    const values = Object.values(
+      record.properties as Record<string, unknown>,
+    )
+    return (
+      values.length > 0 &&
+      values.every(
+        (property) =>
+          typeof property === 'string' && property.trim() !== '',
+      )
+    )
+  }
+  return false
 }

@@ -36,6 +36,7 @@ use crate::{
 
 const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 100;
+const WORKSPACE_FOLDER: &str = "workspace";
 const WS_CHUNK_SIZE: usize = 256 * 1024;
 const WS_CHUNK_HEADER_SIZE: usize = 40;
 const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
@@ -63,6 +64,7 @@ pub fn router(dependencies: Dependencies) -> Router {
             "/accounts/{account_id}",
             patch(update_account).delete(delete_account),
         )
+        .route("/users", get(list_users))
         .route(
             "/access/{object_type}/{object_id}",
             get(list_access_relations),
@@ -73,7 +75,6 @@ pub fn router(dependencies: Dependencies) -> Router {
             put(set_access_relation).delete(delete_access_relation),
         )
         .route("/documents", get(list_documents).post(create_document))
-        .route("/documents/search", get(search_documents))
         .route("/documents/{document_id}/access", get(document_access_info))
         .route(
             "/documents/{document_id}",
@@ -88,9 +89,8 @@ pub fn router(dependencies: Dependencies) -> Router {
             "/documents/{document_id}/activity",
             get(get_document_activity),
         )
-        .route("/documents/{document_id}/audit", get(get_document_audit))
         .route("/documents/{document_id}/events", get(list_document_events))
-        .route("/ws/{document_id}", get(websocket))
+        .route("/ws", get(websocket))
         .layer(from_fn_with_state(state.clone(), recover_session))
         .with_state(state)
 }
@@ -104,45 +104,104 @@ struct AppState {
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WsClientMessage {
+    Subscribe {
+        document_id: Uuid,
+        mode: WsSubscriptionMode,
+    },
+    Unsubscribe {
+        document_id: Uuid,
+        mode: WsSubscriptionMode,
+    },
     DefineShape {
+        #[serde(default)]
+        document_id: Option<Uuid>,
         name: String,
         sections: HashMap<String, SectionType>,
     },
     SetSection {
+        #[serde(default)]
+        document_id: Option<Uuid>,
         operation: SetSection,
     },
-    SubscribeDocument,
-    SubscribeSections {
-        sections: Vec<String>,
-    },
     GetSection {
+        #[serde(default)]
+        document_id: Option<Uuid>,
         section: String,
     },
     Awareness {
+        #[serde(default)]
+        document_id: Option<Uuid>,
         update: String,
     },
-    AwarenessRequest,
+    AwarenessRequest {
+        #[serde(default)]
+        document_id: Option<Uuid>,
+    },
+}
+
+impl WsClientMessage {
+    fn document_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Subscribe { document_id, .. } | Self::Unsubscribe { document_id, .. } => {
+                Some(*document_id)
+            }
+            Self::DefineShape { document_id, .. }
+            | Self::SetSection { document_id, .. }
+            | Self::GetSection { document_id, .. }
+            | Self::Awareness { document_id, .. }
+            | Self::AwarenessRequest { document_id } => *document_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WsSubscriptionMode {
+    Stream,
+    Document,
+    Sections { sections: Vec<String> },
+}
+
+impl WsSubscriptionMode {
+    fn scope(&self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Document => "document",
+            Self::Sections { .. } => "sections",
+        }
+    }
+
+    fn accepts_writes(&self) -> bool {
+        matches!(self, Self::Stream | Self::Document)
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WsServerMessage {
     Section {
+        document_id: Uuid,
         section: String,
         present: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         value: Option<Value>,
     },
     Subscribed {
+        document_id: Uuid,
         scope: String,
+        last_event_id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sections: Option<Vec<String>>,
     },
     DocumentEvent {
+        document_id: Uuid,
         id: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor_id: Option<String>,
         resync: bool,
     },
     SectionEvent {
+        document_id: Uuid,
         id: i64,
         section: String,
         present: bool,
@@ -150,13 +209,19 @@ enum WsServerMessage {
         value: Option<Value>,
     },
     UpdateAck {
+        document_id: Uuid,
         id: i64,
     },
     Awareness {
+        document_id: Uuid,
         update: String,
     },
-    AwarenessRequest,
+    AwarenessRequest {
+        document_id: Uuid,
+    },
     Error {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        document_id: Option<Uuid>,
         message: String,
     },
 }
@@ -164,19 +229,7 @@ enum WsServerMessage {
 enum WsReply {
     BroadcastUpdate,
     Direct(WsServerMessage),
-    SubscribeDocument,
-    SubscribeSections {
-        sections: Vec<String>,
-        event_id: i64,
-        initial_values: Vec<DocumentSectionChange>,
-    },
     NoChange,
-}
-
-enum WsSubscription {
-    YrsUpdates,
-    DocumentEvents,
-    Sections(HashSet<String>),
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -240,21 +293,6 @@ struct DocumentPageQuery {
     trash: Option<bool>,
     #[serde(flatten)]
     properties: BTreeMap<String, String>,
-}
-
-#[derive(serde::Deserialize)]
-struct DocumentSearchQuery {
-    q: String,
-    limit: Option<u32>,
-    trash: Option<bool>,
-}
-
-#[derive(serde::Serialize)]
-struct DocumentSearchHit {
-    #[serde(flatten)]
-    document: ports::repository::DocumentSummary,
-    score: i64,
-    matched: &'static str,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -323,6 +361,51 @@ async fn list_accounts(
     }
 }
 
+#[derive(Serialize)]
+struct DirectoryUser {
+    id: String,
+    username: String,
+}
+
+async fn list_users(
+    State(state): State<Arc<AppState>>,
+    account: Option<Extension<AuthenticatedAccount>>,
+) -> Response {
+    if account.is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let accounts = match state.dependencies.account_repository.list_accounts().await {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            tracing::error!(%error, "Failed to list users");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let member_ids = match state
+        .dependencies
+        .access_repository
+        .list_workspace_member_ids(WORKSPACE_FOLDER)
+        .await
+    {
+        Ok(member_ids) => member_ids.into_iter().collect::<HashSet<_>>(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to list workspace members");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    Json(
+        accounts
+            .into_iter()
+            .filter(|account| account.role == "admin" || member_ids.contains(&account.id))
+            .map(|account| DirectoryUser {
+                id: account.id,
+                username: account.username,
+            })
+            .collect::<Vec<_>>(),
+    )
+    .into_response()
+}
+
 async fn create_account(
     State(state): State<Arc<AppState>>,
     account: Option<Extension<AuthenticatedAccount>>,
@@ -358,11 +441,25 @@ async fn create_account(
         .create_account(&account)
         .await
     {
-        Ok(()) => (
-            StatusCode::CREATED,
-            Json(AccountSummary { id, username, role }),
-        )
-            .into_response(),
+        Ok(()) => {
+            if let Err(error) = state
+                .dependencies
+                .access_repository
+                .set_relation(&id, "folder", WORKSPACE_FOLDER, "viewer")
+                .await
+            {
+                tracing::warn!(
+                    %error,
+                    account_id = %id,
+                    "Failed to grant the new account workspace access"
+                );
+            }
+            (
+                StatusCode::CREATED,
+                Json(AccountSummary { id, username, role }),
+            )
+                .into_response()
+        }
         Err(error) if error == "Username already exists" => {
             (StatusCode::CONFLICT, error).into_response()
         }
@@ -609,28 +706,7 @@ async fn set_access_relation(
         .set_relation(&subject_id, &object_type, &object_id, &payload.relation)
         .await
     {
-        Ok(()) => {
-            if object_type == "document"
-                && let Ok(document_id) = Uuid::parse_str(&object_id)
-            {
-                let label = audit_subject_label(&state, &subject_id).await;
-                let detail = audit_access_detail(subject_id == "*", &payload.relation, &label);
-                if let Err(error) = state
-                    .dependencies
-                    .document_repository
-                    .record_document_audit(
-                        document_id,
-                        Some(&account.account_id),
-                        "shared",
-                        Some(&detail),
-                    )
-                    .await
-                {
-                    tracing::error!(%error, %document_id, "Failed to record document audit");
-                }
-            }
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => {
             tracing::error!(%error, "Failed to set access relation");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -658,29 +734,7 @@ async fn delete_access_relation(
         .delete_relation(&subject_id, &object_type, &object_id)
         .await
     {
-        Ok(removed) => {
-            if removed
-                && object_type == "document"
-                && let Ok(document_id) = Uuid::parse_str(&object_id)
-            {
-                let label = audit_subject_label(&state, &subject_id).await;
-                let detail = audit_removed_access_detail(subject_id == "*", &label);
-                if let Err(error) = state
-                    .dependencies
-                    .document_repository
-                    .record_document_audit(
-                        document_id,
-                        Some(&account.account_id),
-                        "shared",
-                        Some(&detail),
-                    )
-                    .await
-                {
-                    tracing::error!(%error, %document_id, "Failed to record document audit");
-                }
-            }
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => {
             tracing::error!(%error, "Failed to delete access relation");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -690,46 +744,6 @@ async fn delete_access_relation(
 
 fn valid_object_type(object_type: &str) -> bool {
     matches!(object_type, "document" | "folder")
-}
-
-async fn audit_subject_label(state: &AppState, subject_id: &str) -> String {
-    if subject_id == "*" {
-        return "public".to_string();
-    }
-    state
-        .dependencies
-        .account_repository
-        .get_account_by_id(subject_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|account| account.username)
-        .unwrap_or_else(|| format!("User {}", &subject_id[..subject_id.len().min(6)]))
-}
-
-fn audit_access_detail(public: bool, relation: &str, subject: &str) -> String {
-    if public {
-        return match relation {
-            "viewer" => "turned on public viewing".to_string(),
-            "editor" => "turned on public editing".to_string(),
-            "blocked" => "turned off public access".to_string(),
-            _ => format!("changed public access to {relation}"),
-        };
-    }
-    match relation {
-        "viewer" => format!("shared with {subject} as viewer"),
-        "editor" => format!("shared with {subject} as editor"),
-        "blocked" => format!("blocked {subject}"),
-        _ => format!("changed {subject}'s access to {relation}"),
-    }
-}
-
-fn audit_removed_access_detail(public: bool, subject: &str) -> String {
-    if public {
-        "turned off public access".to_string()
-    } else {
-        format!("removed {subject}'s access")
-    }
 }
 
 fn folder_access(
@@ -823,26 +837,6 @@ async fn document_access_by_id(
         return Ok(None);
     };
     Ok(Some(document_access(state, principal, &document).await?))
-}
-
-async fn revalidate_session_access(
-    state: &AppState,
-    principal: &AccessPrincipal,
-    document_id: Uuid,
-    can_write: &mut bool,
-    last_checked: &mut Instant,
-) -> Result<bool, String> {
-    if last_checked.elapsed() < Duration::from_secs(2) {
-        return Ok(true);
-    }
-    match document_access_by_id(state, principal, document_id).await? {
-        Some(access) if access.can_read() => {
-            *can_write = access.can_write();
-            *last_checked = Instant::now();
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
 }
 
 fn forbidden() -> Response {
@@ -999,108 +993,6 @@ async fn get_document_activity(
     .into_response()
 }
 
-#[derive(Serialize)]
-struct DocumentAuditInfo {
-    entries: Vec<DocumentAuditEntryInfo>,
-    actors: Vec<ActivityPerson>,
-}
-
-#[derive(serde::Deserialize)]
-struct AuditQuery {
-    actor_id: Option<String>,
-}
-
-#[derive(Serialize)]
-struct DocumentAuditEntryInfo {
-    id: i64,
-    action: String,
-    detail: Option<String>,
-    actor: Option<ActivityPerson>,
-    created_at: chrono::DateTime<chrono::Utc>,
-}
-
-async fn get_document_audit(
-    State(state): State<Arc<AppState>>,
-    account: Option<Extension<AuthenticatedAccount>>,
-    Path(document_id): Path<Uuid>,
-    Query(query): Query<AuditQuery>,
-) -> Response {
-    let principal = AccessPrincipal::from_extension(&account);
-    let Some(Extension(_current)) = account else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match document_access_by_id(&state, &principal, document_id).await {
-        Ok(Some(access)) if access.can_read() => {}
-        Ok(Some(_)) | Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => {
-            tracing::error!(%error, "Failed to evaluate document access");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    }
-    let actor_id = query
-        .actor_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|actor_id| !actor_id.is_empty());
-    let entries = match state
-        .dependencies
-        .document_repository
-        .list_document_audit(document_id, actor_id, 100)
-        .await
-    {
-        Ok(Some(entries)) => entries,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => {
-            tracing::error!(%error, "Failed to load document audit");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let actor_ids = match state
-        .dependencies
-        .document_repository
-        .list_document_audit_actors(document_id)
-        .await
-    {
-        Ok(Some(actors)) => actors,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => {
-            tracing::error!(%error, "Failed to load document audit actors");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let accounts = state
-        .dependencies
-        .account_repository
-        .list_accounts()
-        .await
-        .unwrap_or_default();
-    let usernames = accounts
-        .into_iter()
-        .map(|account| (account.id, account.username))
-        .collect::<HashMap<_, _>>();
-    let entries = entries
-        .into_iter()
-        .map(|entry| DocumentAuditEntryInfo {
-            id: entry.id,
-            action: entry.action,
-            detail: entry.detail,
-            actor: entry.actor_id.map(|id| ActivityPerson {
-                username: usernames.get(&id).cloned(),
-                id,
-            }),
-            created_at: entry.created_at,
-        })
-        .collect();
-    let actors = actor_ids
-        .into_iter()
-        .map(|id| ActivityPerson {
-            username: usernames.get(&id).cloned(),
-            id,
-        })
-        .collect();
-    Json(DocumentAuditInfo { entries, actors }).into_response()
-}
-
 async fn create_document(
     State(state): State<Arc<AppState>>,
     account: Option<Extension<AuthenticatedAccount>>,
@@ -1174,27 +1066,7 @@ async fn create_document(
         .create_document(&properties)
         .await
     {
-        Ok(document) => {
-            let is_workspace_index = document
-                .properties
-                .get("content_type")
-                .and_then(Value::as_str)
-                == Some("workspace-index");
-            if !is_workspace_index {
-                let actor_id = account
-                    .as_ref()
-                    .map(|Extension(account)| account.account_id.as_str());
-                if let Err(error) = state
-                    .dependencies
-                    .document_repository
-                    .record_document_audit(document.id, actor_id, "created", None)
-                    .await
-                {
-                    tracing::error!(%error, document_id = %document.id, "Failed to record document audit");
-                }
-            }
-            (StatusCode::CREATED, Json(document)).into_response()
-        }
+        Ok(document) => (StatusCode::CREATED, Json(document)).into_response(),
         Err(error) => {
             tracing::error!(%error, "Failed to create document");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -1229,7 +1101,6 @@ async fn update_document_properties(
         return (StatusCode::BAD_REQUEST, "Property names must not be empty").into_response();
     }
     let properties = Value::Object(request.properties.into_iter().collect());
-    let moved = properties.get("folder").is_some() || properties.get("parent").is_some();
     match document_access_by_id(&state, &principal, document_id).await {
         Ok(Some(access)) if access.can_write() => {}
         Ok(Some(access)) if access.can_read() => return forbidden(),
@@ -1264,27 +1135,7 @@ async fn update_document_properties(
         .update_document_properties(document_id, &properties)
         .await
     {
-        Ok(Some(document)) => {
-            let is_page = document
-                .properties
-                .get("content_type")
-                .and_then(Value::as_str)
-                .is_some_and(|content_type| content_type == "page");
-            if moved && is_page {
-                let actor_id = account
-                    .as_ref()
-                    .map(|Extension(account)| account.account_id.as_str());
-                if let Err(error) = state
-                    .dependencies
-                    .document_repository
-                    .record_document_audit(document_id, actor_id, "moved", None)
-                    .await
-                {
-                    tracing::error!(%error, %document_id, "Failed to record document audit");
-                }
-            }
-            Json(document).into_response()
-        }
+        Ok(Some(document)) => Json(document).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
             tracing::error!(%error, %document_id, "Failed to update document properties");
@@ -1314,20 +1165,7 @@ async fn delete_document(
         .delete_document(document_id, &principal.subject_id)
         .await
     {
-        Ok(true) => {
-            let actor_id = account
-                .as_ref()
-                .map(|Extension(account)| account.account_id.as_str());
-            if let Err(error) = state
-                .dependencies
-                .document_repository
-                .record_document_audit(document_id, actor_id, "trashed", None)
-                .await
-            {
-                tracing::error!(%error, %document_id, "Failed to record document audit");
-            }
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
             tracing::error!(%error, %document_id, "Failed to trash document");
@@ -1383,20 +1221,7 @@ async fn restore_document(
         .restore_document(document_id)
         .await
     {
-        Ok(Some(document)) => {
-            let actor_id = account
-                .as_ref()
-                .map(|Extension(account)| account.account_id.as_str());
-            if let Err(error) = state
-                .dependencies
-                .document_repository
-                .record_document_audit(document_id, actor_id, "restored", None)
-                .await
-            {
-                tracing::error!(%error, %document_id, "Failed to record document audit");
-            }
-            Json(document).into_response()
-        }
+        Ok(Some(document)) => Json(document).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
             tracing::error!(%error, %document_id, "Failed to restore document");
@@ -1489,181 +1314,6 @@ async fn filter_readable_documents(
     Ok(documents)
 }
 
-fn normalize_search_text(value: &str) -> String {
-    let mut normalized = String::with_capacity(value.len());
-    let mut last_was_space = true;
-    for character in value.chars().flat_map(char::to_lowercase) {
-        if character.is_alphanumeric() {
-            normalized.push(character);
-            last_was_space = false;
-        } else if !last_was_space {
-            normalized.push(' ');
-            last_was_space = true;
-        }
-    }
-    normalized.trim().to_string()
-}
-
-fn fuzzy_word_score(haystack: &str, needle: &str) -> Option<i64> {
-    if needle.is_empty() {
-        return None;
-    }
-    if haystack == needle {
-        return Some(1200);
-    }
-    if let Some(rest) = haystack.strip_prefix(needle) {
-        return Some(1000 - rest.chars().count() as i64);
-    }
-    if let Some(index) = haystack.find(needle) {
-        return Some(800 - index as i64 * 2);
-    }
-    let haystack_chars = haystack.chars().collect::<Vec<_>>();
-    let mut cursor = 0usize;
-    let mut previous: Option<usize> = None;
-    let mut gaps = 0i64;
-    for character in needle.chars() {
-        let found = haystack_chars
-            .iter()
-            .enumerate()
-            .skip(cursor)
-            .find(|(_, candidate)| **candidate == character)
-            .map(|(index, _)| index)?;
-        cursor = found + 1;
-        if let Some(previous) = previous {
-            gaps += (found - previous).saturating_sub(1) as i64;
-        }
-        previous = Some(found);
-    }
-    let length_penalty = haystack_chars.len().saturating_sub(needle.chars().count()) as i64;
-    Some((600 - gaps * 6 - length_penalty).max(1))
-}
-
-/// Scores a field against the query. Every query token must match a word in the
-/// field, in any order, so `"project hub"` finds `"📚 Project hub"`.
-fn fuzzy_score(field: &str, query: &str) -> Option<i64> {
-    let haystack = normalize_search_text(field);
-    let needle = normalize_search_text(query);
-    if needle.is_empty() || haystack.is_empty() {
-        return None;
-    }
-    if haystack == needle {
-        return Some(1600);
-    }
-    if haystack.starts_with(&needle) {
-        return Some(1400);
-    }
-    if let Some(index) = haystack.find(&needle) {
-        return Some(1200 - index as i64 * 2);
-    }
-    let haystack_words = haystack.split_whitespace().collect::<Vec<_>>();
-    let needle_words = needle.split_whitespace().collect::<Vec<_>>();
-    if needle_words.len() > 1 {
-        let mut total = 0i64;
-        for word in &needle_words {
-            let best = haystack_words
-                .iter()
-                .filter_map(|candidate| fuzzy_word_score(candidate, word))
-                .max()?;
-            total += best;
-        }
-        return Some(total / needle_words.len() as i64);
-    }
-    haystack_words
-        .iter()
-        .filter_map(|candidate| fuzzy_word_score(candidate, &needle))
-        .max()
-}
-
-fn score_document(
-    document: &ports::repository::DocumentSummary,
-    query: &str,
-) -> Option<(i64, &'static str)> {
-    let title = document
-        .properties
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let folder = document
-        .properties
-        .get("folder")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let title_score = fuzzy_score(title, query);
-    let folder_score = fuzzy_score(folder, query);
-    let matched = match (title_score.is_some(), folder_score.is_some()) {
-        (true, true) => "both",
-        (true, false) => "title",
-        (false, true) => "folder",
-        (false, false) => return None,
-    };
-    let score = title_score
-        .map(|score| score + 50)
-        .unwrap_or(0)
-        .max(folder_score.unwrap_or(0));
-    Some((score, matched))
-}
-
-async fn search_documents(
-    State(state): State<Arc<AppState>>,
-    account: Option<Extension<AuthenticatedAccount>>,
-    Query(query): Query<DocumentSearchQuery>,
-) -> Response {
-    let principal = AccessPrincipal::from_extension(&account);
-    let search = query.q.trim();
-    let limit = query.limit.unwrap_or(20).clamp(1, 50) as usize;
-    if search.is_empty() {
-        return Json(Page::<DocumentSearchHit> {
-            items: Vec::new(),
-            next_cursor: None,
-        })
-        .into_response();
-    }
-    // Matching is fuzzy and needs ACL filtering before ranking, so load a broad
-    // candidate window and score it in memory.
-    let documents = match state
-        .dependencies
-        .document_repository
-        .list_documents(None, 1_000, &BTreeMap::new(), query.trash.unwrap_or(false))
-        .await
-    {
-        Ok(documents) => documents,
-        Err(error) => {
-            tracing::error!(%error, "Failed to search documents");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let documents = match filter_readable_documents(&state, &principal, documents).await {
-        Ok(documents) => documents,
-        Err(error) => {
-            tracing::error!(%error, "Failed to load access relations");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let mut hits = documents
-        .into_iter()
-        .filter_map(|document| {
-            score_document(&document, search).map(|(score, matched)| DocumentSearchHit {
-                document,
-                score,
-                matched,
-            })
-        })
-        .collect::<Vec<_>>();
-    hits.sort_by(|left, right| {
-        right
-            .score
-            .cmp(&left.score)
-            .then_with(|| right.document.updated_at.cmp(&left.document.updated_at))
-            .then_with(|| left.document.id.cmp(&right.document.id))
-    });
-    hits.truncate(limit);
-    Json(Page {
-        items: hits,
-        next_cursor: None,
-    })
-    .into_response()
-}
-
 async fn list_document_events(
     State(state): State<Arc<AppState>>,
     account: Option<Extension<AuthenticatedAccount>>,
@@ -1724,10 +1374,36 @@ fn parse_uuid_cursor(cursor: Option<&str>) -> Result<Option<Uuid>, ()> {
     cursor.map(str::parse).transpose().map_err(|_| ())
 }
 
+const ACCESS_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const DOCUMENT_ID_BYTES: usize = 16;
+
+struct Subscription {
+    document_id: Uuid,
+    mode: WsSubscriptionMode,
+    can_write: bool,
+    last_access_check: Instant,
+    task: tokio::task::JoinHandle<()>,
+}
+
+enum HubEvent {
+    Update {
+        document_id: Uuid,
+        mode: WsSubscriptionMode,
+        event: DocumentUpdate,
+    },
+    Awareness {
+        document_id: Uuid,
+        update: String,
+    },
+    Resync {
+        document_id: Uuid,
+        mode: WsSubscriptionMode,
+    },
+}
+
 async fn websocket(
     State(state): State<Arc<AppState>>,
     account: Option<Extension<AuthenticatedAccount>>,
-    Path(document_id): Path<Uuid>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let principal = AccessPrincipal::from_extension(&account);
@@ -1735,368 +1411,550 @@ async fn websocket(
         .as_ref()
         .map(|Extension(account)| account.account_id.clone())
         .unwrap_or_else(|| "anonymous".to_string());
-    ws.max_message_size(WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
-        .max_frame_size(WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
-        .on_upgrade(move |socket| {
-            websocket_session(socket, state, document_id, principal, actor_id)
-        })
+    ws.max_message_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
+        .max_frame_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
+        .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id))
         .into_response()
 }
 
 async fn websocket_session(
     mut socket: WebSocket,
     state: Arc<AppState>,
-    document_id: Uuid,
     principal: AccessPrincipal,
     actor_id: String,
 ) {
-    let access = match document_access_by_id(&state, &principal, document_id).await {
-        Ok(Some(access)) if access.can_read() => access,
-        Ok(Some(_)) | Ok(None) => {
-            let _ = send_error(&mut socket, "Document not found".to_string()).await;
-            return;
-        }
-        Err(error) => {
-            let _ = send_error(&mut socket, error).await;
-            return;
-        }
-    };
-    let mut can_write = access.can_write();
-    let mut last_access_check = Instant::now();
-    let mut updates = match subscribe_updates(&state, document_id) {
-        Ok(updates) => updates,
-        Err(error) => {
-            if let Err(send_error) = send_error(&mut socket, error).await {
-                tracing::debug!(error = %send_error, "WebSocket send failed");
-            }
-            return;
-        }
-    };
-    let loaded = match state
-        .dependencies
-        .document_repository
-        .load_document(document_id)
-        .await
-    {
-        Ok(Some(loaded)) => loaded,
-        Ok(None) => {
-            if let Err(error) = send_error(&mut socket, "Document not found".to_string()).await {
-                tracing::debug!(%error, "WebSocket send failed");
-            }
-            return;
-        }
-        Err(error) => {
-            if let Err(send_error) = send_error(&mut socket, error).await {
-                tracing::debug!(error = %send_error, "WebSocket send failed");
-            }
-            return;
-        }
-    };
-    if let Err(error) = send_yrs_update(&mut socket, &loaded.document.encode_state()).await {
-        tracing::debug!(%error, "WebSocket closed before initial state");
-        return;
-    }
-
-    let mut assembler = UpdateAssembler::default();
-    let mut subscription = WsSubscription::YrsUpdates;
-    let mut awareness = match subscribe_awareness(&state, document_id) {
-        Ok(awareness) => awareness,
-        Err(error) => {
-            if let Err(send_error) = send_error(&mut socket, error).await {
-                tracing::debug!(error = %send_error, "WebSocket send failed");
-            }
-            return;
-        }
-    };
-    let mut access_timer = tokio::time::interval(Duration::from_secs(2));
-    loop {
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
+    let mut subscriptions: HashMap<(Uuid, WsSubscriptionMode), Subscription> = HashMap::new();
+    let mut assemblers: HashMap<Uuid, UpdateAssembler> = HashMap::new();
+    let mut access_timer = tokio::time::interval(ACCESS_CHECK_INTERVAL);
+    let result: Result<(), String> = loop {
         tokio::select! {
             incoming = socket.recv() => {
+                let Some(incoming) = incoming else { break Ok(()) };
                 match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        match revalidate_session_access(
-                            &state,
-                            &principal,
-                            document_id,
-                            &mut can_write,
-                            &mut last_access_check,
-                        )
-                        .await
-                        {
-                            Ok(true) => {}
-                            Ok(false) | Err(_) => {
-                                let _ = send_error(&mut socket, "Forbidden".to_string()).await;
-                                break;
+                    Ok(Message::Text(text)) => {
+                        let message: WsClientMessage = match serde_json::from_str(text.as_str()) {
+                            Ok(message) => message,
+                            Err(error) => {
+                                if send_error(&mut socket, None, format!("Invalid message: {error}")).await.is_err() {
+                                    break Ok(());
+                                }
+                                continue;
                             }
-                        }
-                        let reply = match serde_json::from_str::<WsClientMessage>(text.as_str()) {
-                            Ok(message) => process_ws_message(
-                                &state,
-                                document_id,
-                                message,
-                                &actor_id,
-                                can_write,
-                            )
-                            .await,
-                            Err(error) => Err(format!("Invalid message: {error}")),
                         };
-                        match reply {
-                            Ok(WsReply::Direct(message)) => {
-                                if let Err(error) = send_ws_message(&mut socket, &message).await {
-                                    tracing::debug!(%error, "WebSocket send failed");
-                                    break;
+                        match message {
+                            WsClientMessage::Subscribe { document_id, mode } => {
+                                if let Err(error) = activate_subscription(
+                                    &state,
+                                    &mut socket,
+                                    &principal,
+                                    &events_tx,
+                                    &mut subscriptions,
+                                    document_id,
+                                    mode,
+                                )
+                                .await
+                                    && send_error(&mut socket, Some(document_id), error).await.is_err()
+                                {
+                                    break Ok(());
                                 }
                             }
-                            Ok(WsReply::SubscribeDocument) => {
-                                subscription = WsSubscription::DocumentEvents;
-                                let message = WsServerMessage::Subscribed {
-                                    scope: "document".to_string(),
-                                };
-                                if send_ws_message(&mut socket, &message).await.is_err() {
-                                    break;
+                            WsClientMessage::Unsubscribe { document_id, mode } => {
+                                if let Some(subscription) = subscriptions.remove(&(document_id, mode)) {
+                                    subscription.task.abort();
+                                }
+                                if !subscriptions.values().any(|subscription| subscription.document_id == document_id) {
+                                    assemblers.remove(&document_id);
                                 }
                             }
-                            Ok(WsReply::SubscribeSections {
-                                sections,
-                                event_id,
-                                initial_values,
-                            }) => {
-                                subscription = WsSubscription::Sections(sections.into_iter().collect());
-                                let message = WsServerMessage::Subscribed {
-                                    scope: "sections".to_string(),
-                                };
-                                if send_ws_message(&mut socket, &message).await.is_err() {
-                                    break;
-                                }
-                                let mut send_failed = false;
-                                for change in initial_values {
-                                    if send_ws_message(
-                                        &mut socket,
-                                        &section_event(event_id, change),
-                                    )
-                                    .await
-                                    .is_err()
-                                    {
-                                        send_failed = true;
-                                        break;
-                                    }
-                                }
-                                if send_failed {
-                                    break;
-                                }
-                            }
-                            Ok(WsReply::BroadcastUpdate | WsReply::NoChange) => {}
-                            Err(message) => {
-                                if send_error(&mut socket, message).await.is_err() {
-                                    break;
+                            command => {
+                                let command_document_id = command.document_id();
+                                if let Err(error) = handle_ws_command(
+                                    &state,
+                                    &mut socket,
+                                    &principal,
+                                    &mut subscriptions,
+                                    &actor_id,
+                                    command,
+                                )
+                                .await
+                                    && send_error(&mut socket, command_document_id, error).await.is_err()
+                                {
+                                    break Ok(());
                                 }
                             }
                         }
                     }
-                    Some(Ok(Message::Binary(frame))) => {
-                        match revalidate_session_access(
-                            &state,
-                            &principal,
-                            document_id,
-                            &mut can_write,
-                            &mut last_access_check,
-                        )
-                        .await
-                        {
+                    Ok(Message::Binary(frame)) => {
+                        if frame.len() < DOCUMENT_ID_BYTES {
+                            if send_error(&mut socket, None, "Missing document id in binary frame".to_string()).await.is_err() {
+                                break Ok(());
+                            }
+                            continue;
+                        }
+                        let document_id = match Uuid::from_slice(&frame[..DOCUMENT_ID_BYTES]) {
+                            Ok(document_id) => document_id,
+                            Err(error) => {
+                                if send_error(&mut socket, None, format!("Invalid document id: {error}")).await.is_err() {
+                                    break Ok(());
+                                }
+                                continue;
+                            }
+                        };
+                        let has_writable_mode = subscriptions.values().any(|subscription| {
+                            subscription.document_id == document_id
+                                && subscription.mode.accepts_writes()
+                        });
+                        if !has_writable_mode {
+                            if send_error(&mut socket, Some(document_id), "Forbidden".to_string()).await.is_err() {
+                                break Ok(());
+                            }
+                            assemblers.remove(&document_id);
+                            continue;
+                        }
+                        match revalidate_write_access(&state, &principal, document_id, &mut subscriptions).await {
                             Ok(true) => {}
-                            Ok(false) | Err(_) => {
-                                let _ = send_error(&mut socket, "Forbidden".to_string()).await;
-                                break;
+                            Ok(false) => {
+                                if send_error(&mut socket, Some(document_id), "Forbidden".to_string()).await.is_err() {
+                                    break Ok(());
+                                }
+                                assemblers.remove(&document_id);
+                                continue;
+                            }
+                            Err(error) => {
+                                if send_error(&mut socket, Some(document_id), error).await.is_err() {
+                                    break Ok(());
+                                }
+                                assemblers.remove(&document_id);
+                                continue;
                             }
                         }
-                        match assembler.push(frame.as_ref()) {
+                        let assembler = assemblers.entry(document_id).or_default();
+                        match assembler.push(&frame[DOCUMENT_ID_BYTES..]) {
                             Ok(Some(update)) => {
-                                if !can_write {
-                                    if send_error(&mut socket, "Forbidden".to_string())
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                    continue;
-                                }
                                 match persist_update(&state, document_id, &actor_id, &update).await {
                                     Ok(Some(event)) => {
-                                        let ack = WsServerMessage::UpdateAck { id: event.id };
-                                        if send_ws_message(&mut socket, &ack).await.is_err() {
-                                            break;
+                                        if send_ws_message(
+                                            &mut socket,
+                                            &WsServerMessage::UpdateAck {
+                                                document_id,
+                                                id: event.id,
+                                            },
+                                        )
+                                        .await
+                                        .is_err()
+                                        {
+                                            break Ok(());
                                         }
                                     }
                                     Ok(None) => {}
                                     Err(message) => {
-                                        if send_error(&mut socket, message).await.is_err() {
-                                            break;
+                                        if send_error(&mut socket, Some(document_id), message).await.is_err() {
+                                            break Ok(());
                                         }
                                     }
                                 }
                             }
                             Ok(None) => {}
                             Err(message) => {
-                                if send_error(&mut socket, message).await.is_err() {
-                                    break;
+                                if send_error(&mut socket, Some(document_id), message).await.is_err() {
+                                    break Ok(());
                                 }
                             }
                         }
                     }
-                    Some(Ok(Message::Ping(payload))) => {
+                    Ok(Message::Ping(payload)) => {
                         if socket.send(Message::Pong(payload)).await.is_err() {
-                            break;
+                            break Ok(());
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(Message::Pong(_))) => {}
+                    Err(_) | Ok(Message::Close(_)) => break Ok(()),
+                    Ok(Message::Pong(_)) => {}
                 }
             }
-            event = updates.recv() => {
-                let event = match event {
-                    Ok(event) => event,
-                    Err(broadcast::error::RecvError::Closed) => break,
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        match state.dependencies.document_repository.load_document(document_id).await {
-                            Ok(Some(loaded)) => {
-                                if let Err(error) = send_subscription_resync(
-                                    &mut socket,
-                                    &subscription,
-                                    loaded.document.encode_state(),
-                                    loaded.last_event_id,
-                                    &loaded.document,
-                                ).await {
-                                    tracing::debug!(%error, "WebSocket send failed");
-                                    break;
-                                }
-                                continue;
-                            }
-                            Ok(None) => {
-                                let _ = send_error(&mut socket, "Document not found".to_string()).await;
-                                break;
-                            }
-                            Err(error) => {
-                                if send_error(&mut socket, error).await.is_err() {
-                                    break;
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                };
-                let result = match &subscription {
-                    WsSubscription::YrsUpdates => {
-                        send_yrs_update(&mut socket, &event.update).await
-                    }
-                    WsSubscription::DocumentEvents => {
-                        send_document_event(&mut socket, &event).await
-                    }
-                    WsSubscription::Sections(sections) => {
-                        let mut result = Ok(());
-                        for change in &event.section_changes {
-                            if sections.contains(&change.section)
-                                && let Err(error) =
-                                    send_ws_message(&mut socket, &section_event(event.id, change.clone())).await
-                            {
-                                result = Err(error);
-                                break;
-                            }
-                        }
-                        result
-                    }
-                };
-                if let Err(error) = result {
+            event = events_rx.recv() => {
+                let Some(event) = event else { break Ok(()) };
+                if let Err(error) = deliver_hub_event(&state, &mut socket, event).await {
                     tracing::debug!(%error, "WebSocket send failed");
-                    break;
-                }
-            }
-            awareness_message = awareness.recv() => {
-                match awareness_message {
-                    Ok(message) => {
-                        if socket.send(Message::Text(message.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    break Ok(());
                 }
             }
             _ = access_timer.tick() => {
-                match revalidate_session_access(
-                    &state,
-                    &principal,
-                    document_id,
-                    &mut can_write,
-                    &mut last_access_check,
+                if let Err(error) = revalidate_subscriptions(&state, &mut socket, &principal, &mut subscriptions).await {
+                    tracing::debug!(%error, "WebSocket access revalidation failed");
+                    break Ok(());
+                }
+            }
+        }
+    };
+    for subscription in subscriptions.values() {
+        subscription.task.abort();
+    }
+    if let Err(error) = result {
+        tracing::debug!(%error, "WebSocket session ended");
+    }
+}
+
+async fn activate_subscription(
+    state: &AppState,
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    events_tx: &tokio::sync::mpsc::Sender<HubEvent>,
+    subscriptions: &mut HashMap<(Uuid, WsSubscriptionMode), Subscription>,
+    document_id: Uuid,
+    mode: WsSubscriptionMode,
+) -> Result<(), String> {
+    if let WsSubscriptionMode::Sections { sections } = &mode {
+        if sections.is_empty() {
+            return Err("At least one section is required".to_string());
+        }
+        if sections.iter().any(|section| section.trim().is_empty()) {
+            return Err("Section name must not be empty".to_string());
+        }
+    }
+    let access = match document_access_by_id(state, principal, document_id).await? {
+        Some(access) if access.can_read() => access,
+        _ => return Err("Document not found".to_string()),
+    };
+    let key = (document_id, mode.clone());
+    if subscriptions.contains_key(&key) {
+        return Ok(());
+    }
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    let updates = subscribe_updates(state, document_id)?;
+    let awareness = subscribe_awareness(state, document_id)?;
+    let task = spawn_subscription_task(
+        events_tx.clone(),
+        document_id,
+        mode.clone(),
+        updates,
+        awareness,
+    );
+    subscriptions.insert(
+        key,
+        Subscription {
+            document_id,
+            mode: mode.clone(),
+            can_write: access.can_write(),
+            last_access_check: Instant::now(),
+            task,
+        },
+    );
+    send_ws_message(
+        socket,
+        &WsServerMessage::Subscribed {
+            document_id,
+            scope: mode.scope().to_string(),
+            last_event_id: loaded.last_event_id,
+            sections: match &mode {
+                WsSubscriptionMode::Sections { sections } => Some(sections.clone()),
+                _ => None,
+            },
+        },
+    )
+    .await?;
+    match &mode {
+        WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
+            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+        }
+        WsSubscriptionMode::Sections { sections } => {
+            for change in initial_section_values(&loaded.document, sections)? {
+                send_ws_message(
+                    socket,
+                    &section_event(document_id, loaded.last_event_id, change),
                 )
-                .await
-                {
-                    Ok(true) => {}
-                    Ok(false) | Err(_) => {
-                        let _ = send_error(&mut socket, "Forbidden".to_string()).await;
-                        break;
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn spawn_subscription_task(
+    events: tokio::sync::mpsc::Sender<HubEvent>,
+    document_id: Uuid,
+    mode: WsSubscriptionMode,
+    mut updates: broadcast::Receiver<DocumentUpdate>,
+    mut awareness: broadcast::Receiver<String>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let relay_awareness = mode.accepts_writes();
+        loop {
+            tokio::select! {
+                event = updates.recv() => match event {
+                    Ok(event) => {
+                        if events
+                            .send(HubEvent::Update {
+                                document_id,
+                                mode: mode.clone(),
+                                event,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if events
+                            .send(HubEvent::Resync {
+                                document_id,
+                                mode: mode.clone(),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                message = awareness.recv(), if relay_awareness => match message {
+                    Ok(update) => {
+                        if events
+                            .send(HubEvent::Awareness { document_id, update })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    })
+}
+
+async fn deliver_hub_event(
+    state: &AppState,
+    socket: &mut WebSocket,
+    event: HubEvent,
+) -> Result<(), String> {
+    match event {
+        HubEvent::Update {
+            document_id,
+            mode,
+            event,
+        } => match mode {
+            WsSubscriptionMode::Stream => send_doc_update(socket, document_id, &event.update).await,
+            WsSubscriptionMode::Document => {
+                send_ws_message(
+                    socket,
+                    &WsServerMessage::DocumentEvent {
+                        document_id,
+                        id: event.id,
+                        actor_id: Some(event.actor_id),
+                        resync: false,
+                    },
+                )
+                .await?;
+                send_doc_update(socket, document_id, &event.update).await
+            }
+            WsSubscriptionMode::Sections { sections } => {
+                for change in event
+                    .section_changes
+                    .into_iter()
+                    .filter(|change| sections.contains(&change.section))
+                {
+                    send_ws_message(socket, &section_event(document_id, event.id, change)).await?;
+                }
+                Ok(())
+            }
+        },
+        HubEvent::Awareness {
+            document_id,
+            update,
+        } => {
+            send_ws_message(
+                socket,
+                &WsServerMessage::Awareness {
+                    document_id,
+                    update,
+                },
+            )
+            .await
+        }
+        HubEvent::Resync { document_id, mode } => {
+            let loaded = state
+                .dependencies
+                .document_repository
+                .load_document(document_id)
+                .await?
+                .ok_or_else(|| "Document not found".to_string())?;
+            match mode {
+                WsSubscriptionMode::Stream => {
+                    send_doc_update(socket, document_id, &loaded.document.encode_state()).await
+                }
+                WsSubscriptionMode::Document => {
+                    send_ws_message(
+                        socket,
+                        &WsServerMessage::DocumentEvent {
+                            document_id,
+                            id: loaded.last_event_id,
+                            actor_id: None,
+                            resync: true,
+                        },
+                    )
+                    .await?;
+                    send_doc_update(socket, document_id, &loaded.document.encode_state()).await
+                }
+                WsSubscriptionMode::Sections { sections } => {
+                    for change in initial_section_values(&loaded.document, &sections)? {
+                        send_ws_message(
+                            socket,
+                            &section_event(document_id, loaded.last_event_id, change),
+                        )
+                        .await?;
+                    }
+                    Ok(())
                 }
             }
         }
     }
 }
 
-async fn send_document_event(socket: &mut WebSocket, event: &DocumentUpdate) -> Result<(), String> {
-    send_ws_message(
-        socket,
-        &WsServerMessage::DocumentEvent {
-            id: event.id,
-            actor_id: Some(event.actor_id.clone()),
-            resync: false,
-        },
-    )
-    .await?;
-    send_yrs_update(socket, &event.update).await
+async fn handle_ws_command(
+    state: &AppState,
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(Uuid, WsSubscriptionMode), Subscription>,
+    actor_id: &str,
+    message: WsClientMessage,
+) -> Result<(), String> {
+    let document_id = message
+        .document_id()
+        .ok_or_else(|| "Message is missing document_id".to_string())?;
+    if !subscriptions
+        .values()
+        .any(|subscription| subscription.document_id == document_id)
+    {
+        return Err("Subscribe to the document before sending commands".to_string());
+    }
+    let is_write = matches!(
+        message,
+        WsClientMessage::DefineShape { .. } | WsClientMessage::SetSection { .. }
+    );
+    if is_write && !revalidate_write_access(state, principal, document_id, subscriptions).await? {
+        return Err("Forbidden".to_string());
+    }
+    match process_ws_message(state, document_id, message, actor_id, is_write).await? {
+        WsReply::Direct(message) => send_ws_message(socket, &message).await,
+        WsReply::BroadcastUpdate | WsReply::NoChange => Ok(()),
+    }
 }
 
-fn section_event(id: i64, change: DocumentSectionChange) -> WsServerMessage {
+async fn revalidate_write_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: Uuid,
+    subscriptions: &mut HashMap<(Uuid, WsSubscriptionMode), Subscription>,
+) -> Result<bool, String> {
+    let window = Duration::from_secs(2);
+    {
+        let writable = subscriptions
+            .values()
+            .filter(|subscription| subscription.document_id == document_id)
+            .collect::<Vec<_>>();
+        if writable.is_empty() {
+            return Ok(false);
+        }
+        if writable
+            .iter()
+            .all(|subscription| subscription.last_access_check.elapsed() < window)
+        {
+            return Ok(writable.iter().any(|subscription| subscription.can_write));
+        }
+    }
+    let can_write = matches!(
+        document_access_by_id(state, principal, document_id).await?,
+        Some(access) if access.can_write()
+    );
+    for subscription in subscriptions
+        .values_mut()
+        .filter(|subscription| subscription.document_id == document_id)
+    {
+        subscription.can_write = can_write;
+        subscription.last_access_check = Instant::now();
+    }
+    Ok(can_write)
+}
+
+async fn revalidate_subscriptions(
+    state: &AppState,
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(Uuid, WsSubscriptionMode), Subscription>,
+) -> Result<(), String> {
+    let document_ids = subscriptions
+        .values()
+        .map(|subscription| subscription.document_id)
+        .collect::<HashSet<_>>();
+    for document_id in document_ids {
+        match document_access_by_id(state, principal, document_id).await? {
+            Some(access) if access.can_read() => {
+                for subscription in subscriptions
+                    .values_mut()
+                    .filter(|subscription| subscription.document_id == document_id)
+                {
+                    subscription.can_write = access.can_write();
+                    subscription.last_access_check = Instant::now();
+                }
+            }
+            _ => {
+                let keys = subscriptions
+                    .iter()
+                    .filter(|(_, subscription)| subscription.document_id == document_id)
+                    .map(|(key, _)| key.clone())
+                    .collect::<Vec<_>>();
+                for key in keys {
+                    if let Some(subscription) = subscriptions.remove(&key) {
+                        subscription.task.abort();
+                    }
+                }
+                send_error(socket, Some(document_id), "Forbidden".to_string()).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn initial_section_values(
+    document: &CrdtDocument,
+    sections: &[String],
+) -> Result<Vec<DocumentSectionChange>, String> {
+    let mut seen = HashSet::new();
+    let mut values = Vec::with_capacity(sections.len());
+    for section in sections {
+        if !seen.insert(section.clone()) {
+            continue;
+        }
+        // Unknown shaped sections are reported as absent. This lets a
+        // subscription include property paths that may live in the
+        // unshaped `properties` map without failing the whole subscription.
+        values.push(DocumentSectionChange {
+            section: section.clone(),
+            value: document
+                .get_section(section)
+                .map_err(|error| error.to_string())?,
+        });
+    }
+    Ok(values)
+}
+
+fn section_event(document_id: Uuid, id: i64, change: DocumentSectionChange) -> WsServerMessage {
     WsServerMessage::SectionEvent {
+        document_id,
         id,
         section: change.section,
         present: change.value.is_some(),
         value: change.value,
-    }
-}
-
-async fn send_subscription_resync(
-    socket: &mut WebSocket,
-    subscription: &WsSubscription,
-    state_update: Vec<u8>,
-    last_event_id: i64,
-    document: &CrdtDocument,
-) -> Result<(), String> {
-    match subscription {
-        WsSubscription::YrsUpdates => send_yrs_update(socket, &state_update).await,
-        WsSubscription::DocumentEvents => {
-            send_ws_message(
-                socket,
-                &WsServerMessage::DocumentEvent {
-                    id: last_event_id,
-                    actor_id: None,
-                    resync: true,
-                },
-            )
-            .await?;
-            send_yrs_update(socket, &state_update).await
-        }
-        WsSubscription::Sections(sections) => {
-            for section in sections {
-                let change = DocumentSectionChange {
-                    section: section.clone(),
-                    value: document
-                        .get_section(section)
-                        .map_err(|error| error.to_string())?,
-                };
-                send_ws_message(socket, &section_event(last_event_id, change)).await?;
-            }
-            Ok(())
-        }
     }
 }
 
@@ -2107,12 +1965,6 @@ async fn process_ws_message(
     actor_id: &str,
     can_write: bool,
 ) -> Result<WsReply, String> {
-    if matches!(&message, WsClientMessage::SubscribeDocument) {
-        return Ok(WsReply::SubscribeDocument);
-    }
-    if let WsClientMessage::SubscribeSections { sections } = &message {
-        return subscribe_sections(state, document_id, sections.clone()).await;
-    }
     if !can_write
         && matches!(
             &message,
@@ -2121,13 +1973,19 @@ async fn process_ws_message(
     {
         return Err("Forbidden".to_string());
     }
-    if let WsClientMessage::Awareness { update } = &message {
+    if let WsClientMessage::Awareness { update, .. } = &message {
         publish_awareness(state, document_id, update.clone())?;
         return Ok(WsReply::NoChange);
     }
-    if matches!(&message, WsClientMessage::AwarenessRequest) {
+    if matches!(&message, WsClientMessage::AwarenessRequest { .. }) {
         publish_awareness_request(state, document_id)?;
         return Ok(WsReply::NoChange);
+    }
+    if matches!(
+        &message,
+        WsClientMessage::Subscribe { .. } | WsClientMessage::Unsubscribe { .. }
+    ) {
+        return Err("Invalid subscription command".to_string());
     }
 
     let mut loaded = state
@@ -2139,19 +1997,19 @@ async fn process_ws_message(
     let before = loaded.document.state_vector();
 
     match message {
-        WsClientMessage::DefineShape { name, sections } => {
+        WsClientMessage::DefineShape { name, sections, .. } => {
             loaded
                 .document
                 .define_shape(name, sections.into_iter().collect())
                 .map_err(|error| error.to_string())?;
         }
-        WsClientMessage::SetSection { operation } => {
+        WsClientMessage::SetSection { operation, .. } => {
             loaded
                 .document
                 .set_section(&operation)
                 .map_err(|error| error.to_string())?;
         }
-        WsClientMessage::GetSection { section } => {
+        WsClientMessage::GetSection { section, .. } => {
             if section != PROPERTIES_SECTION {
                 loaded
                     .document
@@ -2163,15 +2021,16 @@ async fn process_ws_message(
                 .get_section(&section)
                 .map_err(|error| error.to_string())?;
             return Ok(WsReply::Direct(WsServerMessage::Section {
+                document_id,
                 section,
                 present: value.is_some(),
                 value,
             }));
         }
-        WsClientMessage::SubscribeDocument | WsClientMessage::SubscribeSections { .. } => {
+        WsClientMessage::Subscribe { .. } | WsClientMessage::Unsubscribe { .. } => {
             return Err("Invalid subscription command".to_string());
         }
-        WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest => {
+        WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest { .. } => {
             return Err("Invalid awareness command".to_string());
         }
     }
@@ -2182,50 +2041,6 @@ async fn process_ws_message(
     let update = loaded.document.encode_state_since(&before);
     persist_update(state, document_id, actor_id, &update).await?;
     Ok(WsReply::BroadcastUpdate)
-}
-
-async fn subscribe_sections(
-    state: &AppState,
-    document_id: Uuid,
-    mut sections: Vec<String>,
-) -> Result<WsReply, String> {
-    if sections.is_empty() {
-        return Err("At least one section is required".to_string());
-    }
-    let mut unique = HashSet::new();
-    sections.retain(|section| unique.insert(section.clone()));
-    if sections.iter().any(|section| section.trim().is_empty()) {
-        return Err("Section name must not be empty".to_string());
-    }
-
-    let loaded = state
-        .dependencies
-        .document_repository
-        .load_document(document_id)
-        .await?
-        .ok_or_else(|| "Document not found".to_string())?;
-    let mut initial_values = Vec::with_capacity(sections.len());
-    for section in &sections {
-        if section != PROPERTIES_SECTION {
-            loaded
-                .document
-                .section_type(section)
-                .map_err(|error| error.to_string())?;
-        }
-        initial_values.push(DocumentSectionChange {
-            section: section.clone(),
-            value: loaded
-                .document
-                .get_section(section)
-                .map_err(|error| error.to_string())?,
-        });
-    }
-
-    Ok(WsReply::SubscribeSections {
-        sections,
-        event_id: loaded.last_event_id,
-        initial_values,
-    })
 }
 
 async fn persist_update(
@@ -2289,13 +2104,16 @@ fn subscribe_awareness(
 }
 
 fn publish_awareness(state: &AppState, document_id: Uuid, update: String) -> Result<(), String> {
-    let message = serde_json::to_string(&WsServerMessage::Awareness { update })
-        .map_err(|error| format!("Could not encode awareness: {error}"))?;
+    let message = serde_json::to_string(&WsServerMessage::Awareness {
+        document_id,
+        update,
+    })
+    .map_err(|error| format!("Could not encode awareness: {error}"))?;
     broadcast_awareness(state, document_id, message)
 }
 
 fn publish_awareness_request(state: &AppState, document_id: Uuid) -> Result<(), String> {
-    let message = serde_json::to_string(&WsServerMessage::AwarenessRequest)
+    let message = serde_json::to_string(&WsServerMessage::AwarenessRequest { document_id })
         .map_err(|error| format!("Could not encode awareness request: {error}"))?;
     broadcast_awareness(state, document_id, message)
 }
@@ -2312,7 +2130,11 @@ fn broadcast_awareness(state: &AppState, document_id: Uuid, message: String) -> 
     Ok(())
 }
 
-async fn send_yrs_update(socket: &mut WebSocket, update: &[u8]) -> Result<(), String> {
+async fn send_doc_update(
+    socket: &mut WebSocket,
+    document_id: Uuid,
+    update: &[u8],
+) -> Result<(), String> {
     if update.len() > MAX_WS_UPDATE_SIZE {
         return Err(format!(
             "Yrs update exceeds the {} MiB transfer limit",
@@ -2320,8 +2142,11 @@ async fn send_yrs_update(socket: &mut WebSocket, update: &[u8]) -> Result<(), St
         ));
     }
     if update.len() <= WS_CHUNK_SIZE {
+        let mut frame = Vec::with_capacity(DOCUMENT_ID_BYTES + update.len());
+        frame.extend_from_slice(document_id.as_bytes());
+        frame.extend_from_slice(update);
         return socket
-            .send(Message::Binary(update.to_vec().into()))
+            .send(Message::Binary(frame.into()))
             .await
             .map_err(|error| error.to_string());
     }
@@ -2331,7 +2156,8 @@ async fn send_yrs_update(socket: &mut WebSocket, update: &[u8]) -> Result<(), St
     let chunk_count = u32::try_from(chunks).map_err(|error| error.to_string())?;
     let total_len = u64::try_from(update.len()).map_err(|error| error.to_string())?;
     for (index, chunk) in update.chunks(WS_CHUNK_SIZE).enumerate() {
-        let mut frame = Vec::with_capacity(WS_CHUNK_HEADER_SIZE + chunk.len());
+        let mut frame = Vec::with_capacity(DOCUMENT_ID_BYTES + WS_CHUNK_HEADER_SIZE + chunk.len());
+        frame.extend_from_slice(document_id.as_bytes());
         frame.extend_from_slice(WS_CHUNK_MAGIC);
         frame.extend_from_slice(transfer_id.as_bytes());
         frame.extend_from_slice(
@@ -2441,8 +2267,19 @@ impl UpdateAssembler {
     }
 }
 
-async fn send_error(socket: &mut WebSocket, message: String) -> Result<(), String> {
-    send_ws_message(socket, &WsServerMessage::Error { message }).await
+async fn send_error(
+    socket: &mut WebSocket,
+    document_id: Option<Uuid>,
+    message: String,
+) -> Result<(), String> {
+    send_ws_message(
+        socket,
+        &WsServerMessage::Error {
+            document_id,
+            message,
+        },
+    )
+    .await
 }
 
 async fn send_ws_message(socket: &mut WebSocket, message: &WsServerMessage) -> Result<(), String> {
@@ -2752,6 +2589,85 @@ mod tests {
 
         let response = delete_account(State(state.clone()), caller, Path("1".to_string())).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn users_directory_only_lists_workspace_members() {
+        let state = test_state();
+        let admin = Account::builder()
+            .id("1".to_string())
+            .username("alice".to_string())
+            .password("secret".to_string())
+            .build()
+            .with_role("admin");
+        let member = Account::builder()
+            .id("2".to_string())
+            .username("bob".to_string())
+            .password("secret".to_string())
+            .build();
+        let blocked = Account::builder()
+            .id("3".to_string())
+            .username("carol".to_string())
+            .password("secret".to_string())
+            .build();
+        let outsider = Account::builder()
+            .id("4".to_string())
+            .username("dave".to_string())
+            .password("secret".to_string())
+            .build();
+        for account in [&admin, &member, &blocked, &outsider] {
+            state
+                .dependencies
+                .account_repository
+                .create_account(account)
+                .await
+                .unwrap();
+        }
+        state
+            .dependencies
+            .access_repository
+            .set_relation("2", "folder", "workspace/projects", "editor")
+            .await
+            .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation("3", "folder", "workspace/projects", "viewer")
+            .await
+            .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation("3", "folder", "workspace", "blocked")
+            .await
+            .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation("4", "folder", "other", "viewer")
+            .await
+            .unwrap();
+
+        let response = list_users(State(state.clone()), None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let caller = Some(Extension(AuthenticatedAccount {
+            account_id: "2".to_string(),
+            username: "bob".to_string(),
+            role: "member".to_string(),
+        }));
+        let response = list_users(State(state), caller).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let users: Value = serde_json::from_slice(&bytes).unwrap();
+        let usernames = users
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|user| user["username"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(usernames, vec!["alice", "bob"]);
+        assert!(users.as_array().unwrap()[0].get("role").is_none());
     }
 
     #[tokio::test]
@@ -3134,7 +3050,9 @@ mod tests {
             .await
             .unwrap();
         let payload = receiver.recv().await.unwrap();
-        assert_eq!(payload, r#"{"type":"awareness_request"}"#);
+        let request: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(request["type"], "awareness_request");
+        assert_eq!(request["document_id"], document.id.to_string());
     }
 
     #[tokio::test]
@@ -3166,39 +3084,16 @@ mod tests {
                 .unwrap();
         }
 
-        let reply = process_ws_message(
-            &state,
-            document.id,
-            serde_json::from_value(serde_json::json!({"type": "subscribe_document"})).unwrap(),
-            "test-account",
-            true,
-        )
-        .await
-        .unwrap();
-        assert!(matches!(reply, WsReply::SubscribeDocument));
-
-        let reply = process_ws_message(
-            &state,
-            document.id,
-            serde_json::from_value(serde_json::json!({
-                "type": "subscribe_sections",
-                "sections": ["displayName"]
-            }))
-            .unwrap(),
-            "test-account",
-            true,
-        )
-        .await
-        .unwrap();
-        let WsReply::SubscribeSections {
-            event_id,
-            initial_values,
-            ..
-        } = reply
-        else {
-            panic!("expected a section subscription");
-        };
-        assert_eq!(event_id, 2);
+        let loaded = state
+            .dependencies
+            .document_repository
+            .load_document(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.last_event_id, 2);
+        let initial_values =
+            initial_section_values(&loaded.document, &["displayName".to_string()]).unwrap();
         assert_eq!(initial_values.len(), 1);
         assert_eq!(initial_values[0].value, Some(serde_json::json!("Alice")));
 
@@ -3398,63 +3293,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fuzzy_search_ranks_titles_and_matches_folder_keys() {
-        let state = test_state();
-        let account = Some(Extension(AuthenticatedAccount {
-            account_id: "test-account".to_string(),
-            username: "tester".to_string(),
-            role: "admin".to_string(),
-        }));
-        for properties in [
-            serde_json::json!({"content_type": "page", "title": "📚 Project hub", "folder": "workspace/projects"}),
-            serde_json::json!({"content_type": "page", "title": "👋 Welcome to planrs", "folder": "workspace"}),
-            serde_json::json!({"content_type": "page", "title": "Grocery list", "folder": "workspace/personal"}),
-        ] {
-            state
-                .dependencies
-                .document_repository
-                .create_document(&properties)
-                .await
-                .unwrap();
-        }
-
-        let response = search_documents(
-            State(state.clone()),
-            account.clone(),
-            Query(DocumentSearchQuery {
-                q: "proj".to_string(),
-                limit: Some(10),
-                trash: None,
-            }),
-        )
-        .await;
-        let page: serde_json::Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        assert_eq!(page["items"].as_array().unwrap().len(), 1);
-        assert_eq!(page["items"][0]["properties"]["title"], "📚 Project hub");
-        assert_eq!(page["items"][0]["matched"], "both");
-
-        let response = search_documents(
-            State(state),
-            account,
-            Query(DocumentSearchQuery {
-                q: "welcome".to_string(),
-                limit: Some(10),
-                trash: None,
-            }),
-        )
-        .await;
-        let page: serde_json::Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        assert_eq!(
-            page["items"][0]["properties"]["title"],
-            "👋 Welcome to planrs"
-        );
-    }
-
-    #[tokio::test]
     async fn documents_can_be_trashed_listed_and_restored() {
         let state = test_state();
         let account = Some(Extension(AuthenticatedAccount {
@@ -3531,97 +3369,6 @@ mod tests {
         assert_eq!(trash["items"].as_array().unwrap().len(), 0);
     }
 
-    #[tokio::test]
-    async fn document_audit_records_meaningful_changes() {
-        let state = test_state();
-        let admin = Account::builder()
-            .id("admin".to_string())
-            .username("admin".to_string())
-            .password("secret".to_string())
-            .build()
-            .with_role("admin");
-        state
-            .dependencies
-            .account_repository
-            .create_account(&admin)
-            .await
-            .unwrap();
-        let caller = Some(Extension(AuthenticatedAccount {
-            account_id: "admin".to_string(),
-            username: "admin".to_string(),
-            role: "admin".to_string(),
-        }));
-
-        let response = create_document(
-            State(state.clone()),
-            caller.clone(),
-            Bytes::from(r#"{"properties":{"content_type":"page"}}"#),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let page: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        let page_id = Uuid::parse_str(page["id"].as_str().unwrap()).unwrap();
-
-        let mut client = CrdtDocument::new();
-        client
-            .set_property("title", serde_json::json!("Renamed page"))
-            .unwrap();
-        persist_update(&state, page_id, "admin", &client.encode_state())
-            .await
-            .unwrap();
-
-        let response = delete_document(State(state.clone()), caller.clone(), Path(page_id)).await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-        let response = get_document_audit(
-            State(state.clone()),
-            caller.clone(),
-            Path(page_id),
-            Query(AuditQuery { actor_id: None }),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let audit: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        let entries = audit["entries"].as_array().unwrap();
-        let actions = entries
-            .iter()
-            .map(|entry| entry["action"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(actions, vec!["trashed", "renamed", "created"]);
-        assert_eq!(entries[1]["detail"], "Renamed page");
-        assert_eq!(entries[1]["actor"]["username"], "admin");
-        assert_eq!(audit["actors"][0]["username"], "admin");
-
-        let response = get_document_audit(
-            State(state.clone()),
-            caller,
-            Path(page_id),
-            Query(AuditQuery {
-                actor_id: Some("someone-else".to_string()),
-            }),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let filtered: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
-        assert!(filtered["entries"].as_array().unwrap().is_empty());
-        assert_eq!(filtered["actors"].as_array().unwrap().len(), 1);
-
-        let response = get_document_audit(
-            State(state),
-            None,
-            Path(page_id),
-            Query(AuditQuery { actor_id: None }),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-
     #[test]
     fn chunk_assembler_reassembles_large_yrs_updates() {
         let transfer_id = Uuid::new_v4();
@@ -3654,14 +3401,5 @@ mod tests {
         frame.extend_from_slice(&((WS_CHUNK_SIZE + 1) as u64).to_be_bytes());
         frame.push(1);
         assert!(assembler.push(&frame).is_err());
-    }
-
-    #[test]
-    fn fuzzy_search_matches_titles_folders_and_typos() {
-        assert!(fuzzy_score("📚 Project hub", "project hub").unwrap() > 0);
-        assert!(fuzzy_score("📚 Project hub", "hub project").unwrap() > 0);
-        assert!(fuzzy_score("workspace/projects", "projects").unwrap() > 0);
-        assert!(fuzzy_score("Welcome to planrs", "welcm").is_some());
-        assert_eq!(fuzzy_score("Welcome to planrs", "zzzz"), None);
     }
 }

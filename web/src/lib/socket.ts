@@ -1,4 +1,5 @@
-import { CHUNK_SIZE, ChunkAssembler, chunkFrames } from './chunks'
+import * as Y from 'yjs'
+import { ChunkAssembler, chunkFrames } from './chunks'
 import {
   cacheDocumentInitial,
   cacheDocumentUpdate,
@@ -31,6 +32,7 @@ export interface LogEntry {
 
 export interface DocumentEventMessage {
   type: 'document_event'
+  document_id: string
   id: number
   actor_id?: string
   resync: boolean
@@ -38,6 +40,7 @@ export interface DocumentEventMessage {
 
 export interface SectionEventMessage {
   type: 'section_event'
+  document_id: string
   id: number
   section: string
   present: boolean
@@ -46,6 +49,7 @@ export interface SectionEventMessage {
 
 export interface SectionMessage {
   type: 'section'
+  document_id: string
   section: string
   present: boolean
   value?: unknown
@@ -53,25 +57,32 @@ export interface SectionMessage {
 
 export interface SubscribedMessage {
   type: 'subscribed'
+  document_id: string
   scope: string
+  last_event_id: number
+  sections?: string[]
 }
 
 export interface UpdateAckMessage {
   type: 'update_ack'
+  document_id: string
   id: number
 }
 
 export interface AwarenessMessage {
   type: 'awareness'
+  document_id: string
   update: string
 }
 
 export interface AwarenessRequestMessage {
   type: 'awareness_request'
+  document_id: string
 }
 
 export interface ErrorMessage {
   type: 'error'
+  document_id?: string
   message: string
 }
 
@@ -106,11 +117,10 @@ interface Waiter<T> {
   timer: ReturnType<typeof setTimeout>
 }
 
-function valueSummary(value: unknown): string {
-  if (value === undefined) return '—'
-  const text = JSON.stringify(value) ?? String(value)
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text
-}
+const DOCUMENT_ID_BYTES = 16
+const OFFLINE_GRACE_MS = 1_200
+const RECONNECT_BASE_MS = 1_000
+const RECONNECT_MAX_MS = 15_000
 
 /** Avoid replaying the same pending queue from several sockets at once. */
 const pendingFlushUntil = new Map<string, number>()
@@ -134,6 +144,60 @@ function decodeBase64(value: string): Uint8Array {
     bytes[index] = binary.charCodeAt(index)
   }
   return bytes
+}
+
+function documentIdBytes(id: string): Uint8Array {
+  const compact = id.replaceAll('-', '')
+  if (compact.length !== 32) {
+    throw new Error(`Invalid document id: ${id}`)
+  }
+  const bytes = new Uint8Array(DOCUMENT_ID_BYTES)
+  for (let index = 0; index < DOCUMENT_ID_BYTES; index += 1) {
+    bytes[index] = Number.parseInt(compact.slice(index * 2, index * 2 + 2), 16)
+  }
+  return bytes
+}
+
+function documentIdFromBytes(bytes: Uint8Array): string {
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  )
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(
+    16,
+    20,
+  )}-${hex.slice(20)}`
+}
+
+function modeKey(mode: SubscriptionMode): string {
+  switch (mode.kind) {
+    case 'stream':
+      return 'stream'
+    case 'document':
+      return 'document'
+    case 'sections':
+      return `sections:${[...mode.sections].sort().join(',')}`
+  }
+}
+
+function groupKey(documentId: string, mode: SubscriptionMode): string {
+  return `${documentId}|${modeKey(mode)}`
+}
+
+function modePayload(mode: SubscriptionMode): Record<string, unknown> {
+  switch (mode.kind) {
+    case 'stream':
+      return { kind: 'stream' }
+    case 'document':
+      return { kind: 'document' }
+    case 'sections':
+      return { kind: 'sections', sections: mode.sections }
+  }
+}
+
+function valueSummary(value: unknown): string {
+  if (value === undefined) return '—'
+  const text = JSON.stringify(value) ?? String(value)
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text
 }
 
 function snapshotSection(
@@ -174,31 +238,522 @@ function serverSummary(message: ServerMessage): string {
   }
 }
 
+interface HubGroup {
+  key: string
+  documentId: string
+  mode: SubscriptionMode
+  sockets: Set<DocumentSocket>
+  serverSubscribed: boolean
+}
+
+interface AckEntry {
+  socket: DocumentSocket
+  key: string
+}
+
 /**
- * A small client for the document WebSocket protocol. It owns the initial
- * state/delta distinction, YRSCHNK1 reassembly, subscription setup and the
- * request/response barrier used by the stress tests.
+ * One physical WebSocket per tab. Logical `DocumentSocket`s subscribe to a
+ * document with a mode; the hub refcounts identical subscriptions, routes
+ * server frames by document, and keeps a small Yjs replica so late joiners get
+ * the current state without a resubscribe.
+ */
+class DocumentHub {
+  private ws: WebSocket | null = null
+  private readonly groups = new Map<string, HubGroup>()
+  private readonly assemblers = new Map<string, ChunkAssembler>()
+  private readonly replica = new Map<string, Y.Doc>()
+  private readonly sectionValues = new Map<
+    string,
+    Map<string, { present: boolean; value: unknown }>
+  >()
+  private readonly acks = new Map<string, AckEntry[]>()
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectDelay = RECONNECT_BASE_MS
+  private connecting = false
+  private offline = false
+  private readonly onlineHandler = () => this.reconnectNow()
+
+  subscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
+    const key = groupKey(documentId, mode)
+    let group = this.groups.get(key)
+    if (!group) {
+      group = {
+        key,
+        documentId,
+        mode,
+        sockets: new Set(),
+        serverSubscribed: false,
+      }
+      this.groups.set(key, group)
+    }
+    const isNew = group.sockets.size === 0
+    group.sockets.add(socket)
+    if (isNew) {
+      const hasActiveStream = [...this.groups.values()].some(
+        (candidate) =>
+          candidate !== group &&
+          candidate.documentId === documentId &&
+          candidate.mode.kind !== 'sections' &&
+          candidate.sockets.size > 0,
+      )
+      this.ensureSocket()
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        // A stream subscriber can reuse an existing stream/document
+        // subscription for the same document; replay the replica instead of
+        // paying for another full state transfer.
+        if (
+          mode.kind === 'stream' &&
+          hasActiveStream &&
+          this.replica.has(documentId)
+        ) {
+          this.replay(group, socket)
+        } else {
+          this.sendSubscribe(group)
+        }
+      }
+    }
+    // Serve late joiners from the in-memory replica/cache instead of forcing
+    // another round trip.
+    if (!isNew) this.replay(group, socket)
+  }
+
+  unsubscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
+    const key = groupKey(documentId, mode)
+    const group = this.groups.get(key)
+    if (!group) return
+    group.sockets.delete(socket)
+    if (group.sockets.size > 0) return
+    this.groups.delete(key)
+    const stillUsed = [...this.groups.values()].some(
+      (candidate) => candidate.documentId === documentId,
+    )
+    if (!stillUsed) {
+      this.assemblers.delete(documentId)
+      this.replica.delete(documentId)
+      this.sectionValues.delete(documentId)
+      this.acks.delete(documentId)
+    }
+    if (this.ws?.readyState === WebSocket.OPEN && group.serverSubscribed) {
+      this.sendJson({ type: 'unsubscribe', document_id: documentId, mode: modePayload(mode) })
+    }
+    const remaining = [...this.groups.values()].filter(
+      (candidate) => candidate.documentId === documentId,
+    )
+    const hasBinarySubscription = remaining.some(
+      (candidate) => candidate.serverSubscribed && candidate.mode.kind !== 'sections',
+    )
+    if (!hasBinarySubscription && this.ws?.readyState === WebSocket.OPEN) {
+      const candidate = remaining.find((entry) => entry.mode.kind !== 'sections')
+      if (candidate) this.sendSubscribe(candidate)
+    }
+    if (this.groups.size === 0) this.closeSocket()
+  }
+
+  sendCommand(documentId: string, message: Record<string, unknown>): void {
+    this.sendJson({ ...message, document_id: documentId })
+  }
+
+  sendUpdate(socket: DocumentSocket, documentId: string, update: Uint8Array, key: string): boolean {
+    if (update.length === 0) return false
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.markOffline()
+      return false
+    }
+    try {
+      this.applyReplica(documentId, update)
+      this.sendBinary(documentId, update)
+      const list = this.acks.get(documentId) ?? []
+      list.push({ socket, key })
+      this.acks.set(documentId, list)
+      return true
+    } catch {
+      this.markOffline()
+      return false
+    }
+  }
+
+  sendAwareness(documentId: string, update: Uint8Array): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    this.sendJson({
+      type: 'awareness',
+      document_id: documentId,
+      update: encodeBase64(update),
+    })
+  }
+
+  requestAwareness(documentId: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    this.sendJson({ type: 'awareness_request', document_id: documentId })
+  }
+
+  private ensureSocket(): void {
+    if (this.ws || this.connecting || this.groups.size === 0) return
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.onlineHandler)
+      window.addEventListener('online', this.onlineHandler)
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.markOffline()
+      return
+    }
+    this.connecting = true
+    const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
+    const url = `${protocol}://${location.host}/ws`
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(url)
+    } catch {
+      this.connecting = false
+      this.markOffline()
+      this.scheduleReconnect()
+      return
+    }
+    ws.binaryType = 'arraybuffer'
+    this.ws = ws
+    this.forEachSocket((socket) => socket.hubStatus('connecting'))
+    ws.onopen = () => {
+      if (this.ws !== ws) return
+      this.connecting = false
+      this.reconnectDelay = RECONNECT_BASE_MS
+      this.offline = false
+      this.forEachSocket((socket) => {
+        socket.hubPreparingResync()
+        socket.hubStatus('open')
+        socket.hubStartGraceTimer()
+      })
+      for (const group of this.groups.values()) this.sendSubscribe(group)
+    }
+    ws.onmessage = (event) => this.handleMessage(event)
+    ws.onerror = () => {
+      if (this.ws !== ws) return
+      this.forEachSocket((socket) => socket.hubStatus('error'))
+    }
+    ws.onclose = (event) => {
+      if (this.ws !== ws) return
+      this.ws = null
+      this.connecting = false
+      const detail = event.reason || `code ${event.code}`
+      this.forEachSocket((socket) => socket.hubStatus('closed', detail))
+      this.markOffline()
+      this.scheduleReconnect()
+    }
+  }
+
+  private closeSocket(): void {
+    this.clearReconnect()
+    const ws = this.ws
+    this.ws = null
+    this.connecting = false
+    if (ws && ws.readyState === WebSocket.OPEN) ws.close()
+  }
+
+  private markOffline(): void {
+    this.offline = true
+    this.forEachSocket((socket) => socket.hubOffline())
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.groups.size === 0) return
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return
+    const delay = this.reconnectDelay
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.ensureSocket()
+    }, delay)
+  }
+
+  private reconnectNow(): void {
+    if (this.ws || this.groups.size === 0) return
+    this.clearReconnect()
+    this.reconnectDelay = RECONNECT_BASE_MS
+    this.ensureSocket()
+  }
+
+  private clearReconnect(): void {
+    if (!this.reconnectTimer) return
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+  }
+
+  private sendSubscribe(group: HubGroup): void {
+    this.sendJson({
+      type: 'subscribe',
+      document_id: group.documentId,
+      mode: modePayload(group.mode),
+    })
+    group.serverSubscribed = true
+  }
+
+  private sendJson(message: Record<string, unknown>): void {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket is not open')
+    }
+    const text = JSON.stringify(message)
+    ws.send(text)
+    this.forEachSocket((socket) =>
+      socket.hubLog('out', text.length > 240 ? `${text.slice(0, 240)}…` : text),
+    )
+  }
+
+  private sendBinary(documentId: string, update: Uint8Array): void {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket is not open')
+    }
+    const prefix = documentIdBytes(documentId)
+    const frames = chunkFrames(update)
+    for (const frame of frames) {
+      const payload = new Uint8Array(prefix.length + frame.length)
+      payload.set(prefix, 0)
+      payload.set(frame, prefix.length)
+      ws.send(payload.buffer)
+    }
+    this.forEachSocket((socket) =>
+      socket.hubLog(
+        'out',
+        `binary Yrs update ${update.length} B${
+          frames.length > 1 ? ` in ${frames.length} YRSCHNK1 frames` : ''
+        }`,
+      ),
+    )
+  }
+
+  private applyReplica(documentId: string, update: Uint8Array): void {
+    let doc = this.replica.get(documentId)
+    if (!doc) {
+      doc = new Y.Doc()
+      this.replica.set(documentId, doc)
+    }
+    Y.applyUpdate(doc, update, 'hub')
+  }
+
+  private replay(group: HubGroup, socket: DocumentSocket): void {
+    // Deliver on a microtask: callers may be Svelte effects, and replaying
+    // synchronously would let the subscriber's callbacks write state while the
+    // effect is still tracking reads.
+    queueMicrotask(() => {
+      if (group.mode.kind === 'sections') {
+        const values = this.sectionValues.get(group.documentId)
+        if (!values) return
+        for (const section of group.mode.sections) {
+          const entry = values.get(section)
+          if (!entry) continue
+          socket.hubSectionEvent({
+            type: 'section_event',
+            document_id: group.documentId,
+            id: 0,
+            section,
+            present: entry.present,
+            value: entry.value,
+          })
+        }
+        return
+      }
+      const doc = this.replica.get(group.documentId)
+      if (!doc) return
+      const state = Y.encodeStateAsUpdate(doc)
+      socket.hubBinary(group.documentId, state)
+    })
+  }
+
+  private handleMessage(event: MessageEvent): void {
+    if (typeof event.data === 'string') {
+      this.handleText(event.data)
+      return
+    }
+    let frame: Uint8Array
+    if (event.data instanceof ArrayBuffer) {
+      frame = new Uint8Array(event.data)
+    } else {
+      this.forEachSocket((socket) =>
+        socket.hubError('Unexpected WebSocket frame type'),
+      )
+      return
+    }
+    if (frame.length < DOCUMENT_ID_BYTES) {
+      this.forEachSocket((socket) =>
+        socket.hubError('Binary frame is missing its document id'),
+      )
+      return
+    }
+    const documentId = documentIdFromBytes(frame.subarray(0, DOCUMENT_ID_BYTES))
+    const payload = frame.subarray(DOCUMENT_ID_BYTES)
+    let assembler = this.assemblers.get(documentId)
+    if (!assembler) {
+      assembler = new ChunkAssembler()
+      this.assemblers.set(documentId, assembler)
+    }
+    let update: Uint8Array | null
+    try {
+      update = assembler.push(payload)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.forEachSocket((socket) => socket.hubError(message))
+      this.assemblers.delete(documentId)
+      return
+    }
+    if (!update) {
+      this.forEachSocket((socket) =>
+        socket.hubLog('in', `YRSCHNK1 frame ${payload.length} B`),
+      )
+      return
+    }
+    this.applyReplica(documentId, update)
+    for (const group of this.groups.values()) {
+      if (group.documentId !== documentId) continue
+      if (group.mode.kind === 'sections') continue
+      for (const socket of group.sockets) socket.hubBinary(documentId, update)
+    }
+  }
+
+  private handleText(text: string): void {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      this.forEachSocket((socket) => socket.hubError('Server sent invalid JSON'))
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
+      this.forEachSocket((socket) =>
+        socket.hubError('Server sent a message without a type'),
+      )
+      return
+    }
+    const message = parsed as ServerMessage
+    this.forEachSocket((socket) => socket.hubLog('in', serverSummary(message)))
+    switch (message.type) {
+      case 'subscribed': {
+        for (const socket of this.socketsForDocument(message.document_id)) {
+          socket.hubSubscribed(message)
+        }
+        break
+      }
+      case 'section_event': {
+        const values =
+          this.sectionValues.get(message.document_id) ??
+          new Map<string, { present: boolean; value: unknown }>()
+        values.set(message.section, {
+          present: message.present,
+          value: message.value,
+        })
+        this.sectionValues.set(message.document_id, values)
+        for (const group of this.groups.values()) {
+          if (group.documentId !== message.document_id) continue
+          if (group.mode.kind !== 'sections') continue
+          if (!group.mode.sections.includes(message.section)) continue
+          for (const socket of group.sockets) socket.hubSectionEvent(message)
+        }
+        break
+      }
+      case 'section': {
+        for (const socket of this.socketsForDocument(message.document_id)) {
+          socket.hubSection(message)
+        }
+        break
+      }
+      case 'document_event': {
+        for (const group of this.groups.values()) {
+          if (group.documentId !== message.document_id) continue
+          if (group.mode.kind !== 'document') continue
+          for (const socket of group.sockets) socket.hubDocumentEvent(message)
+        }
+        break
+      }
+      case 'update_ack': {
+        const list = this.acks.get(message.document_id)
+        const entry = list?.shift()
+        if (entry) {
+          void removePendingUpdates(message.document_id, [entry.key]).catch(
+            (error) => {
+              entry.socket.hubLog(
+                'error',
+                `could not clear a synced update: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              )
+            },
+          )
+        }
+        if (list && list.length === 0) this.acks.delete(message.document_id)
+        break
+      }
+      case 'awareness':
+        for (const socket of this.socketsForDocument(message.document_id)) {
+          socket.hubAwareness(message.update)
+        }
+        break
+      case 'awareness_request':
+        for (const socket of this.socketsForDocument(message.document_id)) {
+          socket.hubAwarenessRequest()
+        }
+        break
+      case 'error': {
+        const sockets = message.document_id
+          ? this.socketsForDocument(message.document_id)
+          : [...this.sockets()];
+        const fatal = /forbidden|not found/i.test(message.message)
+        for (const socket of sockets) socket.hubError(message.message)
+        if (fatal && message.document_id) this.dropDocument(message.document_id)
+        break
+      }
+    }
+  }
+
+  private dropDocument(documentId: string): void {
+    for (const [key, group] of [...this.groups]) {
+      if (group.documentId !== documentId) continue
+      this.groups.delete(key)
+      for (const socket of group.sockets) socket.hubFatal()
+    }
+    this.assemblers.delete(documentId)
+    this.replica.delete(documentId)
+    this.sectionValues.delete(documentId)
+    this.acks.delete(documentId)
+    if (this.groups.size === 0) this.closeSocket()
+  }
+
+  private socketsForDocument(documentId: string): DocumentSocket[] {
+    const sockets = new Set<DocumentSocket>()
+    for (const group of this.groups.values()) {
+      if (group.documentId !== documentId) continue
+      for (const socket of group.sockets) sockets.add(socket)
+    }
+    return [...sockets]
+  }
+
+  private sockets(): Iterable<DocumentSocket> {
+    const sockets = new Set<DocumentSocket>()
+    for (const group of this.groups.values()) {
+      for (const socket of group.sockets) sockets.add(socket)
+    }
+    return sockets
+  }
+
+  private forEachSocket(action: (socket: DocumentSocket) => void): void {
+    for (const socket of this.sockets()) action(socket)
+  }
+}
+
+const hub = new DocumentHub()
+
+/**
+ * A logical subscription to one document. Many instances share the hub's
+ * physical WebSocket, so a page, its metadata, checklist items, and reference
+ * labels all use one connection.
  */
 export class DocumentSocket {
-  private ws: WebSocket | null = null
-  private readonly assembler = new ChunkAssembler()
-  private pendingEvents: DocumentEventMessage[] = []
   private initialBytes: Uint8Array | null = null
   private initialWaiters: Waiter<Uint8Array>[] = []
   private sectionWaiters = new Map<string, Waiter<SectionMessage>[]>()
-  private sentUpdates: Array<{ key: string; update: Uint8Array }> = []
-  private incomingQueue: Promise<void> = Promise.resolve()
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private offlineGraceTimer: ReturnType<typeof setTimeout> | null = null
-  private reconnectDelay = 1_000
+  private pendingEvents: DocumentEventMessage[] = []
   private closedByUser = false
-  private offline = false
-  private awaitingServerInitial = true
-  private serverError = false
+  private subscribed = false
+  private awaitingResync = false
   private offlineLoad: Promise<void> | null = null
-  private readonly onlineHandler = () => {
-    if (!this.closedByUser) this.reconnectNow()
-  }
+  private graceTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly documentId: string,
@@ -208,189 +763,31 @@ export class DocumentSocket {
 
   connect(): void {
     this.closedByUser = false
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', this.onlineHandler)
-      window.addEventListener('online', this.onlineHandler)
-    }
-    this.openSocket()
-  }
-
-  private openSocket(): void {
-    if (this.closedByUser) return
-    this.clearReconnect()
-    this.clearOfflineGrace()
-    this.serverError = false
-    this.awaitingServerInitial = true
-    this.handlers.onStatus?.('connecting')
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      this.log('info', 'browser is offline; using the local document cache')
-      void this.useOfflineState()
-      return
-    }
-
-    const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-    const url = `${protocol}://${location.host}/ws/${encodeURIComponent(this.documentId)}`
-    this.log('info', `connecting ${url}`)
-
-    let ws: WebSocket
-    try {
-      ws = new WebSocket(url)
-    } catch {
-      void this.useOfflineState()
-      this.scheduleReconnect()
-      return
-    }
-    ws.binaryType = 'arraybuffer'
-    this.ws = ws
-
-    ws.onopen = () => {
-      if (this.ws !== ws) return
-      this.reconnectDelay = 1_000
-      this.handlers.onStatus?.('open')
-      this.log('info', 'socket open')
-      // Render cached content quickly even if the server is slow. The real
-      // state still replaces/merges as soon as it arrives.
-      this.clearOfflineGrace()
-      this.offlineGraceTimer = setTimeout(() => {
-        this.offlineGraceTimer = null
-        if (this.awaitingServerInitial) void this.useOfflineState()
-      }, 1_200)
-    }
-    ws.onmessage = (event) => this.handleMessage(event)
-    ws.onerror = () => {
-      if (this.ws !== ws) return
-      this.handlers.onStatus?.('error')
-      this.log('error', 'WebSocket transport error')
-    }
-    ws.onclose = (event) => {
-      if (this.ws !== ws) return
-      this.ws = null
-      this.sentUpdates = []
-      this.clearOfflineGrace()
-      const detail = event.reason || `code ${event.code}`
-      this.log('info', `socket closed (${event.code})`)
-      if (this.serverError) {
-        this.handlers.onStatus?.('closed', detail)
-        this.failWaiters(new Error(detail))
-        return
-      }
-      this.handlers.onStatus?.('closed', detail)
-      void this.useOfflineState()
-      this.scheduleReconnect()
-    }
-  }
-
-  private clearReconnect(): void {
-    if (!this.reconnectTimer) return
-    clearTimeout(this.reconnectTimer)
-    this.reconnectTimer = null
-  }
-
-  private clearOfflineGrace(): void {
-    if (!this.offlineGraceTimer) return
-    clearTimeout(this.offlineGraceTimer)
-    this.offlineGraceTimer = null
-  }
-
-  private scheduleReconnect(): void {
-    if (this.closedByUser || this.reconnectTimer) return
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return
-    const delay = this.reconnectDelay
-    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 15_000)
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null
-      this.openSocket()
-    }, delay)
-  }
-
-  private reconnectNow(): void {
-    if (this.closedByUser || this.ws) return
-    this.clearReconnect()
-    this.reconnectDelay = 1_000
-    this.openSocket()
-  }
-
-  private async useOfflineState(): Promise<void> {
-    if (this.offline && this.initialBytes) {
-      this.handlers.onStatus?.('offline')
-      return
-    }
-    if (this.offlineLoad) return this.offlineLoad
-    this.offlineLoad = (async () => {
-      let state: Uint8Array | null = null
-      try {
-        state = await readCachedState(this.documentId)
-      } catch {
-        state = null
-      }
-      if (!state) {
-        this.handlers.onStatus?.('offline')
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          this.failWaiters(
-            new Error('This page is not cached for offline use'),
-          )
-        }
-        return
-      }
-      this.offline = true
-      this.handlers.onStatus?.('offline')
-      if (this.initialBytes) return
-      this.initialBytes = state
-      this.handlers.onInitial?.(state)
-      for (const waiter of this.initialWaiters.splice(0)) {
-        clearTimeout(waiter.timer)
-        waiter.resolve(state)
-      }
-      this.autoSubscribe()
-    })()
-    try {
-      await this.offlineLoad
-    } finally {
-      this.offlineLoad = null
-    }
+    this.subscribed = false
+    this.initialBytes = null
+    hub.subscribe(this, this.documentId, this.mode)
+    this.hubStartGraceTimer()
   }
 
   close(): void {
     this.closedByUser = true
-    this.clearReconnect()
-    this.clearOfflineGrace()
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', this.onlineHandler)
-    }
-    const ws = this.ws
-    this.ws = null
-    this.sentUpdates = []
-    if (ws && ws.readyState === WebSocket.OPEN) ws.close()
+    this.clearGrace()
+    hub.unsubscribe(this, this.documentId, this.mode)
     this.failWaiters(new Error('WebSocket closed by client'))
   }
 
   send(message: Record<string, unknown>): void {
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      throw new Error('WebSocket is not open')
-    }
-    const text = JSON.stringify(message)
-    ws.send(text)
-    this.log('out', text.length > 240 ? `${text.slice(0, 240)}…` : text)
+    hub.sendCommand(this.documentId, message)
+    this.log('out', 'command sent')
   }
 
   sendAwareness(update: Uint8Array): void {
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(
-      JSON.stringify({
-        type: 'awareness',
-        update: encodeBase64(update),
-      }),
-    )
+    hub.sendAwareness(this.documentId, update)
     this.log('out', `awareness ${update.length} B`)
   }
 
   requestAwareness(): void {
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(JSON.stringify({ type: 'awareness_request' }))
+    hub.requestAwareness(this.documentId)
     this.log('out', 'awareness_request')
   }
 
@@ -412,58 +809,16 @@ export class DocumentSocket {
         }`,
       )
     })
-
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      this.offline = true
+    if (!hub.sendUpdate(this, this.documentId, update, key)) {
       this.handlers.onStatus?.('offline')
-      if (typeof navigator !== 'undefined' && navigator.onLine) {
-        this.scheduleReconnect()
-      }
-      return
-    }
-    try {
-      this.sendFrames(ws, update)
-      this.sentUpdates.push({ key, update })
-    } catch {
-      this.offline = true
-      this.handlers.onStatus?.('offline')
-      this.scheduleReconnect()
-    }
-  }
-
-  private sendFrames(ws: WebSocket, update: Uint8Array): void {
-    const frames = chunkFrames(update)
-    for (const frame of frames) {
-      ws.send(frame as unknown as ArrayBuffer)
-    }
-    if (frames.length === 1) {
-      this.log('out', `binary Yrs update ${update.length} B`)
-    } else {
-      this.log(
-        'out',
-        `binary Yrs update ${update.length} B in ${frames.length} YRSCHNK1 frames`,
-      )
-    }
-  }
-
-  private sendPending(pending: PendingUpdate[]): void {
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    if (pending.length === 0) return
-    if (this.handlers.canWrite && !this.handlers.canWrite()) return
-    const now = Date.now()
-    const until = pendingFlushUntil.get(this.documentId) ?? 0
-    if (now < until) return
-    pendingFlushUntil.set(this.documentId, now + PENDING_FLUSH_WINDOW)
-    for (const entry of pending) {
-      this.sendFrames(ws, entry.update)
-      this.sentUpdates.push({ key: entry.key, update: entry.update })
     }
   }
 
   waitForInitial(timeoutMs = 20_000): Promise<Uint8Array> {
     if (this.initialBytes) return Promise.resolve(this.initialBytes)
+    if (this.subscribed && this.mode.kind === 'sections') {
+      return Promise.resolve(new Uint8Array())
+    }
     return new Promise<Uint8Array>((resolve, reject) => {
       const waiter: Waiter<Uint8Array> = {
         resolve: (bytes) => {
@@ -486,7 +841,7 @@ export class DocumentSocket {
   }
 
   requestSection(section: string, timeoutMs = 20_000): Promise<SectionMessage> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.subscribed) {
       const state = this.initialBytes
         ? Promise.resolve(this.initialBytes)
         : readCachedState(this.documentId)
@@ -501,6 +856,7 @@ export class DocumentSocket {
           const entry = snapshotSection(snapshot, section)
           return {
             type: 'section' as const,
+            document_id: this.documentId,
             section,
             present: entry.present,
             value: entry.value,
@@ -538,59 +894,62 @@ export class DocumentSocket {
     })
   }
 
-  private handleMessage(event: MessageEvent): void {
-    if (typeof event.data === 'string') {
-      this.handleText(event.data)
-      return
-    }
-
-    let frame: Uint8Array
-    if (event.data instanceof ArrayBuffer) {
-      frame = new Uint8Array(event.data)
-    } else if (event.data instanceof Blob) {
-      this.handlers.onError?.('Unexpected Blob WebSocket frame')
-      return
-    } else {
-      this.handlers.onError?.('Unexpected WebSocket frame type')
-      return
-    }
-
-    let update: Uint8Array | null
-    try {
-      update = this.assembler.push(frame)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.handlers.onError?.(message)
-      this.log('error', message)
-      return
-    }
-    if (!update) {
-      this.log('in', `YRSCHNK1 frame ${frame.length} B`)
-      return
-    }
-
-    this.incomingQueue = this.incomingQueue
-      .catch(() => undefined)
-      .then(() => this.processBinary(update))
+  hubStatus(status: SocketStatus, detail?: string): void {
+    if (this.closedByUser) return
+    this.handlers.onStatus?.(status, detail)
   }
 
-  private async processBinary(update: Uint8Array): Promise<void> {
-    if (this.awaitingServerInitial) {
-      this.awaitingServerInitial = false
-      this.clearOfflineGrace()
-      await this.handleServerInitial(update)
+  hubStartGraceTimer(): void {
+    if (this.closedByUser || this.initialBytes) return
+    this.clearGrace()
+    if (this.mode.kind === 'sections') return
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null
+      if (!this.initialBytes) void this.useOfflineState()
+    }, OFFLINE_GRACE_MS)
+  }
+
+  hubOffline(): void {
+    if (this.closedByUser) return
+    void this.useOfflineState()
+  }
+
+  hubFatal(): void {
+    if (this.closedByUser) return
+    this.closedByUser = true
+    this.clearGrace()
+    this.failWaiters(new Error('The document is no longer available'))
+    this.handlers.onStatus?.('closed', 'The document is no longer available')
+  }
+
+  hubSubscribed(message: SubscribedMessage): void {
+    if (this.closedByUser) return
+    this.subscribed = true
+    this.clearGrace()
+    this.handlers.onSubscribed?.(message.scope)
+    if (this.mode.kind === 'sections' && !this.initialBytes) {
+      for (const waiter of this.initialWaiters.splice(0)) {
+        clearTimeout(waiter.timer)
+        waiter.resolve(new Uint8Array())
+      }
+    }
+  }
+
+  hubPreparingResync(): void {
+    if (this.closedByUser) return
+    if (this.initialBytes) this.awaitingResync = true
+  }
+
+  hubBinary(_documentId: string, update: Uint8Array): void {
+    if (this.closedByUser) return
+    if (this.mode.kind === 'sections') return
+    if (!this.initialBytes || this.awaitingResync) {
+      this.awaitingResync = false
+      void this.handleServerInitial(update)
       return
     }
-    const documentEvent = this.pendingEvents.shift() ?? null
-    // Render first; IndexedDB persistence is best-effort and must not add a
-    // disk round-trip to the collaborative update latency.
-    this.handlers.onUpdate?.(update, documentEvent)
-    this.log(
-      'in',
-      `binary Yrs update ${update.length} B${
-        documentEvent ? ` for document_event #${documentEvent.id}` : ''
-      }`,
-    )
+    const event = this.pendingEvents.shift() ?? null
+    this.handlers.onUpdate?.(update, event)
     void cacheDocumentUpdate(this.documentId, update).catch((error) => {
       this.log(
         'error',
@@ -601,7 +960,99 @@ export class DocumentSocket {
     })
   }
 
+  hubDocumentEvent(message: DocumentEventMessage): void {
+    if (this.closedByUser) return
+    this.pendingEvents.push(message)
+  }
+
+  hubSectionEvent(message: SectionEventMessage): void {
+    if (this.closedByUser) return
+    this.handlers.onSectionEvent?.(message)
+  }
+
+  hubSection(message: SectionMessage): void {
+    if (this.closedByUser) return
+    const waiters = this.sectionWaiters.get(message.section)
+    const waiter = waiters?.shift()
+    if (waiter) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(message)
+    }
+    this.handlers.onSection?.(message)
+  }
+
+  hubAwareness(base64: string): void {
+    if (this.closedByUser) return
+    try {
+      this.handlers.onAwareness?.(decodeBase64(base64))
+    } catch (error) {
+      this.log(
+        'error',
+        `invalid awareness update: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+  }
+
+  hubAwarenessRequest(): void {
+    if (this.closedByUser) return
+    this.handlers.onAwarenessRequest?.()
+  }
+
+  hubError(message: string): void {
+    if (this.closedByUser) return
+    this.handlers.onError?.(message)
+  }
+
+  hubLog(direction: LogEntry['direction'], text: string): void {
+    if (this.closedByUser) return
+    this.handlers.onLog?.({ at: Date.now(), direction, text })
+  }
+
+  private async useOfflineState(): Promise<void> {
+    if (this.initialBytes) {
+      this.handlers.onStatus?.('offline')
+      return
+    }
+    if (this.offlineLoad) return this.offlineLoad
+    this.offlineLoad = (async () => {
+      let state: Uint8Array | null = null
+      try {
+        state = await readCachedState(this.documentId)
+      } catch {
+        state = null
+      }
+      if (!state) {
+        this.handlers.onStatus?.('offline')
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          this.failWaiters(new Error('This page is not cached for offline use'))
+        }
+        return
+      }
+      this.handlers.onStatus?.('offline')
+      if (this.initialBytes) return
+      this.initialBytes = state
+      this.handlers.onInitial?.(state)
+      for (const waiter of this.initialWaiters.splice(0)) {
+        clearTimeout(waiter.timer)
+        waiter.resolve(state)
+      }
+      if (this.mode.kind === 'sections') {
+        await this.emitSectionSnapshot(state)
+      }
+      this.sendPending(await readPendingUpdates(this.documentId))
+    })()
+    try {
+      await this.offlineLoad
+    } finally {
+      this.offlineLoad = null
+    }
+  }
+
   private async handleServerInitial(serverState: Uint8Array): Promise<void> {
+    this.clearGrace()
+    const resync = this.initialBytes !== null
     let state = serverState
     let pending: PendingUpdate[] = []
     try {
@@ -616,42 +1067,22 @@ export class DocumentSocket {
         }`,
       )
     }
-
-    this.offline = false
-    this.handlers.onStatus?.('open')
-    if (!this.initialBytes) {
-      this.initialBytes = state
-      this.log('in', `initial Yrs state ${serverState.length} B`)
-      this.handlers.onInitial?.(state)
-      for (const waiter of this.initialWaiters.splice(0)) {
-        clearTimeout(waiter.timer)
-        waiter.resolve(state)
-      }
-      this.autoSubscribe()
-      this.sendPending(pending)
-      return
-    }
-
     this.initialBytes = state
-    this.log(
-      'in',
-      `server resync ${serverState.length} B with ${pending.length} pending update(s)`,
-    )
-    if (this.mode.kind === 'sections') {
-      try {
-        await this.emitSectionSnapshot(state)
-      } catch (error) {
-        this.log(
-          'error',
-          `could not read resynced sections: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        )
-      }
-    } else {
-      this.handlers.onUpdate?.(state, null)
+    if (!this.subscribed) {
+      this.subscribed = true
     }
-    this.autoSubscribe()
+    if (resync) {
+      this.handlers.onUpdate?.(state, null)
+    } else {
+      this.handlers.onInitial?.(state)
+    }
+    for (const waiter of this.initialWaiters.splice(0)) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(state)
+    }
+    if (this.mode.kind === 'sections') {
+      await this.emitSectionSnapshot(state)
+    }
     this.sendPending(pending)
   }
 
@@ -663,6 +1094,7 @@ export class DocumentSocket {
       const entry = snapshotSection(snapshot, section)
       this.handlers.onSectionEvent?.({
         type: 'section_event',
+        document_id: this.documentId,
         id: 0,
         section,
         present: entry.present,
@@ -671,118 +1103,22 @@ export class DocumentSocket {
     }
   }
 
-  private async emitOfflineSubscription(): Promise<void> {
-    if (this.mode.kind === 'sections') {
-      if (!this.initialBytes) return
-      await this.emitSectionSnapshot(this.initialBytes)
-      return
-    }
-    this.handlers.onSubscribed?.(this.mode.kind)
-  }
-
-  private handleText(text: string): void {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      this.handlers.onError?.('Server sent invalid JSON')
-      this.log('error', `invalid JSON: ${text.slice(0, 120)}`)
-      return
-    }
-    if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
-      this.handlers.onError?.('Server sent a message without a type')
-      return
-    }
-
-    const message = parsed as ServerMessage
-    this.log('in', serverSummary(message))
-    switch (message.type) {
-      case 'document_event':
-        this.pendingEvents.push(message)
-        break
-      case 'section_event':
-        this.handlers.onSectionEvent?.(message)
-        break
-      case 'section': {
-        const waiters = this.sectionWaiters.get(message.section)
-        const waiter = waiters?.shift()
-        if (waiter) {
-          clearTimeout(waiter.timer)
-          waiter.resolve(message)
-        }
-        this.handlers.onSection?.(message)
-        break
-      }
-      case 'subscribed':
-        this.handlers.onSubscribed?.(message.scope)
-        break
-      case 'update_ack': {
-        const sent = this.sentUpdates.shift()
-        if (sent) {
-          void removePendingUpdates(this.documentId, [sent.key]).catch(
-            (error) => {
-              this.log(
-                'error',
-                `could not clear a synced update: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              )
-            },
-          )
-        }
-        break
-      }
-      case 'awareness':
-        try {
-          this.handlers.onAwareness?.(decodeBase64(message.update))
-        } catch (error) {
-          this.log(
-            'error',
-            `invalid awareness update: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          )
-        }
-        break
-      case 'awareness_request':
-        this.handlers.onAwarenessRequest?.()
-        break
-      case 'error':
-        this.serverError = true
-        this.handlers.onError?.(message.message)
-        break
+  private sendPending(pending: PendingUpdate[]): void {
+    if (pending.length === 0) return
+    if (this.handlers.canWrite && !this.handlers.canWrite()) return
+    const now = Date.now()
+    const until = pendingFlushUntil.get(this.documentId) ?? 0
+    if (now < until) return
+    pendingFlushUntil.set(this.documentId, now + PENDING_FLUSH_WINDOW)
+    for (const entry of pending) {
+      hub.sendUpdate(this, this.documentId, entry.update, entry.key)
     }
   }
 
-  private autoSubscribe(): void {
-    if (this.mode.kind === 'sections' && this.mode.sections.length === 0) {
-      this.handlers.onError?.('Section subscription needs at least one section')
-      return
-    }
-    const ws = this.ws
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try {
-        if (this.mode.kind === 'document') {
-          this.send({ type: 'subscribe_document' })
-        } else if (this.mode.kind === 'sections') {
-          this.send({ type: 'subscribe_sections', sections: this.mode.sections })
-        }
-      } catch {
-        // The socket may have closed between the initial frame and subscribe.
-        this.log('info', 'subscription skipped: socket is closed')
-      }
-      return
-    }
-    if (this.offline) {
-      void this.emitOfflineSubscription().catch((error) => {
-        this.log(
-          'error',
-          `could not emit offline sections: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        )
-      })
-    }
+  private clearGrace(): void {
+    if (!this.graceTimer) return
+    clearTimeout(this.graceTimer)
+    this.graceTimer = null
   }
 
   private failWaiters(error: Error): void {

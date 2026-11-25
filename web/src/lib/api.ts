@@ -2,11 +2,10 @@ import type {
   AccessRelation,
   AccountSummary,
   DocumentActivity,
-  DocumentAudit,
-  DocumentSearchResult,
   DocumentSummary,
   HistoryEvent,
   Page,
+  UserSummary,
   WhoAmI,
 } from './types'
 
@@ -90,15 +89,6 @@ export const api = {
     )
   },
 
-  getDocumentAudit(id: string, actorId?: string): Promise<DocumentAudit> {
-    const query = actorId
-      ? `?actor_id=${encodeURIComponent(actorId)}`
-      : ''
-    return jsonRequest<DocumentAudit>(
-      `/documents/${encodeURIComponent(id)}/audit${query}`,
-    )
-  },
-
   getDocumentAccess(
     id: string,
   ): Promise<{
@@ -119,6 +109,10 @@ export const api = {
 
   listAccounts(): Promise<AccountSummary[]> {
     return jsonRequest<AccountSummary[]>('/accounts')
+  },
+
+  listUsers(): Promise<UserSummary[]> {
+    return jsonRequest<UserSummary[]>('/users')
   },
 
   createAccount(
@@ -218,23 +212,9 @@ export const api = {
     limit = 10,
     properties: Record<string, string> = {},
     trashed = false,
-  ): Promise<Page<DocumentSummary>> {    return jsonRequest<Page<DocumentSummary>>(
+  ): Promise<Page<DocumentSummary>> {
+    return jsonRequest<Page<DocumentSummary>>(
       `/documents?${documentQuery(cursor, limit, properties, trashed)}`,
-    )
-  },
-
-  searchDocuments(
-    query: string,
-    limit = 20,
-    trashed = false,
-  ): Promise<Page<DocumentSearchResult>> {
-    const params = new URLSearchParams({
-      q: query,
-      limit: String(limit),
-    })
-    if (trashed) params.set('trash', 'true')
-    return jsonRequest<Page<DocumentSearchResult>>(
-      `/documents/search?${params.toString()}`,
     )
   },
 

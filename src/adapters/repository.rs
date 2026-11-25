@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -9,8 +9,8 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
-        DocumentActivity, DocumentAuditEntry, DocumentRepository, DocumentSectionChange,
-        DocumentSummary, DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
+        DocumentActivity, DocumentRepository, DocumentSectionChange, DocumentSummary,
+        DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
     },
 };
 
@@ -133,6 +133,37 @@ impl AccessRepository for InMemoryAccessRepository {
             .collect())
     }
 
+    async fn list_workspace_member_ids(
+        &self,
+        workspace_folder: &str,
+    ) -> Result<Vec<String>, String> {
+        let prefix = format!("{workspace_folder}/");
+        let relations = self.relations.lock().await;
+        let blocked: HashSet<&str> = relations
+            .iter()
+            .filter_map(|((subject, kind, id), relation)| {
+                (kind == "folder" && id == workspace_folder && relation == "blocked")
+                    .then_some(subject.as_str())
+            })
+            .collect();
+        let mut member_ids = relations
+            .iter()
+            .filter_map(|((subject, kind, id), relation)| {
+                if kind != "folder"
+                    || subject == crate::auth::PUBLIC_SUBJECT
+                    || blocked.contains(subject.as_str())
+                    || (relation != "viewer" && relation != "editor")
+                {
+                    return None;
+                }
+                (id == workspace_folder || id.starts_with(&prefix)).then(|| subject.clone())
+            })
+            .collect::<Vec<_>>();
+        member_ids.sort();
+        member_ids.dedup();
+        Ok(member_ids)
+    }
+
     async fn set_relation(
         &self,
         subject_id: &str,
@@ -214,7 +245,6 @@ struct MemoryDocument {
     snapshot: Vec<u8>,
     snapshot_event_id: i64,
     events: Vec<DocumentUpdate>,
-    audit: Vec<DocumentAuditEntry>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
@@ -226,7 +256,6 @@ struct MemoryDocument {
 pub struct InMemoryDocumentRepository {
     documents: Mutex<HashMap<Uuid, MemoryDocument>>,
     next_event_id: Mutex<i64>,
-    next_audit_id: Mutex<i64>,
 }
 
 #[async_trait::async_trait]
@@ -240,7 +269,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 snapshot: CrdtDocument::new().encode_state(),
                 snapshot_event_id: 0,
                 events: Vec::new(),
-                audit: Vec::new(),
                 created_at: now,
                 updated_at: now,
                 deleted_at: None,
@@ -339,11 +367,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect::<Vec<_>>();
         let mut crdt = CrdtDocument::restore(&document.snapshot, &updates)
             .map_err(|error| error.to_string())?;
-        let previous_properties = document.properties.clone();
-        let previous_page_sections = crdt
-            .get_page_sections()
-            .map_err(|error| error.to_string())?;
-        let previous_section_count = previous_page_sections.len();
         let delta = crdt
             .apply_update_and_encode_delta(update)
             .map_err(|error| error.to_string())?;
@@ -359,11 +382,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let page_sections = crdt
-            .get_page_sections()
-            .map_err(|error| error.to_string())?;
-        let section_count = page_sections.len();
-        let page_sections_changed = previous_page_sections != page_sections;
         if let Some(projected) = crdt
             .get_properties()
             .ok()
@@ -382,8 +400,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         let mut next_event_id = self.next_event_id.lock().await;
         *next_event_id += 1;
-        let had_section_change = !section_changes.is_empty();
-        let section_initialized = previous_section_count == 0 && section_count > 0;
         let event = DocumentUpdate {
             id: *next_event_id,
             actor_id: actor_id.to_string(),
@@ -395,41 +411,6 @@ impl DocumentRepository for InMemoryDocumentRepository {
         document.updated_at = event.created_at;
         document.snapshot = crdt.encode_state();
         document.snapshot_event_id = event.id;
-
-        let (audit_action, audit_detail) = crate::audit::describe_document_change(
-            &previous_properties,
-            &document.properties,
-            previous_section_count,
-            section_count,
-        );
-        if !section_initialized
-            && (audit_action != "edited" || had_section_change || page_sections_changed)
-        {
-            let coalesce_index = if matches!(audit_action, "edited" | "renamed") {
-                document.audit.iter().rposition(|entry| {
-                    entry.action == audit_action
-                        && entry.actor_id.as_deref() == Some(actor_id)
-                        && event.created_at - entry.created_at < ChronoDuration::minutes(10)
-                })
-            } else {
-                None
-            };
-            if let Some(index) = coalesce_index {
-                let entry = &mut document.audit[index];
-                entry.detail = audit_detail;
-                entry.created_at = event.created_at;
-            } else {
-                let mut next_audit_id = self.next_audit_id.lock().await;
-                *next_audit_id += 1;
-                document.audit.push(DocumentAuditEntry {
-                    id: *next_audit_id,
-                    actor_id: Some(actor_id.to_string()),
-                    action: audit_action.to_string(),
-                    detail: audit_detail,
-                    created_at: event.created_at,
-                });
-            }
-        }
         Ok(Some(event))
     }
 
@@ -463,99 +444,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let Some(document) = documents.get(&id) else {
             return Ok(None);
         };
-        let (author_id, author_at) = document
-            .audit
-            .iter()
-            .find(|entry| entry.action == "created")
-            .map(|entry| (entry.actor_id.clone(), Some(entry.created_at)))
-            .or_else(|| {
-                document
-                    .events
-                    .first()
-                    .map(|event| (Some(event.actor_id.clone()), Some(event.created_at)))
-            })
-            .unwrap_or((None, None));
-        let (last_editor_id, last_editor_at) = document
-            .audit
-            .iter()
-            .rev()
-            .find(|entry| crate::audit::is_content_audit_action(&entry.action))
-            .map(|entry| (entry.actor_id.clone(), Some(entry.created_at)))
-            .or_else(|| {
-                document
-                    .events
-                    .last()
-                    .map(|event| (Some(event.actor_id.clone()), Some(event.created_at)))
-            })
-            .unwrap_or((None, None));
+        let author = document.events.first();
+        let last_editor = document.events.last();
         Ok(Some(DocumentActivity {
-            author_id,
-            author_at,
-            last_editor_id,
-            last_editor_at,
+            author_id: author.map(|event| event.actor_id.clone()),
+            author_at: author.map(|event| event.created_at),
+            last_editor_id: last_editor.map(|event| event.actor_id.clone()),
+            last_editor_at: last_editor.map(|event| event.created_at),
         }))
-    }
-
-    async fn record_document_audit(
-        &self,
-        id: Uuid,
-        actor_id: Option<&str>,
-        action: &str,
-        detail: Option<&str>,
-    ) -> Result<(), String> {
-        let mut documents = self.documents.lock().await;
-        let Some(document) = documents.get_mut(&id) else {
-            return Ok(());
-        };
-        let mut next_audit_id = self.next_audit_id.lock().await;
-        *next_audit_id += 1;
-        document.audit.push(DocumentAuditEntry {
-            id: *next_audit_id,
-            actor_id: actor_id.map(str::to_string),
-            action: action.to_string(),
-            detail: detail.map(str::to_string),
-            created_at: Utc::now(),
-        });
-        Ok(())
-    }
-
-    async fn list_document_audit(
-        &self,
-        id: Uuid,
-        actor_id: Option<&str>,
-        limit: i64,
-    ) -> Result<Option<Vec<DocumentAuditEntry>>, String> {
-        let documents = self.documents.lock().await;
-        let Some(document) = documents.get(&id) else {
-            return Ok(None);
-        };
-        Ok(Some(
-            document
-                .audit
-                .iter()
-                .rev()
-                .filter(|entry| {
-                    actor_id.is_none_or(|actor_id| entry.actor_id.as_deref() == Some(actor_id))
-                })
-                .take(limit.max(0) as usize)
-                .cloned()
-                .collect(),
-        ))
-    }
-
-    async fn list_document_audit_actors(&self, id: Uuid) -> Result<Option<Vec<String>>, String> {
-        let documents = self.documents.lock().await;
-        let Some(document) = documents.get(&id) else {
-            return Ok(None);
-        };
-        let mut actors = document
-            .audit
-            .iter()
-            .filter_map(|entry| entry.actor_id.clone())
-            .collect::<Vec<_>>();
-        actors.sort();
-        actors.dedup();
-        Ok(Some(actors))
     }
 
     async fn update_document_properties(

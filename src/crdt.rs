@@ -1,20 +1,21 @@
 use std::collections::BTreeMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use chrono::{DateTime, NaiveDate};
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::{
-    Any, Array, ArrayRef, Doc, In, Map, MapRef, ReadTxn, StateVector, Transact, Update,
-    types::ToJson, updates::decoder::Decode,
+    Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, Observable, ReadTxn, StateVector,
+    Transact, Update,
+    types::{Event, ToJson},
+    updates::decoder::Decode,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use yrs::{DeepObservable, types::Event};
 
 const SHAPE_DEFINITION: &str = "definition";
 
@@ -259,6 +260,14 @@ fn is_reference_annotation(value: &Value) -> bool {
                     .is_some_and(|section| !section.trim().is_empty())
             });
     }
+    if let Some(Value::Object(properties)) = annotation.get("properties") {
+        return !properties.is_empty()
+            && properties.values().all(|property| {
+                property
+                    .as_str()
+                    .is_some_and(|property| !property.trim().is_empty())
+            });
+    }
     if let Some(Value::Array(properties)) = annotation.get("properties") {
         return !properties.is_empty()
             && properties.iter().all(|property| {
@@ -330,6 +339,11 @@ pub struct CrdtDocument {
     properties: MapRef,
     page_sections: MapRef,
     page_section_order: ArrayRef,
+    /// Set whenever a structural root (shape, sections, properties, page
+    /// layout) changes. Rich-text fragments are separate roots, so ordinary
+    /// typing does not set it. Used to skip full snapshot validation on the
+    /// collaborative hot path.
+    structure_changed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
 }
@@ -348,6 +362,35 @@ impl CrdtDocument {
         let properties = doc.get_or_insert_map(PROPERTIES_SECTION);
         let page_sections = doc.get_or_insert_map(PAGE_SECTIONS_ROOT);
         let page_section_order = doc.get_or_insert_array(PAGE_SECTION_ORDER_ROOT);
+        let structure_changed = Arc::new(AtomicBool::new(false));
+        let observed_structure = structure_changed.clone();
+        shape.observe_deep("shape_changes", move |_txn, events| {
+            if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                observed_structure.store(true, Ordering::Relaxed);
+            }
+        });
+        let observed_structure = structure_changed.clone();
+        sections.observe_deep("section_structure", move |_txn, events| {
+            if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                observed_structure.store(true, Ordering::Relaxed);
+            }
+        });
+        let observed_structure = structure_changed.clone();
+        properties.observe_deep("property_structure", move |_txn, events| {
+            if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                observed_structure.store(true, Ordering::Relaxed);
+            }
+        });
+        let observed_structure = structure_changed.clone();
+        page_sections.observe_deep("page_section_structure", move |_txn, events| {
+            if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                observed_structure.store(true, Ordering::Relaxed);
+            }
+        });
+        let observed_structure = structure_changed.clone();
+        page_section_order.observe("page_section_order_structure", move |_txn, _event| {
+            observed_structure.store(true, Ordering::Relaxed);
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -382,6 +425,7 @@ impl CrdtDocument {
             properties,
             page_sections,
             page_section_order,
+            structure_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
         }
@@ -637,16 +681,20 @@ impl CrdtDocument {
         Ok(())
     }
 
-    pub fn section_type(&self, section: &str) -> Result<SectionType, CrdtError> {
+    fn shape_snapshot(&self) -> Result<Option<ObjectShape>, CrdtError> {
         let txn = self.doc.transact();
-        let shape: ObjectShape = self
-            .shape
+        self.shape
             .get(&txn, SHAPE_DEFINITION)
             .map(|value| any_to_json(value.to_json(&txn)))
             .transpose()?
             .map(serde_json::from_value)
             .transpose()
-            .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?
+            .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))
+    }
+
+    pub fn section_type(&self, section: &str) -> Result<SectionType, CrdtError> {
+        let shape = self
+            .shape_snapshot()?
             .ok_or_else(|| CrdtError::UnknownShape("document".to_string()))?;
         shape
             .sections
@@ -659,15 +707,8 @@ impl CrdtDocument {
     }
 
     pub fn snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
+        let shape = self.shape_snapshot()?;
         let txn = self.doc.transact();
-        let shape = self
-            .shape
-            .get(&txn, SHAPE_DEFINITION)
-            .map(|value| any_to_json(value.to_json(&txn)))
-            .transpose()?
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
         let sections_value = any_to_json(self.sections.to_json(&txn))?;
         let sections = serde_json::from_value(sections_value)
             .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
@@ -717,12 +758,22 @@ impl CrdtDocument {
         update_bytes: &[u8],
     ) -> Result<Vec<u8>, CrdtError> {
         self.take_section_changes();
-        let before_snapshot = self.snapshot()?;
+        let before_shape = self.shape_snapshot()?;
         let before = self.state_vector();
+        self.structure_changed.store(false, Ordering::Relaxed);
         self.apply_update_unchecked(update_bytes)?;
-        let after_snapshot = self.snapshot()?;
-        after_snapshot.validate()?;
-        validate_transition(&before_snapshot, &after_snapshot)?;
+        // Rich-text fragments live in their own roots, so a typing update
+        // leaves every structural root untouched. Skip the full JSON snapshot
+        // and transition validation in that (dominant) case.
+        if self.structure_changed.swap(false, Ordering::Relaxed) {
+            let after_snapshot = self.snapshot()?;
+            after_snapshot.validate()?;
+            if let Some(shape) = &before_shape
+                && after_snapshot.shape.as_ref() != Some(shape)
+            {
+                return Err(CrdtError::ShapeConflict(shape.name.clone()));
+            }
+        }
         let after = self.state_vector();
         if before == after {
             return Ok(update_bytes.to_vec());
@@ -731,17 +782,31 @@ impl CrdtDocument {
     }
 
     pub fn apply_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
-        let before = self.snapshot()?;
-        let mut candidate = Self::new();
-        candidate.apply_update_unchecked(&self.encode_state())?;
-        candidate.apply_update_unchecked(update_bytes)?;
-        let after = candidate.snapshot()?;
-        after.validate()?;
-        validate_transition(&before, &after)?;
+        // The optimistic path avoids copying the whole document. Keep a
+        // binary backup so a rejected structural update still leaves the
+        // caller's document intact.
+        let backup = self.encode_state();
+        let before_shape = self.shape_snapshot()?;
+        self.structure_changed.store(false, Ordering::Relaxed);
+        let result = (|| {
+            self.apply_update_unchecked(update_bytes)?;
+            if self.structure_changed.swap(false, Ordering::Relaxed) {
+                let after = self.snapshot()?;
+                after.validate()?;
+                if let Some(shape) = &before_shape
+                    && after.shape.as_ref() != Some(shape)
+                {
+                    return Err(CrdtError::ShapeConflict(shape.name.clone()));
+                }
+            }
+            Ok(())
+        })();
         #[cfg(not(target_arch = "wasm32"))]
-        candidate.take_section_changes();
-
-        *self = candidate;
+        self.take_section_changes();
+        if let Err(error) = result {
+            *self = Self::restore(&backup, &[])?;
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -802,15 +867,6 @@ impl CrdtSnapshot {
         }
         Ok(())
     }
-}
-
-fn validate_transition(before: &CrdtSnapshot, after: &CrdtSnapshot) -> Result<(), CrdtError> {
-    if let Some(shape) = &before.shape
-        && after.shape.as_ref() != Some(shape)
-    {
-        return Err(CrdtError::ShapeConflict(shape.name.clone()));
-    }
-    Ok(())
 }
 
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
@@ -1151,6 +1207,15 @@ mod tests {
                 }),
             })
             .unwrap();
+        document
+            .set_section(&SetSection {
+                section: "related".into(),
+                value: serde_json::json!({
+                    "$ref": "document-uuid",
+                    "properties": {"label": "title", "done": "completed"}
+                }),
+            })
+            .unwrap();
 
         for value in [
             serde_json::json!({}),
@@ -1163,6 +1228,9 @@ mod tests {
             serde_json::json!({"$ref": "document-uuid", "properties": []}),
             serde_json::json!({"$ref": "document-uuid", "properties": ["status", ""]}),
             serde_json::json!({"$ref": "document-uuid", "properties": "status"}),
+            serde_json::json!({"$ref": "document-uuid", "properties": {}}),
+            serde_json::json!({"$ref": "document-uuid", "properties": {"label": ""}}),
+            serde_json::json!({"$ref": "document-uuid", "properties": {"label": 1}}),
             serde_json::json!({"$ref": "document-uuid", "section": "done", "sections": ["label"]}),
             serde_json::json!({"$ref": "document-uuid", "object_id": "old-model"}),
             serde_json::json!({"$ref": "document-uuid", "version": 1}),

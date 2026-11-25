@@ -93,7 +93,6 @@ edits.
   fuzzy and covers page titles and folder names, keeps parent folders visible,
   and only considers pages the current session can read. It uses the local
   tree, cache, and auth model, so it works offline.
-- The same ranking is exposed by `GET /documents/search` for online consumers.
 - **Trash** is a collapsible section at the bottom of the page tree, above the
   account/settings footer. Expanding it groups trashed pages by folder, shows
   when each page was deleted, and offers a one-click restore. Trashed pages can
@@ -150,8 +149,9 @@ Trashed pages disappear from the tree and reject new updates. The **Trash**
 button in the sidebar shows them with their deletion date and a Restore action.
 The backend permanently purges trashed pages 30 days after deletion.
 
-Restoring a page only makes it visible again if its properties match a folder
-filter; otherwise the next orphan check moves it back to the trash.
+Restoring a page makes it visible in the sidebar again only if its properties
+match a folder filter. Pages without a folder remain in the workspace page index
+and can still be referenced or opened directly.
 
 ## Page template
 
@@ -159,7 +159,7 @@ Each page uses this immutable shape:
 
 | Section | Type |
 |---|---|
-| `checklist` | view (`content_type: "checklist"`, sections `done` and `label`) |
+| `checklist` | array of page references |
 | `scratch` | string (used by dev-tools stress tests) |
 
 Page properties are not a shaped section. They live in a reserved `properties`
@@ -187,53 +187,54 @@ Page section layout is independent of the shape:
 - A page link is a typed reference property, not a special section.
 
 The initial text section stores its HTML in the section value and mirrors edits
-through a Yjs `XmlFragment` keyed by the section id. The checklist section
-remains a shaped `view` whose value references checklist item documents.
+through a Yjs `XmlFragment` keyed by the section id. The checklist section is an
+array of page references. Entries can be local checklist pages or a source
+page's checklist entries.
 
 `content_type`, `folder`, and `parent` are not stored in that map. They remain
 REST-only structural metadata so folder moves and permission checks stay
 server-authoritative. All other properties can be changed while offline and
 sync with the document CRDT.
 
-The `checklist` section is a `view` whose content type is `checklist`:
+Each checklist entry is a page reference with its own label and checked
+property mapping:
 
 ```json
 {
-  "type": "view",
-  "content_type": "checklist",
-  "sections": {
-    "label": {"name": "Label", "type": "string", "target": "label"},
-    "done": {"name": "Done", "type": "boolean", "target": "done"}
+  "$ref": "<page-uuid>",
+  "properties": {
+    "label": "title",
+    "done": "done"
   }
 }
 ```
 
-Its value stores an array of references to checklist documents:
+Property paths resolve first in the referenced page’s `properties` map, then in
+its shaped sections (for legacy checklist-item documents). New checklist pages
+are ordinary `content_type: page` documents with `title` and `done` properties
+and a `parent`; they do not need a folder or a sidebar entry to be referenced.
+The pencil on each row opens the entry editor for that item; the `#` action
+beside **+ Add** opens the same editor for a new entry. The document field is a
+searchable dropdown. Choose a readable page, then pick the label and checked
+properties (or create a boolean property) to add it. The editor floats above
+its anchor when there is not enough room below. Removing an entry added from an
+existing page does not delete that page.
+Drag an entry by its handle to reorder it, or focus the handle and press
+Alt+↑/↓. Reordering writes only the page’s reference array, not the referenced
+pages.
+
+A view can also source another page’s checklist. Adding a View block with
+`/view` and choosing a source page stores a section reference in the checklist
+array (new pages use a one-element array; legacy view pages use a single
+reference):
 
 ```json
-{"$ref":"<item-uuid>","sections":["label","done"]}
+[{"$ref":"<source-page-uuid>","section":"checklist"}]
 ```
 
-Each view section maps a role key and display name to a target child section and
-expected type. New checklist documents receive a `checklist-item` shape with
-those target sections. The front end uses the view content type to choose the
-checklist renderer, subscribes only to the selected target sections per entry, and
-renders the values as one object. Missing entry sections are displayed as their
-zero values (`""` and `false`) and can be set again from the page. Drag an
-entry by its handle to reorder it, or focus the handle and press Alt+↑/↓.
-Reordering writes only the page’s reference array, not the child documents.
-
-A checklist can also be linked to another page’s checklist. Typing `#` in the
-checklist heading and choosing a page stores a section reference directly in the
-checklist section:
-
-```json
-{"$ref":"<source-page-uuid>","section":"checklist"}
-```
-
-The front end resolves that source section, clones its checklist view live, and
-routes add/remove/reorder operations back to the source section. This keeps the
-link in the document data instead of relying on a frontend-only property name.
+The front end resolves the source array and routes add/remove/reorder operations
+back to the source section, using each entry’s own property mapping. Choosing
+**Local entries** clears the source and uses the page’s own checklist array.
 
 The page section vector can be reordered by dragging a section handle or with
 Alt+↑/↓. Reordering only moves the section id in `page_section_order`; section
@@ -242,9 +243,11 @@ at the requested index. Removing it deletes both.
 
 Hovering a page section reveals a `+` button at the end of its left-side drag
 lane. It opens a local draft below that section. Typing plain text and pressing
-Enter creates a text section; typing `/` opens a section-type menu for Text or
-Checklist. Nothing is written to the page until the draft is committed, so
-cancelling the draft creates nothing.
+Enter creates a text section; typing `/` at the beginning of the draft opens a
+section-type menu for Text, Checklist, or View. Choosing View replaces a local
+checklist block with a view block. The view can keep local entries or use a
+source checklist selected at the top. Nothing is written to the page until the
+draft is committed, so cancelling the draft creates nothing.
 
 Text sections are generic id/value entries in the `page_sections` map. Each
 section ID is stable and sections are addressed by that ID directly. Sections
@@ -252,8 +255,9 @@ can be reordered or removed the same way. Every section exposes a delete `×` in
 the right gutter; deleting a built-in section removes it from the order after
 confirmation, while an empty text section deletes immediately.
 
-The checklist heading is a compact rich-text editor that includes its emoji
-icon as editable content and defaults to an H1. Checklist item labels use the
+The checklist heading is a compact rich-text editor. New checklists start with
+an empty H2 and a “Checklist title” placeholder, and the legacy default
+“☑ Checklist” heading is reset to an empty H2. Checklist item labels use the
 same compact editor. Section title metadata no longer exists; labels are
 generic by section kind.
 
@@ -272,8 +276,9 @@ The page context menu opens a searchable emoji picker.
 Each page shows a table of CRDT-backed properties, including the page `title`.
 Writable pages can add a property, choose its type, edit its value, and delete
 it. Supported types are `string`, `url`, `reference` (another document),
-`integer`, `float`, `date`, `list`, `dict`, and `coordinates` (`lat, lng`).
-Reference values use a document picker. Lists expand into child rows with a
+`user` (a workspace member), `integer`, `float`, `date`, `list`, `dict`, and
+`coordinates` (`lat, lng`). Reference values use a document picker and user
+values use the workspace member directory. Lists expand into child rows with a
 single shared item type. Dictionaries expand into editable entries whose values
 are themselves typed properties, so dictionaries and lists can nest recursively.
 Structural metadata such as `folder` and `content_type` is not shown in this
@@ -293,8 +298,12 @@ menu when text is selected, including inline marks, headings, lists, quotes,
 code, a text-color palette, and link editing with separate label and URL
 inputs. Typing `#` opens a document picker, then a table picker for the chosen
 document’s textual sections and properties. The selection is inserted as an
-inline document reference. Outgoing references are extracted from the rendered
-rich text at runtime; they are not stored as a page property. Referenced
+inline document reference. Typing `@` opens the workspace member picker and
+inserts an inline user mention; the `@me` alias resolves to the signed-in
+account. Mentions store the user id and render the current username, so renaming
+a user updates every mention after the directory refreshes. Outgoing references
+are extracted from the rendered rich text at runtime; they are not stored as a
+page property. Referenced
 sections keep live section subscriptions, so their inline labels update when the
 target document section changes. Nested references inside referenced rich text
 are resolved and subscribed recursively, with cycle and depth guards to prevent
@@ -329,6 +338,13 @@ If the socket is offline, text edits still go through the normal Yjs update
 queue and are replayed when the connection returns. Awareness is re-sent and
 re-requested on reconnect.
 
+The client opens a single physical WebSocket at `/ws` and multiplexes every
+document subscription over it: the open page, workspace index, checklist item
+documents, and reference labels. Subscriptions are refcounted per document and
+mode; the hub keeps a small Yjs replica so a new subscriber can be served
+without another full-state transfer. Binary frames carry the 16-byte document
+id before the Yrs update or `YRSCHNK1` chunks.
+
 ### Sidebar layout
 
 On desktop the sidebar has a resize handle on its right edge. Drag it, or focus
@@ -349,7 +365,10 @@ on collaboration cursors. **Settings** opens a drawer with:
 - **Users** — visible to admins only. List workspace accounts, add users, choose
   `admin` or `member` roles, edit usernames or reset passwords, and remove
   accounts. You cannot remove your own account, change your own role, remove the
-  last account, or demote/remove the last admin.
+  last account, or demote/remove the last admin. `@` mentions and `user`
+  property values resolve through the narrower workspace directory
+  (`GET /users`), which includes admins and accounts with access to the
+  workspace folder tree.
 
 Pages and folders can be shared by admins. Use the Share button in the page top
 bar, **Share page** in a page context menu, or **Share folder** in a folder
@@ -366,7 +385,7 @@ created in a folder, and new subfolders, automatically inherit those folder
 relations. Checklist documents created by this frontend carry a `parent`
 document id and inherit the parent page.
 
-The page byline shows who created the page and who last edited it, using the
+The page byline shows who created the page and who last updated it, using the
 document update history. Active collaborators report awareness on the page and
 appear as round avatars in the top bar. Their states expire automatically when
 they disconnect.
@@ -495,18 +514,22 @@ already in the development database.
 ## First run
 
 The app starts from a clean state. If the workspace has no index document, it
-creates one. If there are no page documents either, it seeds:
+creates one. If there are no page documents either, it seeds a demo workspace:
 
 - **Welcome to planrs** in `workspace`
-- **Project hub** in `workspace/projects`, referenced by a property on the
-  welcome page
+- **Project hub** in `workspace/projects`, with a live checklist view sourced
+  from **Launch checklist**
+- **Feature tour** and **Launch checklist** in `workspace/projects`
+- **Shared resources** and **Private notes** in `workspace/resources`
 
-The welcome page is selected. Toggle checklist items, rename pages, create new
-pages in the selected folder, and change the related page property from the
-properties table.
+The demo covers multiple text sections, a linked checklist view, inline page and
+property references, all property types, and folder-level sharing. The
+Resources folder is public to anyone with the link, while Private notes has a
+blocked public relation, so guests see its reference redacted and cannot open
+it. The welcome page is selected on first load.
 
-The sections migration clears pre-existing document data; the client recreates
-the starter workspace on the next load. A unique partial index in PostgreSQL
+The starter-workspace migration clears pre-existing document data; the client
+recreates the demo on the next load. A unique partial index in PostgreSQL
 allows exactly one active `workspace-index` document.
 
 ## Dev tools

@@ -21,6 +21,12 @@ pub trait AccessRepository: Sync + Send {
     ) -> Result<Vec<AccessRelation>, String>;
     async fn list_subject_relations(&self, subject_id: &str)
     -> Result<Vec<AccessRelation>, String>;
+    /// Subject ids that can access the workspace folder or any folder nested
+    /// beneath it. Public subjects are excluded.
+    async fn list_workspace_member_ids(
+        &self,
+        workspace_folder: &str,
+    ) -> Result<Vec<String>, String>;
     async fn set_relation(
         &self,
         subject_id: &str,
@@ -72,20 +78,6 @@ pub trait DocumentRepository: Sync + Send {
         limit: i64,
     ) -> Result<Option<Vec<DocumentUpdate>>, String>;
     async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String>;
-    async fn record_document_audit(
-        &self,
-        id: Uuid,
-        actor_id: Option<&str>,
-        action: &str,
-        detail: Option<&str>,
-    ) -> Result<(), String>;
-    async fn list_document_audit(
-        &self,
-        id: Uuid,
-        actor_id: Option<&str>,
-        limit: i64,
-    ) -> Result<Option<Vec<DocumentAuditEntry>>, String>;
-    async fn list_document_audit_actors(&self, id: Uuid) -> Result<Option<Vec<String>>, String>;
     async fn update_document_properties(
         &self,
         id: Uuid,
@@ -116,15 +108,6 @@ pub struct DocumentActivity {
     pub author_at: Option<DateTime<Utc>>,
     pub last_editor_id: Option<String>,
     pub last_editor_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Clone, Debug)]
-pub struct DocumentAuditEntry {
-    pub id: i64,
-    pub actor_id: Option<String>,
-    pub action: String,
-    pub detail: Option<String>,
-    pub created_at: DateTime<Utc>,
 }
 
 pub struct LoadedDocument {

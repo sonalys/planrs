@@ -13,8 +13,8 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
-        DocumentActivity, DocumentAuditEntry, DocumentRepository, DocumentSectionChange,
-        DocumentSummary, DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
+        DocumentActivity, DocumentRepository, DocumentSectionChange, DocumentSummary,
+        DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
     },
 };
 
@@ -250,6 +250,29 @@ impl AccessRepository for PostgresRepository {
         })
         .collect();
         Ok(relations)
+    }
+
+    async fn list_workspace_member_ids(
+        &self,
+        workspace_folder: &str,
+    ) -> Result<Vec<String>, String> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT subject_id FROM access_relations \
+             WHERE object_type = 'folder' \
+               AND (object_id = $1 OR object_id LIKE $1 || '/%') \
+               AND subject_id <> '*' \
+               AND relation IN ('viewer', 'editor') \
+               AND subject_id NOT IN ( \
+                 SELECT subject_id FROM access_relations \
+                 WHERE object_type = 'folder' AND object_id = $1 AND relation = 'blocked' \
+               ) \
+             ORDER BY subject_id ASC",
+        )
+        .bind(workspace_folder)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list workspace members: {error}"))?;
+        Ok(rows.into_iter().map(|row| row.get("subject_id")).collect())
     }
 
     async fn set_relation(
@@ -501,7 +524,6 @@ impl DocumentRepository for PostgresRepository {
         };
 
         let snapshot: Vec<u8> = row.get("snapshot");
-        let previous_properties: Value = row.get::<Json<Value>, _>("properties").0;
         let snapshot_event_id: i64 = row.get("snapshot_event_id");
         let state_current: bool = row.get("state_current");
         let deleted_at: Option<DateTime<Utc>> = row.get("deleted_at");
@@ -564,10 +586,6 @@ impl DocumentRepository for PostgresRepository {
                 (document, since_snapshot)
             }
         };
-        let previous_page_sections = document
-            .get_page_sections()
-            .map_err(|error| error.to_string())?;
-        let previous_section_count = previous_page_sections.len();
         let delta = document
             .apply_update_and_encode_delta(update)
             .map_err(|error| error.to_string())?;
@@ -583,37 +601,10 @@ impl DocumentRepository for PostgresRepository {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let page_sections = document
-            .get_page_sections()
-            .map_err(|error| error.to_string())?;
-        let section_count = page_sections.len();
-        let page_sections_changed = previous_page_sections != page_sections;
         let projected_properties = document
             .get_properties()
             .ok()
             .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)));
-        let next_properties = match &projected_properties {
-            Some(projected) => {
-                let mut merged = projected.clone();
-                if let Value::Object(previous) = &previous_properties {
-                    for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
-                        if let Some(value) = previous.get(key) {
-                            merged.insert(key.to_string(), value.clone());
-                        }
-                    }
-                }
-                Value::Object(merged)
-            }
-            None => previous_properties.clone(),
-        };
-        let (audit_action, audit_detail) = crate::audit::describe_document_change(
-            &previous_properties,
-            &next_properties,
-            previous_section_count,
-            section_count,
-        );
-        let had_section_change = !section_changes.is_empty();
-        let section_initialized = previous_section_count == 0 && section_count > 0;
 
         let event_row = sqlx::query(
             "INSERT INTO document_updates (document_id, actor_id, update_data) \
@@ -627,46 +618,6 @@ impl DocumentRepository for PostgresRepository {
         .map_err(|error| format!("Failed to persist document update: {error}"))?;
         let event_id: i64 = event_row.get("id");
         let created_at: DateTime<Utc> = event_row.get("created_at");
-
-        if !section_initialized
-            && (audit_action != "edited" || had_section_change || page_sections_changed)
-        {
-            let coalesced = if matches!(audit_action, "edited" | "renamed") {
-                sqlx::query(
-                    "UPDATE document_audit SET detail = $4, created_at = now() \
-                     WHERE id = ( \
-                         SELECT id FROM document_audit \
-                         WHERE document_id = $1 AND actor_id = $2 AND action = $3 \
-                           AND created_at > now() - interval '10 minutes' \
-                         ORDER BY id DESC LIMIT 1 \
-                     )",
-                )
-                .bind(id)
-                .bind(actor_id)
-                .bind(audit_action)
-                .bind(&audit_detail)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| format!("Failed to record document audit: {error}"))?
-                .rows_affected()
-                    > 0
-            } else {
-                false
-            };
-            if !coalesced {
-                sqlx::query(
-                    "INSERT INTO document_audit (document_id, actor_id, action, detail) \
-                     VALUES ($1, $2, $3, $4)",
-                )
-                .bind(id)
-                .bind(actor_id)
-                .bind(audit_action)
-                .bind(&audit_detail)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| format!("Failed to record document audit: {error}"))?;
-            }
-        }
 
         let projected_properties =
             projected_properties.map(|properties| Json(Value::Object(properties)));
@@ -784,143 +735,27 @@ impl DocumentRepository for PostgresRepository {
     }
 
     async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|error| format!("Failed to check document: {error}"))?;
-        if !exists {
-            return Ok(None);
-        }
-        let author = sqlx::query(
-            "SELECT actor_id, created_at FROM document_audit \
-             WHERE document_id = $1 AND action = 'created' ORDER BY id ASC LIMIT 1",
+        let row = sqlx::query(
+            "SELECT \
+                 (SELECT actor_id FROM document_updates \
+                  WHERE document_id = $1 ORDER BY id ASC LIMIT 1) AS author_id, \
+                 (SELECT created_at FROM document_updates \
+                  WHERE document_id = $1 ORDER BY id ASC LIMIT 1) AS author_at, \
+                 (SELECT actor_id FROM document_updates \
+                  WHERE document_id = $1 ORDER BY id DESC LIMIT 1) AS last_editor_id, \
+                 (SELECT created_at FROM document_updates \
+                  WHERE document_id = $1 ORDER BY id DESC LIMIT 1) AS last_editor_at",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await
-        .map_err(|error| format!("Failed to load document author: {error}"))?;
-        let author = match author {
-            Some(row) => Some(row),
-            None => sqlx::query(
-                "SELECT actor_id, created_at FROM document_updates \
-                     WHERE document_id = $1 ORDER BY id ASC LIMIT 1",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| format!("Failed to load document author: {error}"))?,
-        };
-        let last_editor = sqlx::query(
-            "SELECT actor_id, created_at FROM document_audit \
-             WHERE document_id = $1 AND action IN ( \
-                 'edited', 'renamed', 'properties', 'section_added', 'section_removed' \
-             ) ORDER BY id DESC LIMIT 1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| format!("Failed to load document editor: {error}"))?;
-        let last_editor = match last_editor {
-            Some(row) => Some(row),
-            None => sqlx::query(
-                "SELECT actor_id, created_at FROM document_updates \
-                     WHERE document_id = $1 ORDER BY id DESC LIMIT 1",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| format!("Failed to load document editor: {error}"))?,
-        };
+        .map_err(|error| format!("Failed to load document activity: {error}"))?;
         Ok(Some(DocumentActivity {
-            author_id: author.as_ref().map(|row| row.get("actor_id")),
-            author_at: author.as_ref().map(|row| row.get("created_at")),
-            last_editor_id: last_editor.as_ref().map(|row| row.get("actor_id")),
-            last_editor_at: last_editor.as_ref().map(|row| row.get("created_at")),
+            author_id: row.get("author_id"),
+            author_at: row.get("author_at"),
+            last_editor_id: row.get("last_editor_id"),
+            last_editor_at: row.get("last_editor_at"),
         }))
-    }
-
-    async fn record_document_audit(
-        &self,
-        id: Uuid,
-        actor_id: Option<&str>,
-        action: &str,
-        detail: Option<&str>,
-    ) -> Result<(), String> {
-        sqlx::query(
-            "INSERT INTO document_audit (document_id, actor_id, action, detail) \
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(id)
-        .bind(actor_id)
-        .bind(action)
-        .bind(detail)
-        .execute(&self.pool)
-        .await
-        .map_err(|error| format!("Failed to record document audit: {error}"))?;
-        Ok(())
-    }
-
-    async fn list_document_audit(
-        &self,
-        id: Uuid,
-        actor_id: Option<&str>,
-        limit: i64,
-    ) -> Result<Option<Vec<DocumentAuditEntry>>, String> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|error| format!("Failed to check document: {error}"))?;
-        if !exists {
-            return Ok(None);
-        }
-        let rows = sqlx::query(
-            "SELECT id, actor_id, action, detail, created_at FROM document_audit \
-             WHERE document_id = $1 AND ($2::text IS NULL OR actor_id = $2) \
-             ORDER BY id DESC LIMIT $3",
-        )
-        .bind(id)
-        .bind(actor_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| format!("Failed to list document audit: {error}"))?;
-        Ok(Some(
-            rows.into_iter()
-                .map(|row| DocumentAuditEntry {
-                    id: row.get("id"),
-                    actor_id: row.get("actor_id"),
-                    action: row.get("action"),
-                    detail: row.get("detail"),
-                    created_at: row.get("created_at"),
-                })
-                .collect(),
-        ))
-    }
-
-    async fn list_document_audit_actors(&self, id: Uuid) -> Result<Option<Vec<String>>, String> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|error| format!("Failed to check document: {error}"))?;
-        if !exists {
-            return Ok(None);
-        }
-        let actors = sqlx::query_scalar(
-            "SELECT DISTINCT actor_id FROM document_audit \
-             WHERE document_id = $1 AND actor_id IS NOT NULL \
-             ORDER BY actor_id",
-        )
-        .bind(id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| format!("Failed to list document audit actors: {error}"))?;
-        Ok(Some(actors))
     }
 
     async fn update_document_properties(

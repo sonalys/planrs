@@ -1,0 +1,223 @@
+<script lang="ts">
+  interface DocumentOption {
+    id: string
+    title: string
+  }
+
+  interface UserOption {
+    id: string
+    username: string
+  }
+
+  interface Props {
+    value: unknown
+    documents: DocumentOption[]
+    users?: UserOption[]
+    onOpenDocument: (id: string) => void
+  }
+
+  let {
+    value,
+    documents,
+    users = [],
+    onOpenDocument,
+  }: Props = $props()
+
+  type PropertyType =
+    | 'string'
+    | 'url'
+    | 'reference'
+    | 'user'
+    | 'integer'
+    | 'float'
+    | 'date'
+    | 'list'
+    | 'dict'
+    | 'coordinates'
+
+  const PROPERTY_TYPES: PropertyType[] = [
+    'string',
+    'url',
+    'reference',
+    'user',
+    'integer',
+    'float',
+    'date',
+    'list',
+    'dict',
+    'coordinates',
+  ]
+
+  function entryOf(input: unknown): {
+    type: PropertyType
+    value: unknown
+    itemType: PropertyType
+  } {
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+      const record = input as Record<string, unknown>
+      if (
+        typeof record.type === 'string' &&
+        PROPERTY_TYPES.includes(record.type as PropertyType)
+      ) {
+        const itemType =
+          typeof record.item_type === 'string' &&
+          PROPERTY_TYPES.includes(record.item_type as PropertyType)
+            ? (record.item_type as PropertyType)
+            : 'string'
+        return {
+          type: record.type as PropertyType,
+          value: record.value,
+          itemType,
+        }
+      }
+    }
+    return { type: 'string', value: input, itemType: 'string' }
+  }
+
+  let entry = $derived(entryOf(value))
+
+  function documentTitle(id: string): string {
+    return documents.find((document) => document.id === id)?.title ?? 'Untitled'
+  }
+
+  function isoDate(input: unknown): string {
+    if (typeof input !== 'string' || input === '') return ''
+    const date = new Date(`${input}T00:00:00`)
+    return Number.isNaN(date.getTime()) ? input : date.toLocaleDateString()
+  }
+
+  function scalarText(type: PropertyType, input: unknown): string {
+    if (type === 'reference') {
+      const id = referenceId(input)
+      return id ? documentTitle(id) : ''
+    }
+    if (type === 'user') {
+      const id = userId(input)
+      return id ? `@${userName(id)}` : ''
+    }
+    if (type === 'coordinates') {
+      const point = input as { lat?: unknown; lng?: unknown } | null
+      return typeof point?.lat === 'number' && typeof point?.lng === 'number'
+        ? `${point.lat}, ${point.lng}`
+        : ''
+    }
+    if (type === 'date') return isoDate(input)
+    if (input === undefined || input === null) return ''
+    return typeof input === 'string' ? input : String(input)
+  }
+
+  function referenceId(input: unknown): string {
+    if (!input || typeof input !== 'object') return ''
+    const id = (input as { $ref?: unknown }).$ref
+    return typeof id === 'string' ? id : ''
+  }
+
+  function userId(input: unknown): string {
+    if (!input || typeof input !== 'object') return ''
+    const id = (input as { $user?: unknown }).$user
+    return typeof id === 'string' ? id : ''
+  }
+
+  function userName(id: string): string {
+    return users.find((user) => user.id === id)?.username ?? id
+  }
+
+  function urlValue(input: unknown): string {
+    return typeof input === 'string' ? input : ''
+  }
+
+  function listValues(input: unknown): unknown[] {
+    return Array.isArray(input) ? input : []
+  }
+
+  function dictValues(input: unknown): Array<[string, unknown]> {
+    return input && typeof input === 'object' && !Array.isArray(input)
+      ? Object.entries(input as Record<string, unknown>)
+      : []
+  }
+
+  function isEmpty(input: unknown): boolean {
+    if (input === undefined || input === null || input === '') return true
+    if (Array.isArray(input)) return input.length === 0
+    if (typeof input === 'object') return Object.keys(input).length === 0
+    return false
+  }
+
+  function openReference(event: MouseEvent, id: string): void {
+    event.preventDefault()
+    event.stopPropagation()
+    onOpenDocument(id)
+  }
+</script>
+
+{#snippet scalar(type: PropertyType, input: unknown)}
+  {#if type === 'reference' && referenceId(input) !== ''}
+    <a
+      class="property-display-link"
+      href={`#/p/${referenceId(input)}`}
+      onclick={(event) => openReference(event, referenceId(input))}
+    >
+      {documentTitle(referenceId(input))}
+    </a>
+  {:else if type === 'user'}
+    {#if userId(input) === ''}
+      <span class="muted">—</span>
+    {:else}
+      <span class="property-user">@{userName(userId(input))}</span>
+    {/if}
+  {:else if type === 'url' && urlValue(input) !== ''}
+    <a
+      class="property-display-link"
+      href={urlValue(input)}
+      target="_blank"
+      rel="noopener noreferrer"
+      onclick={(event) => event.stopPropagation()}
+    >
+      {urlValue(input)}
+    </a>
+  {:else}
+    <span class:muted={isEmpty(input)}>{scalarText(type, input) || '—'}</span>
+  {/if}
+{/snippet}
+
+{#snippet content()}
+  {#if entry.type === 'list'}
+    {@const items = listValues(entry.value)}
+    {#if items.length === 0}
+      <span class="muted">Empty</span>
+    {:else}
+      <span class="property-display-list">
+        {#each items as item, index (index)}
+          <span class="property-display-chip">
+            {@render scalar(entry.itemType, item)}
+          </span>
+        {/each}
+      </span>
+    {/if}
+  {:else if entry.type === 'dict'}
+    {@const entries = dictValues(entry.value)}
+    {#if entries.length === 0}
+      <span class="muted">Empty</span>
+    {:else}
+      <span class="property-display-dict">
+        {#each entries as [key, item] (key)}
+          <span class="property-display-key">{key}</span>
+          <span>
+            {#if item && typeof item === 'object' && !Array.isArray(item) && 'type' in item}
+              {@const child = entryOf(item)}
+              {@render scalar(child.type, child.value)}
+            {:else}
+              <span>{typeof item === 'object' ? JSON.stringify(item) : String(item ?? '—')}</span>
+            {/if}
+          </span>
+        {/each}
+      </span>
+    {/if}
+  {:else}
+    {@render scalar(entry.type, entry.value)}
+  {/if}
+{/snippet}
+
+<span class="property-display">
+  {@render content()}
+</span>

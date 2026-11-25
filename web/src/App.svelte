@@ -2,7 +2,6 @@
   import { onMount, tick } from 'svelte'
   import { ApiError, api } from './lib/api'
   import { CHUNK_SIZE } from './lib/chunks'
-  import EmojiPicker from './lib/EmojiPicker.svelte'
   import {
     cacheJson,
     isNetworkError,
@@ -20,6 +19,7 @@
     type AppRoute,
   } from './lib/router'
   import PropertyValueEditor from './lib/PropertyValueEditor.svelte'
+  import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
   import { fuzzyScore } from './lib/search'
   import {
@@ -37,7 +37,6 @@
     isChecklistView,
     isReferenceAnnotation,
     SIMPLE_SECTION_TYPES,
-    viewReferenceSections,
     type ActivityPerson,
     type DocumentActivity,
     type DocumentSummary,
@@ -46,11 +45,10 @@
     type ReferenceAnnotation,
     type SimpleSectionType,
     type Snapshot,
-    type ViewSectionType,
     type WhoAmI,
     type AccountSummary,
+    type UserSummary,
     type AccessRelation,
-    type AuditEntry,
   } from './lib/types'
   import {
     WasmAccessControl,
@@ -97,10 +95,18 @@
     done: boolean
   }
 
+  interface ChecklistEntryMapping {
+    label: string
+    done: string
+  }
+
   interface ChecklistItemState {
     key: string
     index: number
     targetId: string
+    mapping: ChecklistEntryMapping
+    values?: Record<string, unknown>
+    labelIsProperty: boolean
     label: string
     done: boolean
     loaded: boolean
@@ -113,6 +119,8 @@
     icon: string
     intro: string
     checklist: ChecklistEntryOptions[]
+    extraText?: Array<{ id: string; value: string }>
+    linkedChecklist?: { id: string; section: string }
     properties?: Record<string, string>
     userProperties?: Record<string, unknown>
   }
@@ -211,6 +219,12 @@
             filter: { folder: 'workspace/projects' },
             children: [],
           },
+          {
+            name: 'Resources',
+            icon: '🌐',
+            filter: { folder: 'workspace/resources' },
+            children: [],
+          },
         ],
       },
     ],
@@ -225,11 +239,12 @@
     { id: 'text', type: 'text', value: '' },
     { id: 'checklist', type: 'checklist' },
   ]
-  const CHECKLIST_HEADING_HTML = '<h1>☑ Checklist</h1>'
+  const CHECKLIST_HEADING_HTML = '<h2></h2>'
   const PROPERTY_TYPES = [
     'string',
     'url',
     'reference',
+    'user',
     'integer',
     'float',
     'date',
@@ -242,6 +257,7 @@
     'string',
     'url',
     'reference',
+    'user',
     'integer',
     'float',
     'date',
@@ -254,7 +270,10 @@
     'folder',
     'parent',
   ])
-  const INTERNAL_PROPERTY_KEYS = new Set([...STRUCTURAL_PROPERTY_KEYS])
+  const INTERNAL_PROPERTY_KEYS = new Set([
+    ...STRUCTURAL_PROPERTY_KEYS,
+    'checklist_created',
+  ])
   const PAGE_SECTION_LABELS: Record<PageSectionType, string> = {
     text: 'Text',
     checklist: 'Checklist',
@@ -263,19 +282,11 @@
   const NEW_SECTION_COMMANDS = [
     { id: 'text', label: 'Text', icon: '¶' },
     { id: 'checklist', label: 'Checklist', icon: '☑' },
+    { id: 'view', label: 'Checklist view', icon: '▤' },
   ] as const
   type NewSectionCommandId = (typeof NEW_SECTION_COMMANDS)[number]['id']
-  const CHECKLIST_CONTENT_TYPE = 'checklist'
-  const CHECKLIST_SECTION: ViewSectionType = {
-    type: 'view',
-    content_type: CHECKLIST_CONTENT_TYPE,
-    sections: {
-      label: { name: 'Label', type: 'string', target: 'label' },
-      done: { name: 'Done', type: 'boolean', target: 'done' },
-    },
-  }
   const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
-    checklist: CHECKLIST_SECTION,
+    checklist: 'array',
     scratch: 'string',
   }
   const EMOJI_PICKER_WIDTH = 336
@@ -332,13 +343,6 @@
     [],
   )
   let pageActivity = $state<DocumentActivity | null>(null)
-  let activityOpen = $state(false)
-  let auditEntries = $state<AuditEntry[]>([])
-  let auditActors = $state<ActivityPerson[]>([])
-  let auditActorFilter = $state('')
-  let auditLoading = $state(false)
-  let auditError = $state('')
-  let auditRequest = 0
 
   let documents = $state<DocumentSummary[]>(
     readJson<DocumentSummary[]>('documents', []),
@@ -434,6 +438,8 @@
   let orphanRunning = $state(false)
   let resolvedPageIds = $state<string[]>([])
   let treeResolveToken = 0
+  let documentsSyncedAt = 0
+  let documentsSyncPromise: Promise<DocumentSummary[]> | null = null
 
   let trashOpen = $state(false)
   let trashDocuments = $state<DocumentSummary[]>([])
@@ -445,6 +451,7 @@
   let settingsOpen = $state(false)
   let settingsTab = $state<'account' | 'users'>('account')
   let accountUsers = $state<AccountSummary[]>([])
+  let userDirectory = $state<UserSummary[]>(readJson<UserSummary[]>('users', []))
   let settingsUsers = $derived(
     [...accountUsers].sort((left, right) => {
       const leftSelf = left.id === session?.account_id
@@ -510,10 +517,7 @@
     after: boolean
   } | null>(null)
   let pageSectionDrag = $state<PageSectionKey | null>(null)
-  let pageSectionDrop = $state<{
-    key: PageSectionKey
-    after: boolean
-  } | null>(null)
+  let pageSectionDrop = $state<{ index: number } | null>(null)
   let newSectionAfterKey = $state<PageSectionKey | null>(null)
   let newSectionDraft = $state('')
   let newSectionMenuIndex = $state(0)
@@ -525,6 +529,7 @@
   let sectionDrafts = $state<Record<string, string>>({})
   const sectionSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let propertyDrafts = $state<Record<string, string>>({})
+  let editingProperty = $state<string | null>(null)
   let newPropertyName = $state('')
   let newPropertyValue = $state('')
   let newPropertyType = $state<PropertyType>('string')
@@ -636,6 +641,19 @@
         title: pageTitle(document.id),
       })),
   )
+  let propertyUserOptions = $derived(
+    [...userDirectory].sort((left, right) =>
+      left.username.localeCompare(right.username),
+    ),
+  )
+  let currentUserSummary = $derived(
+    session
+      ? {
+          id: session.account_id,
+          username: session.username?.trim() || session.account_id,
+        }
+      : null,
+  )
   let pageSections = $derived(normalizePageSections(snapshot.page_sections))
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
@@ -660,12 +678,47 @@
   let checklistSourceSection = $derived(
     checklistSourceRef?.section ?? 'checklist',
   )
+  let viewSourceOptions = $derived.by(() => {
+    const options = propertyDocumentOptions.filter(
+      (option) => option.id !== selectedId,
+    )
+    if (
+      checklistSourceId !== '' &&
+      !options.some((option) => option.id === checklistSourceId)
+    ) {
+      options.unshift({
+        id: checklistSourceId,
+        title: pageTitle(checklistSourceId),
+      })
+    }
+    return options
+  })
   let linkedChecklistAnnotations = $state<ReferenceAnnotation[]>([])
   let linkedChecklistItemValues = $state<
-    Record<string, { label: string; done: boolean }>
+    Record<string, Record<string, unknown>>
   >({})
+  let linkedChecklistItemRedacted = $state<Record<string, boolean>>({})
   let linkedChecklistSocket: DocumentSocket | null = null
   const linkedChecklistItemSockets = new Map<string, DocumentSocket>()
+  let checklistEntryEditor = $state<{
+    mode: 'new' | 'edit'
+    key: string | null
+    index: number | null
+    targetId: string
+    query: string
+    searching: boolean
+    loading: boolean
+    fields: Array<{ path: string; label: string; type: string }>
+    label: string
+    done: string
+    newPropertyOpen: boolean
+    newPropertyName: string
+    error: string
+  } | null>(null)
+  let checklistEntryDocDropUp = $state(false)
+  let checklistMigrationPage = $state<string | null>(null)
+  let pendingChecklistFocus = $state<string | null>(null)
+  const ownedChecklistPages = new Set<string>()
   let isTemplatePage = $derived(
     snapshot.shape !== null && 'checklist' in snapshot.shape.sections,
   )
@@ -673,10 +726,72 @@
     typeof pageProperties.title === 'string' ? pageProperties.title : '',
   )
 
+  function checklistValueIsProperty(
+    values: Record<string, unknown> | undefined,
+    path: string,
+  ): boolean {
+    const properties = values?.properties
+    if (
+      properties &&
+      typeof properties === 'object' &&
+      !Array.isArray(properties)
+    ) {
+      if (
+        propertyValueAtPath(properties as Record<string, unknown>, path) !==
+        undefined
+      ) {
+        return true
+      }
+    }
+    if (values && path in values) return false
+    return true
+  }
+
+  function checklistEntryMapping(
+    annotation: ReferenceAnnotation,
+  ): ChecklistEntryMapping {
+    const properties = annotation.properties
+    if (properties && !Array.isArray(properties)) {
+      return {
+        label:
+          typeof properties.label === 'string' ? properties.label : '',
+        done: typeof properties.done === 'string' ? properties.done : '',
+      }
+    }
+    return { label: 'label', done: 'done' }
+  }
+
+  function checklistEntryValue(
+    values: Record<string, unknown> | undefined,
+    path: string,
+  ): unknown {
+    if (!values || path === '') return undefined
+    const properties = values.properties
+    if (
+      properties &&
+      typeof properties === 'object' &&
+      !Array.isArray(properties)
+    ) {
+      const value = propertyValueAtPath(
+        properties as Record<string, unknown>,
+        path,
+      )
+      if (value !== undefined) return value
+    }
+    return values[path]
+  }
+
   let checklistSection = $derived(
     isChecklistView(snapshot.shape?.sections.checklist)
       ? snapshot.shape.sections.checklist
       : null,
+  )
+  let checklistSupported = $derived(
+    checklistSection !== null ||
+      snapshot.shape?.sections.checklist === 'array',
+  )
+  let checklistLabelName = $derived(
+    checklistSection?.sections.label.name ?? 'Label',
   )
   let checklistRefs = $derived(
     Array.isArray(snapshot.sections.checklist)
@@ -694,20 +809,28 @@
         })
       : [],
   )
-  let localChecklistItems = $derived.by(() => {
-    const config = checklistSection
-    return checklistRefs.map(({ index, annotation, key }) => {
+  let localChecklistItems = $derived.by(() =>
+    checklistRefs.map(({ index, annotation, key }) => {
       const state = references.find((item) => item.key === key)
       const documentValue = state?.value as Snapshot | undefined
-      const values = state?.values ?? documentValue?.sections
-      const label =
-        config && values ? values[config.sections.label.target] : undefined
-      const done =
-        config && values ? values[config.sections.done.target] : undefined
+      const values =
+        state?.values ??
+        (documentValue
+          ? {
+              ...documentValue.sections,
+              properties: documentValue.properties,
+            }
+          : undefined)
+      const mapping = checklistEntryMapping(annotation)
+      const label = checklistEntryValue(values, mapping.label)
+      const done = checklistEntryValue(values, mapping.done)
       return {
         key,
         index,
         targetId: annotation.$ref,
+        mapping,
+        values,
+        labelIsProperty: checklistValueIsProperty(values, mapping.label),
         label: state?.redacted
           ? REDACTED_REFERENCE
           : typeof label === 'string'
@@ -715,21 +838,33 @@
             : '',
         done: state?.redacted ? false : done === true,
         loaded: values !== undefined || state?.redacted === true,
-        status: state?.status ?? 'connecting',
+        status: state?.status ?? ('connecting' as const),
         error: state?.error,
       }
-    })
-  })
+    }),
+  )
   let linkedChecklistItems = $derived(
     linkedChecklistAnnotations.map((annotation, index) => {
       const values = linkedChecklistItemValues[annotation.$ref]
+      const redacted =
+        linkedChecklistItemRedacted[annotation.$ref] === true
+      const mapping = checklistEntryMapping(annotation)
+      const label = checklistEntryValue(values, mapping.label)
+      const done = checklistEntryValue(values, mapping.done)
       return {
-        key: `linked:${annotation.$ref}`,
+        key: `linked:${index}:${annotation.$ref}`,
         index,
         targetId: annotation.$ref,
-        label: values?.label ?? '',
-        done: values?.done === true,
-        loaded: values !== undefined,
+        mapping,
+        values,
+        labelIsProperty: checklistValueIsProperty(values, mapping.label),
+        label: redacted
+          ? REDACTED_REFERENCE
+          : typeof label === 'string'
+            ? label
+            : '',
+        done: redacted ? false : done === true,
+        loaded: values !== undefined || redacted,
         status: values ? ('live' as const) : ('connecting' as const),
         error: undefined,
       }
@@ -738,6 +873,88 @@
   let checklistItems = $derived(
     checklistSourceId ? linkedChecklistItems : localChecklistItems,
   )
+  let checklistEntryPageOptions = $derived.by(() => {
+    const editor = checklistEntryEditor
+    if (!editor || !editor.searching) return []
+    const query = editor.query.trim()
+    const existing = new Set(
+      checklistItems
+        .filter((item) => item.key !== editor.key)
+        .map((item) => item.targetId),
+    )
+    const pages = sortedDocuments.filter(
+      (document) =>
+        document.id !== selectedId &&
+        !existing.has(document.id) &&
+        canReadReference(document.id),
+    )
+    if (query === '') {
+      return pages.slice(0, 12).map((document) => ({
+        id: document.id,
+        title: pageTitle(document.id),
+      }))
+    }
+    return pages
+      .map((document) => ({
+        id: document.id,
+        title: pageTitle(document.id),
+        score: fuzzyScore(pageTitle(document.id), query),
+      }))
+      .filter((option) => option.score !== null)
+      .sort(
+        (left, right) =>
+          (right.score ?? 0) - (left.score ?? 0) ||
+          left.title.localeCompare(right.title),
+      )
+      .slice(0, 12)
+      .map(({ id, title }) => ({ id, title }))
+  })
+  let checklistEntryTargetTitle = $derived.by(() => {
+    const editor = checklistEntryEditor
+    if (!editor?.targetId) return ''
+    if (editor.mode === 'edit') {
+      const item = checklistItems.find((entry) => entry.key === editor.key)
+      if (item?.label) return richTextToPlainText(item.label)
+    }
+    return pageTitle(editor.targetId)
+  })
+  let checklistEntryLabelFields = $derived.by(() => {
+    const editor = checklistEntryEditor
+    if (!editor) return []
+    return [...editor.fields].sort((left, right) => {
+      const rank = (field: { path: string; type: string }) =>
+        field.path === 'title' ? 0 : field.type === 'string' ? 1 : 2
+      return (
+        rank(left) - rank(right) || left.label.localeCompare(right.label)
+      )
+    })
+  })
+  let checklistEntryDoneFields = $derived.by(() => {
+    const editor = checklistEntryEditor
+    if (!editor) return []
+    const fields = editor.fields.filter(
+      (field) => field.type === 'boolean',
+    )
+    if (
+      editor.done !== '' &&
+      !fields.some((field) => field.path === editor.done)
+    ) {
+      fields.push(
+        editor.fields.find((field) => field.path === editor.done) ?? {
+          path: editor.done,
+          label: editor.done,
+          type: 'field',
+        },
+      )
+    }
+    return fields.sort((left, right) => {
+      const rank = (field: { path: string }) =>
+        field.path === 'done' ? 0 : 1
+      return (
+        rank(left) - rank(right) || left.label.localeCompare(right.label)
+      )
+    })
+  })
   let linkOptions = $derived(buildLinkOptions())
   let pageEditedLabel = $derived(
     selectedDocument ? formatTime(selectedDocument.updated_at) : '',
@@ -1011,7 +1228,7 @@
       metas.set(
         item.targetId,
         documentMeta(item.targetId, {
-          content_type: 'checklist',
+          content_type: PAGE_CONTENT_TYPE,
           parent: checklistSourceId || selectedId || undefined,
         }),
       )
@@ -1037,6 +1254,7 @@
   }
 
   function rebuildAccessControl(): void {
+    invalidateReferenceAccess()
     accessControl = createAccessControl()
     if (snapshot.shape) {
       syncReferenceValueSubscriptions()
@@ -1160,6 +1378,21 @@
   }
 
   /**
+   * Access for reference targets and checklist items is resolved repeatedly
+   * (sidebar badges, pickers, every checklist row). Building a fresh WASM
+   * model serializes the whole document list, so cache the per-target result
+   * until authorization inputs change.
+   */
+  const referenceAccessCache = new Map<
+    string,
+    WasmAccessControl | null | undefined
+  >()
+
+  function invalidateReferenceAccess(): void {
+    referenceAccessCache.clear()
+  }
+
+  /**
    * Resolve access for a document that may not be in the cached document list
    * yet (for example a checklist item or a reference target). `undefined`
    * means the WASM core is unavailable, `null` means no metadata was found.
@@ -1168,10 +1401,23 @@
     id: string,
     parentId?: string,
   ): WasmAccessControl | null | undefined {
+    const key = `${id}|${parentId ?? ''}`
+    if (referenceAccessCache.has(key)) {
+      return referenceAccessCache.get(key)
+    }
+    const resolved = computeReferenceAccessControl(id, parentId)
+    referenceAccessCache.set(key, resolved)
+    return resolved
+  }
+
+  function computeReferenceAccessControl(
+    id: string,
+    parentId?: string,
+  ): WasmAccessControl | null | undefined {
     const extra: DocumentMetaJson[] = parentId
       ? [
           documentMeta(id, {
-            content_type: 'checklist',
+            content_type: PAGE_CONTENT_TYPE,
             parent: parentId,
           }),
         ]
@@ -1460,6 +1706,11 @@
       : '📄 Untitled'
   }
 
+  function userLabel(id: string): string {
+    if (id === '') return ''
+    return userDirectory.find((user) => user.id === id)?.username ?? id
+  }
+
   async function resolveReferenceValue(
     id: string,
     section: string,
@@ -1570,6 +1821,7 @@
     return paths.sort().map((path) => {
       const segments = path.split('.')
       const depth = Math.max(0, segments.length - 1)
+      const raw = propertyValueAtPath(properties, path)
       return {
         path,
         label:
@@ -1578,7 +1830,14 @@
             : (segments[segments.length - 1] ?? path),
         depth,
         value: propertyPathLabel(properties, path),
-        type: propertyEntry(propertyValueAtPath(properties, path)).type,
+        type:
+          typeof raw === 'boolean'
+            ? 'boolean'
+            : typeof raw === 'number'
+              ? Number.isInteger(raw)
+                ? 'integer'
+                : 'float'
+              : propertyEntry(raw).type,
       }
     })
   }
@@ -1594,6 +1853,7 @@
   async function loadReferenceTarget(id: string): Promise<{
     properties: ReturnType<typeof referencePropertyOptions>
     sections: Array<{ key: string; label: string; value: string }>
+    fields: Array<{ path: string; label: string; type: string }>
   }> {
     let summary = documentSummary(id)
     try {
@@ -1602,29 +1862,48 @@
     } catch {
       // Fall back to the cached summary.
     }
-    const properties = (summary?.properties ?? {}) as Record<string, unknown>
+    let properties = (summary?.properties ?? {}) as Record<string, unknown>
     let sections: Array<{ key: string; label: string; value: string }> = []
+    let sectionFields: Array<{ path: string; label: string; type: string }> = []
     try {
       const state = await readPageState(id)
       const document = new WasmCrdtDocument()
       document.loadSnapshot(state)
       const snapshot = parseSnapshot(document)
+      properties = { ...properties, ...snapshot.properties }
       const shapeSections = snapshot.shape?.sections ?? {}
-      sections = Object.keys(snapshot.sections)
-        .filter(
-          (key) =>
-            key !== 'properties' &&
-            key !== 'scratch' &&
-            key !== 'icon' &&
-            key !== 'title',
-        )
+      const sectionKeys = Object.keys(snapshot.sections).filter(
+        (key) =>
+          key !== 'properties' &&
+          key !== 'scratch' &&
+          key !== 'icon' &&
+          key !== 'title',
+      )
+      sectionFields = sectionKeys.map((key) => {
+        const shape = shapeSections[key]
+        const raw = snapshot.sections[key]
+        return {
+          path: key,
+          label:
+            key === 'checklist'
+              ? 'Checklist'
+              : key === 'label'
+                ? 'Label'
+                : key === 'done'
+                  ? 'Done'
+                  : key,
+          type: typeof shape === 'string' ? shape : typeof raw,
+        }
+      })
+      sections = sectionKeys
         .filter((key) => {
           const shape = shapeSections[key]
           if (shape !== undefined) return shape === 'string'
           return typeof snapshot.sections[key] === 'string'
         })
         .map((key) => {
-          const label = key === 'checklist' ? 'Checklist' : `Section ${key.slice(0, 8)}`
+          const label =
+            key === 'checklist' ? 'Checklist' : `Section ${key.slice(0, 8)}`
           const raw = snapshot.sections[key]
           const value =
             typeof raw === 'string'
@@ -1634,10 +1913,26 @@
         })
     } catch {
       sections = []
+      sectionFields = []
+    }
+    const fields: Array<{ path: string; label: string; type: string }> = []
+    const seenFields = new Set<string>()
+    for (const field of [
+      ...referencePropertyOptions(properties).map((property) => ({
+        path: property.path,
+        label: property.label,
+        type: property.type,
+      })),
+      ...sectionFields,
+    ]) {
+      if (seenFields.has(field.path)) continue
+      seenFields.add(field.path)
+      fields.push(field)
     }
     return {
       properties: referencePropertyOptions(properties),
       sections,
+      fields,
     }
   }
 
@@ -1737,6 +2032,77 @@
 
   function focusOnMount(node: HTMLElement): void {
     node.focus()
+  }
+
+  function focusWhen(node: HTMLElement, shouldFocus: boolean): void {
+    if (shouldFocus) node.focus()
+  }
+
+  function floatChecklistEntryPanel(node: HTMLElement): {
+    destroy(): void
+  } {
+    let frame = 0
+    node.style.visibility = 'hidden'
+    const update = () => {
+      const editor = checklistEntryEditor
+      if (!editor) return
+      const block = node.closest('.checklist-block')
+      const anchor =
+        editor.mode === 'edit' && editor.key !== null
+          ? document.querySelector<HTMLElement>(
+              `[data-checklist-key="${CSS.escape(editor.key)}"]`,
+            )
+          : block?.querySelector<HTMLElement>('.add-row-actions')
+      if (!anchor) return
+      const anchorRect = anchor.getBoundingClientRect()
+      const margin = 10
+      const gap = 6
+      const width = Math.min(
+        anchorRect.width,
+        window.innerWidth - margin * 2,
+      )
+      const height = Math.min(
+        node.offsetHeight,
+        window.innerHeight - margin * 2,
+      )
+      let left = anchorRect.left
+      left = Math.max(
+        margin,
+        Math.min(left, window.innerWidth - width - margin),
+      )
+      let top = anchorRect.bottom + gap
+      if (top + height > window.innerHeight - margin) {
+        top = anchorRect.top - height - gap
+      }
+      top = Math.max(
+        margin,
+        Math.min(top, window.innerHeight - height - margin),
+      )
+      node.style.left = `${left}px`
+      node.style.top = `${top}px`
+      node.style.width = `${width}px`
+      node.style.visibility = ''
+    }
+    const schedule = () => {
+      if (frame !== 0) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        update()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(node)
+    schedule()
+    window.addEventListener('scroll', schedule, true)
+    window.addEventListener('resize', schedule)
+    return {
+      destroy() {
+        if (frame !== 0) cancelAnimationFrame(frame)
+        observer.disconnect()
+        window.removeEventListener('scroll', schedule, true)
+        window.removeEventListener('resize', schedule)
+      },
+    }
   }
 
   function shouldAbortRename(event: FocusEvent): boolean {
@@ -2074,6 +2440,14 @@
   }
 
   $effect(() => {
+    // Authorization inputs changed: drop memoized reference decisions.
+    void documents
+    void accessRelations
+    void session
+    invalidateReferenceAccess()
+  })
+
+  $effect(() => {
     if (!initialRouteDone || routeApplying) return
     const hash = currentRouteHash()
     cacheRoute(hash)
@@ -2320,6 +2694,23 @@
     const flush = () => flushCollabUpdates()
     window.addEventListener('pagehide', flush)
     window.addEventListener('beforeunload', flush)
+
+    // The emoji picker is a lazy chunk. Warm it while idle so the first open
+    // is instant and the service worker has it cached for offline use.
+    const prefetchEmojiPicker = () => {
+      void import('./lib/EmojiPicker.svelte').catch(() => {})
+    }
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (
+        callback: () => void,
+        options?: { timeout: number },
+      ) => number
+    }
+    if (idleWindow.requestIdleCallback) {
+      idleWindow.requestIdleCallback(prefetchEmojiPicker, { timeout: 5_000 })
+    } else {
+      setTimeout(prefetchEmojiPicker, 3_000)
+    }
   }
 
   function sendLocalAwareness(
@@ -2407,9 +2798,13 @@
     sectionSaveTimers.clear()
     sectionDrafts = {}
     propertyDrafts = {}
+    editingProperty = null
     newPropertyName = ''
     newPropertyValue = ''
     newPropertyType = 'string'
+    closeChecklistEntryEditor()
+    checklistMigrationPage = null
+    pendingChecklistFocus = null
     stopReferenceValueSubscriptions()
     richTextReferences = {}
     stopReferenceResolvers(true)
@@ -2766,50 +3161,52 @@
   }
 
   async function createChecklistDocument(
-    config: ViewSectionType,
     label: string,
     done: boolean,
     parentId?: string,
   ): Promise<ReferenceAnnotation> {
-    const labelSection = config.sections.label
-    const doneSection = config.sections.done
-    if (!labelSection || !doneSection) {
-      throw new Error('Checklist view needs label and done sections')
-    }
     const document = await api.createDocument({
-      content_type: config.content_type,
+      content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
     })
-    const sections: Record<string, SimpleSectionType> = {}
-    for (const section of Object.values(config.sections)) {
-      sections[section.target] = section.type
-    }
     await withDocumentSocket(
       document.id,
       (checklistDocument, checklistSocket) => {
-        const shapeUpdate = checklistDocument.defineShape(
-          'checklist-item',
-          JSON.stringify(sections),
+        const titleUpdate = checklistDocument.setProperty(
+          'title',
+          JSON.stringify(label),
         )
-        if (shapeUpdate.length > 0) checklistSocket.sendUpdate(shapeUpdate)
-        writeTemplateSection(
-          checklistDocument,
-          checklistSocket,
-          labelSection.target,
-          label,
+        if (titleUpdate.length > 0) checklistSocket.sendUpdate(titleUpdate)
+        const doneUpdate = checklistDocument.setProperty(
+          'done',
+          JSON.stringify(done),
         )
-        writeTemplateSection(
-          checklistDocument,
-          checklistSocket,
-          doneSection.target,
-          done,
+        if (doneUpdate.length > 0) checklistSocket.sendUpdate(doneUpdate)
+        const createdUpdate = checklistDocument.setProperty(
+          'checklist_created',
+          JSON.stringify(true),
         )
+        if (createdUpdate.length > 0) checklistSocket.sendUpdate(createdUpdate)
       },
-      labelSection.target,
+      'properties',
     )
+    ownedChecklistPages.add(document.id)
+    documents = [
+      {
+        ...document,
+        properties: {
+          ...document.properties,
+          title: label,
+          done,
+          checklist_created: true,
+        },
+      },
+      ...documents.filter((entry) => entry.id !== document.id),
+    ]
+    pageTitles = { ...pageTitles, [document.id]: label }
     return {
       $ref: document.id,
-      sections: viewReferenceSections(config),
+      properties: { label: 'title', done: 'done' },
     }
   }
 
@@ -2820,6 +3217,7 @@
     linkedChecklistItemSockets.clear()
     linkedChecklistAnnotations = []
     linkedChecklistItemValues = {}
+    linkedChecklistItemRedacted = {}
   }
 
   function syncLinkedChecklistItemSockets(
@@ -2833,40 +3231,41 @@
       const values = { ...linkedChecklistItemValues }
       delete values[id]
       linkedChecklistItemValues = values
+      const redacted = { ...linkedChecklistItemRedacted }
+      delete redacted[id]
+      linkedChecklistItemRedacted = redacted
     }
     for (const id of active) {
       if (linkedChecklistItemSockets.has(id)) continue
       if (!canReadReference(id, checklistSourceId || selectedId || undefined)) {
+        linkedChecklistItemRedacted = {
+          ...linkedChecklistItemRedacted,
+          [id]: true,
+        }
         linkedChecklistItemValues = {
           ...linkedChecklistItemValues,
-          [id]: { label: REDACTED_REFERENCE, done: false },
+          [id]: {},
         }
         continue
       }
+      const paths = new Set<string>()
+      for (const annotation of annotations) {
+        if (annotation.$ref !== id) continue
+        const mapping = checklistEntryMapping(annotation)
+        if (mapping.label !== '') paths.add(mapping.label)
+        if (mapping.done !== '') paths.add(mapping.done)
+      }
+      const sections = ['properties', ...paths]
       const socket = new DocumentSocket(
         id,
-        {
-          kind: 'sections',
-          sections: [
-            CHECKLIST_SECTION.sections.label.target,
-            CHECKLIST_SECTION.sections.done.target,
-          ],
-        },
+        { kind: 'sections', sections },
         {
           canWrite: () => false,
           onSectionEvent(event) {
             const values = { ...linkedChecklistItemValues }
-            const current = values[id] ?? { label: '', done: false }
-            if (event.section === CHECKLIST_SECTION.sections.label.target) {
-              current.label =
-                typeof event.value === 'string'
-                  ? event.value
-                  : current.label
-            } else if (event.section === CHECKLIST_SECTION.sections.done.target) {
-              current.done = event.value === true
-            } else {
-              return
-            }
+            const current = { ...(values[id] ?? {}) }
+            if (event.present) current[event.section] = event.value
+            else delete current[event.section]
             values[id] = current
             linkedChecklistItemValues = values
           },
@@ -2909,8 +3308,101 @@
       stopLinkedChecklist()
       return
     }
-    connectLinkedChecklist(source, sourceSection)
-    return () => stopLinkedChecklist()
+    // The hub may replay cached section values on a microtask; keep the
+    // connection setup out of the effect's tracking window as well.
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      connectLinkedChecklist(source, sourceSection)
+    })
+    return () => {
+      cancelled = true
+      stopLinkedChecklist()
+    }
+  })
+
+  $effect(() => {
+    if (!selectedId || !pageCanWrite || !checklistSupported) return
+    if (checklistMigrationPage === selectedId) return
+    if (checklistSourceId) {
+      if (!checklistSourceCanWrite()) return
+      if (linkedChecklistAnnotations.length === 0) return
+      if (
+        linkedChecklistAnnotations.every(
+          (annotation) =>
+            annotation.properties && !Array.isArray(annotation.properties),
+        )
+      ) {
+        checklistMigrationPage = selectedId
+        return
+      }
+      checklistMigrationPage = selectedId
+      void updateLinkedChecklistArray(
+        linkedChecklistAnnotations.map(withChecklistEntryMapping),
+      ).catch((error) => {
+        editorError = errorText(error)
+      })
+      return
+    }
+    if (checklistRefs.length === 0) {
+      checklistMigrationPage = selectedId
+      return
+    }
+    if (
+      checklistRefs.every(
+        ({ annotation }) =>
+          annotation.properties && !Array.isArray(annotation.properties),
+      )
+    ) {
+      checklistMigrationPage = selectedId
+      return
+    }
+    checklistMigrationPage = selectedId
+    void applySectionValues([
+      [
+        'checklist',
+        checklistRefs.map(({ annotation }) =>
+          withChecklistEntryMapping(annotation),
+        ),
+      ],
+    ])
+  })
+
+  $effect(() => {
+    const targetId = pendingChecklistFocus
+    if (!targetId) return
+    const item = checklistItems.find((entry) => entry.targetId === targetId)
+    if (!item?.loaded) return
+    let cancelled = false
+    let attempts = 120
+    const attempt = () => {
+      if (cancelled) return
+      if (focusChecklistLabel(targetId)) {
+        pendingChecklistFocus = null
+        return
+      }
+      attempts -= 1
+      if (attempts > 0) requestAnimationFrame(attempt)
+    }
+    requestAnimationFrame(attempt)
+    return () => {
+      cancelled = true
+    }
+  })
+
+  $effect(() => {
+    const editor = checklistEntryEditor
+    if (!editor?.searching) return
+    editor.query
+    checklistEntryPageOptions.length
+    const update = () => updateChecklistEntryDocDropDirection()
+    window.addEventListener('scroll', update, true)
+    window.addEventListener('resize', update)
+    void tick().then(update)
+    return () => {
+      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('resize', update)
+    }
   })
 
   async function updateLinkedChecklistArray(
@@ -2936,30 +3428,72 @@
     )
   }
 
-  async function updateChecklistSection(
+  function checklistEntryPathIsProperty(
     item: ChecklistItemState,
-    section: string,
+    path: string,
+  ): boolean {
+    return checklistValueIsProperty(item.values, path)
+  }
+
+  function checklistPropertyValue(
+    item: ChecklistItemState,
+    path: string,
+    value: unknown,
+  ): unknown {
+    const properties = item.values?.properties
+    if (
+      !properties ||
+      typeof properties !== 'object' ||
+      Array.isArray(properties)
+    ) {
+      return value
+    }
+    const segments = path.split('.').filter((segment) => segment !== '')
+    if (segments.length !== 1) return value
+    const existing = (properties as Record<string, unknown>)[segments[0]!]
+    if (
+      existing &&
+      typeof existing === 'object' &&
+      !Array.isArray(existing) &&
+      'type' in existing
+    ) {
+      return {
+        ...(existing as Record<string, unknown>),
+        value,
+      }
+    }
+    return value
+  }
+
+  async function updateChecklistValue(
+    item: ChecklistItemState,
+    path: string,
     value: unknown,
   ): Promise<void> {
+    if (path === '') return
     if (!checklistItemCanWrite(item)) {
       showNotice('You have read-only access to this checklist item.')
       return
     }
-    const resolver = resolvers.get(item.key)
+    const isProperty = checklistEntryPathIsProperty(item, path)
+    const next = isProperty
+      ? checklistPropertyValue(item, path, value)
+      : value
+    const resolver = isProperty ? undefined : resolvers.get(item.key)
     if (resolver && item.status === 'live') {
       try {
         resolver.send({
           type: 'set_section',
-          operation: { section, value },
+          operation: { section: path, value: next },
         })
         const current = references.find((entry) => entry.key === item.key)
         if (current) {
           if (current.sections.length > 1) {
             patchReference(item.key, {
-              values: { ...(current.values ?? {}), [section]: value },
+              values: { ...(current.values ?? {}), [path]: next },
             })
           } else if (current.sections.length === 1) {
-            patchReference(item.key, { value, present: true })
+            patchReference(item.key, { value: next, present: true })
           }
         }
         return
@@ -2971,13 +3505,12 @@
       await withDocumentSocket(
         item.targetId,
         (checklistDocument, checklistSocket) => {
-          const update = checklistDocument.setSection(
-            section,
-            JSON.stringify(value),
-          )
+          const update = isProperty
+            ? checklistDocument.setProperty(path, JSON.stringify(next))
+            : checklistDocument.setSection(path, JSON.stringify(next))
           if (update.length > 0) checklistSocket.sendUpdate(update)
         },
-        section,
+        isProperty ? 'properties' : path,
       )
     } catch (error) {
       editorError = errorText(error)
@@ -2991,12 +3524,10 @@
       return
     }
     if (!requireOnline('Adding a checklist item')) return
-    const config = checklistSourceId ? CHECKLIST_SECTION : checklistSection
-    if (!isTemplatePage || !config) return
+    if (!isTemplatePage) return
     try {
       const reference = await createChecklistDocument(
-        config,
-        'New task',
+        '',
         false,
         checklistSourceId || selectedId || undefined,
       )
@@ -3012,37 +3543,346 @@
         ]
         applySectionValues([['checklist', items]])
       }
-      await tick()
-      const inputs = document.querySelectorAll<HTMLElement>(
-        '.check-label-editor .rich-text-content',
-      )
-      const lastInput = inputs[inputs.length - 1]
-      lastInput?.focus()
-      if (lastInput) {
-        const range = document.createRange()
-        range.selectNodeContents(lastInput)
-        const selection = window.getSelection()
-        selection?.removeAllRanges()
-        selection?.addRange(range)
-      }
+      pendingChecklistFocus = reference.$ref
     } catch (error) {
       editorError = errorText(error)
     }
   }
 
+  function focusChecklistLabel(targetId: string): boolean {
+    const editor = document.querySelector<HTMLElement>(
+      `[data-focus-key="checklist:${CSS.escape(targetId)}"] .rich-text-content`,
+    )
+    if (!editor) return false
+    editor.focus()
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.collapse(false)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    return true
+  }
+
+  function openNewChecklistEntryEditor(): void {
+    if (!checklistSourceCanWrite()) {
+      showNotice('You have read-only access to this checklist.')
+      return
+    }
+    checklistEntryDocDropUp = false
+    checklistEntryEditor = {
+      mode: 'new',
+      key: null,
+      index: null,
+      targetId: '',
+      query: '',
+      searching: true,
+      loading: false,
+      fields: [],
+      label: '',
+      done: '',
+      newPropertyOpen: false,
+      newPropertyName: '',
+      error: '',
+    }
+  }
+
+  function openEditChecklistEntryEditor(item: ChecklistItemState): void {
+    if (
+      checklistEntryEditor?.mode === 'edit' &&
+      checklistEntryEditor.key === item.key
+    ) {
+      closeChecklistEntryEditor()
+      return
+    }
+    checklistEntryDocDropUp = false
+    checklistEntryEditor = {
+      mode: 'edit',
+      key: item.key,
+      index: item.index,
+      targetId: item.targetId,
+      query: '',
+      searching: false,
+      loading: true,
+      fields: [],
+      label: item.mapping.label,
+      done: item.mapping.done,
+      newPropertyOpen: false,
+      newPropertyName: '',
+      error: '',
+    }
+    void loadChecklistEntryTarget(item.targetId, true)
+  }
+
+  function closeChecklistEntryEditor(): void {
+    checklistEntryEditor = null
+    checklistEntryDocDropUp = false
+  }
+
+  function openChecklistEntryDocDropdown(): void {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    if (editor.searching) return
+    editor.searching = true
+    editor.query = ''
+    const input = document.querySelector<HTMLElement>(
+      '.check-entry-doc-input',
+    )
+    if (input) {
+      const rect = input.getBoundingClientRect()
+      checklistEntryDocDropUp =
+        rect.bottom + 240 + 10 > window.innerHeight
+    }
+    void tick().then(updateChecklistEntryDocDropDirection)
+  }
+
+  function closeChecklistEntryDocDropdown(): void {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    editor.searching = false
+    editor.query = ''
+    checklistEntryDocDropUp = false
+  }
+
+  function updateChecklistEntryDocDropDirection(): void {
+    if (!checklistEntryEditor?.searching) return
+    const input = document.querySelector<HTMLElement>(
+      '.check-entry-doc-input',
+    )
+    if (!input) return
+    const rect = input.getBoundingClientRect()
+    const menu = document.querySelector<HTMLElement>(
+      '.check-entry-doc-menu',
+    )
+    const menuHeight = menu?.offsetHeight ?? 240
+    checklistEntryDocDropUp =
+      rect.bottom + menuHeight + 10 > window.innerHeight
+  }
+
+  async function toggleChecklistEntryDocDropdown(): Promise<void> {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    if (editor.searching) {
+      closeChecklistEntryDocDropdown()
+      return
+    }
+    openChecklistEntryDocDropdown()
+    await tick()
+    document.querySelector<HTMLInputElement>('.check-entry-doc-input')?.focus()
+  }
+
+  async function loadChecklistEntryTarget(
+    targetId: string,
+    preserve: boolean,
+  ): Promise<void> {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    editor.loading = true
+    editor.error = ''
+    try {
+      const details = await loadReferenceTarget(targetId)
+      if (checklistEntryEditor !== editor || editor.targetId !== targetId) {
+        return
+      }
+      const fields = [...details.fields]
+      for (const path of [editor.label, editor.done]) {
+        if (path === '' || fields.some((field) => field.path === path)) continue
+        fields.push({ path, label: path, type: 'field' })
+      }
+      editor.fields = fields
+      if (!preserve) {
+        const labelField =
+          details.fields.find(
+            (field) => field.path === 'title' && field.type === 'string',
+          ) ??
+          details.fields.find((field) => field.type === 'string') ??
+          details.fields[0]
+        const doneField =
+          details.fields.find(
+            (field) => field.path === 'done' && field.type === 'boolean',
+          ) ?? details.fields.find((field) => field.type === 'boolean')
+        editor.label = labelField?.path ?? ''
+        editor.done = doneField?.path ?? ''
+      }
+    } catch (error) {
+      if (checklistEntryEditor === editor && editor.targetId === targetId) {
+        editor.error = errorText(error)
+      }
+    } finally {
+      if (checklistEntryEditor === editor && editor.targetId === targetId) {
+        editor.loading = false
+      }
+    }
+  }
+
+  function chooseChecklistEntryPage(targetId: string): void {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    editor.targetId = targetId
+    editor.searching = false
+    editor.fields = []
+    editor.label = ''
+    editor.done = ''
+    editor.newPropertyOpen = false
+    editor.newPropertyName = ''
+    editor.error = ''
+    checklistEntryDocDropUp = false
+    void loadChecklistEntryTarget(targetId, false)
+  }
+
+  function openChecklistEntryNewProperty(): void {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    const existing = new Set(editor.fields.map((field) => field.path))
+    let name = 'done'
+    let index = 2
+    while (existing.has(name)) {
+      name = `done-${index}`
+      index += 1
+    }
+    editor.newPropertyName = name
+    editor.newPropertyOpen = true
+    editor.error = ''
+  }
+
+  function closeChecklistEntryNewProperty(): void {
+    if (!checklistEntryEditor) return
+    checklistEntryEditor.newPropertyOpen = false
+    checklistEntryEditor.error = ''
+  }
+
+  async function createChecklistEntryBooleanProperty(): Promise<void> {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    const pageId = editor.targetId
+    const name = editor.newPropertyName.trim()
+    if (pageId === '' || name === '') return
+    if (!canWriteReference(pageId)) {
+      editor.error = 'You do not have write access to this page.'
+      return
+    }
+    if (editor.fields.some((field) => field.path === name)) {
+      editor.error = 'That property already exists.'
+      return
+    }
+    editor.error = ''
+    try {
+      await withDocumentSocket(
+        pageId,
+        (document, socket) => {
+          const update = document.setProperty(
+            name,
+            JSON.stringify(false),
+          )
+          if (update.length > 0) socket.sendUpdate(update)
+        },
+        'properties',
+      )
+      if (checklistEntryEditor !== editor) return
+      await loadChecklistEntryTarget(pageId, true)
+      if (checklistEntryEditor !== editor) return
+      editor.done = name
+      editor.newPropertyOpen = false
+    } catch (error) {
+      editor.error = errorText(error)
+    }
+  }
+
+  async function saveChecklistEntryEditor(): Promise<void> {
+    const editor = checklistEntryEditor
+    if (!editor) return
+    if (
+      editor.targetId === '' ||
+      editor.label === '' ||
+      editor.done === ''
+    ) {
+      editor.error = 'Choose a page, label property, and checked property.'
+      return
+    }
+    editor.error = ''
+    const annotation: ReferenceAnnotation = {
+      $ref: editor.targetId,
+      properties: {
+        label: editor.label,
+        done: editor.done,
+      },
+    }
+    try {
+      if (editor.mode === 'edit' && editor.index !== null) {
+        if (checklistSourceId) {
+          const next = linkedChecklistAnnotations.map((current, index) =>
+            index === editor.index ? annotation : current,
+          )
+          await updateLinkedChecklistArray(next)
+        } else {
+          const next = checklistRefs.map(({ index, annotation: current }) =>
+            index === editor.index ? annotation : current,
+          )
+          await applySectionValues([['checklist', next]])
+        }
+      } else {
+        if (checklistSourceId) {
+          await updateLinkedChecklistArray([
+            ...linkedChecklistAnnotations,
+            annotation,
+          ])
+        } else {
+          applySectionValues([
+            [
+              'checklist',
+              [...checklistRefs.map((entry) => entry.annotation), annotation],
+            ],
+          ])
+        }
+        pendingChecklistFocus = editor.targetId
+      }
+      closeChecklistEntryEditor()
+    } catch (error) {
+      editor.error = errorText(error)
+    }
+  }
+
   async function toggleChecklist(item: ChecklistItemState): Promise<void> {
-    const config = checklistSourceId ? CHECKLIST_SECTION : checklistSection
-    if (!config) return
-    await updateChecklistSection(item, config.sections.done.target, !item.done)
+    if (item.mapping.done === '') return
+    await updateChecklistValue(item, item.mapping.done, !item.done)
   }
 
   async function saveChecklistLabel(
     item: ChecklistItemState,
     value: string,
   ): Promise<void> {
-    const config = checklistSourceId ? CHECKLIST_SECTION : checklistSection
-    if (!config || item.label === value) return
-    await updateChecklistSection(item, config.sections.label.target, value)
+    if (item.mapping.label === '' || item.label === value) return
+    const isProperty = checklistEntryPathIsProperty(
+      item,
+      item.mapping.label,
+    )
+    const next = isProperty ? richTextToPlainText(value) : value
+    await updateChecklistValue(item, item.mapping.label, next)
+    if (isProperty && item.mapping.label === 'title') {
+      const title = typeof next === 'string' ? next : ''
+      pageTitles = { ...pageTitles, [item.targetId]: title }
+      documents = documents.map((document) =>
+        document.id === item.targetId
+          ? {
+              ...document,
+              properties: { ...document.properties, title },
+            }
+          : document,
+      )
+    }
+  }
+
+  function withChecklistEntryMapping(
+    annotation: ReferenceAnnotation,
+  ): ReferenceAnnotation {
+    if (annotation.section !== undefined) return annotation
+    if (annotation.properties && !Array.isArray(annotation.properties)) {
+      return annotation
+    }
+    return {
+      $ref: annotation.$ref,
+      properties: { label: 'label', done: 'done' },
+    }
   }
 
   async function removeChecklistItem(
@@ -3066,8 +3906,29 @@
       applySectionValues([['checklist', items]])
     }
     removeRichTextReferences(`checklist:${item.targetId}`)
+    if (
+      checklistEntryEditor?.mode === 'edit' &&
+      checklistEntryEditor.key === item.key
+    ) {
+      closeChecklistEntryEditor()
+    }
+    const properties = item.values?.properties as
+      | Record<string, unknown>
+      | undefined
+    const ownsPage =
+      ownedChecklistPages.has(item.targetId) ||
+      properties?.checklist_created === true ||
+      properties?.content_type === 'checklist'
+    if (!ownsPage) return
     try {
       await api.deleteDocument(item.targetId)
+      ownedChecklistPages.delete(item.targetId)
+      documents = documents.filter(
+        (document) => document.id !== item.targetId,
+      )
+      const titles = { ...pageTitles }
+      delete titles[item.targetId]
+      pageTitles = titles
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) {
         editorError = errorText(error)
@@ -3367,6 +4228,31 @@
     })
   }
 
+  function beginPropertyRowEdit(event: MouseEvent, name: string): void {
+    if (!pageCanWrite || editingProperty === name) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('a, button, input, select, textarea')) return
+    void startPropertyEdit(name)
+  }
+
+  async function startPropertyEdit(name: string): Promise<void> {
+    if (!pageCanWrite) return
+    editingProperty = name
+    await tick()
+    const shell = document.querySelector<HTMLElement>(
+      `[data-property-editor="${CSS.escape(name)}"]`,
+    )
+    const target =
+      shell?.querySelector<HTMLElement>(
+        'input:not([readonly]), select, textarea',
+      ) ?? shell?.querySelector<HTMLElement>('button')
+    target?.focus()
+  }
+
+  function finishPropertyEdit(): void {
+    editingProperty = null
+  }
+
   function propertyEntry(value: unknown): {
     type: PropertyType
     value: unknown
@@ -3398,6 +4284,10 @@
     if (entry.type === 'reference') {
       const reference = entry.value as { $ref?: unknown } | null
       return typeof reference?.$ref === 'string' ? reference.$ref : ''
+    }
+    if (entry.type === 'user') {
+      const user = entry.value as { $user?: unknown } | null
+      return typeof user?.$user === 'string' ? user.$user : ''
     }
     if (entry.type === 'coordinates') {
       const point = entry.value as { lat?: unknown; lng?: unknown } | null
@@ -3446,6 +4336,12 @@
         ? pageTitle(reference.$ref)
         : ''
     }
+    if (entry.type === 'user') {
+      const user = entry.value as { $user?: unknown } | null
+      return typeof user?.$user === 'string'
+        ? `@${userLabel(user.$user)}`
+        : ''
+    }
     if (entry.type === 'coordinates') {
       const point = entry.value as { lat?: unknown; lng?: unknown } | null
       return typeof point?.lat === 'number' && typeof point?.lng === 'number'
@@ -3480,6 +4376,10 @@
     if (type === 'reference') {
       if (text === '') return null
       return { $ref: text }
+    }
+    if (type === 'user') {
+      if (text === '') return null
+      return { $user: text }
     }
     if (type === 'date') {
       if (text === '') return ''
@@ -3546,7 +4446,7 @@
     if (type === 'dict') {
       return { type, value: {} }
     }
-    if (type === 'reference') {
+    if (type === 'reference' || type === 'user') {
       return { type, value: null }
     }
     return { type, value: parsePropertyValue(type, raw) }
@@ -3717,13 +4617,15 @@
     const draft = newSectionDraft.trim()
     if (!draft.startsWith('/')) return []
     const query = draft.slice(1).trim().toLowerCase()
+    const hasChecklist = pageSections.some(
+      (section) => section.type === 'checklist',
+    )
+    const hasView = pageSections.some((section) => section.type === 'view')
     return NEW_SECTION_COMMANDS.filter((command) => {
-      if (
-        command.id !== 'text' &&
-        pageSections.some((section) => section.type === command.id)
-      ) {
+      if (command.id === 'checklist' && (hasChecklist || hasView)) {
         return false
       }
+      if (command.id === 'view' && hasView) return false
       return query === '' || command.label.toLowerCase().includes(query)
     })
   }
@@ -3734,6 +4636,30 @@
   ): Promise<void> {
     if (id === 'text') {
       await addSectionAfter(afterKey)
+      return
+    }
+    if (id === 'view') {
+      if (pageSections.some((section) => section.type === 'view')) {
+        showNotice('This page already has a checklist view.')
+        return
+      }
+      const checklist = pageSections.find(
+        (section) => section.type === 'checklist',
+      )
+      if (checklist) {
+        const checklistIndex = pageSectionIndex(checklist.id)
+        await removeSection(checklist)
+        await insertPageSection(
+          Math.max(0, Math.min(checklistIndex, pageSections.length)),
+          { id: 'view', type: 'view' },
+        )
+        return
+      }
+      const index = pageSectionIndex(afterKey)
+      await insertPageSection(
+        index >= 0 ? index + 1 : pageSections.length,
+        { id: 'view', type: 'view' },
+      )
       return
     }
     if (pageSections.some((section) => section.type === id)) {
@@ -4030,6 +4956,31 @@
     ])
   }
 
+  function chooseViewSource(event: Event): void {
+    const id = (event.currentTarget as HTMLSelectElement).value
+    if (id === '') {
+      if (checklistSourceId) {
+        void applySectionValues([['checklist', []]])
+      }
+      return
+    }
+    const option = viewSourceOptions.find((entry) => entry.id === id) ?? {
+      id,
+      title: pageTitle(id),
+    }
+    if (!checklistSourceId && checklistRefs.length > 0) {
+      requestConfirm({
+        title: 'Use a source checklist?',
+        message:
+          'The local checklist entries on this page will be replaced by the source checklist.',
+        confirmLabel: 'Use source',
+        action: () => linkChecklistSource(option),
+      })
+      return
+    }
+    linkChecklistSource(option)
+  }
+
   async function addSectionAfter(
     afterKey: PageSectionKey,
     value = '',
@@ -4089,8 +5040,10 @@
     delete drafts[section.id]
     sectionDrafts = drafts
     removeRichTextReferences(section.id)
-    if (section.type === 'checklist') {
-      removeRichTextReferences('checklist:heading')
+    if (section.type === 'checklist' || section.type === 'view') {
+      if (section.type === 'checklist') {
+        removeRichTextReferences('checklist:heading')
+      }
       for (const item of checklistItems) {
         removeRichTextReferences(`checklist:${item.targetId}`)
       }
@@ -4124,26 +5077,6 @@
     })
   }
 
-  function reorderPageSection(
-    sourceKey: PageSectionKey,
-    targetKey: PageSectionKey,
-    after: boolean,
-  ): void {
-    const sourceIndex = pageSectionIndex(sourceKey)
-    const targetIndex = pageSectionIndex(targetKey)
-    if (
-      sourceIndex < 0 ||
-      targetIndex < 0 ||
-      sourceIndex === targetIndex
-    ) {
-      return
-    }
-    let insertIndex = after ? targetIndex + 1 : targetIndex
-    if (sourceIndex < insertIndex) insertIndex -= 1
-    insertIndex = Math.min(insertIndex, pageSections.length - 1)
-    void movePageSectionTo(sourceKey, insertIndex)
-  }
-
   function beginPageSectionDrag(
     event: DragEvent,
     key: PageSectionKey,
@@ -4161,29 +5094,28 @@
     pageSectionDrop = null
   }
 
-  function dragOverPageSection(event: DragEvent, key: PageSectionKey): void {
-    if (!pageSectionDrag || pageSectionDrag === key) return
+  function dragOverPageSection(event: DragEvent, index: number): void {
+    if (!pageSectionDrag) return
     event.preventDefault()
-    const block = event.currentTarget as HTMLElement
-    const rect = block.getBoundingClientRect()
-    pageSectionDrop = {
-      key,
-      after: event.clientY > rect.top + rect.height / 2,
-    }
+    event.stopPropagation()
+    pageSectionDrop = { index }
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 
-  function dropPageSection(event: DragEvent, key: PageSectionKey): void {
+  function dropPageSection(event: DragEvent, index: number): void {
     if (!pageSectionDrag) return
     event.preventDefault()
+    event.stopPropagation()
     const sourceKey = pageSectionDrag
-    const drop = pageSectionDrop
-    endPageSectionDrag()
-    reorderPageSection(
-      sourceKey,
-      key,
-      drop?.key === key ? drop.after : false,
+    const sourceIndex = pageSectionIndex(sourceKey)
+    const targetIndex = sourceIndex < index ? index - 1 : index
+    const clamped = Math.min(
+      Math.max(targetIndex, 0),
+      Math.max(pageSections.length - 1, 0),
     )
+    endPageSectionDrag()
+    if (sourceIndex < 0 || sourceIndex === clamped) return
+    void movePageSectionTo(sourceKey, clamped)
   }
 
   async function movePageSection(
@@ -4318,6 +5250,13 @@
   }
 
   function referenceSections(value: ReferenceAnnotation): string[] {
+    const properties = value.properties
+    if (properties && !Array.isArray(properties)) {
+      const paths = Object.values(properties).filter(
+        (path) => path.trim() !== '',
+      )
+      return [...new Set(['properties', ...paths])]
+    }
     if (value.sections && value.sections.length > 0) return [...value.sections]
     if (value.section) return [value.section]
     return []
@@ -4571,6 +5510,7 @@
     try {
       const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
       documents = all
+      documentsSyncedAt = Date.now()
       cacheJson('documents', all)
       if (networkOnline) syncPageTitles(all)
       rebuildAccessControl()
@@ -4582,9 +5522,30 @@
         throw new Error('The workspace has not been cached for offline use yet.')
       }
       documents = filterReadableDocuments(cached)
+      documentsSyncedAt = Date.now()
       rebuildAccessControl()
       return documents
     }
+  }
+
+  /**
+   * Reuse the documents already in memory; only hit the list endpoint when the
+   * caller asks for fresh data or the cache is older than a short window. This
+   * keeps routine tree re-resolves (each local mutation) off the network.
+   */
+  async function syncDocuments(force = false): Promise<DocumentSummary[]> {
+    if (
+      !force &&
+      documents.length > 0 &&
+      Date.now() - documentsSyncedAt < 30_000
+    ) {
+      return documents
+    }
+    if (documentsSyncPromise) return documentsSyncPromise
+    documentsSyncPromise = loadAllPagesIntoState().finally(() => {
+      documentsSyncPromise = null
+    })
+    return documentsSyncPromise
   }
 
   function parseIndexNode(value: unknown, path: string): IndexNode {
@@ -4761,7 +5722,7 @@
       document.loadSnapshot(initial)
       indexDocument = document
       refreshIndexSnapshot()
-      await resolvePageTree()
+      await resolvePageTree(true)
     } catch (error) {
       if (indexSocket !== metadataSocket) return
       const cachedTree = readJson<IndexTree | null>('indexTree', null)
@@ -4772,7 +5733,7 @@
         indexReady = true
         treeError = ''
         indexError = ''
-        await resolvePageTree()
+        await resolvePageTree(true)
         return
       }
       indexError = errorText(error)
@@ -4903,9 +5864,13 @@
     titleDraft = ''
     watchedSections = {}
     propertyDrafts = {}
+    editingProperty = null
     newPropertyName = ''
     newPropertyValue = ''
     newPropertyType = 'string'
+    closeChecklistEntryEditor()
+    checklistMigrationPage = null
+    pendingChecklistFocus = null
     stopReferenceValueSubscriptions()
     stopReferenceResolvers(true)
   }
@@ -4922,7 +5887,11 @@
     try {
       const pages =
         all ?? (await fetchAllPages({ content_type: PAGE_CONTENT_TYPE }))
-      const orphans = pages.filter((page) => !resolved.has(page.id))
+      const orphans = pages.filter(
+        (page) =>
+          !resolved.has(page.id) &&
+          typeof page.properties.parent !== 'string',
+      )
       if (orphans.length === 0) {
         orphanStatus = 'No orphaned pages.'
         return
@@ -4960,7 +5929,7 @@
     }
   }
 
-  async function resolvePageTree(): Promise<void> {
+  async function resolvePageTree(refetch = false): Promise<void> {
     if (!indexReady || indexTree.nodes.length === 0) {
       pageTree = []
       pageFolderMap = {}
@@ -4973,7 +5942,7 @@
     const seen = new Set<string>()
     const folderMap: Record<string, string> = {}
     try {
-      const all = await loadAllPagesIntoState()
+      const all = await syncDocuments(refetch)
       if (token !== treeResolveToken) return
       const folders = resolveFolderNodes(
         indexTree.nodes,
@@ -4986,9 +5955,6 @@
       pageTree = folders
       pageFolderMap = folderMap
       resolvedPageIds = [...seen].sort()
-      if (networkOnline) {
-        await cleanupOrphanedPages(seen, all)
-      }
       if (token !== treeResolveToken) return
       if (!initialRouteDone) {
         initialRouteDone = true
@@ -5552,7 +6518,7 @@
   }
 
   async function refreshWorkspace(): Promise<void> {
-    await resolvePageTree()
+    await resolvePageTree(true)
   }
 
   function documentDisplayTitle(document: DocumentSummary): string {
@@ -5794,6 +6760,7 @@
       newPassword = ''
       newUserRole = 'member'
       showNotice(`Added ${created.username}.`)
+      void refreshUserDirectory()
     } catch (error) {
       if (handleUnauthorized(error)) {
         closeSettings()
@@ -5892,6 +6859,7 @@
           accountUsers = accountUsers.filter((entry) => entry.id !== user.id)
           if (editingUser?.id === user.id) editingUser = null
           showNotice(`Removed ${user.username}.`)
+          void refreshUserDirectory()
         } catch (error) {
           if (handleUnauthorized(error)) {
             closeSettings()
@@ -6015,6 +6983,7 @@
       shareError = errorText(error)
     } finally {
       shareSaving = null
+      void refreshUserDirectory()
     }
   }
 
@@ -6082,7 +7051,7 @@
         [id]: restored.deleted_at,
       }
       trashDocuments = trashDocuments.filter((page) => page.id !== id)
-      await resolvePageTree()
+      await resolvePageTree(true)
       await loadTrash()
       if (selectedId === id) {
         await connectDocument(id, mode)
@@ -6125,7 +7094,7 @@
         (id) => !deleted.includes(id),
       )
       if (selectedPageIds.length === 0) selectionAnchorId = null
-      await resolvePageTree()
+      await resolvePageTree(true)
       await loadTrash()
       if (deleted.length > 0) {
         showNotice(
@@ -6440,7 +7409,7 @@
       }
       selectedPageIds = []
       selectionAnchorId = null
-      await resolvePageTree()
+      await resolvePageTree(true)
       if (copied > 0) {
         showNotice(
           `Duplicated ${copied} page${copied === 1 ? '' : 's'}.`,
@@ -6662,53 +7631,6 @@
     }
   }
 
-  function openActivity(): void {
-    if (!selectedId) return
-    activityOpen = true
-    auditActorFilter = ''
-    void loadAudit(selectedId)
-  }
-
-  function closeActivity(): void {
-    activityOpen = false
-    auditRequest += 1
-  }
-
-  async function loadAudit(id: string): Promise<void> {
-    if (!networkOnline) {
-      auditEntries = []
-      auditActors = []
-      auditError = 'The audit trail needs a connection.'
-      auditLoading = false
-      return
-    }
-    const request = ++auditRequest
-    auditLoading = true
-    auditError = ''
-    try {
-      const audit = await api.getDocumentAudit(
-        id,
-        auditActorFilter || undefined,
-      )
-      if (request !== auditRequest || selectedId !== id) return
-      auditEntries = audit.entries
-      auditActors = audit.actors
-    } catch (error) {
-      if (request !== auditRequest || selectedId !== id) return
-      if (handleUnauthorized(error)) return
-      auditError = isNetworkError(error)
-        ? 'The audit trail needs a connection.'
-        : errorText(error)
-    } finally {
-      if (request === auditRequest) auditLoading = false
-    }
-  }
-
-  function selectAuditActor(event: Event): void {
-    auditActorFilter = (event.currentTarget as HTMLSelectElement).value
-    if (selectedId) void loadAudit(selectedId)
-  }
-
   async function loadHistory(cursor: string | null, append: boolean): Promise<void> {
     if (!selectedId) return
     if (!networkOnline) {
@@ -6745,12 +7667,33 @@
   async function selectPage(id: string): Promise<void> {
     const folderId = pageFolderMap[id]
     if (folderId) selectedFolderId = folderId
+    closeChecklistEntryEditor()
+    checklistMigrationPage = null
+    pendingChecklistFocus = null
     await connectDocument(id)
     await loadHistory(null, false)
-    if (activityOpen) {
-      auditActorFilter = ''
-      void loadAudit(id)
+  }
+
+  async function openDocumentReference(
+    id: string,
+    section: string | null = null,
+    _property: string | null = null,
+  ): Promise<void> {
+    if (!canReadReference(id)) {
+      showNotice('You do not have access to this document.')
+      return
     }
+    if (id === selectedId) {
+      mobileSidebarOpen = false
+      return
+    }
+    const folderId = pageFolderMap[id] ?? null
+    const focus = section ? pageSectionFocusKey(section) : null
+    // Push the new location before changing selection: the route effect would
+    // otherwise replace the current entry when selectedId updates.
+    pushRoute(id, folderId, focus)
+    await selectPage(id)
+    mobileSidebarOpen = false
   }
 
   function definePageTemplate(
@@ -6834,34 +7777,55 @@
       content_type: PAGE_CONTENT_TYPE,
     })
     const name = pageNameWithIcon(options.title, options.icon)
+    const pageSections: PageSectionEntry[] = [
+      { id: 'text', type: 'text', value: options.intro },
+      ...(options.extraText ?? []).map((section) => ({
+        id: section.id,
+        type: 'text' as const,
+        value: section.value,
+      })),
+      options.linkedChecklist
+        ? { id: 'view', type: 'view' }
+        : { id: 'checklist', type: 'checklist' },
+    ]
     await withPageSocket(page.id, async (document, pageSocket) => {
       definePageTemplate(document, pageSocket)
       writeTemplateProperties(document, pageSocket, {
         title: name,
         ...(options.userProperties ?? {}),
       })
-      writeTemplatePageSections(document, pageSocket, [
-        { id: 'text', type: 'text', value: options.intro },
-        { id: 'checklist', type: 'checklist' },
-      ])
-      const checklist: ReferenceAnnotation[] = []
-      for (const entry of options.checklist) {
-        checklist.push(
-          await createChecklistDocument(
-            CHECKLIST_SECTION,
-            entry.label,
-            entry.done,
-            page.id,
-          ),
-        )
+      writeTemplatePageSections(document, pageSocket, pageSections)
+      if (options.linkedChecklist) {
+        writeTemplateSection(document, pageSocket, 'checklist', [
+          {
+            $ref: options.linkedChecklist.id,
+            section: options.linkedChecklist.section,
+          },
+        ])
+      } else {
+        const checklist: ReferenceAnnotation[] = []
+        for (const entry of options.checklist) {
+          checklist.push(
+            await createChecklistDocument(entry.label, entry.done, page.id),
+          )
+        }
+        writeTemplateSection(document, pageSocket, 'checklist', checklist)
       }
-      writeTemplateSection(document, pageSocket, 'checklist', checklist)
     })
     pageTitles = {
       ...pageTitles,
       [page.id]: name || '📄 Untitled',
     }
     return page
+  }
+
+  async function setPageUserProperties(
+    id: string,
+    properties: Record<string, unknown>,
+  ): Promise<void> {
+    await withPageSocket(id, (document, pageSocket) => {
+      writeTemplateProperties(document, pageSocket, properties)
+    })
   }
 
   async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
@@ -6883,7 +7847,7 @@
         checklist: [],
         properties: { ...folder.filter },
       })
-      await resolvePageTree()
+      await resolvePageTree(true)
       selectedFolderId = folder.id
       await selectPage(page.id)
       pushRoute(page.id, folder.id)
@@ -6894,6 +7858,24 @@
     } finally {
       creatingPage = false
     }
+  }
+
+  function richTextReference(
+    id: string,
+    label: string,
+    options: { section?: string; property?: string } = {},
+  ): string {
+    const property =
+      options.property ?? (options.section ? undefined : 'title')
+    const attrs = [
+      `data-doc-ref="${id}"`,
+      options.section ? `data-doc-section="${options.section}"` : '',
+      property ? `data-doc-property="${property}"` : '',
+      'class="document-reference"',
+    ]
+      .filter(Boolean)
+      .join(' ')
+    return `<span ${attrs}>${label}</span>`
   }
 
   async function seedStarterWorkspace(): Promise<void> {
@@ -6912,37 +7894,194 @@
       const projectFolder =
         folders.find((folder) => folder.name.toLowerCase().includes('project')) ??
         workspaceFolder
-      const target = await createTemplatePage({
-        title: 'Project hub',
-        icon: '📚',
+      const resourcesFolder =
+        folders.find((folder) => folder.name.toLowerCase().includes('resource')) ??
+        projectFolder
+      const owner = session?.username?.trim() || 'Workspace admin'
+      const docsUrl = 'https://github.com/sonalys/planrs'
+
+      const launch = await createTemplatePage({
+        title: 'Launch checklist',
+        icon: '🚀',
         intro:
-          'This page lives in a sub-folder. Rename it and watch the link on the welcome page update.',
+          '<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here or on the hub and both pages stay in sync.</p>',
         checklist: [
-          { label: 'Read the welcome page', done: true },
-          { label: 'Change this page title', done: false },
+          { label: 'Ship the generic page-section model', done: true },
+          { label: 'Verify offline edits replay', done: true },
+          { label: 'Review sharing rules', done: false },
+          { label: 'Publish the demo workspace', done: false },
         ],
+        userProperties: {
+          Status: { type: 'string', value: 'In progress' },
+          Due: { type: 'date', value: '2026-12-15' },
+        },
         properties: { ...projectFolder.filter },
       })
+
+      const tour = await createTemplatePage({
+        title: 'Feature tour',
+        icon: '🧭',
+        intro: `<h2>A tour of the page model</h2><p>Every block is a generic <code>page_sections</code> entry addressed by id. Use the <strong>+</strong> handle beside a block to add another, or drag the handle to reorder. This page links to the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
+        extraText: [
+          {
+            id: 'views',
+            value:
+              '<h2>Views and checklists</h2><p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>',
+          },
+          {
+            id: 'references',
+            value:
+              '<h2>References and mentions</h2><p>Type <code>#</code> in a text block to insert a reference to a page, a section, or a property. Type <code>@</code> to mention a workspace member, or <code>@me</code> to tag yourself. Labels resolve live and redact when the target is not readable.</p>',
+          },
+          {
+            id: 'offline',
+            value:
+              '<h2>Offline first</h2><blockquote>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</blockquote>',
+          },
+        ],
+        checklist: [
+          { label: 'Read the page-section model', done: true },
+          { label: 'Insert a reference with #', done: false },
+          { label: 'Reorder a block with its handle', done: false },
+        ],
+        userProperties: {
+          'Related page': { type: 'reference', value: { $ref: launch.id } },
+          Status: { type: 'string', value: 'Draft' },
+          Confidence: { type: 'float', value: 0.85 },
+          Components: {
+            type: 'list',
+            item_type: 'string',
+            value: ['text', 'checklist', 'view'],
+          },
+          Meta: { type: 'dict', value: { stage: 'beta', owner } },
+          Region: {
+            type: 'coordinates',
+            value: { lat: -23.5505, lng: -46.6333 },
+          },
+        },
+        properties: { ...projectFolder.filter },
+      })
+
+      const project = await createTemplatePage({
+        title: 'Project hub',
+        icon: '📚',
+        intro: `<p>This page lives in a sub-folder and links back to the ${richTextReference(tour.id, '🧭 Feature tour')}. Its checklist is a live view of the Launch checklist, not a local copy.</p>`,
+        linkedChecklist: { id: launch.id, section: 'checklist' },
+        checklist: [],
+        userProperties: {
+          'Related page': { type: 'reference', value: { $ref: tour.id } },
+          Status: { type: 'string', value: 'Active' },
+          Teams: {
+            type: 'list',
+            item_type: 'string',
+            value: ['Design', 'Engineering'],
+          },
+          'Launch date': { type: 'date', value: '2026-12-15' },
+          Docs: { type: 'url', value: docsUrl },
+        },
+        properties: { ...projectFolder.filter },
+      })
+
+      const privateNotes = await createTemplatePage({
+        title: 'Private notes',
+        icon: '🔒',
+        intro:
+          '<p>This page lives in a publicly shared folder but is <strong>blocked</strong> for the public subject. Only workspace members can read it. Open it as a guest to see the reference redact.</p>',
+        checklist: [
+          { label: 'Confirm the public block', done: false },
+          { label: 'Ask an admin for access', done: false },
+        ],
+        userProperties: {
+          Visibility: { type: 'string', value: 'Workspace only' },
+        },
+        properties: { ...resourcesFolder.filter },
+      })
+
+      const shared = await createTemplatePage({
+        title: 'Shared resources',
+        icon: '🌐',
+        intro: `<p>This page lives in a folder shared with <strong>anyone who has the link</strong>. The ${richTextReference(privateNotes.id, '🔒 Private notes')} page in the same folder is blocked for public access, so guests see it as <em>Redacted</em>.</p>`,
+        checklist: [
+          { label: 'Open this page through its public link', done: false },
+          { label: 'Compare it with Private notes as a guest', done: false },
+        ],
+        userProperties: {
+          Visibility: { type: 'string', value: 'Anyone with the link' },
+        },
+        properties: { ...resourcesFolder.filter },
+      })
+
       const welcome = await createTemplatePage({
         title: 'Welcome to planrs',
         icon: '👋',
-        intro:
-          'This is a Notion-like page backed by Axum and a Yrs CRDT. The page index resolves folders with backend property filters. Check off a task, add a new one, or open the related page from the properties table.',
+        intro: `<h2>Welcome to the planrs demo</h2><p>This workspace shows the full page model: generic sections, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the ${richTextReference(tour.id, '🧭 Feature tour')} or open the ${richTextReference(project.id, '📚 Project hub')}.</p><p>The Project hub is currently ${richTextReference(project.id, 'Active', { property: 'Status' })} and its checklist is a live view of the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
+        extraText: [
+          {
+            id: 'try-these',
+            value: `<h2>Try these features</h2><ul><li>Type <code>/</code> in a text block to add a section.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${richTextReference(shared.id, '🌐 Shared resources')} page through its public link.</li><li>Compare it with ${richTextReference(privateNotes.id, '🔒 Private notes')} while signed out.</li></ul>`,
+          },
+          {
+            id: 'sharing',
+            value:
+              '<h2>Sharing model</h2><p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> overrides that with a blocked public relation. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>',
+          },
+        ],
         checklist: [
-          { label: 'Create a page from the sidebar', done: false },
+          { label: 'Open the Feature tour from the sidebar', done: false },
           { label: 'Toggle a checklist item', done: false },
-          { label: 'Open the related page property', done: false },
+          { label: 'Open the Related page property', done: false },
+          { label: 'Insert a reference with #', done: false },
+          { label: 'Select text to format it', done: true },
         ],
         userProperties: {
-          'Related page': {
-            type: 'reference',
-            value: { $ref: target.id },
+          'Related page': { type: 'reference', value: { $ref: project.id } },
+          Status: { type: 'string', value: 'Ready' },
+          Docs: { type: 'url', value: docsUrl },
+          Release: { type: 'date', value: '2026-12-15' },
+          Priority: { type: 'integer', value: 1 },
+          Tags: {
+            type: 'list',
+            item_type: 'string',
+            value: ['CRDT', 'offline', 'ReBAC'],
           },
+          Owner: session?.account_id
+            ? { type: 'user', value: { $user: session.account_id } }
+            : { type: 'string', value: owner },
+          Visibility: { type: 'string', value: 'Workspace members' },
         },
         properties: { ...workspaceFolder.filter },
       })
+
+      const publicLink = `${location.origin}${location.pathname}#/p/${shared.id}`
       seededOnce = true
-      await resolvePageTree()
+      try {
+        await setPageUserProperties(shared.id, {
+          'Public link': { type: 'url', value: publicLink },
+        })
+        await setPageUserProperties(welcome.id, {
+          'Public demo': { type: 'url', value: publicLink },
+        })
+      } catch (error) {
+        showNotice(`Demo link properties were not seeded: ${errorText(error)}`)
+      }
+      if (isAdmin) {
+        try {
+          const folderKey = resourcesFolder.filter.folder
+          if (folderKey) {
+            await api.setAccessRelation('folder', folderKey, '*', 'viewer')
+          }
+          await api.setAccessRelation(
+            'document',
+            privateNotes.id,
+            '*',
+            'blocked',
+          )
+        } catch (error) {
+          showNotice(`Sharing demo access was not seeded: ${errorText(error)}`)
+        }
+      }
+
+      await resolvePageTree(true)
       selectedFolderId = workspaceFolder.id
       await selectPage(welcome.id)
       showNotice('Starter workspace created.')
@@ -6970,10 +8109,21 @@
       ],
     }
     indexTreeDraft = ''
-    await resolvePageTree()
+    await resolvePageTree(true)
+  }
+
+  async function refreshUserDirectory(): Promise<void> {
+    try {
+      const users = await api.listUsers()
+      userDirectory = users
+      cacheJson('users', users)
+    } catch {
+      // Keep the cached directory so offline mentions still resolve.
+    }
   }
 
   async function loadWorkspace(): Promise<void> {
+    void refreshUserDirectory()
     try {
       const indexInfo = await ensureIndexDocument()
       await connectIndex(indexInfo.id)
@@ -7139,62 +8289,6 @@
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
   }
 
-  function relativeTime(value: string): string {
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return value
-    const seconds = Math.round((Date.now() - date.getTime()) / 1000)
-    if (seconds < 45) return 'just now'
-    const minutes = Math.round(seconds / 60)
-    if (minutes < 60) return `${minutes}m ago`
-    const hours = Math.round(minutes / 60)
-    if (hours < 24) return `${hours}h ago`
-    const days = Math.round(hours / 24)
-    if (days < 7) return `${days}d ago`
-    const sameYear = date.getFullYear() === new Date().getFullYear()
-    return date.toLocaleDateString(
-      undefined,
-      sameYear
-        ? { month: 'short', day: 'numeric' }
-        : { month: 'short', day: 'numeric', year: 'numeric' },
-    )
-  }
-
-  function auditActorName(entry: AuditEntry): string {
-    if (!entry.actor) return 'Someone'
-    return activityName(entry.actor)
-  }
-
-  function auditDescription(entry: AuditEntry): string {
-    switch (entry.action) {
-      case 'created':
-        return 'created the page'
-      case 'edited':
-        return 'edited the page'
-      case 'renamed':
-        return entry.detail
-          ? `renamed the page to “${entry.detail}”`
-          : 'removed the page title'
-      case 'properties':
-        return entry.detail
-          ? `updated properties: ${entry.detail}`
-          : 'updated the page properties'
-      case 'section_added':
-        return 'added a section'
-      case 'section_removed':
-        return 'removed a section'
-      case 'moved':
-        return 'moved the page'
-      case 'trashed':
-        return 'moved the page to the trash'
-      case 'restored':
-        return 'restored the page from the trash'
-      case 'shared':
-        return entry.detail ?? 'updated sharing'
-      default:
-        return entry.detail ?? entry.action.replaceAll('_', ' ')
-    }
-  }
-
   function updateBytes(base64: string): number {
     if (base64.length === 0) return 0
     const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
@@ -7224,7 +8318,7 @@
     void (async () => {
       await refreshAccessRelations()
       await flushQueuedProperties()
-      await resolvePageTree()
+      await resolvePageTree(true)
     })()
   }
 
@@ -7379,6 +8473,21 @@
   </svg>
 {/snippet}
 
+{#snippet pencilIcon()}
+  <svg
+    class="pencil-icon"
+    viewBox="0 0 16 16"
+    width="12"
+    height="12"
+    aria-hidden="true"
+  >
+    <path
+      fill="currentColor"
+      d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"
+    />
+  </svg>
+{/snippet}
+
 {#snippet plusIcon()}
   <svg
     viewBox="0 0 16 16"
@@ -7392,6 +8501,193 @@
   >
     <path d="M8 2v12M2 8h12" />
   </svg>
+{/snippet}
+
+{#snippet checklistEntryEditorPanel()}
+  {#if checklistEntryEditor}
+    <div
+      class="check-entry-mapping floating"
+      role="group"
+      aria-label={checklistEntryEditor.mode === 'edit'
+        ? 'Checklist entry properties'
+        : 'New checklist entry'}
+      use:floatChecklistEntryPanel
+    >
+      <div class="check-entry-doc">
+        <div class="check-entry-doc-control">
+          <input
+            class="check-entry-doc-input"
+            value={checklistEntryEditor.searching
+              ? checklistEntryEditor.query
+              : checklistEntryTargetTitle}
+            placeholder="Search pages…"
+            aria-label="Search pages"
+            role="combobox"
+            aria-controls="checklist-entry-doc-menu"
+            aria-expanded={checklistEntryEditor.searching}
+            autocomplete="off"
+            use:focusWhen={checklistEntryEditor.mode === 'new'}
+            onfocus={openChecklistEntryDocDropdown}
+            oninput={(event) => {
+              if (!checklistEntryEditor) return
+              checklistEntryEditor.searching = true
+              checklistEntryEditor.query = event.currentTarget.value
+            }}
+            onblur={(event) => {
+              const next = event.relatedTarget
+              if (
+                next instanceof Node &&
+                event.currentTarget
+                  .closest('.check-entry-doc')
+                  ?.contains(next)
+              ) {
+                return
+              }
+              closeChecklistEntryDocDropdown()
+            }}
+            onkeydown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeChecklistEntryDocDropdown()
+              } else if (event.key === 'Enter') {
+                const option = checklistEntryPageOptions[0]
+                if (!option) return
+                event.preventDefault()
+                chooseChecklistEntryPage(option.id)
+              }
+            }}
+          />
+          <button
+            type="button"
+            class="check-entry-doc-toggle"
+            aria-label="Toggle page dropdown"
+            onclick={() => void toggleChecklistEntryDocDropdown()}
+          >
+            ▾
+          </button>
+        </div>
+        {#if checklistEntryEditor.searching}
+          <div
+            id="checklist-entry-doc-menu"
+            class="check-entry-doc-menu"
+            class:drop-up={checklistEntryDocDropUp}
+            role="listbox"
+          >
+            {#if checklistEntryPageOptions.length === 0}
+              <p class="muted small">No pages found.</p>
+            {:else}
+              {#each checklistEntryPageOptions as option (option.id)}
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={checklistEntryEditor.targetId === option.id}
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => chooseChecklistEntryPage(option.id)}
+                >
+                  {option.title}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {#if checklistEntryEditor.targetId !== ''}
+        {#if checklistEntryEditor.loading}
+          <p class="muted small">Loading properties…</p>
+        {:else if checklistEntryEditor.fields.length === 0}
+          <p class="muted small">This page has no properties to use.</p>
+        {:else}
+          <label>
+            <span>Label</span>
+            <select bind:value={checklistEntryEditor.label}>
+              <option value="">Choose a property…</option>
+              {#each checklistEntryLabelFields as field (field.path)}
+                <option value={field.path}>
+                  {field.label}{field.label === field.path
+                    ? ''
+                    : ` (${field.path})`} · {field.type}
+                </option>
+              {/each}
+            </select>
+          </label>
+          <div class="checklist-page-field">
+            <span>Checked</span>
+            <div class="checklist-page-field-row">
+              <select bind:value={checklistEntryEditor.done}>
+                <option value="">Choose a property…</option>
+                {#each checklistEntryDoneFields as field (field.path)}
+                  <option value={field.path}>
+                    {field.label}{field.label === field.path
+                      ? ''
+                      : ` (${field.path})`} · {field.type}
+                  </option>
+                {/each}
+              </select>
+              {#if canWriteReference(checklistEntryEditor.targetId)}
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={openChecklistEntryNewProperty}
+                >
+                  New
+                </button>
+              {/if}
+            </div>
+          </div>
+          {#if checklistEntryEditor.newPropertyOpen}
+            <div class="checklist-page-new-property">
+              <input
+                bind:value={checklistEntryEditor.newPropertyName}
+                placeholder="done"
+                aria-label="New boolean property name"
+                use:focusOnMount
+              />
+              <button
+                type="button"
+                class="small"
+                disabled={checklistEntryEditor.newPropertyName.trim() === ''}
+                onclick={() => void createChecklistEntryBooleanProperty()}
+              >
+                Create
+              </button>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={closeChecklistEntryNewProperty}
+              >
+                Cancel
+              </button>
+            </div>
+          {/if}
+        {/if}
+        {#if checklistEntryEditor.error}
+          <p class="error small">{checklistEntryEditor.error}</p>
+        {/if}
+      {/if}
+      <div class="checklist-page-actions">
+        <button
+          type="button"
+          class="secondary small"
+          onclick={closeChecklistEntryEditor}
+        >
+          Cancel
+        </button>
+        {#if checklistEntryEditor.targetId !== ''}
+          <button
+            type="button"
+            class="small"
+            disabled={!checklistEntryEditor.label ||
+              !checklistEntryEditor.done ||
+              checklistEntryEditor.loading}
+            onclick={() => void saveChecklistEntryEditor()}
+          >
+            {checklistEntryEditor.mode === 'edit' ? 'Save' : 'Add entry'}
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet closeIcon()}
@@ -7486,6 +8782,17 @@
   {/if}
 {/snippet}
 
+{#snippet pageSectionDropzone(index: number)}
+  <div
+    class="page-section-dropzone"
+    class:available={pageSectionDrag !== null}
+    class:active={pageSectionDrop?.index === index}
+    aria-hidden="true"
+    ondragover={(event) => dragOverPageSection(event, index)}
+    ondrop={(event) => dropPageSection(event, index)}
+  ></div>
+{/snippet}
+
 <svelte:window
   ondragend={endDrag}
   oncontextmenu={() => {
@@ -7499,6 +8806,10 @@
         mobileSidebarOpen = false
         return
       }
+      if (checklistEntryEditor) {
+        closeChecklistEntryEditor()
+        return
+      }
       if (emojiPicker) {
         emojiPicker = null
         return
@@ -7509,10 +8820,6 @@
       }
       if (settingsOpen) {
         closeSettings()
-        return
-      }
-      if (activityOpen) {
-        closeActivity()
         return
       }
       devToolsOpen = false
@@ -8081,30 +9388,6 @@
       </div>
       <div class="topbar-actions">
         {#if selectedId}
-          {#if session}
-            <button
-              class="icon-button"
-              title="Page activity"
-              aria-label="Page activity"
-              onclick={openActivity}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                <path d="M3 3v5h5" />
-                <path d="M12 7v5l3 2" />
-              </svg>
-            </button>
-          {/if}
           {#if isAdmin}
             <button
               class="icon-button"
@@ -8276,7 +9559,11 @@
               Create starter pages
             </button>
             {#if DEV_TOOLS_ENABLED}
-              <button class="secondary" onclick={openDevTools}>
+              <button
+                class="secondary button-with-icon"
+                onclick={openDevTools}
+              >
+                {@render pencilIcon()}
                 Edit page index
               </button>
             {/if}
@@ -8321,13 +9608,13 @@
             {/if}
             {#if pageActivity?.last_editor}
               <span>
-                Last edited by {activityName(pageActivity.last_editor)}
+                Updated by {activityName(pageActivity.last_editor)}
                 {#if pageActivity.last_editor_at}
                   at {formatTime(pageActivity.last_editor_at)}
                 {/if}
               </span>
             {:else if pageEditedLabel && !selectedDeletedAt}
-              <span>Edited {pageEditedLabel}</span>
+              <span>Updated {pageEditedLabel}</span>
             {/if}
             {#if selectedDeletedAt}
               <span>
@@ -8374,44 +9661,100 @@
                 <tbody>
                   {#each userPageProperties as [name, value] (name)}
                     {@const entry = propertyEntry(value)}
-                    <tr>
+                    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+                    <tr
+                      class:property-editing={editingProperty === name}
+                      class:property-row-editable={pageCanWrite &&
+                        editingProperty !== name}
+                      onclick={(event) => beginPropertyRowEdit(event, name)}
+                      onfocusout={(event) => {
+                        if (editingProperty !== name) return
+                        if (
+                          !event.currentTarget.contains(
+                            event.relatedTarget as Node | null,
+                          )
+                        ) {
+                          finishPropertyEdit()
+                        }
+                      }}
+                      onkeydown={(event) => {
+                        if (
+                          editingProperty === name &&
+                          event.key === 'Escape'
+                        ) {
+                          event.preventDefault()
+                          finishPropertyEdit()
+                        }
+                      }}
+                    >
                       <td><code>{name}</code></td>
                       <td>
-                        <select
-                          value={entry.type}
-                          disabled={!pageCanWrite || name === 'title'}
-                          aria-label={`Type of ${name}`}
-                          onchange={(event) =>
-                            void changePropertyType(
-                              name,
-                              event.currentTarget.value as PropertyType,
-                              event,
-                            )}
-                        >
-                          {#each PROPERTY_TYPES as type (type)}
-                            <option value={type}>{type}</option>
-                          {/each}
-                        </select>
+                        {#if editingProperty === name && pageCanWrite}
+                          <select
+                            value={entry.type}
+                            aria-label={`Type of ${name}`}
+                            onchange={(event) =>
+                              void changePropertyType(
+                                name,
+                                event.currentTarget.value as PropertyType,
+                                event,
+                              )}
+                          >
+                            {#each PROPERTY_TYPES as type (type)}
+                              <option value={type}>{type}</option>
+                            {/each}
+                          </select>
+                        {:else}
+                          <span class="property-type-label">{entry.type}</span>
+                        {/if}
                       </td>
                       <td>
-                        <PropertyValueEditor
-                          value={value}
-                          documents={propertyDocumentOptions}
-                          readOnly={!pageCanWrite}
-                          showType={false}
-                          onchange={(next) =>
-                            void savePageProperties({ [name]: next })}
-                        />
+                        {#if editingProperty === name && pageCanWrite}
+                          <div
+                            class="property-editor-shell"
+                            data-property-editor={name}
+                          >
+                            <PropertyValueEditor
+                              value={value}
+                              documents={propertyDocumentOptions}
+                              users={propertyUserOptions}
+                              readOnly={!pageCanWrite}
+                              showType={false}
+                              onchange={(next) =>
+                                void savePageProperties({ [name]: next })}
+                            />
+                          </div>
+                        {:else}
+                          <PropertyValueDisplay
+                            {value}
+                            documents={propertyDocumentOptions}
+                            users={propertyUserOptions}
+                            onOpenDocument={(id) =>
+                              void openDocumentReference(id)}
+                          />
+                        {/if}
                       </td>
                       <td>
-                        {#if pageCanWrite}
+                        {#if editingProperty === name && pageCanWrite}
                           <button
-                            class="row-action"
+                            class="row-action property-row-delete"
                             title={`Delete property ${name}`}
                             aria-label={`Delete property ${name}`}
                             onclick={() => confirmRemovePageProperty(name)}
                           >
                             ×
+                          </button>
+                        {:else if pageCanWrite}
+                          <button
+                            class="row-action property-row-edit"
+                            title={`Edit ${name}`}
+                            aria-label={`Edit ${name}`}
+                            onclick={(event) => {
+                              event.stopPropagation()
+                              void startPropertyEdit(name)
+                            }}
+                          >
+                            {@render pencilIcon()}
                           </button>
                         {/if}
                       </td>
@@ -8453,6 +9796,16 @@
                               <option value={option.id}>{option.title}</option>
                             {/each}
                           </select>
+                        {:else if newPropertyType === 'user'}
+                          <select
+                            bind:value={newPropertyValue}
+                            aria-label="New property value"
+                          >
+                            <option value="">Choose a user…</option>
+                            {#each propertyUserOptions as option (option.id)}
+                              <option value={option.id}>@{option.username}</option>
+                            {/each}
+                          </select>
                         {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
                           <span class="muted small">
                             Add, then fill the children below.
@@ -8491,60 +9844,71 @@
           {/if}
 
           {#if isTemplatePage}
-            {#each pageSections as section (section.id)}
-              {#if section.type === 'checklist'}
+            {#each pageSections as section, index (section.id)}
+              {@render pageSectionDropzone(index)}
+              {#if section.type === 'checklist' || section.type === 'view'}
                 <section
                   class="block checklist-block page-block"
+                  class:view-block={section.type === 'view'}
                   class:dragging={pageSectionDrag === section.id}
-                  class:drop-before={pageSectionDrop?.key === section.id &&
-                    !pageSectionDrop.after}
-                  class:drop-after={pageSectionDrop?.key === section.id &&
-                    pageSectionDrop.after}
                   role="group"
                   aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSection(event, section.id)}
-                  ondrop={(event) => dropPageSection(event, section.id)}
+                  ondragover={(event) => {
+                    if (pageSectionDrag) event.preventDefault()
+                  }}
+                  ondrop={(event) => {
+                    if (!pageSectionDrag) return
+                    event.preventDefault()
+                    endPageSectionDrag()
+                  }}
                 >
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content">
-                  <div
-                    class="block-heading block-heading-rich"
-                    data-focus-key="checklist:heading"
-                  >
-                    {#await import('./lib/RichTextEditor.svelte')}
-                      <div class="rich-text-loading" aria-hidden="true"></div>
-                    {:then { default: RichTextEditor }}
-                      <RichTextEditor
-                        value={CHECKLIST_HEADING_HTML}
-                        collaboration={collaborationFor('checklist:heading')}
-                        readOnly={!pageCanWrite}
-                        compact
-                        singleLine
-                        placeholder="Checklist title"
-                        ariaLabel="Checklist heading"
-                        referenceOptions={linkOptions}
-                        onDocumentReferencePick={linkChecklistSource}
-                        referenceValueResolver={resolveReferenceValue}
-                      referencePropertyValueResolver={resolveReferencePropertyValue}
-                      loadReferenceTarget={loadReferenceTarget}
-                        referenceValues={referenceValues}
-                        onreferenceschange={(ids) =>
-                          updateRichTextReferences(
-                            'checklist:heading',
-                            ids,
-                          )}
-                        onchange={() => {}}
-                      />
-                    {/await}
-                  </div>
-              {#if checklistSection}
+                  {#if section.type === 'view'}
+                    <div class="block-heading view-heading">
+                      <span class="view-heading-title">▤ Checklist view</span>
+                      <select
+                        class="view-source-select"
+                        value={checklistSourceId}
+                        disabled={!pageCanWrite}
+                        aria-label="Checklist source"
+                        onchange={chooseViewSource}
+                      >
+                        <option value="">Local entries</option>
+                        {#each viewSourceOptions as option (option.id)}
+                          <option value={option.id}>{option.title}</option>
+                        {/each}
+                      </select>
+                    </div>
+                  {:else}
+                    <div
+                      class="block-heading block-heading-rich"
+                      data-focus-key="checklist:heading"
+                    >
+                      {#await import('./lib/RichTextEditor.svelte')}
+                        <div class="rich-text-loading" aria-hidden="true"></div>
+                      {:then { default: RichTextEditor }}
+                        <RichTextEditor
+                          value={CHECKLIST_HEADING_HTML}
+                          collaboration={collaborationFor('checklist:heading')}
+                          readOnly={!pageCanWrite}
+                          compact
+                          singleLine
+                          placeholder="Checklist title"
+                          ariaLabel="Checklist heading"
+                          onchange={() => {}}
+                        />
+                      {/await}
+                    </div>
+                  {/if}
+              {#if checklistSupported}
                 <div class="checklist" role="list">
                   {#each checklistItems as item (item.key)}
                     {@const itemLabel = richTextToPlainText(item.label)}
                     <div
                       class="check-row"
                       role="listitem"
+                      data-checklist-key={item.key}
                       class:done={item.done}
                       class:redacted={item.label === REDACTED_REFERENCE}
                       class:dragging={checklistDragKey === item.key}
@@ -8581,7 +9945,7 @@
                         checked={item.done}
                         disabled={!checklistItemCanWrite(item)}
                         aria-label={`Mark ${
-                          itemLabel || checklistSection.sections.label.name
+                          itemLabel || checklistLabelName
                         } complete`}
                         onchange={() => void toggleChecklist(item)}
                       />
@@ -8603,18 +9967,23 @@
                           {:then { default: RichTextEditor }}
                             <RichTextEditor
                               value={item.label}
-                              collaboration={collaborationFor(
-                                `checklist:${item.targetId}`,
-                              )}
+                              collaboration={item.labelIsProperty
+                                ? null
+                                : collaborationFor(
+                                    `checklist:${item.targetId}`,
+                                  )}
                               readOnly={!checklistItemCanWrite(item)}
                               compact
                               inlineOnly
                               singleLine
-                              placeholder={checklistSection.sections.label.name}
-                              ariaLabel={checklistSection.sections.label.name}
+                              placeholder={checklistLabelName}
+                              ariaLabel={checklistLabelName}
                               referenceOptions={linkOptions}
+                        users={userDirectory}
+                        currentUser={currentUserSummary}
                         referenceValueResolver={resolveReferenceValue}
                       referencePropertyValueResolver={resolveReferencePropertyValue}
+                      onOpenReference={openDocumentReference}
                       loadReferenceTarget={loadReferenceTarget}
                         referenceValues={referenceValues}
                               onreferenceschange={(ids) =>
@@ -8639,6 +10008,17 @@
                       </div>
                       {#if checklistItemCanWrite(item) && checklistSourceCanWrite()}
                         <button
+                          type="button"
+                          class="row-action check-entry-props"
+                          class:active={checklistEntryEditor?.mode ===
+                            'edit' && checklistEntryEditor.key === item.key}
+                          title="Edit entry"
+                          aria-label="Edit entry"
+                          onclick={() => openEditChecklistEntryEditor(item)}
+                        >
+                          {@render pencilIcon()}
+                        </button>
+                        <button
                           class="row-action"
                           title="Remove item"
                           aria-label="Remove checklist item"
@@ -8648,15 +10028,34 @@
                         </button>
                       {/if}
                     </div>
+                    {#if checklistEntryEditor?.mode === 'edit' &&
+                      checklistEntryEditor.key === item.key}
+                      {@render checklistEntryEditorPanel()}
+                    {/if}
                   {/each}
                 </div>
                 {#if checklistSourceCanWrite()}
-                  <button
-                    class="add-row"
-                    onclick={() => void addChecklistItem()}
-                  >
-                    + Add a task
-                  </button>
+                  <div class="add-row-actions">
+                    <button
+                      type="button"
+                      class="add-row"
+                      onclick={() => void addChecklistItem()}
+                    >
+                      <span class="add-row-label">+ Add</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="add-row-page"
+                      title="Add from an existing page"
+                      aria-label="Add from an existing page"
+                      onclick={openNewChecklistEntryEditor}
+                    >
+                      #
+                    </button>
+                  </div>
+                  {#if checklistEntryEditor?.mode === 'new'}
+                    {@render checklistEntryEditorPanel()}
+                  {/if}
                 {/if}
               {:else}
                 <p class="muted small">
@@ -8672,15 +10071,16 @@
                 <section
                   class="block text-block page-block"
                   class:dragging={pageSectionDrag === section.id}
-                  class:drop-before={pageSectionDrop?.key === section.id &&
-                    !pageSectionDrop.after}
-                  class:drop-after={pageSectionDrop?.key === section.id &&
-                    pageSectionDrop.after}
                   role="group"
                   aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSection(event, section.id)}
-                  ondrop={(event) => dropPageSection(event, section.id)}
+                  ondragover={(event) => {
+                    if (pageSectionDrag) event.preventDefault()
+                  }}
+                  ondrop={(event) => {
+                    if (!pageSectionDrag) return
+                    event.preventDefault()
+                    endPageSectionDrag()
+                  }}
                 >
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content">
@@ -8699,8 +10099,11 @@
                         placeholder="Type something…"
                         ariaLabel="Text section"
                         referenceOptions={linkOptions}
+                      users={userDirectory}
+                      currentUser={currentUserSummary}
                       referenceValueResolver={resolveReferenceValue}
                       referencePropertyValueResolver={resolveReferencePropertyValue}
+                      onOpenReference={openDocumentReference}
                       loadReferenceTarget={loadReferenceTarget}
                       referenceValues={referenceValues}
                         onreferenceschange={(ids) =>
@@ -8763,6 +10166,7 @@
                 </div>
               {/if}
             {/each}
+            {@render pageSectionDropzone(pageSections.length)}
           {:else}
             <section class="block legacy-block">
               <div class="block-heading">
@@ -9170,12 +10574,14 @@
 {/if}
 
 {#if emojiPicker}
-  <EmojiPicker
-    x={emojiPicker.x}
-    y={emojiPicker.y}
-    onpick={(emoji) => void chooseEmoji(emoji)}
-    onclose={() => (emojiPicker = null)}
-  />
+  {#await import('./lib/EmojiPicker.svelte') then { default: EmojiPicker }}
+    <EmojiPicker
+      x={emojiPicker.x}
+      y={emojiPicker.y}
+      onpick={(emoji) => void chooseEmoji(emoji)}
+      onclose={() => (emojiPicker = null)}
+    />
+  {/await}
 {/if}
 
 {#if confirmDialog}
@@ -9215,107 +10621,6 @@
       </button>
     </div>
   </div>
-{/if}
-
-{#if activityOpen}
-  <div
-    class="drawer-backdrop"
-    role="presentation"
-    onclick={closeActivity}
-  ></div>
-  <aside class="dev-drawer activity-drawer" aria-label="Page activity">
-    <header class="settings-header">
-      <div>
-        <h2>Activity</h2>
-        <p class="muted small">Who changed what on this page.</p>
-      </div>
-      <button
-        class="drawer-close"
-        onclick={closeActivity}
-        aria-label="Close activity"
-      >
-        ×
-      </button>
-    </header>
-    <div class="drawer-content activity-content">
-      {#if auditActors.length > 0}
-        <div class="activity-toolbar">
-          <label class="activity-filter">
-            <span>Show</span>
-            <select
-              value={auditActorFilter}
-              onchange={selectAuditActor}
-              aria-label="Filter activity by member"
-            >
-              <option value="">All members</option>
-              {#each auditActors as actor (actor.id)}
-                <option value={actor.id}>{activityName(actor)}</option>
-              {/each}
-            </select>
-          </label>
-        </div>
-      {/if}
-      {#if auditLoading && auditEntries.length === 0}
-        <p class="muted small">Loading activity…</p>
-      {:else if auditError}
-        <p class="error small">{auditError}</p>
-        <div>
-          <button
-            class="secondary small"
-            onclick={() => selectedId && void loadAudit(selectedId)}
-          >
-            Try again
-          </button>
-        </div>
-      {:else if auditEntries.length === 0}
-        <div class="activity-empty">
-          <div class="activity-empty-icon" aria-hidden="true">🕘</div>
-          <h3>
-            {auditActorFilter
-              ? 'No activity from this member'
-              : 'No activity yet'}
-          </h3>
-          <p class="muted small">
-            Edits, sharing changes, and moves will appear here.
-          </p>
-        </div>
-      {:else}
-        <ol class="audit-list">
-          {#each auditEntries as entry (entry.id)}
-            <li class="audit-item">
-              <span
-                class="audit-avatar"
-                style={`--avatar-color: ${
-                  entry.actor
-                    ? accountAvatarColor(entry.actor.id)
-                    : 'var(--muted)'
-                }`}
-                aria-hidden="true"
-              >
-                {auditActorName(entry).slice(0, 1).toUpperCase()}
-              </span>
-              <div class="audit-body">
-                <p>
-                  <strong>{auditActorName(entry)}</strong>
-                  {auditDescription(entry)}
-                </p>
-                <time
-                  datetime={entry.created_at}
-                  title={formatTime(entry.created_at)}
-                >
-                  {relativeTime(entry.created_at)}
-                </time>
-              </div>
-            </li>
-          {/each}
-        </ol>
-        <p class="muted small">
-          Showing the latest 100 changes. Only signed-in members can see this
-          trail.
-        </p>
-      {/if}
-    </div>
-  </aside>
 {/if}
 
 {#if settingsOpen}
@@ -9622,9 +10927,10 @@
                     {#if editingUser?.id !== user.id}
                       <div class="user-actions">
                         <button
-                          class="secondary small"
+                          class="secondary small button-with-icon"
                           onclick={() => startUserEdit(user)}
                         >
+                          {@render pencilIcon()}
                           Edit
                         </button>
                         <button
@@ -9887,7 +11193,7 @@ bun run dev</pre>
           <button onclick={saveIndexTree} disabled={!indexDocument}>Save tree</button>
           <button
             class="secondary"
-            onclick={() => void resolvePageTree()}
+            onclick={() => void resolvePageTree(true)}
             disabled={treeResolving}
           >
             Resolve filters

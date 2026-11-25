@@ -22,6 +22,10 @@
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
   import type { Doc } from 'yjs'
   import { isRichTextEmpty, normalizeRichText } from './richText'
+  import type { UserSummary } from './types'
+
+  const PENCIL_ICON =
+    '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>'
 
   const LinkWithTitle = Link.extend({
     renderHTML({ HTMLAttributes }) {
@@ -95,12 +99,135 @@
     addNodeView() {
       return ({ node, getPos }) => {
         const dom = document.createElement('span')
+        dom.className = 'document-reference'
+        const label = document.createElement('span')
+        label.className = 'document-reference-label'
+        dom.appendChild(label)
+        let currentNode = node
+        let tooltip: HTMLButtonElement | null = null
+        let updateTooltip: ((current: typeof node) => void) | null = null
+        let hideTimer: ReturnType<typeof setTimeout> | null = null
+        const referenceTitle = (current: typeof node): string => {
+          const id =
+            typeof current.attrs.docId === 'string' ? current.attrs.docId : ''
+          const option = referenceOptions.find((entry) => entry.id === id)
+          return (
+            option?.title ||
+            (typeof current.attrs.label === 'string'
+              ? current.attrs.label
+              : '') ||
+            'Document'
+          )
+        }
+        const referenceMeta = (current: typeof node): string => {
+          const property =
+            typeof current.attrs.docProperty === 'string'
+              ? current.attrs.docProperty
+              : ''
+          if (property !== '' && property !== 'title') {
+            return `Property · ${property}`
+          }
+          const section =
+            typeof current.attrs.docSection === 'string'
+              ? current.attrs.docSection
+              : ''
+          return section === '' ? 'Page' : `Section · ${section}`
+        }
+        if (!readOnly) {
+          tooltip = document.createElement('button')
+          tooltip.type = 'button'
+          tooltip.className = 'document-reference-tooltip'
+          tooltip.contentEditable = 'false'
+          tooltip.tabIndex = -1
+          const tooltipDoc = document.createElement('span')
+          tooltipDoc.className = 'document-reference-tooltip-doc'
+          const tooltipMeta = document.createElement('span')
+          tooltipMeta.className = 'document-reference-tooltip-meta'
+          const tooltipEdit = document.createElement('span')
+          tooltipEdit.className = 'document-reference-edit'
+          tooltipEdit.innerHTML = PENCIL_ICON
+          tooltipEdit.setAttribute('aria-hidden', 'true')
+          tooltip.appendChild(tooltipDoc)
+          tooltip.appendChild(tooltipMeta)
+          tooltip.appendChild(tooltipEdit)
+          document.body.appendChild(tooltip)
+          updateTooltip = (current: typeof node) => {
+            const title = referenceTitle(current)
+            const meta = referenceMeta(current)
+            tooltipDoc.textContent = title
+            tooltipMeta.textContent = meta
+            tooltip?.setAttribute(
+              'aria-label',
+              `Edit reference to ${title} (${meta})`,
+            )
+          }
+          const positionTooltip = () => {
+            if (!tooltip) return
+            const rect = dom.getBoundingClientRect()
+            tooltip.classList.add('visible')
+            tooltip.style.visibility = 'hidden'
+            const width = tooltip.offsetWidth
+            const height = tooltip.offsetHeight
+            let left = rect.left
+            if (left + width > window.innerWidth - 8) {
+              left = window.innerWidth - width - 8
+            }
+            left = Math.max(8, left)
+            let top = rect.bottom + 6
+            if (top + height > window.innerHeight - 8) {
+              top = rect.top - height - 6
+            }
+            top = Math.max(8, top)
+            tooltip.style.left = `${left}px`
+            tooltip.style.top = `${top}px`
+            tooltip.style.visibility = ''
+          }
+          const showTooltip = () => {
+            if (!tooltip) return
+            if (hideTimer) {
+              clearTimeout(hideTimer)
+              hideTimer = null
+            }
+            updateTooltip?.(currentNode)
+            positionTooltip()
+          }
+          const scheduleHide = () => {
+            if (hideTimer) clearTimeout(hideTimer)
+            hideTimer = setTimeout(() => {
+              hideTimer = null
+              tooltip?.classList.remove('visible')
+            }, 180)
+          }
+          const editReference = (event: MouseEvent) => {
+            event.preventDefault()
+            event.stopPropagation()
+            const position = getPos?.()
+            if (typeof position !== 'number') return
+            dom.dispatchEvent(
+              new CustomEvent('planrs-edit-reference', {
+                bubbles: true,
+                detail: {
+                  position,
+                  clientX: event.clientX,
+                  clientY: event.clientY,
+                },
+              }),
+            )
+          }
+          tooltip.addEventListener('mousedown', (event) => event.preventDefault())
+          tooltip.addEventListener('click', editReference)
+          dom.addEventListener('mouseenter', showTooltip)
+          dom.addEventListener('mouseleave', scheduleHide)
+          tooltip.addEventListener('mouseenter', showTooltip)
+          tooltip.addEventListener('mouseleave', scheduleHide)
+        }
         const render = (current: typeof node) => {
-          dom.className = 'document-reference'
-          dom.textContent =
+          currentNode = current
+          label.textContent =
             typeof current.attrs.label === 'string'
               ? current.attrs.label
               : ''
+          updateTooltip?.(current)
           for (const [name, value] of [
             ['data-doc-ref', current.attrs.docId],
             ['data-doc-section', current.attrs.docSection],
@@ -117,6 +244,22 @@
         dom.addEventListener('click', (event) => {
           event.preventDefault()
           event.stopPropagation()
+          const docId =
+            typeof node.attrs.docId === 'string' ? node.attrs.docId : ''
+          if (docId === '') return
+          const docSection =
+            typeof node.attrs.docSection === 'string'
+              ? node.attrs.docSection
+              : null
+          const docProperty =
+            typeof node.attrs.docProperty === 'string'
+              ? node.attrs.docProperty
+              : null
+          if (onOpenReference) {
+            onOpenReference(docId, docSection, docProperty)
+            return
+          }
+          if (readOnly) return
           const position = getPos?.()
           if (typeof position !== 'number') return
           dom.dispatchEvent(
@@ -137,6 +280,73 @@
             render(next)
             return true
           },
+          destroy: () => {
+            if (hideTimer) clearTimeout(hideTimer)
+            tooltip?.remove()
+          },
+        }
+      }
+    },
+  })
+
+  const UserMention = Node.create({
+    name: 'userMention',
+    group: 'inline',
+    inline: true,
+    atom: true,
+    selectable: true,
+    draggable: false,
+    addAttributes() {
+      return {
+        userId: {
+          default: null,
+          parseHTML: (element) => element.getAttribute('data-user-id'),
+          renderHTML: (attributes) =>
+            attributes.userId ? { 'data-user-id': attributes.userId } : {},
+        },
+        label: {
+          default: '',
+          parseHTML: (element) => element.textContent?.replace(/^@/, '') ?? '',
+          renderHTML: () => ({}),
+        },
+      }
+    },
+    parseHTML() {
+      return [{ tag: 'span[data-user-id]' }]
+    },
+    renderHTML({ HTMLAttributes }) {
+      const label =
+        typeof HTMLAttributes.label === 'string' ? HTMLAttributes.label : ''
+      const { label: _label, ...attributes } = HTMLAttributes
+      return [
+        'span',
+        mergeAttributes(attributes, { class: 'user-mention' }),
+        `@${label}`,
+      ]
+    },
+    addNodeView() {
+      return ({ node }) => {
+        const dom = document.createElement('span')
+        dom.className = 'user-mention'
+        dom.contentEditable = 'false'
+        const render = (current: typeof node) => {
+          const id =
+            typeof current.attrs.userId === 'string' ? current.attrs.userId : ''
+          const label =
+            typeof current.attrs.label === 'string' ? current.attrs.label : ''
+          const username = users.find((user) => user.id === id)?.username
+          dom.textContent = `@${username || label || 'user'}`
+          if (id === '') dom.removeAttribute('data-user-id')
+          else dom.setAttribute('data-user-id', id)
+        }
+        render(node)
+        return {
+          dom,
+          update: (next) => {
+            if (next.type !== node.type) return false
+            render(next)
+            return true
+          },
         }
       }
     },
@@ -149,6 +359,7 @@
         trailingNode: false,
       }),
       DocumentReference,
+      UserMention,
       LinkWithTitle.configure({
         openOnClick: false,
         autolink: true,
@@ -175,13 +386,36 @@
   ): Promise<void> {
     const meta = config.doc.getMap('planrs-collab')
     const flag = `seeded:${config.section}`
-    if (meta.get(flag) === true) return
     const fragment = config.doc.getXmlFragment(config.section)
+    if (config.section === 'checklist:heading') {
+      const headingText = fragment
+        .toString()
+        .replace(/<[^>]*>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (headingText === '☑ Checklist') {
+        try {
+          const extensions = collaborationSchemaExtensions()
+          const json = generateJSON('<h2></h2>', extensions)
+          const schema = getSchema(extensions)
+          fragment.delete(0, fragment.length)
+          prosemirrorJSONToYXmlFragment(schema, json, fragment)
+          meta.set(flag, true)
+        } catch (error) {
+          console.warn('Could not reset the checklist heading', error)
+        }
+        return
+      }
+    }
+    if (meta.get(flag) === true) return
     if (fragmentHasText(fragment)) {
       meta.set(flag, true)
       return
     }
-    if (isRichTextEmpty(html)) {
+    if (
+      isRichTextEmpty(html) &&
+      !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(html)
+    ) {
       meta.set(flag, true)
       return
     }
@@ -339,7 +573,14 @@
     readOnly?: boolean
     collaboration?: CollaborationConfig | null
     referenceOptions?: ReferenceDocumentOption[]
+    users?: UserSummary[]
+    currentUser?: UserSummary | null
     onDocumentReferencePick?: (option: ReferenceDocumentOption) => void
+    onOpenReference?: (
+      id: string,
+      section: string | null,
+      property: string | null,
+    ) => void
     referenceValueResolver?: (
       id: string,
       section: string,
@@ -369,7 +610,10 @@
     readOnly = false,
     collaboration = null,
     referenceOptions = [],
+    users = [],
+    currentUser = null,
     onDocumentReferencePick,
+    onOpenReference,
     referenceValueResolver,
     referencePropertyValueResolver,
     loadReferenceTarget,
@@ -393,6 +637,7 @@
   ]
 
   let editorElement = $state<HTMLDivElement | null>(null)
+  let rootElement = $state<HTMLDivElement | null>(null)
   let toolbarElement = $state<HTMLDivElement | null>(null)
   let editor: Editor | null = null
   let ready = $state(false)
@@ -405,7 +650,15 @@
   let referenceStage = $state<'document' | 'section'>('document')
   let referenceQuery = $state('')
   let referenceStart = $state<number | null>(null)
+  let referenceEnd = $state<number | null>(null)
   let referencePosition = $state({ x: 0, y: 0 })
+  let referenceAnchor = $state<{
+    left: number
+    right: number
+    top: number
+    bottom: number
+  } | null>(null)
+  let referencePickerElement = $state<HTMLDivElement | null>(null)
   let referenceIndex = $state(0)
   let referenceDoc = $state<ReferenceDocumentOption | null>(null)
   let referenceSectionIndex = $state(0)
@@ -419,6 +672,18 @@
     properties: ReferencePropertyOption[]
     sections: Array<{ key: string; label: string; value?: string }>
   } | null>(null)
+  let mentionOpen = $state(false)
+  let mentionQuery = $state('')
+  let mentionStart = $state<number | null>(null)
+  let mentionIndex = $state(0)
+  let mentionPosition = $state({ x: 0, y: 0 })
+  let mentionAnchor = $state<{
+    left: number
+    right: number
+    top: number
+    bottom: number
+  } | null>(null)
+  let mentionPickerElement = $state<HTMLDivElement | null>(null)
   let lastReferenceIds = ''
   let syncing = false
 
@@ -665,20 +930,35 @@
           'You do not have access to this document.',
         )
       } else {
-        element.setAttribute('title', 'Click to edit reference')
+        element.removeAttribute('title')
       }
     }
   }
 
+  function decorateUserMentionLabels(): void {
+    if (!ready || !editor) return
+    for (const element of editor.view.dom.querySelectorAll<HTMLElement>(
+      'span[data-user-id]',
+    )) {
+      const id = element.getAttribute('data-user-id') ?? ''
+      if (id === '') continue
+      const username = users.find((user) => user.id === id)?.username
+      if (username) element.textContent = `@${username}`
+    }
+  }
+
   function selectionTouchesReference(state: EditorState): boolean {
-    const nodeType = state.schema.nodes.documentReference
-    if (!nodeType) return false
+    const atomTypes = [
+      state.schema.nodes.documentReference,
+      state.schema.nodes.userMention,
+    ].filter((type) => type !== undefined)
+    if (atomTypes.length === 0) return false
     let found = false
     state.doc.nodesBetween(
       state.selection.from,
       state.selection.to,
       (node) => {
-        if (node.type === nodeType) {
+        if (atomTypes.includes(node.type)) {
           found = true
           return false
         }
@@ -768,6 +1048,7 @@
     referenceStage = 'document'
     referenceQuery = ''
     referenceStart = null
+    referenceEnd = null
     referenceIndex = 0
     referenceDoc = null
     referenceSectionIndex = 0
@@ -780,10 +1061,35 @@
     referenceLoadToken += 1
   }
 
+  function positionReferencePicker(): void {
+    const picker = referencePickerElement
+    const anchor = referenceAnchor
+    if (!picker || !anchor) return
+    const margin = 10
+    const width = picker.offsetWidth || 340
+    const height = picker.offsetHeight || 280
+    let x = anchor.left
+    if (x + width > window.innerWidth - margin) x = anchor.right - width
+    x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
+    let y = anchor.bottom + 8
+    if (y + height > window.innerHeight - margin) {
+      y = anchor.top - height - 8
+    }
+    if (y < margin) {
+      y = Math.max(
+        margin,
+        Math.min(anchor.bottom + 8, window.innerHeight - height - margin),
+      )
+    }
+    referencePosition = { x, y }
+  }
+
   function openReferencePicker(current: Editor): void {
+    closeMentionPicker()
     const from = current.state.selection.from
     const coords = current.view.coordsAtPos(from)
     referenceStart = from - 1
+    referenceEnd = null
     referenceQuery = ''
     referenceIndex = 0
     referenceDoc = null
@@ -796,10 +1102,13 @@
     referenceDetails = null
     referenceLoadToken += 1
     referenceStage = 'document'
-    referencePosition = {
-      x: Math.min(coords.left, window.innerWidth - 352),
-      y: Math.min(coords.bottom + 6, window.innerHeight - 292),
+    referenceAnchor = {
+      left: coords.left,
+      right: coords.left,
+      top: coords.top,
+      bottom: coords.bottom,
     }
+    referencePosition = { x: coords.left, y: coords.bottom + 6 }
     referenceOpen = true
   }
 
@@ -837,7 +1146,7 @@
   }
 
   function chooseReferenceDocument(option: ReferenceDocumentOption): void {
-    if (onDocumentReferencePick) {
+    if (!referenceEditing && onDocumentReferencePick) {
       const start = referenceStart
       const end = editor?.state.selection.from
       if (editor && start !== null && end !== undefined) {
@@ -852,25 +1161,34 @@
     referenceSectionIndex = 0
     referenceFallbackSection = null
     referenceFallbackProperty = null
+    referenceQuery = ''
     void loadReferenceDetails(option)
+  }
+
+  function backToReferenceDocuments(): void {
+    referenceStage = 'document'
+    referenceQuery = ''
+    referenceSectionIndex = 0
   }
 
   function openReferenceEditor(
     element: HTMLElement,
     range: { from: number; to: number },
-    clientX: number,
-    clientY: number,
+    _clientX: number,
+    _clientY: number,
   ): void {
-    const docId = element.getAttribute('data-doc-ref') ?? ''
+    const referenceElement = element.closest('[data-doc-ref]') ?? element
+    const docId = referenceElement.getAttribute('data-doc-ref') ?? ''
     if (docId === '') return
-    const docSection = element.getAttribute('data-doc-section') || null
+    const docSection =
+      referenceElement.getAttribute('data-doc-section') || null
     const docProperty =
-      element.getAttribute('data-doc-property') ||
+      referenceElement.getAttribute('data-doc-property') ||
       (docSection === null ? 'title' : null)
     const option =
       referenceOptions.find((entry) => entry.id === docId) ?? {
         id: docId,
-        title: element.textContent?.trim() || 'Document',
+        title: referenceElement.textContent?.trim() || 'Document',
       }
     referenceDoc = option
     referenceStage = 'section'
@@ -880,10 +1198,15 @@
     referenceFallbackSection = null
     referenceFallbackProperty = null
     referenceStart = range.from
-    referencePosition = {
-      x: Math.min(clientX, window.innerWidth - 352),
-      y: Math.min(clientY + 8, window.innerHeight - 292),
+    referenceEnd = range.to
+    const rect = referenceElement.getBoundingClientRect()
+    referenceAnchor = {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
     }
+    referencePosition = { x: rect.left, y: rect.bottom + 8 }
     referenceOpen = true
     void loadReferenceDetails(option, docSection, docProperty)
   }
@@ -924,6 +1247,130 @@
     openReferencePicker(current)
   }
 
+  function currentMentionOptions(): UserSummary[] {
+    const query = mentionQuery.trim().toLowerCase()
+    const matches = users.filter((user) => {
+      if (query === '') return true
+      return (
+        user.username.toLowerCase().includes(query) ||
+        user.id.toLowerCase().includes(query)
+      )
+    })
+    if (query === 'me' && currentUser) {
+      return [
+        currentUser,
+        ...matches.filter((user) => user.id !== currentUser.id),
+      ].slice(0, 8)
+    }
+    return matches.slice(0, 8)
+  }
+
+  function closeMentionPicker(): void {
+    mentionOpen = false
+    mentionQuery = ''
+    mentionStart = null
+    mentionIndex = 0
+    mentionAnchor = null
+  }
+
+  function positionMentionPicker(): void {
+    const picker = mentionPickerElement
+    const anchor = mentionAnchor
+    if (!picker || !anchor) return
+    const margin = 10
+    const width = picker.offsetWidth || 260
+    const height = picker.offsetHeight || 240
+    let x = anchor.left
+    if (x + width > window.innerWidth - margin) x = anchor.right - width
+    x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
+    let y = anchor.bottom + 8
+    if (y + height > window.innerHeight - margin) {
+      y = anchor.top - height - 8
+    }
+    if (y < margin) {
+      y = Math.max(
+        margin,
+        Math.min(anchor.bottom + 8, window.innerHeight - height - margin),
+      )
+    }
+    mentionPosition = { x, y }
+  }
+
+  function openMentionPicker(current: Editor): void {
+    closeReferencePicker()
+    const from = current.state.selection.from
+    const coords = current.view.coordsAtPos(from)
+    mentionStart = from - 1
+    mentionQuery = ''
+    mentionIndex = 0
+    mentionAnchor = {
+      left: coords.left,
+      right: coords.left,
+      top: coords.top,
+      bottom: coords.bottom,
+    }
+    mentionPosition = { x: coords.left, y: coords.bottom + 6 }
+    mentionOpen = true
+  }
+
+  function detectMentionTrigger(current: Editor): void {
+    if (mentionOpen) {
+      const { from, to } = current.state.selection
+      if (from !== to || mentionStart === null || from <= mentionStart) {
+        closeMentionPicker()
+        return
+      }
+      const text = current.state.doc.textBetween(
+        mentionStart,
+        from,
+        '\n',
+        '\0',
+      )
+      if (!text.startsWith('@') || /\s/.test(text.slice(1))) {
+        closeMentionPicker()
+        return
+      }
+      mentionQuery = text.slice(1)
+      const options = currentMentionOptions()
+      if (mentionIndex >= options.length) mentionIndex = 0
+      return
+    }
+    const { selection } = current.state
+    if (!selection.empty || selection.from <= 0) return
+    const from = selection.from
+    if (current.state.doc.textBetween(from - 1, from) !== '@') return
+    const before =
+      from >= 2 ? current.state.doc.textBetween(from - 2, from - 1) : ''
+    if (before !== '' && !/\s/.test(before)) return
+    openMentionPicker(current)
+  }
+
+  function insertMention(user: UserSummary): void {
+    if (!editor || mentionStart === null) return
+    const start = mentionStart
+    const end = editor.state.selection.from
+    const after = editor.state.doc.textBetween(
+      end,
+      Math.min(end + 1, editor.state.doc.content.size),
+      '\n',
+      '\0',
+    )
+    const needsSpace = after !== '' && !/\s/.test(after)
+    closeMentionPicker()
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: start, to: end })
+      .insertContent([
+        {
+          type: 'userMention',
+          attrs: { userId: user.id, label: user.username },
+        },
+        ...(needsSpace ? [{ type: 'text' as const, text: ' ' }] : []),
+      ])
+      .run()
+  }
+
   async function insertReference(
     option: ReferenceDocumentOption,
     section: string | null = null,
@@ -931,7 +1378,9 @@
   ): Promise<void> {
     if (!editor || referenceStart === null) return
     const start = referenceStart
-    const end = editor.state.selection.from
+    const originalEnd = referenceEnd
+    const editing = originalEnd !== null
+    const selectionEnd = editor.state.selection.from
     let text = option.title || 'Untitled'
     closeReferencePicker()
     if (property && referencePropertyValueResolver) {
@@ -955,22 +1404,28 @@
       }
     }
     if (!editor) return
+    const reference = {
+      type: 'documentReference' as const,
+      attrs: {
+        docId: option.id,
+        docSection: section,
+        docProperty: property,
+        label: text,
+      },
+    }
+    // Editing replaces the existing atom in place and keeps the surrounding
+    // whitespace. Creating a new reference appends the usual trailing space.
+    const content = editing
+      ? [reference]
+      : [reference, { type: 'text' as const, text: ' ' }]
     editor
       .chain()
       .focus()
-      .deleteRange({ from: start, to: end })
-      .insertContent([
-        {
-          type: 'documentReference',
-          attrs: {
-            docId: option.id,
-            docSection: section,
-            docProperty: property,
-            label: text,
-          },
-        },
-        { type: 'text', text: ' ' },
-      ])
+      .deleteRange({
+        from: start,
+        to: editing ? (originalEnd ?? selectionEnd) : selectionEnd,
+      })
+      .insertContent(content)
       .run()
     reportReferences()
   }
@@ -999,6 +1454,7 @@
           ...(collaboration ? { undoRedo: false } : {}),
         }),
         DocumentReference,
+        UserMention,
         LinkWithTitle.configure({
           openOnClick: false,
           autolink: true,
@@ -1012,6 +1468,7 @@
           shouldShow: ({ editor: current, state }) =>
             current.isEditable &&
             !referenceOpen &&
+            !mentionOpen &&
             !state.selection.empty &&
             !selectionTouchesReference(state),
           options: {
@@ -1068,6 +1525,37 @@
             event.preventDefault()
             return true
           }
+          if (mentionOpen) {
+            if (
+              event.key === ' ' &&
+              mentionQuery.trim().toLowerCase() === 'me' &&
+              currentUser
+            ) {
+              event.preventDefault()
+              insertMention(currentUser)
+              return true
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              closeMentionPicker()
+              return true
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              const options = currentMentionOptions()
+              if (options.length === 0) return true
+              const offset = event.key === 'ArrowDown' ? 1 : -1
+              mentionIndex =
+                (mentionIndex + offset + options.length) % options.length
+              return true
+            }
+            if (event.key === 'Enter' || event.key === 'Tab') {
+              event.preventDefault()
+              const user = currentMentionOptions()[mentionIndex]
+              if (user) insertMention(user)
+              return true
+            }
+          }
           if (referenceOpen) {
             if (event.key === 'Escape') {
               event.preventDefault()
@@ -1119,6 +1607,7 @@
       onUpdate: ({ editor: current }) => {
         if (!syncing) onchange(current.getHTML())
         detectReferenceTrigger(current)
+        detectMentionTrigger(current)
         reportReferences()
         decorateReferenceLabels()
       },
@@ -1126,6 +1615,24 @@
         if (current.state.selection.empty) {
           colorOpen = false
           linkOpen = false
+        }
+        if (mentionOpen) {
+          const { from, to } = current.state.selection
+          if (mentionStart === null || from !== to || from <= mentionStart) {
+            closeMentionPicker()
+          } else {
+            const text = current.state.doc.textBetween(
+              mentionStart,
+              from,
+              '\n',
+              '\0',
+            )
+            if (!text.startsWith('@') || /\s/.test(text.slice(1))) {
+              closeMentionPicker()
+            } else {
+              mentionQuery = text.slice(1)
+            }
+          }
         }
         if (referenceOpen && !referenceEditing) {
           const { from, to } = current.state.selection
@@ -1153,6 +1660,18 @@
       const target = event.target as HTMLElement | null
       const reference = target?.closest('[data-doc-ref]')
       if (reference && editorElement?.contains(reference) && editor) {
+        const docId = reference.getAttribute('data-doc-ref') ?? ''
+        if (docId !== '' && onOpenReference) {
+          event.preventDefault()
+          event.stopPropagation()
+          onOpenReference(
+            docId,
+            reference.getAttribute('data-doc-section') || null,
+            reference.getAttribute('data-doc-property') || null,
+          )
+          return
+        }
+        if (readOnly) return
         const current = editor
         const nodeType = current.state.schema.nodes.documentReference
         if (nodeType) {
@@ -1251,9 +1770,63 @@
   })
 
   $effect(() => {
+    if (!referenceOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (rootElement?.contains(target)) return
+      closeReferencePicker()
+    }
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    return () =>
+      document.removeEventListener('pointerdown', handlePointerDown, true)
+  })
+
+  $effect(() => {
+    if (!referenceOpen) return
+    referenceStage
+    referenceLoading
+    referenceDetails
+    referenceDoc
+    referencePickerElement
+    referenceAnchor
+    queueMicrotask(positionReferencePicker)
+  })
+
+  $effect(() => {
+    if (!mentionOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (rootElement?.contains(target)) return
+      closeMentionPicker()
+    }
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    return () =>
+      document.removeEventListener('pointerdown', handlePointerDown, true)
+  })
+
+  $effect(() => {
+    if (!mentionOpen) return
+    mentionQuery
+    mentionPickerElement
+    mentionAnchor
+    queueMicrotask(positionMentionPicker)
+  })
+
+  function handleRootFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget
+    if (next instanceof Element && rootElement?.contains(next)) return
+    if (referenceOpen) closeReferencePicker()
+    if (mentionOpen) closeMentionPicker()
+  }
+
+  $effect(() => {
     referenceValues
+    users
     syncReferenceLabels()
     decorateReferenceLabels()
+    decorateUserMentionLabels()
   })
 </script>
 
@@ -1262,6 +1835,8 @@
   class:compact
   class:inline-only={inlineOnly}
   class:read-only={readOnly}
+  bind:this={rootElement}
+  onfocusout={handleRootFocusOut}
 >
   <div
     class="rich-text-toolbar"
@@ -1527,75 +2102,184 @@
   {#if referenceOpen}
     <div
       class="reference-picker"
+      class:editing={referenceEditing}
+      bind:this={referencePickerElement}
       style={`left: ${referencePosition.x}px; top: ${referencePosition.y}px`}
-      role="listbox"
+      role="dialog"
       tabindex="-1"
-      aria-label="Reference a document"
+      aria-label={referenceEditing ? 'Edit reference' : 'Insert reference'}
       onmousedown={(event) => {
         if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
       }}
     >
+      <div class="reference-picker-header">
+        <div class="reference-picker-heading">
+          <span class="reference-picker-kicker">
+            {referenceEditing ? 'Edit reference' : 'Insert reference'}
+          </span>
+          <strong class="reference-picker-target">
+            {referenceStage === 'section' && referenceDoc
+              ? referenceDoc.title
+              : 'Choose a target'}
+          </strong>
+        </div>
+        {#if referenceStage === 'section'}
+          <button
+            type="button"
+            class="reference-picker-back"
+            title="Change target document"
+            onclick={backToReferenceDocuments}
+          >
+            ← Change
+          </button>
+        {/if}
+      </div>
       {#if referenceStage === 'document'}
+        <input
+          class="reference-picker-search"
+          bind:value={referenceQuery}
+          placeholder="Search documents…"
+          aria-label="Search documents"
+        />
         {#if currentReferenceOptions().length === 0}
           <div class="reference-picker-empty">No documents found</div>
         {:else}
-          {#each currentReferenceOptions() as option, index (option.id)}
-            <button
-              type="button"
-              class:active={index === referenceIndex}
-              onmouseenter={() => (referenceIndex = index)}
-              onclick={() => chooseReferenceDocument(option)}
-            >
-              {option.title}
-            </button>
-          {/each}
+          <div class="reference-picker-list">
+            {#each currentReferenceOptions() as option, index (option.id)}
+              <button
+                type="button"
+                class:active={index === referenceIndex}
+                onmouseenter={() => (referenceIndex = index)}
+                onclick={() => chooseReferenceDocument(option)}
+              >
+                <span class="reference-picker-name">{option.title}</span>
+                {#if referenceEditing && referenceDoc?.id === option.id}
+                  <span class="reference-picker-current">current</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
         {/if}
       {:else if referenceDoc}
-        <div class="reference-picker-header">{referenceDoc.title}</div>
         {#if referenceLoading}
-          <div class="reference-picker-empty">Loading sections and properties…</div>
-        {:else}
-        {#if referenceLoadError}
-          <div class="reference-picker-error">{referenceLoadError}</div>
-        {/if}
-        <div class="reference-picker-table">
-          <div class="reference-picker-row reference-picker-table-head">
-            <span>Type</span>
-            <span>Name</span>
-            <span>Value</span>
+          <div class="reference-picker-empty">
+            Loading sections and properties…
           </div>
-          {#each referenceSectionOptions() as row, index (row.property ?? row.section ?? 'document')}
+        {:else}
+          {#if referenceLoadError}
+            <div class="reference-picker-error">{referenceLoadError}</div>
+          {/if}
+          <div class="reference-picker-table">
+            <div class="reference-picker-row reference-picker-table-head">
+              <span>Type</span>
+              <span>Name</span>
+              <span>Value</span>
+            </div>
+            {#each referenceSectionOptions() as row, index (row.property ?? row.section ?? 'document')}
+              {@const isCurrent =
+                row.section === referenceFallbackSection &&
+                row.property === referenceFallbackProperty}
+              <button
+                type="button"
+                class="reference-picker-row"
+                class:active={index === referenceSectionIndex}
+                class:current={isCurrent}
+                onmouseenter={() => (referenceSectionIndex = index)}
+                onclick={() =>
+                  insertReference(referenceDoc!, row.section, row.property)}
+                title={row.property ?? row.section ?? undefined}
+              >
+                <span class="reference-picker-kind">
+                  {#if isCurrent}✓ {:else}{row.type}{/if}
+                </span>
+                {#if row.name !== ''}
+                  <span
+                    class="reference-picker-name"
+                    style={`padding-left: ${row.depth * 12}px`}
+                  >
+                    {row.name}
+                    {#if row.missing}
+                      <span class="reference-picker-missing">missing</span>
+                    {/if}
+                  </span>
+                {/if}
+                <span
+                  class="reference-picker-option-value"
+                  class:reference-picker-value-wide={row.name === ''}
+                >
+                  {row.value.trim() || '—'}
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if referenceEditing}
+            <p class="reference-picker-hint">
+              Pick a section or property to update this reference.
+            </p>
+          {/if}
+        {/if}
+      {/if}
+    </div>
+  {/if}
+  {#if mentionOpen}
+    <div
+      class="mention-picker"
+      bind:this={mentionPickerElement}
+      style={`left: ${mentionPosition.x}px; top: ${mentionPosition.y}px`}
+      role="dialog"
+      tabindex="-1"
+      aria-label="Mention a user"
+      onmousedown={(event) => {
+        if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
+      }}
+    >
+      <input
+        class="mention-picker-search"
+        bind:value={mentionQuery}
+        placeholder="Search people…"
+        aria-label="Search people"
+        oninput={() => (mentionIndex = 0)}
+        onkeydown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            closeMentionPicker()
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            const options = currentMentionOptions()
+            if (options.length === 0) return
+            const offset = event.key === 'ArrowDown' ? 1 : -1
+            mentionIndex =
+              (mentionIndex + offset + options.length) % options.length
+          } else if (event.key === 'Enter') {
+            event.preventDefault()
+            const user = currentMentionOptions()[mentionIndex]
+            if (user) insertMention(user)
+          }
+        }}
+      />
+      {#if currentMentionOptions().length === 0}
+        <div class="mention-picker-empty">No people found</div>
+      {:else}
+        <div class="mention-picker-list" role="listbox">
+          {#each currentMentionOptions() as user, index (user.id)}
             <button
               type="button"
-              class="reference-picker-row"
-              class:active={index === referenceSectionIndex}
-              onmouseenter={() => (referenceSectionIndex = index)}
-              onclick={() =>
-                insertReference(referenceDoc!, row.section, row.property)}
-              title={row.property ?? row.section ?? undefined}
+              role="option"
+              aria-selected={index === mentionIndex}
+              class:active={index === mentionIndex}
+              onmouseenter={() => (mentionIndex = index)}
+              onclick={() => insertMention(user)}
             >
-              <span class="reference-picker-kind">{row.type}</span>
-              {#if row.name !== ''}
-                <span
-                  class="reference-picker-name"
-                  style={`padding-left: ${row.depth * 12}px`}
-                >
-                  {row.name}
-                  {#if row.missing}
-                    <span class="reference-picker-missing">missing</span>
-                  {/if}
-                </span>
-              {/if}
-              <span
-                class="reference-picker-option-value"
-                class:reference-picker-value-wide={row.name === ''}
-              >
-                {row.value.trim() || '—'}
+              <span class="mention-picker-avatar">
+                {user.username.slice(0, 2).toUpperCase()}
               </span>
+              <span class="mention-picker-name">@{user.username}</span>
+              {#if currentUser?.id === user.id}
+                <span class="mention-picker-you">you</span>
+              {/if}
             </button>
           {/each}
         </div>
-        {/if}
       {/if}
     </div>
   {/if}

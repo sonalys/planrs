@@ -5,6 +5,7 @@
     'string',
     'url',
     'reference',
+    'user',
     'integer',
     'float',
     'date',
@@ -17,6 +18,7 @@
     'string',
     'url',
     'reference',
+    'user',
     'integer',
     'float',
     'date',
@@ -29,9 +31,15 @@
     title: string
   }
 
+  interface UserOption {
+    id: string
+    username: string
+  }
+
   interface Props {
     value: unknown
     documents: DocumentOption[]
+    users?: UserOption[]
     readOnly?: boolean
     showType?: boolean
     onchange: (value: unknown) => void
@@ -40,6 +48,7 @@
   let {
     value,
     documents,
+    users = [],
     readOnly = false,
     showType = true,
     onchange,
@@ -80,6 +89,10 @@
       const reference = input as { $ref?: unknown } | null
       return typeof reference?.$ref === 'string' ? reference.$ref : ''
     }
+    if (type === 'user') {
+      const user = input as { $user?: unknown } | null
+      return typeof user?.$user === 'string' ? user.$user : ''
+    }
     if (type === 'coordinates') {
       const point = input as { lat?: unknown; lng?: unknown } | null
       return typeof point?.lat === 'number' && typeof point?.lng === 'number'
@@ -103,6 +116,9 @@
     }
     if (type === 'reference') {
       return text === '' ? null : { $ref: text }
+    }
+    if (type === 'user') {
+      return text === '' ? null : { $user: text }
     }
     if (type === 'date') {
       if (text === '') return ''
@@ -142,7 +158,9 @@
   function defaultValue(type: PropertyType): unknown {
     if (type === 'list') return { type, item_type: 'string', value: [] }
     if (type === 'dict') return { type, value: {} }
-    if (type === 'reference') return { type, value: null }
+    if (type === 'reference' || type === 'user') {
+      return { type, value: null }
+    }
     if (type === 'coordinates') return { type, value: null }
     if (type === 'date' || type === 'url' || type === 'string') {
       return { type, value: '' }
@@ -170,7 +188,7 @@
 
   function defaultScalar(type: ListItemType): unknown {
     if (type === 'string' || type === 'url' || type === 'date') return ''
-    if (type === 'reference') return null
+    if (type === 'reference' || type === 'user') return null
     if (type === 'coordinates') return { lat: 0, lng: 0 }
     return 0
   }
@@ -263,6 +281,15 @@
     }
     return documents
   }
+
+  function userOptions(current: unknown): UserOption[] {
+    const user = current as { $user?: unknown } | null
+    const id = typeof user?.$user === 'string' ? user.$user : ''
+    if (id !== '' && !users.some((option) => option.id === id)) {
+      return [{ id, username: id }, ...users]
+    }
+    return users
+  }
 </script>
 
 <div class="property-value-editor">
@@ -293,6 +320,21 @@
       <option value="">Choose a document…</option>
       {#each documentOptions(entry.value) as option (option.id)}
         <option value={option.id}>{option.title}</option>
+      {/each}
+    </select>
+  {:else if entry.type === 'user'}
+    <select
+      value={(entry.value as { $user?: string } | null)?.$user ?? ''}
+      disabled={readOnly}
+      aria-label="User"
+      onchange={(event) =>
+        emit('user', event.currentTarget.value === ''
+          ? null
+          : { $user: event.currentTarget.value })}
+    >
+      <option value="">Choose a user…</option>
+      {#each userOptions(entry.value) as option (option.id)}
+        <option value={option.id}>@{option.username}</option>
       {/each}
     </select>
   {:else if entry.type === 'list'}
@@ -327,6 +369,18 @@
               <option value={option.id}>{option.title}</option>
             {/each}
           </select>
+        {:else if entry.itemType === 'user'}
+          <select
+            value={(item as { $user?: string } | null)?.$user ?? ''}
+            disabled={readOnly}
+            aria-label={`List item ${index + 1}`}
+            onchange={(event) => setListValue(index, event.currentTarget.value)}
+          >
+            <option value="">Choose a user…</option>
+            {#each userOptions(item) as option (option.id)}
+              <option value={option.id}>@{option.username}</option>
+            {/each}
+          </select>
         {:else}
           <input
             type={entry.itemType === 'date' ? 'date' : 'text'}
@@ -359,6 +413,7 @@
         <Self
           value={item}
           {documents}
+          {users}
           {readOnly}
           onchange={(next) => updateDictEntry(key, next)}
         />

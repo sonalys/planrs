@@ -11,8 +11,8 @@ docker compose up --build
 
 The app runs database migrations at startup. `DATABASE_URL` is required when
 running the binary directly. PostgreSQL stores accounts, 30-day hashed login
-sessions, each document's latest Yrs state, a bounded recent update history, and
-the semantic audit trail. Every CRDT update is appended to the update log, but
+sessions, each document's latest Yrs state, and a bounded recent update history.
+Every CRDT update is appended to the update log, but
 the full state snapshot is only materialized every 32 updates, so the hot path
 is a small `INSERT` plus a projected-properties update instead of an
 `O(document size)` rewrite. Loading replays the bounded tail; the server also
@@ -53,6 +53,11 @@ Passwords are bcrypt-hashed and never returned. Removing an account deletes its
 sessions; document history keeps the old actor id so collaboration records are
 not lost. An account cannot remove itself, and the last remaining account
 cannot be removed.
+
+`GET /users` returns the minimal `{id, username}` directory for the current
+workspace. It includes admins plus accounts with `viewer` or `editor` access to
+the workspace folder or one of its descendants, and is used to resolve `@`
+mentions and `user` property values without exposing roles or password data.
 
 ## Roles and relationship-based access
 
@@ -109,9 +114,9 @@ Resolution rules:
 3. Folder access is inherited by descendants using the `folder` property key
    path (`workspace/projects` inherits from `workspace`).
 4. A `blocked` relation stops inheritance at that object.
-5. Checklist documents created by the current frontend carry a `parent`
-   document id and inherit that page's access. Legacy checklist documents
-   without a parent remain readable/writable for authenticated users.
+5. Checklist pages created by the current frontend are ordinary pages with a
+   `parent` document id and inherit that page's access. Legacy checklist
+   documents without a parent remain readable/writable for authenticated users.
 6. The workspace index document is readable by every authenticated user but
    writable only by admins.
 
@@ -131,11 +136,13 @@ the server is reachable, and every API call is rechecked against the real
 session cookie.
 
 Document list responses are filtered to readable documents. Property updates,
-trash/restore, document events, and WebSocket sessions enforce the same rules.
-A WebSocket re-checks access every two seconds, so revoked readers/writers are
-disconnected promptly. Creating a page requires write access to its folder;
-creating a checklist child requires write access to its parent page. Folder
-creation, renaming, deletion, and index changes require admin.
+trash/restore, document events, and WebSocket subscriptions enforce the same
+rules. A WebSocket re-checks write access every two seconds and revalidates all
+active document subscriptions every five seconds, so revoked readers/writers
+are dropped promptly. Creating a page requires write access to its folder or
+parent page; creating a checklist page requires write access to the page that
+owns the checklist. Folder creation, renaming, deletion, and index changes
+require admin.
 
 New account management endpoints require admin. A user may still update their
 own username/password from Settings.
@@ -168,31 +175,22 @@ GET /documents?limit=50&before=<document-uuid>
 GET /documents/<document-uuid>/events?limit=50
 GET /documents/<document-uuid>/events?limit=50&before=<event-id>
 GET /documents/<document-uuid>/activity
-GET /documents/<document-uuid>/audit?actor_id=<account-id>
-GET /documents/search?q=project%20hub&limit=20
 ```
 
-Search is fuzzy and case-insensitive. It matches document titles and folder
-keys, accepts words in any order, tolerates missing letters, and ranks title
-matches above folder matches. Results respect the caller’s read access; pass
-`trash=true` to search trashed documents instead.
-
-The activity response resolves the author and latest content editor from the
-semantic audit trail, falling back to the update log for older documents, along
-with `deleted_at` / `deleted_by`. The audit endpoint returns the newest 100
-meaningful events (`created`, `edited`, `renamed`, `properties`,
-`section_added`, `section_removed`, `moved`, `trashed`, `restored`, `shared`),
-the members who appear in the trail, and optional `actor_id` filtering. The web
-client uses this for the page byline, trash notice, and the Activity drawer.
+The activity response resolves the author and latest editor from the CRDT update
+log, along with `deleted_at` / `deleted_by`. The web client uses this for the
+page byline and trash notice. The semantic audit trail was removed; page history
+remains available through the document event endpoint.
 
 Page title and custom properties live in a reserved CRDT `properties` map on the
 document root, outside the shaped sections. Each property is its own map entry,
 so different properties edited concurrently (or offline) merge per key. The
 server projects non-structural keys into the JSONB `properties` column for
 listings, filtering, and property references. Typed property values support
-strings, URLs, document references, integers, floats, dates, lists,
-dictionaries, and latitude/longitude coordinates. Linked pages are represented
-as reference properties, not as a special page section.
+strings, URLs, document references, workspace user references, integers, floats,
+dates, lists, dictionaries, and latitude/longitude coordinates. Linked pages
+and mentioned users are represented as reference properties (`$ref` / `$user`),
+not as special page sections.
 
 Page section layout is stored separately: a `page_sections` map keyed by section
 id and a `page_section_order` array of ids. Mutations address sections by id;
@@ -236,65 +234,59 @@ Page sizes are clamped to 1–100. Update events are retained for recent history
 rows older than 30 days are compacted while keeping the newest 100 per document.
 Document reads use the latest stored state rather than replaying the event log.
 
-Connect to an authenticated document session at
-`ws://127.0.0.1:3000/ws/<document-uuid>`. JSON client commands:
+Open one authenticated WebSocket at `ws://127.0.0.1:3000/ws`. A single
+connection can subscribe to many documents, so a page, its metadata, checklist
+items, and reference labels share one socket. Subscribe with:
 
 ```json
-{"type":"define_shape","name":"note","sections":{"title":"string","done":"boolean"}}
-{"type":"set_section","operation":{"section":"title","value":"First note"}}
-{"type":"get_section","section":"title"}
+{"type":"subscribe","document_id":"<uuid>","mode":{"kind":"stream"}}
+{"type":"subscribe","document_id":"<uuid>","mode":{"kind":"document"}}
+{"type":"subscribe","document_id":"<uuid>","mode":{"kind":"sections","sections":["displayName","avatar"]}}
 ```
 
-Yrs updates are persisted before they are broadcast. Updates up to 256 KiB are
-sent as ordinary binary WebSocket frames. Larger updates are sent as sequential
-`YRSCHNK1` binary chunks: 8-byte magic, 16-byte transfer UUID, zero-based
-chunk index (u32 big-endian), chunk count (u32), total update length (u64),
-then up to 256 KiB of payload. Clients reassemble all chunks before applying
-the Yrs update. Clients may send the same chunk format for larger updates.
-Transfers are limited to 256 MiB.
-After a binary update is persisted, the sending socket receives
-`{"type":"update_ack","id":<event-id>}`. Clients use the acknowledgement to
-clear locally queued updates that were written while offline.
-Invalid messages are returned as
-`{"type":"error","message":"..."}`; `get_section` returns the section's current
-value.
+`stream` receives binary Yrs updates; `document` additionally receives
+`document_event` messages before each delta; `sections` receives only
+`section_event` messages for the selected sections. The server replies with
+`{"type":"subscribed","document_id":...,"scope":...,"last_event_id":...}` and
+then the initial state: the full Yrs state for `stream`/`document`, or the
+current value of each selected section. Repeated subscriptions to the same
+document and mode are refcounted by the client hub. Unsubscribe with the same
+`document_id` and `mode`.
 
-After the initial binary state, subscribe to document-level events with:
+Every binary frame is prefixed with the 16-byte document UUID. The rest is
+either a raw Yrs update or a `YRSCHNK1` chunk: 8-byte magic, 16-byte transfer
+UUID, zero-based chunk index (u32 big-endian), chunk count (u32), total update
+length (u64), then up to 256 KiB of payload. Transfers are limited to 256 MiB.
+The client hub routes frames by document id and reassembles chunks per document.
+
+Document commands carry the document id:
 
 ```json
-{"type":"subscribe_document"}
+{"type":"define_shape","document_id":"<uuid>","name":"note","sections":{"title":"string","done":"boolean"}}
+{"type":"set_section","document_id":"<uuid>","operation":{"section":"title","value":"First note"}}
+{"type":"get_section","document_id":"<uuid>","section":"title"}
 ```
 
-Each later update sends a `document_event` JSON message followed by its binary
-Yrs delta. A `resync: true` event is followed by the full current Yrs state.
-Alternatively, subscribe to selected sections:
-
-```json
-{"type":"subscribe_sections","sections":["displayName","avatar"]}
-```
-
-The server acknowledges the subscription and sends the current value for each
-selected section, then only `section_event` messages when those sections change.
-Events include the update ID; `present: false` means the section was removed,
-while `present: true` includes its value. A section subscription stops binary
-update delivery on that socket. Repeating either subscription command replaces
-the current subscription. Sockets that do not subscribe retain the original
-binary Yrs update stream. Yrs updates may also contain rich-text
-`XmlFragment` roots; they are merged and persisted even though they are not
-part of the section snapshot.
+A write requires a stream/document subscription for that document and a current
+write grant. Write access is rechecked at most every two seconds, and every
+subscription is revalidated every five seconds; revoked subscriptions are
+removed and the client receives an `error` scoped to the document. After a
+binary update is persisted, the sending socket receives
+`{"type":"update_ack","document_id":...,"id":<event-id>}`. Clients use the
+acknowledgement to clear queued offline updates. Invalid messages are returned
+as `{"type":"error","document_id":...,"message":"..."}`.
 
 Collaborative cursors and selections use ephemeral awareness messages on the
-same socket:
+same connection:
 
 ```json
-{"type":"awareness","update":"<base64-encoded awareness update>"}
-{"type":"awareness_request"}
+{"type":"awareness","document_id":"<uuid>","update":"<base64-encoded awareness update>"}
+{"type":"awareness_request","document_id":"<uuid>"}
 ```
 
-The server relays awareness updates to every session for the document; it does
-not persist them. A client requests awareness after connecting so peers send
-their current user and cursor state. Awareness uses the Yjs awareness protocol
-and is intentionally separate from the document CRDT updates.
+The server relays awareness updates to every subscription for the document; it
+does not persist them. Awareness uses the Yjs awareness protocol and is
+intentionally separate from the document CRDT updates.
 
 Section types are `string`, `number`, `boolean`, `array`, `reference`, `date`,
 `datetime_tz`, and `view`. Dates use `YYYY-MM-DD`; timezone-aware datetimes
@@ -321,6 +313,17 @@ The front end uses `content_type` to choose a renderer and subscribes only to
 the selected child sections. Entry sections may be omitted in a child document;
 consumers should treat a missing section as its zero value (for example `false`
 for `done` and `""` for `label`) and may set it again later.
+
+New checklist pages use an `array` section instead. Each entry carries its own
+label/checked property mapping, so different entries can use different page
+properties:
+
+```json
+{"$ref":"<page-uuid>","properties":{"label":"title","done":"done"}}
+```
+
+The mapping resolves against the target page's `properties` map and shaped
+sections. The `view` form above remains for legacy checklist pages.
 
 A `reference` section stores a document reference annotation:
 
@@ -381,12 +384,17 @@ the sidebar is driven by a separate `workspace-index` document:
   page, folder, and root actions and hide actions that do not apply.
 - Drag pages onto folders to move them; drag folders onto folders to nest them;
   drop on the **Pages** header to move a folder to the top level.
-- Pages that match no folder filter are moved to the trash automatically.
+- Pages that match no folder filter stay in the workspace page index and can
+  still be referenced or opened directly.
 - Trashed pages are visible in the app and are permanently removed after 30 days.
 
-Each page has a title, icon, a generic text section, a checklist, and a
-reference property to another page. A first run creates a welcome page in the
-root folder and a linked page in a sub-folder.
+Each page has a title, icon, generic text sections, and a checklist.
+Properties can be typed values, references, urls, dates, lists, dicts, and
+coordinates. A first run seeds a demo workspace with a welcome page, a feature
+tour, a project hub, a launch checklist, and a shared-resources folder. The
+Project hub renders the launch checklist as a live view, the welcome page uses
+inline references and typed properties, and the Resources folder demonstrates
+folder-level public access with a blocked private page.
 
 The **Dev tools** drawer keeps the lower-level console: section inspector,
 subscription modes, reference diagnostics, event history, protocol log, stress
@@ -403,5 +411,4 @@ checks.
 
 The database retains recent event history and compacts older rows, so storage
 does not grow without bound. Event browsing is paginated, and current-state
-reads do not replay the update log. The separate semantic audit trail remains
-available after CRDT updates are compacted.
+reads do not replay the update log.
