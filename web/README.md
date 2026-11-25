@@ -1,0 +1,566 @@
+# planrs workspace
+
+A Notion-like, one-page Vite + Svelte 5 + TypeScript front end for planrs.
+
+## Page index and folders
+
+Pages are ordinary planrs documents with `properties.content_type = "page"`.
+The sidebar is driven by a **workspace-index** document, not by listing every
+page directly.
+
+The index document has a `tree` string section containing JSON:
+
+```json
+{
+  "nodes": [
+    {
+      "name": "Workspace",
+      "icon": "🏠",
+      "filter": { "folder": "workspace" },
+      "children": [
+        {
+          "name": "Projects",
+          "icon": "🚀",
+          "filter": { "folder": "workspace/projects" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+Each folder node must have a filter. The client fetches the active pages once
+and evaluates every folder filter against each page’s properties, so the tree
+costs one page query rather than one query per folder. These filters are
+equivalent to server-side property queries, which the API also supports:
+
+```http
+GET /documents?folder=workspace&content_type=page
+GET /documents?folder=workspace/projects&content_type=page
+```
+
+A page appears under every folder whose filter it matches. The sidebar
+deduplicates pages in tree order, so the first matching folder claims it.
+
+When a page is created, it receives the active folder’s filter properties plus
+`content_type=page`. For example, a page created while **Projects** is selected
+gets `{"folder":"workspace/projects","content_type":"page"}`.
+
+After resolving the tree, the client fetches every active page. Pages that
+match no folder filter are **orphaned** and are moved to the trash. This keeps
+the index as the source of truth for which pages exist.
+
+### Folder operations
+
+Folder rows expose their actions in the context menu: create a sub-folder,
+rename, change icon, and delete. Double-click a folder row to rename it inline;
+leaving the rename input cancels the edit. New folders get a unique `folder`
+filter key derived from the parent key and the folder name. Each folder also has
+an optional `icon` in the index tree; click the folder emoji or use **Change
+icon** in its context menu to pick one.
+
+- Drag a page onto a folder to move it. The page’s properties are patched to
+  the folder’s filter, and old filter keys that no longer apply are cleared.
+- Drag a folder onto another folder to nest it, including its pages.
+- Drop a folder on the **Pages** header to move it back to the top level.
+- Dragging any item in a multi-selection moves the whole selection; folders are
+  moved as subtrees and dropping a folder into itself or a descendant is a
+  no-op.
+- Deleting a folder removes its subtree. Pages that no longer match any folder
+  filter are soft-deleted into the trash. The last root folder cannot be
+  deleted.
+
+The index tree is written back through the index document’s `tree` section, so
+other tabs update live. The Dev tools tree editor remains available for bulk
+edits.
+
+### Selection and bulk actions
+
+- Ctrl/Cmd+click toggles an item, Shift+click selects a range, and Ctrl/Cmd+A
+  selects every page and folder while focus is inside the sidebar tree. It does
+  not select the page body.
+- The selection toolbar can move selected pages to Trash, delete selected
+  folders, duplicate the selection, or clear it. Duplicating a folder copies its
+  subtree and pages into a sibling with a new filter key.
+- Multiple selected items can be dragged together onto a folder or onto the
+  **Pages** header.
+- Destructive actions use an in-app confirmation dialog rather than the native
+  browser prompt.
+
+### Search and trash
+
+- The sidebar search box filters the page tree in place as you type. Matching is
+  fuzzy and covers page titles and folder names, keeps parent folders visible,
+  and only considers pages the current session can read. It uses the local
+  tree, cache, and auth model, so it works offline.
+- The same ranking is exposed by `GET /documents/search` for online consumers.
+- **Trash** is a collapsible section at the bottom of the page tree, above the
+  account/settings footer. Expanding it groups trashed pages by folder, shows
+  when each page was deleted, and offers a one-click restore. Trashed pages can
+  still be opened read-only from the panel.
+
+### Renaming pages and context menus
+
+- Double-click a page row to rename it inline, or choose **Rename page** from its
+  context menu. Leaving the rename input cancels the edit.
+- Page renames are written into the page’s reserved `properties` CRDT map, so the sidebar
+  and any open tab update without opening the page.
+- Right-click a page, a folder, a multi-selection, or the **Pages** header for
+  a context menu. Page and folder icons can be changed from the context menu
+  with a searchable emoji picker; a page icon is the leading emoji in its name.
+  Options are context-sensitive: for example,
+  **Open page** is hidden for the page already open, **New subfolder** is hidden
+  while a subfolder input is already open there, and **Delete folder** is hidden
+  for the last root folder.
+
+### Why folders are not documents
+
+Folders live in the single `workspace-index` document, not as one document per
+folder. A page stores only a stable filter key such as
+`folder: "workspace/projects"`; its display name and position live in the index
+tree.
+
+That means:
+
+- Renaming or moving a folder writes **one** CRDT update to the index document
+  and leaves every page untouched. The sidebar updates the folder name from the
+  index event without fetching pages again.
+- Moving a page writes its properties once (the page’s content document is not
+  touched).
+- Resolving the sidebar costs one active-pages query, followed by client-side
+  filter evaluation for every folder.
+- Deleting a folder is the exception: pages that no longer match any folder are
+  soft-deleted into the trash, because they are now orphaned.
+
+Adding folder documents and storing a reference on each page would not improve
+rename cost; it would add one document and one WebSocket per folder and require
+resolving folder documents to render names.
+
+## Trash
+
+Deleting is a soft delete:
+
+```http
+DELETE /documents/<page-uuid>
+GET /documents?trash=true&content_type=page&limit=50
+POST /documents/<page-uuid>/restore
+```
+
+Trashed pages disappear from the tree and reject new updates. The **Trash**
+button in the sidebar shows them with their deletion date and a Restore action.
+The backend permanently purges trashed pages 30 days after deletion.
+
+Restoring a page only makes it visible again if its properties match a folder
+filter; otherwise the next orphan check moves it back to the trash.
+
+## Page template
+
+Each page uses this immutable shape:
+
+| Section | Type |
+|---|---|
+| `checklist` | view (`content_type: "checklist"`, sections `done` and `label`) |
+| `scratch` | string (used by dev-tools stress tests) |
+
+Page properties are not a shaped section. They live in a reserved `properties`
+CRDT map at the document root, so each property is an independent map entry and
+concurrent or offline edits merge per key. The page name is the `title`
+property, including its leading emoji. There is no separate page icon section;
+the page icon is the emoji at the start of the name. Changing the icon replaces
+that prefix.
+
+Page section layout is independent of the shape:
+
+- `page_sections` is a reserved CRDT map keyed by section id. Each value is a
+  generic section object.
+- `page_section_order` is a CRDT array of section ids. Its index is the visual
+  position.
+- The snapshot combines both into a `page_sections` vector for the UI.
+- Editing a section updates one map entry; reordering moves an id in the order
+  array; adding or removing a section updates both.
+- Section ids are stable. Text sections use a UUID; the initial text section
+  uses `text`, and the checklist uses `checklist`.
+- Sections have no title metadata. The UI derives a generic label from the
+  section kind.
+- The CRDT layer does not enumerate section kinds. `text`, `checklist`, and
+  `view` are front-end interpretations for now.
+- A page link is a typed reference property, not a special section.
+
+The initial text section stores its HTML in the section value and mirrors edits
+through a Yjs `XmlFragment` keyed by the section id. The checklist section
+remains a shaped `view` whose value references checklist item documents.
+
+`content_type`, `folder`, and `parent` are not stored in that map. They remain
+REST-only structural metadata so folder moves and permission checks stay
+server-authoritative. All other properties can be changed while offline and
+sync with the document CRDT.
+
+The `checklist` section is a `view` whose content type is `checklist`:
+
+```json
+{
+  "type": "view",
+  "content_type": "checklist",
+  "sections": {
+    "label": {"name": "Label", "type": "string", "target": "label"},
+    "done": {"name": "Done", "type": "boolean", "target": "done"}
+  }
+}
+```
+
+Its value stores an array of references to checklist documents:
+
+```json
+{"$ref":"<item-uuid>","sections":["label","done"]}
+```
+
+Each view section maps a role key and display name to a target child section and
+expected type. New checklist documents receive a `checklist-item` shape with
+those target sections. The front end uses the view content type to choose the
+checklist renderer, subscribes only to the selected target sections per entry, and
+renders the values as one object. Missing entry sections are displayed as their
+zero values (`""` and `false`) and can be set again from the page. Drag an
+entry by its handle to reorder it, or focus the handle and press Alt+↑/↓.
+Reordering writes only the page’s reference array, not the child documents.
+
+A checklist can also be linked to another page’s checklist. Typing `#` in the
+checklist heading and choosing a page stores a section reference directly in the
+checklist section:
+
+```json
+{"$ref":"<source-page-uuid>","section":"checklist"}
+```
+
+The front end resolves that source section, clones its checklist view live, and
+routes add/remove/reorder operations back to the source section. This keeps the
+link in the document data instead of relying on a frontend-only property name.
+
+The page section vector can be reordered by dragging a section handle or with
+Alt+↑/↓. Reordering only moves the section id in `page_section_order`; section
+contents are untouched. Adding a section writes its map entry and inserts its id
+at the requested index. Removing it deletes both.
+
+Hovering a page section reveals a `+` button at the end of its left-side drag
+lane. It opens a local draft below that section. Typing plain text and pressing
+Enter creates a text section; typing `/` opens a section-type menu for Text or
+Checklist. Nothing is written to the page until the draft is committed, so
+cancelling the draft creates nothing.
+
+Text sections are generic id/value entries in the `page_sections` map. Each
+section ID is stable and sections are addressed by that ID directly. Sections
+can be reordered or removed the same way. Every section exposes a delete `×` in
+the right gutter; deleting a built-in section removes it from the order after
+confirmation, while an empty text section deletes immediately.
+
+The checklist heading is a compact rich-text editor that includes its emoji
+icon as editable content and defaults to an H1. Checklist item labels use the
+same compact editor. Section title metadata no longer exists; labels are
+generic by section kind.
+
+A page link is now a typed `reference` property, for example
+`{"type":"reference","value":{"$ref":"<page-uuid>"}}`. The properties table
+opens the target directly, so no special linked-page section or link card is
+required.
+
+Each page listed in the sidebar also keeps a lightweight section subscription for
+`properties`. Renaming a page or changing its leading emoji in one browser tab
+updates the sidebar in every other tab, even when that page is not open there.
+The page context menu opens a searchable emoji picker.
+
+### Properties table
+
+Each page shows a table of CRDT-backed properties, including the page `title`.
+Writable pages can add a property, choose its type, edit its value, and delete
+it. Supported types are `string`, `url`, `reference` (another document),
+`integer`, `float`, `date`, `list`, `dict`, and `coordinates` (`lat, lng`).
+Reference values use a document picker. Lists expand into child rows with a
+single shared item type. Dictionaries expand into editable entries whose values
+are themselves typed properties, so dictionaries and lists can nest recursively.
+Structural metadata such as `folder` and `content_type` is not shown in this
+table and remains server-managed.
+
+The document picker can reference a property directly. Nested dictionary
+values appear as dot paths such as `meta.color` and are shown as
+`Property · meta › color` in the picker. References carry
+`property`/`properties` alongside `$ref`, subscribe to the target’s `properties`
+section, and update their inline label when the value changes.
+
+The first text section is a generic `text` entry in `page_sections`. It is
+edited with a lazily-loaded TipTap editor, stored as HTML in the section value,
+and mirrored into the Yjs `XmlFragment` keyed by the section id. Formatting
+controls appear as a floating bubble
+menu when text is selected, including inline marks, headings, lists, quotes,
+code, a text-color palette, and link editing with separate label and URL
+inputs. Typing `#` opens a document picker, then a table picker for the chosen
+document’s textual sections and properties. The selection is inserted as an
+inline document reference. Outgoing references are extracted from the rendered
+rich text at runtime; they are not stored as a page property. Referenced
+sections keep live section subscriptions, so their inline labels update when the
+target document section changes. Nested references inside referenced rich text
+are resolved and subscribed recursively, with cycle and depth guards to prevent
+infinite update loops. Pasting a URL, email address, or phone number creates a link
+(`https://`, `mailto:`, or `tel:` respectively). Hovering a link shows the
+target URL and a pointer cursor; clicking opens it in a new tab.
+
+Folder icons are stored on the folder node in the workspace index tree, so
+changing one writes only the index document and updates every connected tab.
+
+### Live rich-text collaboration
+
+Rich-text sections are backed by Yjs `XmlFragment`s in the page document:
+`<section-id>` for generic text sections, `checklist:heading`, and
+`checklist:<item-id>`. TipTap uses the `Collaboration`
+extension bound to that fragment, so concurrent typing merges at the character
+level instead of replacing the whole HTML string. Existing HTML/property values
+are imported into an empty fragment once, guarded by a collaborative seed
+claim, so opening two tabs at the same time does not duplicate legacy content.
+The section value is still mirrored on blur for offline snapshots and
+non-collaborative readers.
+
+Cursors and selections use the Yjs awareness protocol. Each editor writes its
+cursor to a section-specific awareness key (`cursor:<section-id>`,
+`cursor:checklist:heading`, etc.) and reads the same
+key from every connected client. This lets several rich-text sections on one
+page show independent remote cursors. Awareness user labels use the signed-in username. The server relays
+awareness messages for the document; it does not persist them. Awareness
+updates are discarded when a client disconnects or times out.
+
+If the socket is offline, text edits still go through the normal Yjs update
+queue and are replayed when the connection returns. Awareness is re-sent and
+re-requested on reconnect.
+
+### Sidebar layout
+
+On desktop the sidebar has a resize handle on its right edge. Drag it, or focus
+it and use ←/→ (Shift for larger steps), to resize between 200 and 520 px. The
+width is stored in `localStorage` under `planrs:offline:sidebarWidth` and
+restored on reload. Double-click the handle or press Home to reset it to 260 px.
+
+Below 860 px the sidebar becomes an off-canvas drawer. The menu button in the
+top bar opens it, and the backdrop, Escape key, close button, or selecting a
+page/folder closes it. The page tree scrolls vertically and horizontally, so
+deeply indented folders and long titles stay reachable instead of being clipped.
+
+The sidebar footer shows the signed-in username, which is also the name shown
+on collaboration cursors. **Settings** opens a drawer with:
+
+- **Account** — change your username. It updates the sidebar, session, and live
+  awareness identity immediately.
+- **Users** — visible to admins only. List workspace accounts, add users, choose
+  `admin` or `member` roles, edit usernames or reset passwords, and remove
+  accounts. You cannot remove your own account, change your own role, remove the
+  last account, or demote/remove the last admin.
+
+Pages and folders can be shared by admins. Use the Share button in the page top
+bar, **Share page** in a page context menu, or **Share folder** in a folder
+context menu. Each account can be set to:
+
+- **Inherited / no direct access** — remove the direct relation.
+- **Can view** — read-only access.
+- **Can edit** — read and write access.
+- **Blocked** — deny access and stop inheritance.
+
+Folder grants inherit to descendant folders and to pages with that folder
+property. A direct document grant overrides inherited folder access. New pages
+created in a folder, and new subfolders, automatically inherit those folder
+relations. Checklist documents created by this frontend carry a `parent`
+document id and inherit the parent page.
+
+The page byline shows who created the page and who last edited it, using the
+document update history. Active collaborators report awareness on the page and
+appear as round avatars in the top bar. Their states expire automatically when
+they disconnect.
+
+Members see only readable documents in the sidebar. A viewer sees a
+**Read-only** marker, cannot edit the title or rich text, and cannot add,
+remove, or reorder sections. Checklist checkboxes are disabled when the item is
+not writable. References to documents the viewer cannot read render as a blue
+`[Redacted]` with an explanatory tooltip instead of the target's label.
+Members can create pages only in folders where they have `editor` access.
+Folder management and the Users settings tab are admin-only.
+
+## Deep links and offline
+
+The app uses hash routes so a deep link never depends on a server rewrite:
+
+```text
+#/                                  no folder or page selected
+#/w/workspace                       the Workspace folder
+#/w/workspace/projects              the Projects folder
+#/w/workspace/projects/p/<page-id>  a page inside Projects
+```
+
+Clicking a page or folder writes the route with the History API. Refreshing
+restores the same folder and page, and browser back/forward moves through the
+visited pages. The last route is also cached in `localStorage`, so opening the
+app at `/` restores the previous context.
+
+The focused page section is part of the route too:
+
+```text
+#/w/workspace/projects/p/<page-id>/s/text
+#/w/workspace/projects/p/<page-id>/s/<section-id>
+#/w/workspace/projects/p/<page-id>/s/checklist%3Aheading
+#/w/workspace/projects/p/<page-id>/s/checklist%3A<item-id>
+```
+
+Focus changes use `replaceState`, so they do not fill history. Refreshing or
+following a focused link restores the page and places the caret at the end of
+that section. Each page section has a clip button in its right-hand gutter, next
+to the delete `×`, which copies that section’s link and moves the current URL
+and focus to it. The clip button in the top bar copies the page link without a
+focus segment and clears the section focus from the URL.
+
+The app is local-first:
+
+- A service worker caches the app shell and build assets. After one online
+  load, the app and a deep link open with no network at all.
+- Every document CRDT state received from the server is merged into IndexedDB.
+  Pages, the workspace index, metadata, checklist items, and reference labels
+  can all be read from that cache. Incoming updates are applied to the UI first;
+  full-state writes are coalesced in memory and flushed after a short delay or
+  on page hide, so typing does not perform an IndexedDB read/write per
+  keystroke. Pending local updates are still written eagerly.
+- Edits made while disconnected are applied to the local CRDT and stored as
+  pending Yrs updates. When sockets reconnect, the server state is merged with
+  the pending updates and the queue is replayed. The server acknowledges each
+  persisted update, and only then is the pending entry removed.
+- Every local mutation goes through the WASM document: shaped sections use
+  `setSection`, properties use `setProperty` / `removeProperty`, and page
+  layout uses `setPageSection`, `insertPageSection`, `removePageSection`, and
+  `movePageSection`, all guarded by `canWriteReference()` before the update is
+  queued. The WASM property map itself rejects structural keys (`content_type`,
+  `folder`, `parent`), which never enter the CRDT.
+- Page layout lives outside the `properties` map: a `page_sections` map keyed by
+  section id and a `page_section_order` array of ids. These queue and merge as
+  ordinary Yjs updates but are not projected into the JSONB property column.
+  User properties remain independent per-key entries; `content_type`, `folder`,
+  and `parent` stay REST-only.
+- The cached session and page/folder metadata are used to boot the workspace
+  immediately; the server is validated in the background and becomes the
+  source of truth again as sockets reconnect.
+- The signed-in role and the account’s access relations are cached and loaded
+  into the WASM `WasmAccessControl` from the shared `planrs-auth` crate. Offline
+  page filtering and read-only gating use the same relationship model as the
+  API.
+- A salted device-local credential verifier is created by the WASM core after
+  an online login. If the network is unavailable, the cached account can sign
+  in with the last verified password and open the cached workspace. The API
+  still enforces the real session and ReBAC tuples on every request when the
+  server is reachable.
+- Public share links open without an account while the API is reachable. Guests
+  get only the public pages, never the workspace index, and cannot manage users
+  or sharing. An unavailable link always shows the same message whether the
+  page is private or missing. Changing access relations is online-only and
+  never goes through the CRDT.
+
+The connection dot in the sidebar footer is orange while a page is operating
+from the offline cache. Operations that allocate or remove server documents
+(creating a page or checklist item, deleting/restoring pages, emptying the
+trash, and duplicating) still need a connection; they show a short notice
+instead of pretending to succeed. Editing existing content, reordering blocks
+and checklist entries, editing titles and text sections, and folder tree changes
+(admins) work offline.
+
+## Run it
+
+Start the backend from the repository root:
+
+```sh
+docker compose up --build
+```
+
+Then start Vite:
+
+```sh
+cd web
+bun install
+bun run dev
+```
+
+Open <http://localhost:5173>. The Vite proxy forwards `/login`, `/whoami`,
+`/documents`, and `/ws` to `127.0.0.1:3000`, so the session cookie stays on one
+origin and no CORS configuration is needed. The backend sets a `Secure` cookie,
+which browsers accept on `localhost`.
+
+`public/sw.js` is registered on load. Online requests stay network-first so
+development is never stale; after assets have been fetched once they are
+available from the cache when the network or local servers are down. A
+production build also emits `sw-assets.json` so lazy chunks (including the
+rich-text editor) are precached on install.
+
+Log in with the bootstrap account printed in the server log, or any account
+already in the development database.
+
+## First run
+
+The app starts from a clean state. If the workspace has no index document, it
+creates one. If there are no page documents either, it seeds:
+
+- **Welcome to planrs** in `workspace`
+- **Project hub** in `workspace/projects`, referenced by a property on the
+  welcome page
+
+The welcome page is selected. Toggle checklist items, rename pages, create new
+pages in the selected folder, and change the related page property from the
+properties table.
+
+The sections migration clears pre-existing document data; the client recreates
+the starter workspace on the next load. A unique partial index in PostgreSQL
+allows exactly one active `workspace-index` document.
+
+## Dev tools
+
+The **Dev tools** button opens a drawer with:
+
+- The page-index tree editor. Saving the JSON rewrites the index document’s
+  `tree` section; the sidebar and orphan cleanup update from the resulting
+  document event.
+- A manual “Move orphans to trash” action.
+- Section inspector with `defineShape`, `setSection`, `getSection`, `snapshot`, raw
+  JSON validation samples, and the WASM snapshot.
+- Subscription modes: unsubscribed binary stream, document events, and sections
+  only.
+- Live reference debugging and paginated event history.
+- Stress checks using the hidden `scratch` section, including a 320 KiB update
+  that exercises `YRSCHNK1` chunk reassembly in both directions.
+- Protocol log with every JSON and binary frame.
+
+Timing is informational: reconnecting proves persistence, not O(1) lookup
+complexity.
+
+## API properties
+
+`POST /documents` accepts properties:
+
+```json
+{"properties":{"content_type":"page","folder":"workspace/projects"}}
+```
+
+`GET /documents` matches every query parameter except `limit`, `before`, and
+`trash` against string document properties. Properties are stored in a JSONB
+column with a GIN index and filtered with JSONB containment.
+
+`PATCH /documents/<id>/properties` merges structural properties such as
+`folder`, `parent`, and `content_type`. Page section layout is written through
+the reserved CRDT `properties` map instead. `DELETE` soft-deletes into the trash. See
+the repository README for the full API.
+
+## WASM package
+
+The generated package lives in `src/wasm`. Rebuild it after changing Rust code:
+
+```sh
+bun run build:wasm
+```
+
+That runs `cargo build --target wasm32-unknown-unknown --lib --release` and
+`wasm-bindgen --target web --typescript`. The installed `wasm-bindgen` must match
+the crate version in `Cargo.lock` (currently 0.2.130).
+
+## Checks
+
+```sh
+bun run check
+bun run build
+```

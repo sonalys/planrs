@@ -1,0 +1,407 @@
+# planrs
+
+## Run with PostgreSQL
+
+Docker Compose starts the app and PostgreSQL 19 with a persistent database
+volume. Its default credentials are for local development only.
+
+```sh
+docker compose up --build
+```
+
+The app runs database migrations at startup. `DATABASE_URL` is required when
+running the binary directly. PostgreSQL stores accounts, 30-day hashed login
+sessions, each document's latest Yrs state, a bounded recent update history, and
+the semantic audit trail. Every CRDT update is appended to the update log, but
+the full state snapshot is only materialized every 32 updates, so the hot path
+is a small `INSERT` plus a projected-properties update instead of an
+`O(document size)` rewrite. Loading replays the bounded tail; the server also
+keeps a small in-process cache of decoded documents to avoid restoring on every
+append. Update rows older than 30 days are compacted hourly, keeping the newest
+100 events per document for history and diagnostics. Yrs garbage-collects
+deleted CRDT blocks on transaction commit (`skip_gc` is false), so each stored
+snapshot is already compacted; the hourly job only bounds the persisted update
+log.
+On a fresh database, onboarding creates a bootstrap account and logs its
+generated credentials once; protect the application logs.
+
+Log in with `POST /login` and JSON containing `username` and `password`. The
+returned session cookie is required for document and WebSocket routes.
+`GET /whoami` returns the authenticated `{account_id, username}`.
+
+## Accounts
+
+Any signed-in account can list, create, rename, reset, or remove workspace
+accounts:
+
+```http
+GET /accounts
+POST /accounts
+Content-Type: application/json
+
+{"username":"alice","password":"secret"}
+
+PATCH /accounts/<account-id>
+Content-Type: application/json
+
+{"username":"alice-renamed","password":"new-secret"}
+
+DELETE /accounts/<account-id>
+```
+
+Passwords are bcrypt-hashed and never returned. Removing an account deletes its
+sessions; document history keeps the old actor id so collaboration records are
+not lost. An account cannot remove itself, and the last remaining account
+cannot be removed.
+
+## Roles and relationship-based access
+
+Accounts have one of two roles:
+
+- `admin` — full read/write access to every document, plus user, folder, role,
+  and sharing management.
+- `member` — access is resolved from relationship grants.
+
+Access relations are stored as `(subject, relation, object)` tuples where the
+object is a `document` (UUID) or `folder` (folder filter key):
+
+```http
+GET /access/document/<document-id>
+GET /access/folder/<folder-key>
+
+PUT /access/document/<document-id>/<account-id>
+Content-Type: application/json
+
+{"relation":"viewer"}
+
+DELETE /access/folder/<folder-key>/<account-id>
+```
+
+Relations are `viewer` (read), `editor` (read + write), and `blocked` (deny).
+Admins can manage relations for every object.
+
+Public link access uses the wildcard subject `*`:
+
+```http
+PUT /access/document/<document-id>/*
+Content-Type: application/json
+
+{"relation":"editor"}
+```
+
+`viewer` makes the page (or everything under a folder) readable without an
+account, while `editor` also allows edits. A `blocked` tuple still wins over an
+inherited grant. Public guests see only public documents; they cannot read the
+workspace index, manage users, or change access relations. The share dialog
+exposes these choices as “Anyone with the link”. Authorization changes are
+plain REST writes: they are never stored in CRDT documents and therefore
+require a connection.
+
+The shared engine in `crates/planrs-auth` implements a relationship-based
+access model: direct grants plus computed `can_read`/`can_write`, inheritance
+through folder and document parents, and exclusion through `blocked`. The model
+is embedded in the crate as `AUTH_MODEL`.
+
+Resolution rules:
+
+1. Admins always have write access.
+2. A direct document relation wins over inherited folder access.
+3. Folder access is inherited by descendants using the `folder` property key
+   path (`workspace/projects` inherits from `workspace`).
+4. A `blocked` relation stops inheritance at that object.
+5. Checklist documents created by the current frontend carry a `parent`
+   document id and inherit that page's access. Legacy checklist documents
+   without a parent remain readable/writable for authenticated users.
+6. The workspace index document is readable by every authenticated user but
+   writable only by admins.
+
+`GET /access/me` returns the caller's own tuples; anonymous callers receive the
+public (`*`) tuples. The web client caches this plus its roles and visible
+document metadata in IndexedDB / localStorage, then loads them into the WASM
+`WasmAccessControl`. Offline list filtering and read-only gating therefore use
+the exact same resolution engine. The API remains authoritative: every REST and
+WebSocket operation reloads tuples from PostgreSQL and enforces them
+server-side.
+
+After a successful online login, the web client also stores a salted,
+device-local credential verifier generated by the WASM core. If the network is
+unavailable later, the cached account can unlock the cached workspace with the
+last verified password. `GET /whoami` still invalidates the cached session when
+the server is reachable, and every API call is rechecked against the real
+session cookie.
+
+Document list responses are filtered to readable documents. Property updates,
+trash/restore, document events, and WebSocket sessions enforce the same rules.
+A WebSocket re-checks access every two seconds, so revoked readers/writers are
+disconnected promptly. Creating a page requires write access to its folder;
+creating a checklist child requires write access to its parent page. Folder
+creation, renaming, deletion, and index changes require admin.
+
+New account management endpoints require admin. A user may still update their
+own username/password from Settings.
+
+## Documents and events
+
+Document listings and reads are filtered to what the caller can access. Asking
+for a document the caller cannot read returns the same `404` as a missing
+document, so API responses do not reveal whether a private page exists.
+Documents carry a JSONB `properties` object for queryable metadata such as a
+content type. Create a document with properties, or with no body for empty
+properties:
+
+```http
+POST /documents
+Content-Type: application/json
+
+{"properties":{"content_type":"page","title":"Welcome"}}
+```
+
+The response contains the document UUID and its `properties`. Browse documents
+and their update history with cursor pagination. Query parameters other than
+`limit` and `before` are matched against string properties, so the frontend can
+list only pages without opening each document:
+
+```http
+GET /documents?limit=50
+GET /documents?content_type=page&limit=50
+GET /documents?limit=50&before=<document-uuid>
+GET /documents/<document-uuid>/events?limit=50
+GET /documents/<document-uuid>/events?limit=50&before=<event-id>
+GET /documents/<document-uuid>/activity
+GET /documents/<document-uuid>/audit?actor_id=<account-id>
+GET /documents/search?q=project%20hub&limit=20
+```
+
+Search is fuzzy and case-insensitive. It matches document titles and folder
+keys, accepts words in any order, tolerates missing letters, and ranks title
+matches above folder matches. Results respect the caller’s read access; pass
+`trash=true` to search trashed documents instead.
+
+The activity response resolves the author and latest content editor from the
+semantic audit trail, falling back to the update log for older documents, along
+with `deleted_at` / `deleted_by`. The audit endpoint returns the newest 100
+meaningful events (`created`, `edited`, `renamed`, `properties`,
+`section_added`, `section_removed`, `moved`, `trashed`, `restored`, `shared`),
+the members who appear in the trail, and optional `actor_id` filtering. The web
+client uses this for the page byline, trash notice, and the Activity drawer.
+
+Page title and custom properties live in a reserved CRDT `properties` map on the
+document root, outside the shaped sections. Each property is its own map entry,
+so different properties edited concurrently (or offline) merge per key. The
+server projects non-structural keys into the JSONB `properties` column for
+listings, filtering, and property references. Typed property values support
+strings, URLs, document references, integers, floats, dates, lists,
+dictionaries, and latitude/longitude coordinates. Linked pages are represented
+as reference properties, not as a special page section.
+
+Page section layout is stored separately: a `page_sections` map keyed by section
+id and a `page_section_order` array of ids. Mutations address sections by id;
+reordering is a distinct operation on the order array. Snapshots expose the
+combined result as an ordered vector, so the array index is the visual position.
+The CRDT layer treats section entries generically; text, checklist, and view are
+front-end interpretations. Outgoing rich-text references are computed at
+runtime from the document content and are not persisted as a page property.
+
+Structural metadata (`content_type`, `folder`, `parent`) is deliberately not
+part of that CRDT map. It stays REST-only so folder moves and permission checks
+remain server-authoritative. Use the property endpoint to change it:
+
+```http
+PATCH /documents/<document-uuid>/properties
+Content-Type: application/json
+
+{"properties":{"folder":"workspace/projects"}}
+```
+
+Delete is a soft delete. Trashed documents disappear from ordinary lists and
+reject new updates, but they remain visible in the trash until purged:
+
+```http
+DELETE /documents/<document-uuid>
+GET /documents/<document-uuid>
+GET /documents?trash=true&content_type=page&limit=50
+POST /documents/<document-uuid>/restore
+```
+
+Trashed documents can still be fetched and read, so a stale link can show what
+was deleted, but every access check caps them at read-only until restored. The
+web client shows an **In Trash** banner with the deletion time and a Restore
+action. A background task permanently deletes trashed documents 30 days after
+`deleted_at`. `DocumentSummary` includes `deleted_at`; it is `null` for active
+documents.
+
+Event pages are newest-first and include each Yrs delta as base64 in
+`update_base64`. `next_cursor` is absent when there are no more results.
+Page sizes are clamped to 1–100. Update events are retained for recent history;
+rows older than 30 days are compacted while keeping the newest 100 per document.
+Document reads use the latest stored state rather than replaying the event log.
+
+Connect to an authenticated document session at
+`ws://127.0.0.1:3000/ws/<document-uuid>`. JSON client commands:
+
+```json
+{"type":"define_shape","name":"note","sections":{"title":"string","done":"boolean"}}
+{"type":"set_section","operation":{"section":"title","value":"First note"}}
+{"type":"get_section","section":"title"}
+```
+
+Yrs updates are persisted before they are broadcast. Updates up to 256 KiB are
+sent as ordinary binary WebSocket frames. Larger updates are sent as sequential
+`YRSCHNK1` binary chunks: 8-byte magic, 16-byte transfer UUID, zero-based
+chunk index (u32 big-endian), chunk count (u32), total update length (u64),
+then up to 256 KiB of payload. Clients reassemble all chunks before applying
+the Yrs update. Clients may send the same chunk format for larger updates.
+Transfers are limited to 256 MiB.
+After a binary update is persisted, the sending socket receives
+`{"type":"update_ack","id":<event-id>}`. Clients use the acknowledgement to
+clear locally queued updates that were written while offline.
+Invalid messages are returned as
+`{"type":"error","message":"..."}`; `get_section` returns the section's current
+value.
+
+After the initial binary state, subscribe to document-level events with:
+
+```json
+{"type":"subscribe_document"}
+```
+
+Each later update sends a `document_event` JSON message followed by its binary
+Yrs delta. A `resync: true` event is followed by the full current Yrs state.
+Alternatively, subscribe to selected sections:
+
+```json
+{"type":"subscribe_sections","sections":["displayName","avatar"]}
+```
+
+The server acknowledges the subscription and sends the current value for each
+selected section, then only `section_event` messages when those sections change.
+Events include the update ID; `present: false` means the section was removed,
+while `present: true` includes its value. A section subscription stops binary
+update delivery on that socket. Repeating either subscription command replaces
+the current subscription. Sockets that do not subscribe retain the original
+binary Yrs update stream. Yrs updates may also contain rich-text
+`XmlFragment` roots; they are merged and persisted even though they are not
+part of the section snapshot.
+
+Collaborative cursors and selections use ephemeral awareness messages on the
+same socket:
+
+```json
+{"type":"awareness","update":"<base64-encoded awareness update>"}
+{"type":"awareness_request"}
+```
+
+The server relays awareness updates to every session for the document; it does
+not persist them. A client requests awareness after connecting so peers send
+their current user and cursor state. Awareness uses the Yjs awareness protocol
+and is intentionally separate from the document CRDT updates.
+
+Section types are `string`, `number`, `boolean`, `array`, `reference`, `date`,
+`datetime_tz`, and `view`. Dates use `YYYY-MM-DD`; timezone-aware datetimes
+use RFC 3339 (for example, `2026-11-24T21:00:00+01:00`). `null` is not a
+section type.
+A `view` section renders a list of referenced documents. It declares a content
+type for the front end and the child sections the view needs:
+
+```json
+{
+  "type": "view",
+  "content_type": "checklist",
+  "sections": {
+    "label": {"name": "Label", "type": "string", "target": "label"},
+    "done": {"name": "Done", "type": "boolean", "target": "done"}
+  }
+}
+```
+
+Each section entry has a role key, a display name, its expected type, and the
+target section name on each referenced child document. Its value is an array of
+reference annotations, normally with a `sections` list matching the view targets.
+The front end uses `content_type` to choose a renderer and subscribes only to
+the selected child sections. Entry sections may be omitted in a child document;
+consumers should treat a missing section as its zero value (for example `false`
+for `done` and `""` for `label`) and may set it again later.
+
+A `reference` section stores a document reference annotation:
+
+```json
+{"$ref":"<document-uuid>"}
+```
+
+To select a single section, include its name:
+
+```json
+{"type":"define_shape","name":"article","sections":{"related":"reference"}}
+{"type":"set_section","operation":{"section":"related","value":{"$ref":"<document-uuid>","section":"displayName"}}}
+```
+
+To select multiple sections as one object, use `sections`:
+
+```json
+{"$ref":"<document-uuid>","sections":["done","label"]}
+```
+
+The reference has no version: `$ref` always identifies the latest state of that
+document. The server validates and preserves the annotation but does not fetch
+or verify the referenced document or section; consumers resolve it by loading
+the latest state (and can subscribe to the selected sections for subsequent
+changes). Each document is one entity with its own shape and sections; it cannot
+contain nested entities. Consumers read a referenced section from
+`sections[section]`. Omitting both `section` and `sections` references the document as a
+whole. Arrays contain scalar values or reference annotations, not nested objects
+or arrays. Shape definitions are immutable.
+
+## WebAssembly
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --target wasm32-unknown-unknown --lib --release
+wasm-bindgen --target web target/wasm32-unknown-unknown/release/planrs.wasm --out-dir pkg
+```
+
+`WasmCrdtDocument` provides `defineShape`, `setSection`, `applyUpdate`,
+`loadSnapshot`, `getSection`, and `snapshot`. Schema and section
+values are JSON strings. Mutation methods return only the incremental Yrs
+update bytes since the previous mutation; apply peer updates using
+`applyUpdate`.
+
+## Development workspace
+
+`web/` is a one-page Notion-like workspace built with Vite, Svelte, and
+TypeScript. Pages are documents with `properties.content_type = "page"`, and
+the sidebar is driven by a separate `workspace-index` document:
+
+- The index document holds a JSON tree of folders and sub-folders.
+- A unique partial index in PostgreSQL allows exactly one active index document.
+- Every folder is a property filter such as `{"folder":"workspace/projects"}`.
+- The client fetches active pages once and evaluates folder filters client-side;
+  the API also supports server-side property filters for the same values.
+- Folders can be created, renamed, and deleted from the sidebar.
+- Pages can be renamed inline from the sidebar; right-click context menus expose
+  page, folder, and root actions and hide actions that do not apply.
+- Drag pages onto folders to move them; drag folders onto folders to nest them;
+  drop on the **Pages** header to move a folder to the top level.
+- Pages that match no folder filter are moved to the trash automatically.
+- Trashed pages are visible in the app and are permanently removed after 30 days.
+
+Each page has a title, icon, a generic text section, a checklist, and a
+reference property to another page. A first run creates a welcome page in the
+root folder and a linked page in a sub-folder.
+
+The **Dev tools** drawer keeps the lower-level console: section inspector,
+subscription modes, reference diagnostics, event history, protocol log, stress
+checks, and a live editor for the page-index tree.
+
+```sh
+docker compose up --build   # in one terminal
+cd web && bun install && bun run dev
+```
+
+Open <http://localhost:5173>. See [`web/README.md`](web/README.md) for the page
+index format, property filters, trash behavior, WASM rebuild commands, and
+checks.
+
+The database retains recent event history and compacts older rows, so storage
+does not grow without bound. Event browsing is paginated, and current-state
+reads do not replay the update log. The separate semantic audit trail remains
+available after CRDT updates are compacted.

@@ -1,0 +1,409 @@
+<script lang="ts">
+  import Self from './PropertyValueEditor.svelte'
+
+  const PROPERTY_TYPES = [
+    'string',
+    'url',
+    'reference',
+    'integer',
+    'float',
+    'date',
+    'list',
+    'dict',
+    'coordinates',
+  ] as const
+  type PropertyType = (typeof PROPERTY_TYPES)[number]
+  const LIST_ITEM_TYPES = [
+    'string',
+    'url',
+    'reference',
+    'integer',
+    'float',
+    'date',
+    'coordinates',
+  ] as const
+  type ListItemType = (typeof LIST_ITEM_TYPES)[number]
+
+  interface DocumentOption {
+    id: string
+    title: string
+  }
+
+  interface Props {
+    value: unknown
+    documents: DocumentOption[]
+    readOnly?: boolean
+    showType?: boolean
+    onchange: (value: unknown) => void
+  }
+
+  let {
+    value,
+    documents,
+    readOnly = false,
+    showType = true,
+    onchange,
+  }: Props = $props()
+
+  let newKey = $state('')
+  let error = $state('')
+
+  function entryOf(input: unknown): {
+    type: PropertyType
+    value: unknown
+    itemType: ListItemType
+  } {
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+      const record = input as Record<string, unknown>
+      if (
+        typeof record.type === 'string' &&
+        (PROPERTY_TYPES as readonly string[]).includes(record.type)
+      ) {
+        return {
+          type: record.type as PropertyType,
+          value: record.value,
+          itemType:
+            typeof record.item_type === 'string' &&
+            (LIST_ITEM_TYPES as readonly string[]).includes(record.item_type)
+              ? (record.item_type as ListItemType)
+              : 'string',
+        }
+      }
+    }
+    return { type: 'string', value: input, itemType: 'string' }
+  }
+
+  let entry = $derived(entryOf(value))
+
+  function scalarText(type: ListItemType, input: unknown): string {
+    if (type === 'reference') {
+      const reference = input as { $ref?: unknown } | null
+      return typeof reference?.$ref === 'string' ? reference.$ref : ''
+    }
+    if (type === 'coordinates') {
+      const point = input as { lat?: unknown; lng?: unknown } | null
+      return typeof point?.lat === 'number' && typeof point?.lng === 'number'
+        ? `${point.lat}, ${point.lng}`
+        : ''
+    }
+    if (input === undefined || input === null) return ''
+    return typeof input === 'string' ? input : String(input)
+  }
+
+  function parseScalar(type: ListItemType, raw: string): unknown {
+    const text = raw.trim()
+    if (type === 'string') return raw
+    if (type === 'url') {
+      if (text === '') return ''
+      const url = new URL(text)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        throw new Error('URL must start with http:// or https://')
+      }
+      return url.toString()
+    }
+    if (type === 'reference') {
+      return text === '' ? null : { $ref: text }
+    }
+    if (type === 'date') {
+      if (text === '') return ''
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+        throw new Error('Enter a date as YYYY-MM-DD')
+      }
+      return text
+    }
+    if (type === 'coordinates') {
+      if (text === '') return null
+      const [lat, lng, ...rest] = text.split(',').map((part) => part.trim())
+      if (rest.length > 0 || lat === undefined || lng === undefined) {
+        throw new Error('Enter coordinates as "lat, lng"')
+      }
+      const latitude = Number(lat)
+      const longitude = Number(lng)
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        throw new Error('Enter numeric coordinates')
+      }
+      if (latitude < -90 || latitude > 90) {
+        throw new Error('Latitude must be between -90 and 90')
+      }
+      if (longitude < -180 || longitude > 180) {
+        throw new Error('Longitude must be between -180 and 180')
+      }
+      return { lat: latitude, lng: longitude }
+    }
+    if (text === '') return null
+    const number = Number(text)
+    if (!Number.isFinite(number)) throw new Error('Enter a number')
+    if (type === 'integer' && !Number.isInteger(number)) {
+      throw new Error('Enter a whole number')
+    }
+    return number
+  }
+
+  function defaultValue(type: PropertyType): unknown {
+    if (type === 'list') return { type, item_type: 'string', value: [] }
+    if (type === 'dict') return { type, value: {} }
+    if (type === 'reference') return { type, value: null }
+    if (type === 'coordinates') return { type, value: null }
+    if (type === 'date' || type === 'url' || type === 'string') {
+      return { type, value: '' }
+    }
+    return { type, value: null }
+  }
+
+  function emit(type: PropertyType, next: unknown, itemType?: ListItemType): void {
+    onchange({
+      type,
+      ...(type === 'list' ? { item_type: itemType ?? 'string' } : {}),
+      value: next,
+    })
+  }
+
+  function changeRootType(type: PropertyType): void {
+    if (type === 'list') {
+      onchange({ type: 'list', item_type: 'string', value: [] })
+    } else if (type === 'dict') {
+      onchange({ type: 'dict', value: {} })
+    } else {
+      onchange(defaultValue(type))
+    }
+  }
+
+  function defaultScalar(type: ListItemType): unknown {
+    if (type === 'string' || type === 'url' || type === 'date') return ''
+    if (type === 'reference') return null
+    if (type === 'coordinates') return { lat: 0, lng: 0 }
+    return 0
+  }
+
+  function listValues(input: unknown): unknown[] {
+    return Array.isArray(input) ? input : []
+  }
+
+  function dictValues(input: unknown): Record<string, unknown> {
+    return input && typeof input === 'object' && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : {}
+  }
+
+  function setScalar(raw: string): void {
+    try {
+      error = ''
+      emit(entry.type, parseScalar(entry.type as ListItemType, raw))
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+
+  function setListValue(index: number, raw: string): void {
+    try {
+      error = ''
+      const values = [...listValues(entry.value)]
+      values[index] = parseScalar(entry.itemType, raw)
+      emit('list', values, entry.itemType)
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+
+  function addListItem(): void {
+    emit(
+      'list',
+      [...listValues(entry.value), defaultScalar(entry.itemType)],
+      entry.itemType,
+    )
+  }
+
+  function removeListItem(index: number): void {
+    emit(
+      'list',
+      listValues(entry.value).filter((_, itemIndex) => itemIndex !== index),
+      entry.itemType,
+    )
+  }
+
+  function changeListItemType(type: ListItemType): void {
+    try {
+      error = ''
+      const converted = listValues(entry.value).map((item) =>
+        parseScalar(type, scalarText(entry.itemType, item)),
+      )
+      emit('list', converted, type)
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+
+  function updateDictEntry(key: string, next: unknown): void {
+    emit('dict', { ...dictValues(entry.value), [key]: next })
+  }
+
+  function removeDictEntry(key: string): void {
+    const values = { ...dictValues(entry.value) }
+    delete values[key]
+    emit('dict', values)
+  }
+
+  function addDictEntry(): void {
+    const key = newKey.trim()
+    if (key === '') return
+    if (key in dictValues(entry.value)) {
+      error = 'That key already exists.'
+      return
+    }
+    error = ''
+    emit('dict', { ...dictValues(entry.value), [key]: { type: 'string', value: '' } })
+    newKey = ''
+  }
+
+  function documentOptions(current: unknown): DocumentOption[] {
+    const reference = current as { $ref?: unknown } | null
+    const id = typeof reference?.$ref === 'string' ? reference.$ref : ''
+    if (id !== '' && !documents.some((option) => option.id === id)) {
+      return [{ id, title: id }, ...documents]
+    }
+    return documents
+  }
+</script>
+
+<div class="property-value-editor">
+  {#if showType}
+    <select
+      value={entry.type}
+      disabled={readOnly}
+      aria-label="Property value type"
+      onchange={(event) =>
+        changeRootType(event.currentTarget.value as PropertyType)}
+    >
+      {#each PROPERTY_TYPES as type (type)}
+        <option value={type}>{type}</option>
+      {/each}
+    </select>
+  {/if}
+
+  {#if entry.type === 'reference'}
+    <select
+      value={(entry.value as { $ref?: string } | null)?.$ref ?? ''}
+      disabled={readOnly}
+      aria-label="Reference document"
+      onchange={(event) =>
+        emit('reference', event.currentTarget.value === ''
+          ? null
+          : { $ref: event.currentTarget.value })}
+    >
+      <option value="">Choose a document…</option>
+      {#each documentOptions(entry.value) as option (option.id)}
+        <option value={option.id}>{option.title}</option>
+      {/each}
+    </select>
+  {:else if entry.type === 'list'}
+    <div class="property-children-head">
+      <span>List items</span>
+      <select
+        value={entry.itemType}
+        disabled={readOnly}
+        aria-label="List item type"
+        onchange={(event) =>
+          changeListItemType(event.currentTarget.value as ListItemType)}
+      >
+        {#each LIST_ITEM_TYPES as type (type)}
+          <option value={type}>{type}</option>
+        {/each}
+      </select>
+      {#if !readOnly}
+        <button class="secondary small" onclick={addListItem}>Add item</button>
+      {/if}
+    </div>
+    {#each listValues(entry.value) as item, index (index)}
+      <div class="property-child-row">
+        {#if entry.itemType === 'reference'}
+          <select
+            value={(item as { $ref?: string } | null)?.$ref ?? ''}
+            disabled={readOnly}
+            aria-label={`List item ${index + 1}`}
+            onchange={(event) => setListValue(index, event.currentTarget.value)}
+          >
+            <option value="">Choose a document…</option>
+            {#each documentOptions(item) as option (option.id)}
+              <option value={option.id}>{option.title}</option>
+            {/each}
+          </select>
+        {:else}
+          <input
+            type={entry.itemType === 'date' ? 'date' : 'text'}
+            value={scalarText(entry.itemType, item)}
+            readonly={readOnly}
+            aria-label={`List item ${index + 1}`}
+            onblur={(event) => setListValue(index, event.currentTarget.value)}
+            onkeydown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+            }}
+          />
+        {/if}
+        {#if !readOnly}
+          <button
+            class="row-action"
+            title="Remove item"
+            aria-label="Remove item"
+            onclick={() => removeListItem(index)}
+          >×</button>
+        {/if}
+      </div>
+    {/each}
+  {:else if entry.type === 'dict'}
+    <div class="property-children-head">
+      <span>Dictionary entries</span>
+    </div>
+    {#each Object.entries(dictValues(entry.value)) as [key, item] (key)}
+      <div class="property-dict-entry">
+        <code class="property-key">{key}</code>
+        <Self
+          value={item}
+          {documents}
+          {readOnly}
+          onchange={(next) => updateDictEntry(key, next)}
+        />
+        {#if !readOnly}
+          <button
+            class="row-action"
+            title="Remove entry"
+            aria-label="Remove entry"
+            onclick={() => removeDictEntry(key)}
+          >×</button>
+        {/if}
+      </div>
+    {/each}
+    {#if !readOnly}
+      <div class="property-child-row new-dict-row">
+        <input bind:value={newKey} placeholder="key" aria-label="New dictionary key" />
+        <button
+          class="secondary small"
+          onclick={addDictEntry}
+          disabled={newKey.trim() === ''}
+        >Add</button>
+      </div>
+    {/if}
+  {:else if entry.type === 'coordinates'}
+    <input
+      value={scalarText('coordinates', entry.value)}
+      readonly={readOnly}
+      placeholder="lat, lng"
+      aria-label="Coordinates"
+      onblur={(event) => setScalar(event.currentTarget.value)}
+      onkeydown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+      }}
+    />
+  {:else}
+    <input
+      type={entry.type === 'date' ? 'date' : 'text'}
+      value={scalarText(entry.type as ListItemType, entry.value)}
+      readonly={readOnly}
+      aria-label="Property value"
+      onblur={(event) => setScalar(event.currentTarget.value)}
+      onkeydown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+      }}
+    />
+  {/if}
+  {#if error}<p class="error small">{error}</p>{/if}
+</div>

@@ -1,0 +1,113 @@
+/**
+ * Hash routes keep deep links on the static app shell, so a refresh works
+ * without server-side rewrites and without a network connection.
+ *
+ * Canonical shapes:
+ *   #/                                  no folder or page selected
+ *   #/w/<folder-key>                    folder selected
+ *   #/w/<folder-key>/p/<page-id>        folder and page selected
+ *   #/p/<page-id>                       page selected without a folder key
+ *   .../p/<page-id>/s/<section-key>       the focused page section
+ */
+export interface AppRoute {
+  folderKey: string | null
+  pageId: string | null
+  focus: string | null
+}
+
+const STORAGE_KEY = 'planrs:route'
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+export function encodeFolderKey(key: string): string {
+  return key
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+export function decodeFolderKey(value: string): string {
+  return value
+    .split('/')
+    .map((segment) => safeDecode(segment))
+    .join('/')
+}
+
+export function parseRoute(hash: string): AppRoute | null {
+  const raw = hash.replace(/^#/, '')
+  if (raw === '' || raw === '/') {
+    return { folderKey: null, pageId: null, focus: null }
+  }
+  if (raw.startsWith('/p/')) {
+    const page = parsePageAndFocus(raw.slice(3))
+    return page.pageId
+      ? { folderKey: null, pageId: page.pageId, focus: page.focus }
+      : null
+  }
+  if (!raw.startsWith('/w/')) return null
+  const rest = raw.slice(3)
+  if (rest === '') return null
+  const pageMarker = rest.lastIndexOf('/p/')
+  if (pageMarker >= 0) {
+    const folderKey = decodeFolderKey(rest.slice(0, pageMarker))
+    const page = parsePageAndFocus(rest.slice(pageMarker + 3))
+    if (!folderKey || !page.pageId) return null
+    return { folderKey, pageId: page.pageId, focus: page.focus }
+  }
+  return { folderKey: decodeFolderKey(rest), pageId: null, focus: null }
+}
+
+function parsePageAndFocus(value: string): {
+  pageId: string | null
+  focus: string | null
+} {
+  const focusMarker = Math.max(
+    value.lastIndexOf('/s/'),
+    value.lastIndexOf('/f/'),
+  )
+  if (focusMarker >= 0) {
+    const pageId = safeDecode(value.slice(0, focusMarker))
+    const focus = safeDecode(value.slice(focusMarker + 3))
+    return { pageId: pageId || null, focus: focus || null }
+  }
+  return { pageId: safeDecode(value) || null, focus: null }
+}
+
+export function routeHash(
+  folderKey: string | null,
+  pageId: string | null,
+  focus: string | null = null,
+): string {
+  const focusSuffix =
+    pageId && focus ? `/s/${encodeURIComponent(focus)}` : ''
+  if (folderKey && pageId) {
+    return `#/w/${encodeFolderKey(folderKey)}/p/${encodeURIComponent(pageId)}${focusSuffix}`
+  }
+  if (pageId) {
+    return `#/p/${encodeURIComponent(pageId)}${focusSuffix}`
+  }
+  if (folderKey) return `#/w/${encodeFolderKey(folderKey)}`
+  return '#/'
+}
+
+export function cacheRoute(hash: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, hash)
+  } catch {
+    // Private browsing or a full quota should not break navigation.
+  }
+}
+
+export function readCachedRoute(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY)
+  } catch {
+    return null
+  }
+}

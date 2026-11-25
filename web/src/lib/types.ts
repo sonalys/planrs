@@ -1,0 +1,222 @@
+export type SimpleSectionType =
+  | 'string'
+  | 'number'
+  | 'boolean'
+  | 'array'
+  | 'reference'
+  | 'date'
+  | 'datetime_tz'
+
+export interface ViewSectionDefinition {
+  name: string
+  type: SimpleSectionType
+  target: string
+}
+
+export interface ViewSectionType {
+  type: 'view'
+  content_type: string
+  sections: Record<string, ViewSectionDefinition>
+}
+
+export type SectionType = SimpleSectionType | ViewSectionType
+
+export function isViewSectionType(
+  type: SectionType | null | undefined,
+): type is ViewSectionType {
+  return !!type && typeof type === 'object' && type.type === 'view'
+}
+
+export function isChecklistView(
+  type: SectionType | null | undefined,
+): type is ViewSectionType {
+  return isViewSectionType(type) && type.content_type === 'checklist'
+}
+
+export function viewReferenceSections(type: ViewSectionType): string[] {
+  return [
+    ...new Set(Object.values(type.sections).map((section) => section.target)),
+  ]
+}
+
+export function sectionTypeLabel(type: SectionType): string {
+  if (!isViewSectionType(type)) return type
+  const sections = Object.entries(type.sections)
+    .map(
+      ([role, section]) =>
+        `${role}: ${section.name} → ${section.target} (${section.type})`,
+    )
+    .join(', ')
+  return `view (${type.content_type}${sections ? `, ${sections}` : ''})`
+}
+
+export function sectionTypeKey(type: SectionType): string {
+  return isViewSectionType(type) ? 'view' : type
+}
+
+export function sectionTypeFromKey(key: string): SectionType {
+  if (key === 'view') {
+    return {
+      type: 'view',
+      content_type: 'checklist',
+      sections: {
+        label: { name: 'Label', type: 'string', target: 'label' },
+        done: { name: 'Done', type: 'boolean', target: 'done' },
+      },
+    }
+  }
+  if ((SIMPLE_SECTION_TYPES as string[]).includes(key)) {
+    return key as SimpleSectionType
+  }
+  return 'string'
+}
+
+export interface DocumentSummary {
+  id: string
+  created_at: string
+  updated_at: string
+  deleted_at: string | null
+  deleted_by?: string | null
+  properties: Record<string, unknown>
+}
+
+export interface DocumentSearchResult extends DocumentSummary {
+  score: number
+  matched: 'title' | 'folder' | 'both'
+}
+
+export interface Page<T> {
+  items: T[]
+  next_cursor: string | null
+}
+
+export interface HistoryEvent {
+  id: number
+  actor_id: string
+  created_at: string
+  update_base64: string
+}
+
+export interface WhoAmI {
+  account_id: string
+  username?: string
+  role?: string
+}
+
+export interface AccountSummary {
+  id: string
+  username: string
+  role: string
+}
+
+export interface ActivityPerson {
+  id: string
+  username: string | null
+}
+
+export interface DocumentActivity {
+  author: ActivityPerson | null
+  author_at: string | null
+  last_editor: ActivityPerson | null
+  last_editor_at: string | null
+  deleted_by: ActivityPerson | null
+  deleted_at: string | null
+}
+
+export interface AuditEntry {
+  id: number
+  action: string
+  detail: string | null
+  actor: ActivityPerson | null
+  created_at: string
+}
+
+export interface DocumentAudit {
+  entries: AuditEntry[]
+  actors: ActivityPerson[]
+}
+
+export interface AccessRelation {
+  subject_id: string
+  object_type: 'document' | 'folder'
+  object_id: string
+  relation: 'viewer' | 'editor' | 'blocked'
+}
+
+export interface Shape {
+  name: string
+  sections: Record<string, SectionType>
+}
+
+export interface PageSectionEntry {
+  id: string
+  type: 'text' | 'checklist' | 'view'
+  value?: string
+}
+
+export interface Snapshot {
+  shape: Shape | null
+  sections: Record<string, unknown>
+  properties: Record<string, unknown>
+  page_sections?: PageSectionEntry[] | null
+}
+
+export interface ReferenceAnnotation {
+  $ref: string
+  section?: string
+  sections?: string[]
+  property?: string
+  properties?: string[]
+}
+
+export const SIMPLE_SECTION_TYPES: SimpleSectionType[] = [
+  'string',
+  'number',
+  'boolean',
+  'array',
+  'reference',
+  'date',
+  'datetime_tz',
+]
+
+export const SECTION_TYPES: SectionType[] = [
+  ...SIMPLE_SECTION_TYPES,
+  {
+    type: 'view',
+    content_type: 'checklist',
+    sections: {
+      label: { name: 'Label', type: 'string', target: 'label' },
+      done: { name: 'Done', type: 'boolean', target: 'done' },
+    },
+  },
+]
+
+export function isReferenceAnnotation(value: unknown): value is ReferenceAnnotation {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (typeof record.$ref !== 'string' || record.$ref.trim() === '') return false
+  if (Object.keys(record).length === 1) return true
+  if (Object.keys(record).length !== 2) return false
+  if (record.section !== undefined) {
+    return typeof record.section === 'string' && record.section.trim() !== ''
+  }
+  if (record.property !== undefined) {
+    return typeof record.property === 'string' && record.property.trim() !== ''
+  }
+  if (record.sections !== undefined) {
+    return (
+      Array.isArray(record.sections) &&
+      record.sections.length > 0 &&
+      record.sections.every(
+        (section) => typeof section === 'string' && section.trim() !== '',
+      )
+    )
+  }
+  return (
+    Array.isArray(record.properties) &&
+    record.properties.length > 0 &&
+    record.properties.every(
+      (property) => typeof property === 'string' && property.trim() !== '',
+    )
+  )
+}

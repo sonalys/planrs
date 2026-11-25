@@ -1,15 +1,23 @@
-use std::sync::Arc;
-
 use planrs::{
-    adapters::repository,
+    adapters::postgres::PostgresRepository,
     controller::{
         onboarding::Onboarding,
         router::{self, Dependencies},
     },
+    ports::repository::{
+        AccessRepository, AccountRepository, DocumentRepository, OnboardingRepository,
+        SessionRepository,
+    },
 };
+use std::{env, sync::Arc, time::Duration};
 
-use tracing::info;
+use chrono::{Duration as ChronoDuration, Utc};
+use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
+const TRASH_RETENTION_DAYS: i64 = 30;
+const UPDATE_RETENTION_DAYS: i64 = 30;
+const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,8 +27,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("Starting application");
 
-    let account_repository = Arc::new(repository::InMemoryAccountRepository::new());
-    let onboarding_repository = Arc::new(repository::InMemoryOnboardingRepository::new());
+    let database_url = env::var("DATABASE_URL")?;
+    let postgres = Arc::new(PostgresRepository::connect(&database_url).await?);
+    postgres.migrate().await?;
+    let account_repository: Arc<dyn AccountRepository> = postgres.clone();
+    let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
+    let session_repository: Arc<dyn SessionRepository> = postgres.clone();
+    let access_repository: Arc<dyn AccessRepository> = postgres.clone();
+    let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
+
+    let maintenance_repository = document_repository.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            interval.tick().await;
+            let before = Utc::now() - ChronoDuration::days(TRASH_RETENTION_DAYS);
+            match maintenance_repository.purge_trashed_before(before).await {
+                Ok(0) => {}
+                Ok(count) => info!(count, "Purged documents from the trash"),
+                Err(error) => error!(%error, "Failed to purge documents from the trash"),
+            }
+            let compact_before = Utc::now() - ChronoDuration::days(UPDATE_RETENTION_DAYS);
+            match maintenance_repository
+                .compact_document_updates(compact_before, KEPT_UPDATES_PER_DOCUMENT)
+                .await
+            {
+                Ok(0) => {}
+                Ok(count) => info!(count, "Compacted historical CRDT updates"),
+                Err(error) => error!(%error, "Failed to compact CRDT updates"),
+            }
+        }
+    });
 
     let onboarding = Onboarding::builder()
         .account_repository(account_repository.clone())
@@ -33,8 +70,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => eprintln!("Onboarding error: {}", e),
     }
 
-    let router = router::router(Dependencies { account_repository });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    let router = router::router(Dependencies {
+        account_repository,
+        document_repository,
+        session_repository,
+        access_repository,
+    });
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     info!("Listening on {}", listener.local_addr()?);
 
     axum::serve(listener, router)

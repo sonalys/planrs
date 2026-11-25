@@ -1,0 +1,386 @@
+import type { Snapshot } from './types'
+import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
+
+/**
+ * Local-first storage for the document CRDTs.
+ *
+ * Every document state that reaches the browser is merged into IndexedDB.
+ * Local edits are also stored as pending Yrs updates. When a socket comes
+ * back the pending updates are replayed, so edits made while disconnected
+ * converge with the server instead of being discarded.
+ */
+const DB_NAME = 'planrs-offline'
+const DB_VERSION = 1
+const DOCUMENTS = 'documents'
+const PENDING = 'pending'
+const PROPERTY_PATCHES_KEY = 'propertyPatches'
+const JSON_PREFIX = 'planrs:offline:'
+
+export interface PendingUpdate {
+  key: string
+  id: string
+  update: Uint8Array
+  createdAt: number
+}
+
+export interface PropertyPatch {
+  id: string
+  properties: Record<string, unknown>
+  queuedAt: number
+}
+
+interface DocumentRecord {
+  id: string
+  state: Uint8Array
+  updatedAt: number
+}
+
+let database: Promise<IDBDatabase> | null = null
+let keySequence = 0
+const locks = new Map<string, Promise<unknown>>()
+
+function openDatabase(): Promise<IDBDatabase> {
+  if (database) return database
+  database = new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable'))
+      return
+    }
+    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    request.onupgradeneeded = () => {
+      const db = request.result
+      if (!db.objectStoreNames.contains(DOCUMENTS)) {
+        db.createObjectStore(DOCUMENTS, { keyPath: 'id' })
+      }
+      if (!db.objectStoreNames.contains(PENDING)) {
+        const store = db.createObjectStore(PENDING, { keyPath: 'key' })
+        store.createIndex('document', 'id', { unique: false })
+      }
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () =>
+      reject(request.error ?? new Error('Could not open offline storage'))
+  })
+  return database
+}
+
+function readRecord<T>(store: string, key: IDBValidKey): Promise<T | null> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<T | null>((resolve, reject) => {
+        const transaction = db.transaction(store, 'readonly')
+        const request = transaction.objectStore(store).get(key)
+        request.onsuccess = () =>
+          resolve((request.result as T | undefined) ?? null)
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline read failed'))
+      }),
+  )
+}
+
+function putRecord(store: string, value: unknown): Promise<void> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(store, 'readwrite')
+        transaction.objectStore(store).put(value)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () =>
+          reject(transaction.error ?? new Error('Offline write failed'))
+        transaction.onabort = () =>
+          reject(transaction.error ?? new Error('Offline write aborted'))
+      }),
+  )
+}
+
+function deleteRecords(store: string, keys: IDBValidKey[]): Promise<void> {
+  if (keys.length === 0) return Promise.resolve()
+  return openDatabase().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(store, 'readwrite')
+        const objectStore = transaction.objectStore(store)
+        for (const key of keys) objectStore.delete(key)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () =>
+          reject(transaction.error ?? new Error('Offline delete failed'))
+        transaction.onabort = () =>
+          reject(transaction.error ?? new Error('Offline delete aborted'))
+      }),
+  )
+}
+
+function readPendingRaw(id: string): Promise<PendingUpdate[]> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<PendingUpdate[]>((resolve, reject) => {
+        const transaction = db.transaction(PENDING, 'readonly')
+        const index = transaction.objectStore(PENDING).index('document')
+        const request = index.getAll(IDBKeyRange.only(id))
+        request.onsuccess = () => {
+          const updates = (request.result as PendingUpdate[]).slice()
+          updates.sort((left, right) => left.key.localeCompare(right.key))
+          resolve(updates)
+        }
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline pending read failed'))
+      }),
+  )
+}
+
+function withLock<T>(id: string, action: () => Promise<T>): Promise<T> {
+  const previous = locks.get(id) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(action)
+  locks.set(
+    id,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  )
+  return next
+}
+
+async function readStateRaw(id: string): Promise<Uint8Array | null> {
+  const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
+  return record?.state ?? null
+}
+
+function writeStateRaw(id: string, state: Uint8Array): Promise<void> {
+  const record: DocumentRecord = { id, state, updatedAt: Date.now() }
+  return putRecord(DOCUMENTS, record)
+}
+
+/**
+ * CRDT updates arrive once per keystroke. Re-reading, re-merging, and
+ * re-writing the whole document state for each one makes IndexedDB the
+ * bottleneck and stalls collaborative rendering. Keep the merged state in
+ * memory and coalesce the durable write instead.
+ */
+const STATE_WRITE_DELAY = 600
+const stateCache = new Map<string, Uint8Array>()
+const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+async function loadState(id: string): Promise<Uint8Array | null> {
+  const cached = stateCache.get(id)
+  if (cached) return cached
+  const stored = await readStateRaw(id)
+  if (stored) stateCache.set(id, stored)
+  return stored
+}
+
+function publishState(id: string, state: Uint8Array): void {
+  stateCache.set(id, state)
+  const existing = stateWriteTimers.get(id)
+  if (existing) clearTimeout(existing)
+  stateWriteTimers.set(
+    id,
+    setTimeout(() => {
+      stateWriteTimers.delete(id)
+      void flushState(id)
+    }, STATE_WRITE_DELAY),
+  )
+}
+
+async function flushState(id: string): Promise<void> {
+  try {
+    await withLock(id, async () => {
+      const state = stateCache.get(id)
+      if (state) await writeStateRaw(id, state)
+    })
+  } catch {
+    // Offline storage is best-effort; pending updates remain authoritative.
+  }
+}
+
+/** Flush every buffered document state, for page hide/unload. */
+export async function flushCachedStates(): Promise<void> {
+  await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
+}
+
+if (typeof window !== 'undefined') {
+  const flush = () => {
+    void flushCachedStates()
+  }
+  window.addEventListener('pagehide', flush)
+  window.addEventListener('beforeunload', flush)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flush()
+    })
+  }
+}
+
+async function mergedState(
+  base: Uint8Array | null,
+  updates: Uint8Array[],
+): Promise<Uint8Array> {
+  await initWasm()
+  const document = new WasmCrdtDocument()
+  if (base && base.length > 0) document.loadSnapshot(base)
+  for (const update of updates) document.applyUpdate(update)
+  return document.encodeState()
+}
+
+export function newUpdateKey(): string {
+  keySequence += 1
+  const stamp = Date.now().toString().padStart(13, '0')
+  const sequence = String(keySequence).padStart(6, '0')
+  const random = Math.random().toString(36).slice(2, 8)
+  return `${stamp}-${sequence}-${random}`
+}
+
+export function readCachedState(id: string): Promise<Uint8Array | null> {
+  return withLock(id, () => loadState(id))
+}
+
+export interface CachedInitial {
+  state: Uint8Array
+  pending: PendingUpdate[]
+}
+
+/**
+ * Merge a full server state with any local updates that have not reached the
+ * server yet, then store the merged result and return the pending queue so the
+ * caller can replay it.
+ */
+export function cacheDocumentInitial(
+  id: string,
+  serverState: Uint8Array,
+): Promise<CachedInitial> {
+  return withLock(id, async () => {
+    const pending = await readPendingRaw(id)
+    const state = await mergedState(
+      serverState,
+      pending.map((entry) => entry.update),
+    )
+    publishState(id, state)
+    return { state, pending }
+  })
+}
+
+export function cacheDocumentUpdate(
+  id: string,
+  update: Uint8Array,
+): Promise<void> {
+  return withLock(id, async () => {
+    const base = await loadState(id)
+    const state = await mergedState(base, [update])
+    publishState(id, state)
+  })
+}
+
+export function cacheLocalUpdate(
+  id: string,
+  key: string,
+  update: Uint8Array,
+): Promise<void> {
+  return withLock(id, async () => {
+    const base = await loadState(id)
+    const state = await mergedState(base, [update])
+    publishState(id, state)
+    const pending: PendingUpdate = {
+      key,
+      id,
+      update,
+      createdAt: Date.now(),
+    }
+    // The pending record is the durable copy of an unsynced edit, so write it
+    // eagerly while the merged snapshot is coalesced.
+    await putRecord(PENDING, pending)
+  })
+}
+
+export function readPendingUpdates(id: string): Promise<PendingUpdate[]> {
+  return withLock(id, () => readPendingRaw(id))
+}
+
+export function removePendingUpdates(
+  id: string,
+  keys: string[],
+): Promise<void> {
+  return withLock(id, () => deleteRecords(PENDING, keys))
+}
+
+export async function readCachedSnapshot(
+  id: string,
+): Promise<Snapshot | null> {
+  const state = await readCachedState(id)
+  if (!state) return null
+  // A reload can happen before the coalesced state write lands. Local edits are
+  // still durable in the pending queue, so fold them back in before reading.
+  const pending = await readPendingUpdates(id)
+  const merged =
+    pending.length > 0
+      ? await mergedState(
+          state,
+          pending.map((entry) => entry.update),
+        )
+      : state
+  return snapshotFromState(merged)
+}
+
+export async function snapshotFromState(state: Uint8Array): Promise<Snapshot> {
+  await initWasm()
+  const document = new WasmCrdtDocument()
+  document.loadSnapshot(state)
+  return normalizeSnapshot(JSON.parse(document.snapshot()) as Partial<Snapshot>)
+}
+
+export function cacheJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(`${JSON_PREFIX}${key}`, JSON.stringify(value))
+  } catch {
+    // A full quota or private browsing should not break the app.
+  }
+}
+
+export function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(`${JSON_PREFIX}${key}`)
+    return raw === null ? fallback : (JSON.parse(raw) as T)
+  } catch {
+    return fallback
+  }
+}
+
+export function queuePropertyPatch(
+  id: string,
+  properties: Record<string, unknown>,
+): void {
+  const patches = readJson<PropertyPatch[]>(PROPERTY_PATCHES_KEY, [])
+  patches.push({ id, properties, queuedAt: Date.now() })
+  cacheJson(PROPERTY_PATCHES_KEY, patches)
+}
+
+export function readPropertyPatches(): PropertyPatch[] {
+  return readJson<PropertyPatch[]>(PROPERTY_PATCHES_KEY, [])
+}
+
+export function removePropertyPatch(patch: PropertyPatch): void {
+  const patches = readPropertyPatches().filter(
+    (entry) =>
+      !(
+        entry.id === patch.id &&
+        entry.queuedAt === patch.queuedAt
+      ),
+  )
+  cacheJson(PROPERTY_PATCHES_KEY, patches)
+}
+
+export function isNetworkError(error: unknown): boolean {
+  if (error instanceof TypeError) return true
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'status' in error
+  ) {
+    const status = (error as { status: unknown }).status
+    // A dev proxy reports an unreachable backend as a gateway error.
+    if (status === 502 || status === 503 || status === 504) return true
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return /failed to fetch|networkerror|load failed|network request failed|offline|bad gateway/i.test(
+    message,
+  )
+}

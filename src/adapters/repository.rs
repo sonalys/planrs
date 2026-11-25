@@ -1,4 +1,18 @@
-use crate::ports::repository::{Account, AccountRepository, OnboardingRepository};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde_json::Value;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use crate::{
+    crdt::CrdtDocument,
+    ports::repository::{
+        AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
+        DocumentActivity, DocumentAuditEntry, DocumentRepository, DocumentSectionChange,
+        DocumentSummary, DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
+    },
+};
 
 pub struct InMemoryAccountRepository {
     accounts: std::sync::Mutex<Vec<Account>>,
@@ -27,6 +41,133 @@ impl AccountRepository for InMemoryAccountRepository {
         let accounts = self.accounts.lock().unwrap();
         Ok(accounts.iter().find(|a| a.username == username).cloned())
     }
+
+    async fn get_account_by_id(&self, id: &str) -> Result<Option<Account>, String> {
+        let accounts = self.accounts.lock().unwrap();
+        Ok(accounts.iter().find(|a| a.id == id).cloned())
+    }
+
+    async fn list_accounts(&self) -> Result<Vec<AccountSummary>, String> {
+        let accounts = self.accounts.lock().unwrap();
+        let mut summaries: Vec<AccountSummary> = accounts
+            .iter()
+            .map(|account| AccountSummary {
+                id: account.id.clone(),
+                username: account.username.clone(),
+                role: account.role.clone(),
+            })
+            .collect();
+        summaries.sort_by(|left, right| left.username.cmp(&right.username));
+        Ok(summaries)
+    }
+
+    async fn update_account(&self, account: &Account) -> Result<(), String> {
+        let mut accounts = self.accounts.lock().unwrap();
+        if accounts
+            .iter()
+            .any(|existing| existing.id != account.id && existing.username == account.username)
+        {
+            return Err("Username already exists".to_string());
+        }
+        let Some(existing) = accounts
+            .iter_mut()
+            .find(|existing| existing.id == account.id)
+        else {
+            return Err("Account not found".to_string());
+        };
+        *existing = account.clone();
+        Ok(())
+    }
+
+    async fn delete_account(&self, id: &str) -> Result<bool, String> {
+        let mut accounts = self.accounts.lock().unwrap();
+        let before = accounts.len();
+        accounts.retain(|account| account.id != id);
+        Ok(accounts.len() != before)
+    }
+}
+
+#[derive(Default)]
+pub struct InMemoryAccessRepository {
+    relations: Mutex<HashMap<(String, String, String), String>>,
+}
+
+#[async_trait::async_trait]
+impl AccessRepository for InMemoryAccessRepository {
+    async fn list_object_relations(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Vec<AccessRelation>, String> {
+        let relations = self.relations.lock().await;
+        Ok(relations
+            .iter()
+            .filter(|((_, kind, id), _)| kind == object_type && id == object_id)
+            .map(
+                |((subject_id, object_type, object_id), relation)| AccessRelation {
+                    subject_id: subject_id.clone(),
+                    object_type: object_type.clone(),
+                    object_id: object_id.clone(),
+                    relation: relation.clone(),
+                },
+            )
+            .collect())
+    }
+
+    async fn list_subject_relations(
+        &self,
+        subject_id: &str,
+    ) -> Result<Vec<AccessRelation>, String> {
+        let relations = self.relations.lock().await;
+        Ok(relations
+            .iter()
+            .filter(|((subject, _, _), _)| subject == subject_id)
+            .map(
+                |((subject_id, object_type, object_id), relation)| AccessRelation {
+                    subject_id: subject_id.clone(),
+                    object_type: object_type.clone(),
+                    object_id: object_id.clone(),
+                    relation: relation.clone(),
+                },
+            )
+            .collect())
+    }
+
+    async fn set_relation(
+        &self,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+        relation: &str,
+    ) -> Result<(), String> {
+        self.relations.lock().await.insert(
+            (
+                subject_id.to_string(),
+                object_type.to_string(),
+                object_id.to_string(),
+            ),
+            relation.to_string(),
+        );
+        Ok(())
+    }
+
+    async fn delete_relation(
+        &self,
+        subject_id: &str,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<bool, String> {
+        Ok(self
+            .relations
+            .lock()
+            .await
+            .remove(&(
+                subject_id.to_string(),
+                object_type.to_string(),
+                object_id.to_string(),
+            ))
+            .is_some())
+    }
 }
 
 pub struct InMemoryOnboardingRepository {
@@ -46,5 +187,739 @@ impl OnboardingRepository for InMemoryOnboardingRepository {
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
         let onboarding_complete = self.onboarding_complete.lock().unwrap();
         Ok(*onboarding_complete)
+    }
+}
+
+#[derive(Default)]
+pub struct InMemorySessionRepository {
+    sessions: Mutex<HashMap<String, String>>,
+}
+
+#[async_trait::async_trait]
+impl SessionRepository for InMemorySessionRepository {
+    async fn create_session(&self, token_hash: &str, account_id: &str) -> Result<(), String> {
+        self.sessions
+            .lock()
+            .await
+            .insert(token_hash.to_string(), account_id.to_string());
+        Ok(())
+    }
+
+    async fn get_account_id(&self, token_hash: &str) -> Result<Option<String>, String> {
+        Ok(self.sessions.lock().await.get(token_hash).cloned())
+    }
+}
+
+struct MemoryDocument {
+    snapshot: Vec<u8>,
+    snapshot_event_id: i64,
+    events: Vec<DocumentUpdate>,
+    audit: Vec<DocumentAuditEntry>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    deleted_at: Option<DateTime<Utc>>,
+    deleted_by: Option<String>,
+    properties: Value,
+}
+
+#[derive(Default)]
+pub struct InMemoryDocumentRepository {
+    documents: Mutex<HashMap<Uuid, MemoryDocument>>,
+    next_event_id: Mutex<i64>,
+    next_audit_id: Mutex<i64>,
+}
+
+#[async_trait::async_trait]
+impl DocumentRepository for InMemoryDocumentRepository {
+    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        self.documents.lock().await.insert(
+            id,
+            MemoryDocument {
+                snapshot: CrdtDocument::new().encode_state(),
+                snapshot_event_id: 0,
+                events: Vec::new(),
+                audit: Vec::new(),
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+                deleted_by: None,
+                properties: properties.clone(),
+            },
+        );
+        Ok(DocumentSummary {
+            id,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+            deleted_by: None,
+            properties: properties.clone(),
+        })
+    }
+
+    async fn list_documents(
+        &self,
+        before: Option<Uuid>,
+        limit: i64,
+        properties: &BTreeMap<String, String>,
+        trashed: bool,
+    ) -> Result<Vec<DocumentSummary>, String> {
+        let documents = self.documents.lock().await;
+        let mut results = documents
+            .iter()
+            .filter(|(id, _)| before.is_none_or(|before| **id < before))
+            .filter(|(_, document)| document.deleted_at.is_some() == trashed)
+            .filter(|(_, document)| {
+                properties.iter().all(|(key, value)| {
+                    document.properties.get(key).and_then(Value::as_str) == Some(value.as_str())
+                })
+            })
+            .map(|(id, document)| DocumentSummary {
+                id: *id,
+                created_at: document.created_at,
+                updated_at: document.updated_at,
+                deleted_at: document.deleted_at,
+                deleted_by: document.deleted_by.clone(),
+                properties: document.properties.clone(),
+            })
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| right.id.cmp(&left.id));
+        results.truncate(limit as usize);
+        Ok(results)
+    }
+
+    async fn load_document(&self, id: Uuid) -> Result<Option<LoadedDocument>, String> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        let last_event_id = document
+            .events
+            .last()
+            .map_or(document.snapshot_event_id, |event| event.id);
+        let crdt =
+            CrdtDocument::restore(&document.snapshot, &[]).map_err(|error| error.to_string())?;
+        Ok(Some(LoadedDocument {
+            document: crdt,
+            last_event_id,
+        }))
+    }
+
+    async fn get_document_summary(&self, id: Uuid) -> Result<Option<DocumentSummary>, String> {
+        let documents = self.documents.lock().await;
+        Ok(documents.get(&id).map(|document| DocumentSummary {
+            id,
+            created_at: document.created_at,
+            updated_at: document.updated_at,
+            deleted_at: document.deleted_at,
+            deleted_by: document.deleted_by.clone(),
+            properties: document.properties.clone(),
+        }))
+    }
+
+    async fn append_update(
+        &self,
+        id: Uuid,
+        actor_id: &str,
+        update: &[u8],
+    ) -> Result<Option<DocumentUpdate>, String> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err("Document is in the trash".to_string());
+        }
+        let updates = document
+            .events
+            .iter()
+            .filter(|event| event.id > document.snapshot_event_id)
+            .map(|event| event.update.clone())
+            .collect::<Vec<_>>();
+        let mut crdt = CrdtDocument::restore(&document.snapshot, &updates)
+            .map_err(|error| error.to_string())?;
+        let previous_properties = document.properties.clone();
+        let previous_page_sections = crdt
+            .get_page_sections()
+            .map_err(|error| error.to_string())?;
+        let previous_section_count = previous_page_sections.len();
+        let delta = crdt
+            .apply_update_and_encode_delta(update)
+            .map_err(|error| error.to_string())?;
+        let section_changes = crdt
+            .take_section_changes()
+            .into_iter()
+            .map(|section| {
+                Ok(DocumentSectionChange {
+                    value: crdt
+                        .get_section(&section)
+                        .map_err(|error| error.to_string())?,
+                    section,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let page_sections = crdt
+            .get_page_sections()
+            .map_err(|error| error.to_string())?;
+        let section_count = page_sections.len();
+        let page_sections_changed = previous_page_sections != page_sections;
+        if let Some(projected) = crdt
+            .get_properties()
+            .ok()
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
+        {
+            let mut next = serde_json::Map::new();
+            if let Value::Object(current) = &document.properties {
+                for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
+                    if let Some(value) = current.get(key) {
+                        next.insert(key.to_string(), value.clone());
+                    }
+                }
+            }
+            next.extend(projected);
+            document.properties = Value::Object(next);
+        }
+        let mut next_event_id = self.next_event_id.lock().await;
+        *next_event_id += 1;
+        let had_section_change = !section_changes.is_empty();
+        let section_initialized = previous_section_count == 0 && section_count > 0;
+        let event = DocumentUpdate {
+            id: *next_event_id,
+            actor_id: actor_id.to_string(),
+            created_at: Utc::now(),
+            update: delta,
+            section_changes,
+        };
+        document.events.push(event.clone());
+        document.updated_at = event.created_at;
+        document.snapshot = crdt.encode_state();
+        document.snapshot_event_id = event.id;
+
+        let (audit_action, audit_detail) = crate::audit::describe_document_change(
+            &previous_properties,
+            &document.properties,
+            previous_section_count,
+            section_count,
+        );
+        if !section_initialized
+            && (audit_action != "edited" || had_section_change || page_sections_changed)
+        {
+            let coalesce_index = if matches!(audit_action, "edited" | "renamed") {
+                document.audit.iter().rposition(|entry| {
+                    entry.action == audit_action
+                        && entry.actor_id.as_deref() == Some(actor_id)
+                        && event.created_at - entry.created_at < ChronoDuration::minutes(10)
+                })
+            } else {
+                None
+            };
+            if let Some(index) = coalesce_index {
+                let entry = &mut document.audit[index];
+                entry.detail = audit_detail;
+                entry.created_at = event.created_at;
+            } else {
+                let mut next_audit_id = self.next_audit_id.lock().await;
+                *next_audit_id += 1;
+                document.audit.push(DocumentAuditEntry {
+                    id: *next_audit_id,
+                    actor_id: Some(actor_id.to_string()),
+                    action: audit_action.to_string(),
+                    detail: audit_detail,
+                    created_at: event.created_at,
+                });
+            }
+        }
+        Ok(Some(event))
+    }
+
+    async fn list_updates(
+        &self,
+        id: Uuid,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<Vec<DocumentUpdate>>, String> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        let events = document
+            .events
+            .iter()
+            .rev()
+            .filter(|event| before.is_none_or(|before| event.id < before))
+            .take(limit as usize)
+            .cloned()
+            .map(|mut event| {
+                event.section_changes.clear();
+                event
+            })
+            .collect();
+        Ok(Some(events))
+    }
+
+    async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        let (author_id, author_at) = document
+            .audit
+            .iter()
+            .find(|entry| entry.action == "created")
+            .map(|entry| (entry.actor_id.clone(), Some(entry.created_at)))
+            .or_else(|| {
+                document
+                    .events
+                    .first()
+                    .map(|event| (Some(event.actor_id.clone()), Some(event.created_at)))
+            })
+            .unwrap_or((None, None));
+        let (last_editor_id, last_editor_at) = document
+            .audit
+            .iter()
+            .rev()
+            .find(|entry| crate::audit::is_content_audit_action(&entry.action))
+            .map(|entry| (entry.actor_id.clone(), Some(entry.created_at)))
+            .or_else(|| {
+                document
+                    .events
+                    .last()
+                    .map(|event| (Some(event.actor_id.clone()), Some(event.created_at)))
+            })
+            .unwrap_or((None, None));
+        Ok(Some(DocumentActivity {
+            author_id,
+            author_at,
+            last_editor_id,
+            last_editor_at,
+        }))
+    }
+
+    async fn record_document_audit(
+        &self,
+        id: Uuid,
+        actor_id: Option<&str>,
+        action: &str,
+        detail: Option<&str>,
+    ) -> Result<(), String> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(());
+        };
+        let mut next_audit_id = self.next_audit_id.lock().await;
+        *next_audit_id += 1;
+        document.audit.push(DocumentAuditEntry {
+            id: *next_audit_id,
+            actor_id: actor_id.map(str::to_string),
+            action: action.to_string(),
+            detail: detail.map(str::to_string),
+            created_at: Utc::now(),
+        });
+        Ok(())
+    }
+
+    async fn list_document_audit(
+        &self,
+        id: Uuid,
+        actor_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Option<Vec<DocumentAuditEntry>>, String> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            document
+                .audit
+                .iter()
+                .rev()
+                .filter(|entry| {
+                    actor_id.is_none_or(|actor_id| entry.actor_id.as_deref() == Some(actor_id))
+                })
+                .take(limit.max(0) as usize)
+                .cloned()
+                .collect(),
+        ))
+    }
+
+    async fn list_document_audit_actors(&self, id: Uuid) -> Result<Option<Vec<String>>, String> {
+        let documents = self.documents.lock().await;
+        let Some(document) = documents.get(&id) else {
+            return Ok(None);
+        };
+        let mut actors = document
+            .audit
+            .iter()
+            .filter_map(|entry| entry.actor_id.clone())
+            .collect::<Vec<_>>();
+        actors.sort();
+        actors.dedup();
+        Ok(Some(actors))
+    }
+
+    async fn update_document_properties(
+        &self,
+        id: Uuid,
+        properties: &Value,
+    ) -> Result<Option<DocumentSummary>, String> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        let Value::Object(updates) = properties else {
+            return Err("Document properties must be a JSON object".to_string());
+        };
+        let mut merged = match &document.properties {
+            Value::Object(current) => current.clone(),
+            _ => serde_json::Map::new(),
+        };
+        for (key, value) in updates {
+            merged.insert(key.clone(), value.clone());
+        }
+        document.properties = Value::Object(merged);
+        document.updated_at = Utc::now();
+        Ok(Some(DocumentSummary {
+            id,
+            created_at: document.created_at,
+            updated_at: document.updated_at,
+            deleted_at: document.deleted_at,
+            deleted_by: document.deleted_by.clone(),
+            properties: document.properties.clone(),
+        }))
+    }
+
+    async fn delete_document(&self, id: Uuid, actor_id: &str) -> Result<bool, String> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(false);
+        };
+        if document.deleted_at.is_some() {
+            return Ok(false);
+        }
+        let now = Utc::now();
+        document.deleted_at = Some(now);
+        document.deleted_by = Some(actor_id.to_string());
+        document.updated_at = now;
+        Ok(true)
+    }
+
+    async fn restore_document(&self, id: Uuid) -> Result<Option<DocumentSummary>, String> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_none() {
+            return Ok(None);
+        }
+        document.deleted_at = None;
+        document.deleted_by = None;
+        document.updated_at = Utc::now();
+        Ok(Some(DocumentSummary {
+            id,
+            created_at: document.created_at,
+            updated_at: document.updated_at,
+            deleted_at: None,
+            deleted_by: None,
+            properties: document.properties.clone(),
+        }))
+    }
+
+    async fn compact_document_updates(
+        &self,
+        before: DateTime<Utc>,
+        keep_per_document: i64,
+    ) -> Result<u64, String> {
+        let mut documents = self.documents.lock().await;
+        let keep = keep_per_document.max(0) as usize;
+        let mut removed = 0_u64;
+        for document in documents.values_mut() {
+            let snapshot_event_id = document.snapshot_event_id;
+            let mut stale = document
+                .events
+                .iter()
+                .filter(|event| event.created_at < before && event.id <= snapshot_event_id)
+                .map(|event| event.id)
+                .collect::<Vec<_>>();
+            stale.sort_unstable();
+            if stale.len() <= keep {
+                continue;
+            }
+            let remove_count = stale.len() - keep;
+            let stale = stale.into_iter().take(remove_count).collect::<HashSet<_>>();
+            let before_count = document.events.len();
+            document.events.retain(|event| !stale.contains(&event.id));
+            removed += (before_count - document.events.len()) as u64;
+        }
+        Ok(removed)
+    }
+
+    async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String> {
+        let mut documents = self.documents.lock().await;
+        let before_count = documents.len();
+        documents.retain(|_, document| {
+            document
+                .deleted_at
+                .is_none_or(|deleted_at| deleted_at >= before)
+        });
+        Ok((before_count - documents.len()) as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crdt::{CrdtError, SectionType, SetSection};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn latest_state_snapshot_advances_with_each_update() {
+        let repository = InMemoryDocumentRepository::default();
+        let summary = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+        let mut client = CrdtDocument::new();
+        client
+            .define_shape(
+                "note".into(),
+                [("title".into(), SectionType::String)].into(),
+            )
+            .unwrap();
+        client
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!("latest"),
+            })
+            .unwrap();
+
+        let event = repository
+            .append_update(summary.id, "test-account", &client.encode_state())
+            .await
+            .unwrap()
+            .unwrap();
+        let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
+
+        assert_eq!(loaded.last_event_id, event.id);
+        assert_eq!(
+            loaded.document.get_section("title").unwrap(),
+            Some(json!("latest"))
+        );
+        assert_eq!(
+            repository.documents.lock().await[&summary.id].snapshot_event_id,
+            event.id
+        );
+    }
+
+    #[tokio::test]
+    async fn crdt_properties_are_projected_to_the_summary() {
+        let repository = InMemoryDocumentRepository::default();
+        let summary = repository
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": "workspace"
+            }))
+            .await
+            .unwrap();
+        let mut client = CrdtDocument::new();
+        client.define_shape("page".into(), BTreeMap::new()).unwrap();
+        client.set_property("status", json!("Draft")).unwrap();
+        client
+            .set_page_sections(json!([
+                {"id": "intro", "type": "intro"},
+                {"id": "checklist", "type": "checklist"}
+            ]))
+            .unwrap();
+        assert!(matches!(
+            client.set_property("folder", json!("somewhere-else")),
+            Err(CrdtError::StructuralProperty(_))
+        ));
+
+        repository
+            .append_update(summary.id, "test-account", &client.encode_state())
+            .await
+            .unwrap()
+            .unwrap();
+        let updated = repository
+            .get_document_summary(summary.id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(updated.properties["status"], json!("Draft"));
+        assert_eq!(updated.properties["folder"], json!("workspace"));
+        assert!(updated.properties.get("page_sections").is_none());
+
+        let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
+        let snapshot = loaded.document.snapshot().unwrap();
+        assert_eq!(
+            snapshot.page_sections,
+            vec![
+                json!({"id": "intro", "type": "intro"}),
+                json!({"id": "checklist", "type": "checklist"})
+            ]
+        );
+
+        client.remove_property("status").unwrap();
+        repository
+            .append_update(summary.id, "test-account", &client.encode_state())
+            .await
+            .unwrap()
+            .unwrap();
+        let updated = repository
+            .get_document_summary(summary.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(updated.properties.get("status").is_none());
+        assert_eq!(updated.properties["folder"], json!("workspace"));
+    }
+
+    #[tokio::test]
+    async fn documents_are_filtered_by_string_properties() {
+        let repository = InMemoryDocumentRepository::default();
+        let page = repository
+            .create_document(&json!({"content_type": "page", "title": "Home"}))
+            .await
+            .unwrap();
+        let task = repository
+            .create_document(&json!({"content_type": "task", "title": "Build"}))
+            .await
+            .unwrap();
+
+        let pages = repository
+            .list_documents(
+                None,
+                10,
+                &BTreeMap::from([("content_type".into(), "page".into())]),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].id, page.id);
+        assert_eq!(pages[0].properties["title"], json!("Home"));
+
+        let all = repository
+            .list_documents(None, 10, &BTreeMap::new(), false)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|document| document.id == task.id));
+    }
+
+    #[tokio::test]
+    async fn trashed_documents_are_hidden_restorable_and_purgeable() {
+        let repository = InMemoryDocumentRepository::default();
+        let document = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+
+        assert!(
+            repository
+                .delete_document(document.id, "test-account")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .delete_document(document.id, "test-account")
+                .await
+                .unwrap()
+        );
+
+        let active = repository
+            .list_documents(None, 10, &BTreeMap::new(), false)
+            .await
+            .unwrap();
+        assert!(active.is_empty());
+        let trash = repository
+            .list_documents(None, 10, &BTreeMap::new(), true)
+            .await
+            .unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0].id, document.id);
+        assert!(trash[0].deleted_at.is_some());
+        let error = repository
+            .append_update(document.id, "test-account", &[])
+            .await
+            .unwrap_err();
+        assert!(error.contains("trash"));
+
+        let restored = repository
+            .restore_document(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(restored.deleted_at.is_none());
+        assert!(
+            repository
+                .list_documents(None, 10, &BTreeMap::new(), false)
+                .await
+                .unwrap()
+                .iter()
+                .any(|item| item.id == document.id)
+        );
+
+        repository
+            .delete_document(document.id, "test-account")
+            .await
+            .unwrap();
+        let purged = repository
+            .purge_trashed_before(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 1);
+        assert!(
+            repository
+                .list_documents(None, 10, &BTreeMap::new(), true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn compacting_historical_updates_keeps_state_and_recent_events() {
+        let repository = InMemoryDocumentRepository::default();
+        let document = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+        let mut client = CrdtDocument::new();
+        for index in 0..6 {
+            client
+                .set_property(&format!("p{index}"), json!(index))
+                .unwrap();
+            repository
+                .append_update(document.id, "test-account", &client.encode_state())
+                .await
+                .unwrap();
+        }
+
+        let removed = repository
+            .compact_document_updates(Utc::now() + chrono::Duration::days(1), 2)
+            .await
+            .unwrap();
+        assert_eq!(removed, 4);
+
+        let loaded = repository
+            .load_document(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let properties = loaded.document.get_properties().unwrap();
+        assert_eq!(properties.get("p0"), Some(&json!(0)));
+        assert_eq!(properties.get("p5"), Some(&json!(5)));
+
+        let events = repository
+            .list_updates(document.id, None, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id, 6);
+        assert_eq!(events[1].id, 5);
     }
 }

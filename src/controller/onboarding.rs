@@ -39,7 +39,8 @@ impl Onboarding {
                     .id("1".to_string())
                     .username(random_username)
                     .password(random_password.clone())
-                    .build();
+                    .build()
+                    .with_role("admin");
 
                 match self.account_repository.create_account(&account).await {
                     Ok(_) => {
