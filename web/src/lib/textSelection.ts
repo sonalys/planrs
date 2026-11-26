@@ -110,3 +110,45 @@ export function preserveTextSelection(node: TextField) {
     },
   }
 }
+
+const REMOTE_OVERLAY_SELECTOR =
+  '.remote-text-selections, .remote-selection-chips'
+
+/** Clone a content element without remote selection overlays. */
+export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
+  const clone = root.cloneNode(true) as HTMLElement
+  for (const overlay of clone.querySelectorAll(REMOTE_OVERLAY_SELECTOR)) {
+    overlay.remove()
+  }
+  return clone
+}
+
+/**
+ * Character offset of a DOM selection boundary within an element. Remote
+ * selection overlays are excluded, and table cells ignore the template
+ * whitespace that the browser collapses visually but still counts in ranges.
+ */
+export function selectionOffsetWithin(
+  root: HTMLElement,
+  node: Node,
+  offset: number,
+): number | null {
+  if (!root.contains(node)) return null
+  const range = document.createRange()
+  range.selectNodeContents(root)
+  try {
+    range.setEnd(node, offset)
+  } catch {
+    return null
+  }
+  const fragment = range.cloneContents()
+  for (const overlay of fragment.querySelectorAll(REMOTE_OVERLAY_SELECTOR)) {
+    overlay.remove()
+  }
+  let value = fragment.textContent ?? ''
+  if (root.matches('.table-cell')) {
+    const leading = value.length - value.trimStart().length
+    value = value.slice(leading)
+  }
+  return value.length
+}

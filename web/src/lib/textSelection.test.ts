@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { mapTextOffset, preserveTextSelection } from './textSelection'
+import {
+  mapTextOffset,
+  preserveTextSelection,
+  selectionOffsetWithin,
+  withoutRemoteOverlays,
+} from './textSelection'
 
 function textField(): HTMLInputElement {
   const input = document.createElement('input')
@@ -60,5 +65,44 @@ describe('preserveTextSelection', () => {
     expect(input.selectionEnd).toBe(4)
     action.destroy?.()
     input.remove()
+  })
+})
+
+describe('selection text offsets', () => {
+  function tableCell(): { cell: HTMLDivElement; text: Text } {
+    const cell = document.createElement('div')
+    cell.className = 'table-cell'
+    cell.innerHTML =
+      ' <div class="remote-text-selections"><div>stale overlay</div></div>' +
+      ' <span class="property-display">In progress</span> '
+    document.body.appendChild(cell)
+    const text = cell.querySelector('.property-display')?.firstChild
+    if (!(text instanceof Text)) throw new Error('display text missing')
+    return { cell, text }
+  }
+
+  it('removes remote overlays from the measured content', () => {
+    const { cell } = tableCell()
+    expect(withoutRemoteOverlays(cell).textContent).not.toContain('stale overlay')
+    expect(withoutRemoteOverlays(cell).textContent).toContain('In progress')
+    cell.remove()
+  })
+
+  it('ignores overlays and template whitespace in table cell offsets', () => {
+    const { cell, text } = tableCell()
+    expect(selectionOffsetWithin(cell, text, 0)).toBe(0)
+    expect(selectionOffsetWithin(cell, text, 3)).toBe(3)
+    expect(selectionOffsetWithin(cell, text, text.length)).toBe(text.length)
+    cell.remove()
+  })
+
+  it('keeps whitespace offsets outside table cells', () => {
+    const root = document.createElement('div')
+    root.textContent = ' In progress'
+    document.body.appendChild(root)
+    const text = root.firstChild
+    if (!(text instanceof Text)) throw new Error('text missing')
+    expect(selectionOffsetWithin(root, text, 4)).toBe(4)
+    root.remove()
   })
 })

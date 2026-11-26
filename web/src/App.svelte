@@ -83,7 +83,11 @@
   } from './lib/pageModel'
   import { committedTitle } from './lib/pageTitle'
   import { sameValue } from './lib/equality'
-  import { preserveTextSelection } from './lib/textSelection'
+  import {
+    preserveTextSelection,
+    selectionOffsetWithin,
+    withoutRemoteOverlays,
+  } from './lib/textSelection'
   import {
     collectAwarenessPresence,
     MAX_SELECTION_CONTEXT,
@@ -2632,21 +2636,6 @@
     )
   }
 
-  function textOffsetWithin(
-    root: HTMLElement,
-    node: Node,
-    offset: number,
-  ): number | null {
-    if (!root.contains(node)) return null
-    const range = document.createRange()
-    range.selectNodeContents(root)
-    try {
-      range.setEnd(node, offset)
-    } catch {
-      return null
-    }
-    return range.toString().length
-  }
 
   function activeInputSelection(): CollabTextSelection | null {
     const active = document.activeElement
@@ -2692,16 +2681,16 @@
     const holder = selectionHolder(anchorNode)
     const key = holder?.dataset.selectionKey
     if (!holder || !key || !holder.contains(focusNode)) return null
-    const anchor = textOffsetWithin(
+    const anchor = selectionOffsetWithin(
       holder,
       anchorNode,
       selection.anchorOffset,
     )
-    const head = textOffsetWithin(holder, focusNode, selection.focusOffset)
+    const head = selectionOffsetWithin(holder, focusNode, selection.focusOffset)
     if (anchor === null || head === null) return null
     const from = Math.min(anchor, head)
     const to = Math.max(anchor, head)
-    const value = holder.textContent ?? ''
+    const value = withoutRemoteOverlays(holder).textContent ?? ''
     const privateText = privateSelectionHolder(holder)
     return {
       key,
@@ -9984,7 +9973,10 @@
     {@const cellSelections = cellRedacted
       ? []
       : (remoteSelections[cellSelectionKey] ?? [])}
-    {@const cellSelectionText = tableCellSelectionText(cellValue)}
+    {@const cellSelectionText = tableCellSelectionText(cellValue, {
+      documents: propertyDocumentOptions,
+      users: propertyUserOptions,
+    })}
     <div
       class="table-cell"
       data-selection-key={cellSelectionKey}
@@ -10026,7 +10018,10 @@
     {@const cellSelections = cellRedacted
       ? []
       : (remoteSelections[cellSelectionKey] ?? [])}
-    {@const cellSelectionText = tableCellSelectionText(cellValue)}
+    {@const cellSelectionText = tableCellSelectionText(cellValue, {
+      documents: propertyDocumentOptions,
+      users: propertyUserOptions,
+    })}
     {@const editing =
       pageCanWrite &&
       tableCellEdit?.rowRef === row.$ref &&

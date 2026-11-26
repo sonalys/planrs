@@ -26,7 +26,15 @@ export function tableCellConfig(
  * pages, users, dates, lists) are displayed differently from their editor
  * value, so callers show a selection chip instead of a broken highlight.
  */
-export function tableCellSelectionText(value: unknown): string | null {
+export interface SelectionTextLookups {
+  documents?: ReadonlyArray<{ id: string; title: string }>
+  users?: ReadonlyArray<{ id: string; username: string }>
+}
+
+export function tableCellSelectionText(
+  value: unknown,
+  lookups: SelectionTextLookups = {},
+): string | null {
   let type = 'string'
   let inner = value
   if (
@@ -47,6 +55,24 @@ export function tableCellSelectionText(value: unknown): string | null {
   if (type === 'integer' || type === 'float') {
     if (typeof inner === 'number') return String(inner)
     return inner === undefined || inner === null ? '' : String(inner)
+  }
+  if (type === 'reference') {
+    const id = (inner as { $ref?: unknown } | null)?.$ref
+    if (typeof id !== 'string' || id === '') return ''
+    return (
+      lookups.documents?.find((document) => document.id === id)?.title ?? null
+    )
+  }
+  if (type === 'user') {
+    const id = (inner as { $user?: unknown } | null)?.$user
+    if (typeof id !== 'string' || id === '') return ''
+    const username = lookups.users?.find((user) => user.id === id)?.username
+    return `@${username ?? id}`
+  }
+  if (type === 'date') {
+    if (typeof inner !== 'string' || inner === '') return ''
+    const date = new Date(`${inner}T00:00:00`)
+    return Number.isNaN(date.getTime()) ? inner : date.toLocaleDateString()
   }
   if (type === 'coordinates') {
     const point = inner as { lat?: unknown; lng?: unknown } | null

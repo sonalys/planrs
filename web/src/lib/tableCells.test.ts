@@ -125,18 +125,41 @@ describe('table cell selection text', () => {
     ).toBe('1.5, -2')
   })
 
-  it('declines values whose display text differs from the editor', () => {
+  it('resolves reference, user, and date display text', () => {
+    const refId = '0190a000-0000-7000-8000-000000000001'
+    const userId = '0190a000-0000-7000-8000-000000000002'
     expect(
-      tableCellSelectionText({
-        type: 'reference',
-        value: { $ref: '0190a000-0000-7000-8000-000000000001' },
-      }),
-    ).toBeNull()
+      tableCellSelectionText(
+        { type: 'reference', value: { $ref: refId } },
+        { documents: [{ id: refId, title: 'Roadmap' }] },
+      ),
+    ).toBe('Roadmap')
+    expect(
+      tableCellSelectionText(
+        { type: 'user', value: { $user: userId } },
+        { users: [{ id: userId, username: 'alice' }] },
+      ),
+    ).toBe('@alice')
     expect(
       tableCellSelectionText({ type: 'date', value: '2026-11-26' }),
+    ).toBe(new Date('2026-11-26T00:00:00').toLocaleDateString())
+  })
+
+  it('declines references that are not readable and structured values', () => {
+    expect(
+      tableCellSelectionText(
+        {
+          type: 'reference',
+          value: { $ref: '0190a000-0000-7000-8000-000000000001' },
+        },
+        { documents: [] },
+      ),
     ).toBeNull()
     expect(
       tableCellSelectionText({ type: 'list', value: ['one', 'two'] }),
+    ).toBeNull()
+    expect(
+      tableCellSelectionText({ type: 'dict', value: { key: 'value' } }),
     ).toBeNull()
   })
 })
