@@ -120,7 +120,7 @@ fn app_with_state(state: Arc<AppState>) -> Router {
 struct AppState {
     dependencies: Dependencies,
     updates: Mutex<HashMap<DocumentId, broadcast::Sender<DocumentUpdate>>>,
-    awareness: Mutex<HashMap<DocumentId, broadcast::Sender<String>>>,
+    awareness: Mutex<HashMap<DocumentId, broadcast::Sender<AwarenessEvent>>>,
     access: Mutex<HashMap<String, broadcast::Sender<AccessEvent>>>,
 }
 
@@ -132,6 +132,12 @@ enum AccessEvent {
     /// A document's folder/parent/content type or trash state changed. The
     /// server re-evaluates subscriptions for that document.
     DocumentChanged,
+}
+
+#[derive(Clone)]
+enum AwarenessEvent {
+    Update(String),
+    Request,
 }
 
 #[derive(serde::Deserialize)]
@@ -1964,7 +1970,7 @@ enum HubEvent {
     },
     Awareness {
         document_id: DocumentId,
-        update: String,
+        event: AwarenessEvent,
     },
     Resync {
         document_id: DocumentId,
@@ -2386,11 +2392,10 @@ fn spawn_subscription_task(
     document_id: DocumentId,
     mode: WsSubscriptionMode,
     mut updates: broadcast::Receiver<DocumentUpdate>,
-    mut awareness: broadcast::Receiver<String>,
+    mut awareness: broadcast::Receiver<AwarenessEvent>,
     mut access: broadcast::Receiver<AccessEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let relay_awareness = mode.accepts_writes();
         loop {
             tokio::select! {
                 event = updates.recv() => match event {
@@ -2421,10 +2426,13 @@ fn spawn_subscription_task(
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                message = awareness.recv(), if relay_awareness => match message {
-                    Ok(update) => {
+                // Awareness is presence, not document content. Relay it for
+                // read-only subscriptions too so viewers can see selections
+                // and carets without gaining write access.
+                message = awareness.recv() => match message {
+                    Ok(event) => {
                         if events
-                            .send(HubEvent::Awareness { document_id, update })
+                            .send(HubEvent::Awareness { document_id, event })
                             .await
                             .is_err()
                         {
@@ -2494,19 +2502,21 @@ async fn deliver_hub_event(
                 Ok(())
             }
         },
-        HubEvent::Awareness {
-            document_id,
-            update,
-        } => {
-            send_ws_message(
-                socket,
-                &WsServerMessage::Awareness {
-                    document_id,
-                    update,
-                },
-            )
-            .await
-        }
+        HubEvent::Awareness { document_id, event } => match event {
+            AwarenessEvent::Update(update) => {
+                send_ws_message(
+                    socket,
+                    &WsServerMessage::Awareness {
+                        document_id,
+                        update,
+                    },
+                )
+                .await
+            }
+            AwarenessEvent::Request => {
+                send_ws_message(socket, &WsServerMessage::AwarenessRequest { document_id }).await
+            }
+        },
         HubEvent::Resync { document_id, mode } => {
             let loaded = state
                 .dependencies
@@ -2972,7 +2982,7 @@ fn publish_document_access_change(state: &AppState, document_id: DocumentId) -> 
 fn subscribe_awareness(
     state: &AppState,
     document_id: DocumentId,
-) -> Result<broadcast::Receiver<String>, String> {
+) -> Result<broadcast::Receiver<AwarenessEvent>, String> {
     let mut channels = state
         .awareness
         .lock()
@@ -2988,24 +2998,17 @@ fn publish_awareness(
     document_id: DocumentId,
     update: String,
 ) -> Result<(), String> {
-    let message = serde_json::to_string(&WsServerMessage::Awareness {
-        document_id,
-        update,
-    })
-    .map_err(|error| format!("Could not encode awareness: {error}"))?;
-    broadcast_awareness(state, document_id, message)
+    broadcast_awareness(state, document_id, AwarenessEvent::Update(update))
 }
 
 fn publish_awareness_request(state: &AppState, document_id: DocumentId) -> Result<(), String> {
-    let message = serde_json::to_string(&WsServerMessage::AwarenessRequest { document_id })
-        .map_err(|error| format!("Could not encode awareness request: {error}"))?;
-    broadcast_awareness(state, document_id, message)
+    broadcast_awareness(state, document_id, AwarenessEvent::Request)
 }
 
 fn broadcast_awareness(
     state: &AppState,
     document_id: DocumentId,
-    message: String,
+    event: AwarenessEvent,
 ) -> Result<(), String> {
     let mut channels = state
         .awareness
@@ -3014,7 +3017,7 @@ fn broadcast_awareness(
     let sender = channels
         .entry(document_id)
         .or_insert_with(|| broadcast::channel(256).0);
-    let _ = sender.send(message);
+    let _ = sender.send(event);
     Ok(())
 }
 
@@ -4431,19 +4434,121 @@ mod tests {
         process_ws_message(&state, document.id, message, Some(UserId::new()), true)
             .await
             .unwrap();
-        let payload = receiver.recv().await.unwrap();
-        assert!(payload.contains("\"type\":\"awareness\""));
-        assert!(payload.contains("AQIDBA=="));
+        let event = receiver.recv().await.unwrap();
+        let AwarenessEvent::Update(update) = event else {
+            panic!("expected an awareness update");
+        };
+        assert_eq!(update, "AQIDBA==");
 
         let request =
             serde_json::from_value(serde_json::json!({"type": "awareness_request"})).unwrap();
         process_ws_message(&state, document.id, request, Some(UserId::new()), true)
             .await
             .unwrap();
-        let payload = receiver.recv().await.unwrap();
-        let request: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(request["type"], "awareness_request");
-        assert_eq!(request["document_id"], document.id.to_string());
+        let event = receiver.recv().await.unwrap();
+        assert!(matches!(event, AwarenessEvent::Request));
+    }
+
+    #[tokio::test]
+    async fn read_only_subscribers_share_awareness_without_write_access() {
+        let server = TestServer::start().await;
+        let (viewer_id, viewer_token) = server.session("viewer", "member").await;
+        let (editor_id, editor_token) = server.session("editor", "member").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Shared page"
+            }))
+            .await;
+        server
+            .grant(
+                &SubjectId::user(viewer_id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await;
+        server
+            .grant(
+                &SubjectId::user(editor_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+
+        let mut viewer = server.connect(&viewer_token).await;
+        consume_initial_access(&mut viewer).await;
+        let subscribed = subscribe_outcome(
+            &mut viewer,
+            page.id,
+            json!({"kind": "sections", "sections": ["title"]}),
+        )
+        .await;
+        assert_eq!(subscribed["type"], json!("subscribed"));
+
+        let mut editor = server.connect(&editor_token).await;
+        consume_initial_access(&mut editor).await;
+        let _initial_update = subscribe_stream(&mut editor, page.id).await;
+
+        // The editor's selection reaches the read-only viewer even though the
+        // viewer only has a section subscription.
+        send_json(
+            &mut editor,
+            json!({
+                "type": "awareness",
+                "document_id": page.id,
+                "update": "AQIDBA=="
+            }),
+        )
+        .await;
+        let awareness = next_text_of_type(&mut viewer, "awareness").await;
+        assert_eq!(awareness["document_id"], json!(page.id));
+        assert_eq!(awareness["update"], json!("AQIDBA=="));
+
+        // A read-only viewer can ask for and publish its own awareness.
+        send_json(
+            &mut viewer,
+            json!({"type": "awareness_request", "document_id": page.id}),
+        )
+        .await;
+        let request = next_text_of_type(&mut editor, "awareness_request").await;
+        assert_eq!(request["document_id"], json!(page.id));
+
+        send_json(
+            &mut viewer,
+            json!({
+                "type": "awareness",
+                "document_id": page.id,
+                "update": "BQYHCA=="
+            }),
+        )
+        .await;
+        let awareness = next_text_of_type(&mut editor, "awareness").await;
+        assert_eq!(awareness["document_id"], json!(page.id));
+        assert_eq!(awareness["update"], json!("BQYHCA=="));
+
+        // Sharing presence must not accidentally grant content writes.
+        send_json(
+            &mut viewer,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Hacked" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut viewer).await["message"],
+            json!("Forbidden")
+        );
+
+        send_binary_frame(&mut viewer, page.id, &[1, 2, 3]).await;
+        assert_eq!(
+            expect_error(&mut viewer).await["message"],
+            json!("Forbidden")
+        );
     }
 
     #[tokio::test]

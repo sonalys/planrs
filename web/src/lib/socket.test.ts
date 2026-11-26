@@ -313,6 +313,60 @@ describe('document sockets', () => {
     expect(folderName(await snapshotFromState(merged))).toBe('Programs')
   })
 
+  it('relays awareness for read-only section subscriptions', async () => {
+    const target = documentId('0190a000-0000-7000-8000-000000000208')
+    const updates: Uint8Array[] = []
+    let requests = 0
+    const socket = open(
+      new DocumentSocket(
+        target,
+        { kind: 'sections', sections: ['title'] },
+        {
+          canWrite: () => false,
+          onAwareness(update) {
+            updates.push(update)
+          },
+          onAwarenessRequest() {
+            requests += 1
+          },
+        },
+      ),
+    )
+
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: target,
+      scope: 'sections',
+      last_event_id: 0,
+    })
+
+    transport.receiveJSON({
+      type: 'awareness',
+      document_id: target,
+      update: 'AQIDBA==',
+    })
+    await vi.waitFor(() => expect(updates).toHaveLength(1))
+    expect([...updates[0]]).toEqual([1, 2, 3, 4])
+
+    transport.receiveJSON({
+      type: 'awareness_request',
+      document_id: target,
+    })
+    await vi.waitFor(() => expect(requests).toBe(1))
+
+    // Read-only sockets still publish presence, but never document writes.
+    socket.sendAwareness(new Uint8Array([5, 6, 7]))
+    await vi.waitFor(() => {
+      expect(transport.jsonMessages().at(-1)).toEqual({
+        type: 'awareness',
+        document_id: target,
+        update: 'BQYH',
+      })
+    })
+  })
+
   it('does not send updates for read-only subscriptions', async () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000207')
     const rename = await indexStateWithFolder('Projects', 'Programs')
