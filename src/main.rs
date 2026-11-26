@@ -64,6 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let onboarding = Onboarding::builder()
         .user_repository(user_repository.clone())
         .onboarding_repository(onboarding_repository)
+        .document_repository(document_repository.clone())
+        .access_repository(access_repository.clone())
         .build();
 
     match onboarding.run().await {

@@ -662,8 +662,10 @@ already in the development database.
 
 ## First run
 
-The app starts from a clean state. If the workspace has no index document, it
-creates one. If there are no page documents either, it seeds a demo workspace:
+Server onboarding seeds the demo workspace when it creates the bootstrap admin,
+including the index document and its pages. The client only creates an index
+document as a fallback for a workspace that does not have one yet. The seeded
+workspace contains:
 
 - **Welcome to planrs** in `workspace`
 - **Project hub** in `workspace/projects`, with a live checklist view sourced
@@ -685,8 +687,8 @@ it. The welcome page is selected on first load.
 The database uses one baseline migration; recreate the Postgres volume when
 the pre-release schema changes instead of carrying legacy rows forward. The
 client stores a data-version marker and drops older workspace caches once, then
-recreates the demo from the empty server state. A unique partial index in
-PostgreSQL allows exactly one active `workspace-index` document.
+reloads the workspace from the server. A unique partial index in PostgreSQL
+allows exactly one active `workspace-index` document.
 
 ## Dev tools
 

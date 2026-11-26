@@ -1,0 +1,647 @@
+//! Starter workspace data.
+//!
+//! Onboarding creates the demo workspace once, on the server, so every client
+//! opens the same documents without racing to seed them from the browser.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value, json};
+
+use crate::{
+    crdt::{CrdtDocument, SectionType, SetSection},
+    ports::repository::{
+        AccessRepository, DocumentId, DocumentRepository, DocumentSummary, SubjectId, UserId,
+    },
+};
+
+pub const WORKSPACE_FOLDER: &str = "workspace";
+const PROJECTS_FOLDER: &str = "workspace/projects";
+const RESOURCES_FOLDER: &str = "workspace/resources";
+const PAGE_CONTENT_TYPE: &str = "page";
+const INDEX_CONTENT_TYPE: &str = "workspace-index";
+
+#[derive(Debug, Clone)]
+pub struct SeedResult {
+    pub index_id: DocumentId,
+    pub welcome_page_id: DocumentId,
+}
+
+struct Seeder<'a> {
+    documents: &'a dyn DocumentRepository,
+    access: &'a dyn AccessRepository,
+    actor_id: UserId,
+    owner: String,
+}
+
+enum ChecklistSpec {
+    Hidden,
+    Items(Vec<(&'static str, bool)>),
+    Linked(DocumentId, &'static str),
+}
+
+struct PageSpec<'a> {
+    folder: &'a str,
+    title: &'a str,
+    icon: &'a str,
+    sections: Vec<Value>,
+    checklist: ChecklistSpec,
+    user_properties: Map<String, Value>,
+}
+
+/// Creates the demo workspace after the bootstrap admin exists.
+pub async fn create_starter_workspace(
+    documents: &dyn DocumentRepository,
+    access: &dyn AccessRepository,
+    actor_id: UserId,
+    username: &str,
+) -> Result<SeedResult, String> {
+    Seeder {
+        documents,
+        access,
+        actor_id,
+        owner: if username.trim().is_empty() {
+            "Workspace admin".to_string()
+        } else {
+            username.trim().to_string()
+        },
+    }
+    .run()
+    .await
+}
+
+impl Seeder<'_> {
+    async fn run(&self) -> Result<SeedResult, String> {
+        let launch = self
+            .create_page(PageSpec {
+                folder: PROJECTS_FOLDER,
+                title: "Launch checklist",
+                icon: "🚀",
+                sections: vec![
+                    text("<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here or on the hub and both pages stay in sync.</p>"),
+                    checklist_section(),
+                ],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Ship the generic page-section model", true),
+                    ("Verify offline edits replay", true),
+                    ("Review sharing rules", false),
+                    ("Publish the demo workspace", false),
+                ]),
+                user_properties: properties(json!({
+                    "Status": { "type": "string", "value": "In progress" },
+                    "Due": { "type": "date", "value": "2026-12-15" },
+                })),
+            })
+            .await?;
+
+        let tour_intro = format!(
+            "<p>Every block is a generic <code>page_sections</code> entry addressed by id. Use the <strong>+</strong> handle beside a block to add another, or drag the handle to reorder. This page links to the {}.</p>",
+            reference(launch.id, "🚀 Launch checklist", None),
+        );
+        let tour = self
+            .create_page(PageSpec {
+                folder: PROJECTS_FOLDER,
+                title: "Feature tour",
+                icon: "🧭",
+                sections: vec![
+                    heading(2, "A tour of the page model"),
+                    text(&tour_intro),
+                    heading(2, "Views and checklists"),
+                    text("<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>"),
+                    heading(2, "References and mentions"),
+                    text("<p>Type <code>#</code> in a text block to insert a reference to a page, a section, or a property. Type <code>@</code> to mention a workspace member, or <code>@me</code> to tag yourself. Labels resolve live and redact when the target is not readable.</p>"),
+                    heading(2, "Offline first"),
+                    text("<p>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</p>"),
+                    checklist_section(),
+                ],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Read the page-section model", true),
+                    ("Insert a reference with #", false),
+                    ("Reorder a block with its handle", false),
+                ]),
+                user_properties: properties(json!({
+                    "Related page": { "type": "reference", "value": { "$ref": launch.id.to_string() } },
+                    "Status": { "type": "string", "value": "Draft" },
+                    "Confidence": { "type": "float", "value": 0.85 },
+                    "Components": {
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["text", "checklist", "view"]
+                    },
+                    "Meta": { "type": "dict", "value": { "stage": "beta", "owner": &self.owner } },
+                    "Region": {
+                        "type": "coordinates",
+                        "value": { "lat": -23.5505, "lng": -46.6333 }
+                    },
+                })),
+            })
+            .await?;
+
+        let project_intro = format!(
+            "<p>This page lives in a sub-folder and links back to the {}. Its checklist is a live view of the Launch checklist, not a local copy.</p>",
+            reference(tour.id, "🧭 Feature tour", None),
+        );
+        let project = self
+            .create_page(PageSpec {
+                folder: PROJECTS_FOLDER,
+                title: "Project hub",
+                icon: "📚",
+                sections: vec![text(&project_intro), view_section()],
+                checklist: ChecklistSpec::Linked(launch.id, "checklist"),
+                user_properties: properties(json!({
+                    "Related page": { "type": "reference", "value": { "$ref": tour.id.to_string() } },
+                    "Status": { "type": "string", "value": "Active" },
+                    "Teams": {
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["Design", "Engineering"]
+                    },
+                    "Launch date": { "type": "date", "value": "2026-12-15" },
+                    "Docs": { "type": "url", "value": "https://github.com/sonalys/planrs" },
+                })),
+            })
+            .await?;
+
+        let title_column = new_id();
+        let status_column = new_id();
+        let due_column = new_id();
+        let mut cells = Map::new();
+        for (page, column, path, value) in [
+            (
+                launch.id,
+                &title_column,
+                "title",
+                Value::String(launch.id.to_string()),
+            ),
+            (
+                launch.id,
+                &status_column,
+                "Status",
+                Value::String(launch.id.to_string()),
+            ),
+            (
+                launch.id,
+                &due_column,
+                "Due",
+                Value::String(launch.id.to_string()),
+            ),
+            (
+                project.id,
+                &title_column,
+                "title",
+                Value::String(project.id.to_string()),
+            ),
+            (
+                project.id,
+                &status_column,
+                "Status",
+                Value::String(project.id.to_string()),
+            ),
+            (
+                project.id,
+                &due_column,
+                "Launch date",
+                Value::String(project.id.to_string()),
+            ),
+        ] {
+            cells.insert(
+                format!("{page}|{column}"),
+                json!({ "$ref": value, "path": path }),
+            );
+        }
+        let tracker = self
+            .create_page(PageSpec {
+                folder: PROJECTS_FOLDER,
+                title: "Release tracker",
+                icon: "📊",
+                sections: vec![
+                    text("<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value, or use the link action to relink it.</p>"),
+                    heading(2, "Tracked releases"),
+                    table_section(json!({
+                        "columns": [
+                            { "id": title_column, "name": "Title", "type": "reference" },
+                            { "id": status_column, "name": "Status", "type": "string" },
+                            { "id": due_column, "name": "Due", "type": "date" },
+                        ],
+                        "rows": [
+                            { "$ref": launch.id.to_string() },
+                            { "$ref": project.id.to_string() },
+                        ],
+                        "cells": Value::Object(cells),
+                    })),
+                ],
+                checklist: ChecklistSpec::Hidden,
+                user_properties: Map::new(),
+            })
+            .await?;
+
+        let private_notes = self
+            .create_page(PageSpec {
+                folder: RESOURCES_FOLDER,
+                title: "Private notes",
+                icon: "🔒",
+                sections: vec![
+                    text("<p>This page lives in a publicly shared folder but is <strong>blocked</strong> for the public subject. Only workspace members can read it. Open it as a guest to see the reference redact.</p>"),
+                    checklist_section(),
+                ],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Confirm the public block", false),
+                    ("Ask an admin for access", false),
+                ]),
+                user_properties: properties(json!({
+                    "Visibility": { "type": "string", "value": "Workspace only" },
+                })),
+            })
+            .await?;
+
+        let shared_intro = format!(
+            "<p>This page lives in a folder shared with <strong>anyone who has the link</strong>. The {} page in the same folder is blocked for public access, so guests see it as <em>Redacted</em>.</p>",
+            reference(private_notes.id, "🔒 Private notes", None),
+        );
+        let shared = self
+            .create_page(PageSpec {
+                folder: RESOURCES_FOLDER,
+                title: "Shared resources",
+                icon: "🌐",
+                sections: vec![text(&shared_intro), checklist_section()],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Open this page through its public link", false),
+                    ("Compare it with Private notes as a guest", false),
+                ]),
+                user_properties: properties(json!({
+                    "Visibility": { "type": "string", "value": "Anyone with the link" },
+                })),
+            })
+            .await?;
+
+        let welcome_intro = format!(
+            "<p>This workspace shows the full page model: generic sections, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The Project hub is currently {} and its checklist is a live view of the {}.</p>",
+            reference(tour.id, "🧭 Feature tour", None),
+            reference(project.id, "📚 Project hub", None),
+            reference(project.id, "Active", Some("Status")),
+            reference(launch.id, "🚀 Launch checklist", None),
+        );
+        let welcome = self
+            .create_page(PageSpec {
+                folder: WORKSPACE_FOLDER,
+                title: "Welcome to planrs",
+                icon: "👋",
+                sections: vec![
+                    heading(2, "Welcome to the planrs demo"),
+                    text(&welcome_intro),
+                    heading(2, "Try these features"),
+                    text(&format!(
+                        "<ul><li>Type <code>/</code> in a new block to add a heading, a checklist, or a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Compare it with {} while signed out.</li></ul>",
+                        reference(tracker.id, "📊 Release tracker", None),
+                        reference(shared.id, "🌐 Shared resources", None),
+                        reference(private_notes.id, "🔒 Private notes", None),
+                    )),
+                    heading(2, "Sharing model"),
+                    text("<p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> overrides that with a blocked public relation. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>"),
+                    checklist_section(),
+                ],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Open the Feature tour from the sidebar", false),
+                    ("Toggle a checklist item", false),
+                    ("Open the Related page property", false),
+                    ("Insert a reference with #", false),
+                    ("Select text to format it", true),
+                ]),
+                user_properties: properties(json!({
+                    "Related page": { "type": "reference", "value": { "$ref": project.id.to_string() } },
+                    "Status": { "type": "string", "value": "Ready" },
+                    "Docs": { "type": "url", "value": "https://github.com/sonalys/planrs" },
+                    "Release": { "type": "date", "value": "2026-12-15" },
+                    "Priority": { "type": "integer", "value": 1 },
+                    "Tags": {
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["CRDT", "offline", "ReBAC"]
+                    },
+                    "Owner": { "type": "user", "value": { "$user": self.actor_id.to_string() } },
+                    "Visibility": { "type": "string", "value": "Workspace members" },
+                })),
+            })
+            .await?;
+
+        let public_link = format!("#/p/{}", shared.id);
+        self.set_properties(
+            shared.id,
+            properties(json!({
+                "Public link": { "type": "url", "value": &public_link },
+            })),
+        )
+        .await?;
+        self.set_properties(
+            welcome.id,
+            properties(json!({
+                "Public demo": { "type": "url", "value": &public_link },
+            })),
+        )
+        .await?;
+
+        self.access
+            .set_relation(&SubjectId::public(), "folder", RESOURCES_FOLDER, "viewer")
+            .await?;
+        self.access
+            .set_relation(
+                &SubjectId::public(),
+                "document",
+                &private_notes.id.to_string(),
+                "blocked",
+            )
+            .await?;
+
+        let index = self.create_index().await?;
+        Ok(SeedResult {
+            index_id: index.id,
+            welcome_page_id: welcome.id,
+        })
+    }
+
+    async fn create_page(&self, spec: PageSpec<'_>) -> Result<DocumentSummary, String> {
+        let page = self
+            .documents
+            .create_document(&json!({
+                "content_type": PAGE_CONTENT_TYPE,
+                "folder": spec.folder,
+            }))
+            .await?;
+
+        let checklist = match spec.checklist {
+            ChecklistSpec::Hidden => None,
+            ChecklistSpec::Items(items) => {
+                let mut references = Vec::with_capacity(items.len());
+                for (label, done) in items {
+                    references.push(self.create_checklist_item(label, done, page.id).await?);
+                }
+                Some(Value::Array(references))
+            }
+            ChecklistSpec::Linked(id, section) => Some(json!([
+                { "$ref": id.to_string(), "section": section }
+            ])),
+        };
+
+        let mut document = CrdtDocument::new();
+        document
+            .define_shape(
+                "page".to_string(),
+                BTreeMap::from([
+                    ("checklist".to_string(), SectionType::Array),
+                    ("scratch".to_string(), SectionType::String),
+                ]),
+            )
+            .map_err(|error| error.to_string())?;
+        document
+            .set_property("title", json!(page_name(spec.title, spec.icon)))
+            .map_err(|error| error.to_string())?;
+        for (key, value) in spec.user_properties {
+            document
+                .set_property(&key, value)
+                .map_err(|error| error.to_string())?;
+        }
+        document
+            .set_page_sections(Value::Array(spec.sections))
+            .map_err(|error| error.to_string())?;
+        if let Some(checklist) = checklist {
+            document
+                .set_section(&SetSection {
+                    section: "checklist".to_string(),
+                    value: checklist,
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        self.append(&page.id, document).await?;
+        Ok(page)
+    }
+
+    async fn create_checklist_item(
+        &self,
+        label: &str,
+        done: bool,
+        parent_id: DocumentId,
+    ) -> Result<Value, String> {
+        let item = self
+            .documents
+            .create_document(&json!({
+                "content_type": PAGE_CONTENT_TYPE,
+                "parent": parent_id.to_string(),
+            }))
+            .await?;
+        let mut document = CrdtDocument::new();
+        for (key, value) in [
+            ("title", json!(label)),
+            ("done", json!(done)),
+            ("checklist_created", json!(true)),
+        ] {
+            document
+                .set_property(key, value)
+                .map_err(|error| error.to_string())?;
+        }
+        self.append(&item.id, document).await?;
+        Ok(json!({
+            "$ref": item.id.to_string(),
+            "properties": { "label": "title", "done": "done" }
+        }))
+    }
+
+    async fn set_properties(
+        &self,
+        id: DocumentId,
+        user_properties: Map<String, Value>,
+    ) -> Result<(), String> {
+        let mut document = CrdtDocument::new();
+        for (key, value) in user_properties {
+            document
+                .set_property(&key, value)
+                .map_err(|error| error.to_string())?;
+        }
+        self.append(&id, document).await
+    }
+
+    async fn create_index(&self) -> Result<DocumentSummary, String> {
+        let index = self
+            .documents
+            .create_document(&json!({ "content_type": INDEX_CONTENT_TYPE }))
+            .await?;
+        let tree = json!({
+            "nodes": [{
+                "name": "Workspace",
+                "icon": "🏠",
+                "filter": { "folder": WORKSPACE_FOLDER },
+                "children": [
+                    {
+                        "name": "Projects",
+                        "icon": "🚀",
+                        "filter": { "folder": PROJECTS_FOLDER },
+                        "children": []
+                    },
+                    {
+                        "name": "Resources",
+                        "icon": "🌐",
+                        "filter": { "folder": RESOURCES_FOLDER },
+                        "children": []
+                    }
+                ]
+            }]
+        });
+        let mut document = CrdtDocument::new();
+        document
+            .define_shape(
+                "workspace-index".to_string(),
+                BTreeMap::from([
+                    ("title".to_string(), SectionType::String),
+                    ("tree".to_string(), SectionType::String),
+                    ("scratch".to_string(), SectionType::String),
+                ]),
+            )
+            .map_err(|error| error.to_string())?;
+        for (section, value) in [
+            ("title", Value::String("planrs".to_string())),
+            (
+                "tree",
+                Value::String(
+                    serde_json::to_string_pretty(&tree).map_err(|error| error.to_string())?,
+                ),
+            ),
+            ("scratch", Value::String(String::new())),
+        ] {
+            document
+                .set_section(&SetSection {
+                    section: section.to_string(),
+                    value,
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        self.append(&index.id, document).await?;
+        Ok(index)
+    }
+
+    async fn append(&self, id: &DocumentId, document: CrdtDocument) -> Result<(), String> {
+        document.validate().map_err(|error| error.to_string())?;
+        self.documents
+            .append_update(*id, self.actor_id, &document.encode_state())
+            .await?
+            .map(|_| ())
+            .ok_or_else(|| format!("Seeded document {id} disappeared"))
+    }
+}
+
+fn properties(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+fn page_name(title: &str, icon: &str) -> String {
+    let icon = icon.trim();
+    if icon.is_empty() {
+        format!("📄 {title}")
+    } else {
+        format!("{icon} {title}")
+    }
+}
+
+fn new_id() -> String {
+    planrs_api::PageSectionId::new().to_string()
+}
+
+fn heading(level: u8, value: &str) -> Value {
+    json!({
+        "id": new_id(),
+        "type": "heading",
+        "level": level,
+        "value": value,
+    })
+}
+
+fn text(value: &str) -> Value {
+    json!({
+        "id": new_id(),
+        "type": "text",
+        "value": value,
+    })
+}
+
+fn checklist_section() -> Value {
+    json!({ "id": new_id(), "type": "checklist" })
+}
+
+fn view_section() -> Value {
+    json!({ "id": new_id(), "type": "view" })
+}
+
+fn table_section(table: Value) -> Value {
+    json!({ "id": new_id(), "type": "table", "table": table })
+}
+
+fn reference(id: DocumentId, label: &str, property: Option<&str>) -> String {
+    let property = property.unwrap_or("title");
+    format!(
+        "<span data-doc-ref=\"{id}\" data-doc-property=\"{property}\" class=\"document-reference\">{label}</span>"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::repository::{InMemoryAccessRepository, InMemoryDocumentRepository};
+
+    #[tokio::test]
+    async fn seeds_index_pages_and_public_sharing() {
+        let documents = InMemoryDocumentRepository::default();
+        let access = InMemoryAccessRepository::default();
+        let actor = UserId::new();
+
+        let result = create_starter_workspace(&documents, &access, actor, "admin")
+            .await
+            .unwrap();
+
+        let index = documents
+            .get_document_summary(result.index_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(index.properties["content_type"], json!(INDEX_CONTENT_TYPE));
+
+        let loaded = documents
+            .load_document(result.index_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let snapshot = loaded.document.snapshot().unwrap();
+        let tree = snapshot.sections["tree"].as_str().unwrap();
+        assert!(tree.contains(PROJECTS_FOLDER));
+        assert!(tree.contains(RESOURCES_FOLDER));
+
+        let welcome = documents
+            .get_document_summary(result.welcome_page_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(welcome.properties["folder"], json!(WORKSPACE_FOLDER));
+        assert_eq!(welcome.properties["title"], json!("👋 Welcome to planrs"));
+        assert_eq!(welcome.properties["Status"]["value"], json!("Ready"));
+
+        let pages = documents
+            .list_documents(
+                None,
+                100,
+                &BTreeMap::from([("content_type".into(), PAGE_CONTENT_TYPE.into())]),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pages.len(), 23);
+
+        let public_relations = access
+            .list_subject_relations(&SubjectId::public())
+            .await
+            .unwrap();
+        assert!(public_relations.iter().any(|relation| {
+            relation.object_type == "folder"
+                && relation.object_id.as_str() == RESOURCES_FOLDER
+                && relation.relation == "viewer"
+        }));
+        assert!(public_relations.iter().any(|relation| {
+            relation.object_type == "document" && relation.relation == "blocked"
+        }));
+    }
+}

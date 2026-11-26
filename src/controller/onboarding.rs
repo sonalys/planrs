@@ -3,11 +3,17 @@ use std::sync::Arc;
 
 use tracing::{debug, error, info};
 
-use crate::ports;
+use crate::{
+    ports,
+    ports::repository::SubjectId,
+    seed::{self, WORKSPACE_FOLDER},
+};
 
 pub struct Onboarding {
     user_repository: Arc<dyn ports::repository::UserRepository>,
     onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
+    document_repository: Arc<dyn ports::repository::DocumentRepository>,
+    access_repository: Arc<dyn ports::repository::AccessRepository>,
 }
 
 #[bon::bon]
@@ -16,10 +22,14 @@ impl Onboarding {
     pub fn new(
         user_repository: Arc<dyn ports::repository::UserRepository>,
         onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
+        document_repository: Arc<dyn ports::repository::DocumentRepository>,
+        access_repository: Arc<dyn ports::repository::AccessRepository>,
     ) -> Self {
         Self {
             user_repository,
             onboarding_repository,
+            document_repository,
+            access_repository,
         }
     }
 
@@ -49,6 +59,46 @@ impl Onboarding {
                             "Created onboarding user",
                         );
 
+                        if let Err(error) = self
+                            .access_repository
+                            .set_relation(
+                                &SubjectId::user(user.id),
+                                "folder",
+                                WORKSPACE_FOLDER,
+                                "viewer",
+                            )
+                            .await
+                        {
+                            error!(
+                                "Failed to grant onboarding user workspace access: {}",
+                                error
+                            );
+                            return Err(format!(
+                                "Failed to grant onboarding user workspace access: {error}"
+                            ));
+                        }
+
+                        match seed::create_starter_workspace(
+                            self.document_repository.as_ref(),
+                            self.access_repository.as_ref(),
+                            user.id,
+                            &user.username,
+                        )
+                        .await
+                        {
+                            Ok(result) => {
+                                info!(
+                                    index_id = %result.index_id,
+                                    welcome_page_id = %result.welcome_page_id,
+                                    "Seeded starter workspace",
+                                );
+                            }
+                            Err(error) => {
+                                error!("Failed to seed starter workspace: {}", error);
+                                return Err(format!("Failed to seed starter workspace: {error}"));
+                            }
+                        }
+
                         Ok(true)
                     }
                     Err(e) => {
@@ -62,5 +112,60 @@ impl Onboarding {
                 Err(format!("Error checking onboarding status: {}", e))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use super::*;
+    use crate::{
+        adapters::repository::{
+            InMemoryAccessRepository, InMemoryDocumentRepository, InMemoryOnboardingRepository,
+            InMemoryUserRepository,
+        },
+        ports::repository::{AccessRepository, DocumentRepository, UserRepository},
+    };
+
+    #[tokio::test]
+    async fn onboarding_creates_an_admin_and_seeds_the_workspace() {
+        let users = Arc::new(InMemoryUserRepository::new());
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let access = Arc::new(InMemoryAccessRepository::default());
+
+        let onboarding = Onboarding::builder()
+            .user_repository(users.clone())
+            .onboarding_repository(Arc::new(InMemoryOnboardingRepository::new()))
+            .document_repository(documents.clone())
+            .access_repository(access.clone())
+            .build();
+
+        assert!(onboarding.run().await.unwrap());
+
+        let users = users.list_users().await.unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].role, "admin");
+
+        let indexes = documents
+            .list_documents(
+                None,
+                1,
+                &BTreeMap::from([("content_type".into(), "workspace-index".into())]),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(indexes.len(), 1);
+
+        let relations = access
+            .list_subject_relations(&SubjectId::user(users[0].id))
+            .await
+            .unwrap();
+        assert!(relations.iter().any(|relation| {
+            relation.object_type == "folder"
+                && relation.object_id.as_str() == WORKSPACE_FOLDER
+                && relation.relation == "viewer"
+        }));
     }
 }

@@ -48,8 +48,9 @@ append. Update rows older than 30 days are compacted hourly, keeping the newest
 deleted CRDT blocks on transaction commit (`skip_gc` is false), so each stored
 snapshot is already compacted; the hourly job only bounds the persisted update
 log.
-On a fresh database, onboarding creates a bootstrap user and logs its
-generated credentials once; protect the application logs.
+On a fresh database, onboarding creates a bootstrap user, seeds the demo
+workspace on the server, and logs the generated credentials once; protect the
+application logs.
 
 Log in with `POST /api/login` and JSON containing `username` and `password`. The
 returned session cookie is required for GraphQL and WebSocket routes. The
@@ -538,7 +539,7 @@ the sidebar is driven by a separate `workspace-index` document:
 
 Each page has a title, icon, generic text sections, and a checklist.
 Properties can be typed values, references, urls, dates, lists, dicts, and
-coordinates. A first run seeds a demo workspace with a welcome page, a feature
+coordinates. Onboarding seeds a demo workspace with a welcome page, a feature
 tour, a project hub, a launch checklist, and a shared-resources folder. The
 Project hub renders the launch checklist as a live view, the welcome page uses
 inline references and typed properties, and the Resources folder demonstrates

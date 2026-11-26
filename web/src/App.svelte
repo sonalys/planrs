@@ -40,7 +40,6 @@
   } from '@tanstack/svelte-table'
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
   import { fuzzyScore } from './lib/search'
-  import { createStarterWorkspace, type SeedFolder } from './lib/seed'
   import {
     accessObjectId,
     documentId,
@@ -489,9 +488,6 @@
     readJson<Record<string, string>>('pageTitles', {}),
   )
   const metadataSockets = new Map<DocumentId, DocumentSocket>()
-  let seeding = $state(false)
-  let seededOnce = $state(false)
-  let seedError = $state('')
   let creatingPage = $state(false)
   let devToolsOpen = $state(false)
 
@@ -10215,7 +10211,7 @@
 
   async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
     if (!requireOnline('Creating a page')) return
-    if (creatingPage || seeding) return
+    if (creatingPage) return
     const folder =
       targetFolder ?? selectedFolder ?? firstFolderWithFilter(pageTree)
     if (!folder) {
@@ -10242,45 +10238,6 @@
       editorError = errorText(error)
     } finally {
       creatingPage = false
-    }
-  }
-
-  async function seedStarterWorkspace(): Promise<void> {
-    if (seeding || seededOnce) return
-    const folders: SeedFolder[] = flattenFolders(pageTree)
-      .filter((folder) => Object.keys(folder.filter).length > 0)
-      .map((folder) => ({
-        id: folder.id,
-        name: folder.name,
-        filter: folder.filter,
-      }))
-    if (folders.length === 0) {
-      seedError = 'The page index has no folder filters to seed into.'
-      return
-    }
-    seeding = true
-    seedError = ''
-    try {
-      const result = await createStarterWorkspace({
-        folders,
-        userId: session?.user_id ?? null,
-        username: session?.username ?? '',
-        isAdmin,
-        createPage: (options) => createTemplatePage(options),
-        setPageUserProperties,
-        setRelation: (subject, objectType, objectId, relation) =>
-          workspace.setRelation(subject, objectType, objectId, relation),
-      })
-      seededOnce = true
-      for (const warning of result.warnings) showNotice(warning)
-      await resolvePageTree(true)
-      selectedFolderId = result.workspaceFolderId
-      await selectPage(result.welcomePageId)
-      showNotice('Starter workspace created.')
-    } catch (error) {
-      seedError = errorText(error)
-    } finally {
-      seeding = false
     }
   }
 
@@ -10319,9 +10276,6 @@
     try {
       const indexInfo = await ensureIndexDocument()
       await connectIndex(documentId(indexInfo.id))
-      if (indexInfo.created && indexInfo.pageCount === 0) {
-        await seedStarterWorkspace()
-      }
       void loadTrash()
     } catch (error) {
       indexError = errorText(error)
@@ -11751,7 +11705,6 @@
           class="new-page-button"
           onclick={() => void newPage()}
           disabled={creatingPage ||
-            seeding ||
             !selectedFolder ||
             !canWriteFolderKey(selectedFolder.filter.folder)}
         >
@@ -11835,9 +11788,7 @@
         oncontextmenu={(event) =>
           openContextMenu(event, { kind: 'root' })}
       >
-        {#if seeding}
-          <div class="sidebar-placeholder">Setting up your workspace…</div>
-        {:else if indexError}
+        {#if indexError}
           <div class="sidebar-placeholder error-text">{indexError}</div>
         {:else if !indexReady}
           <div class="sidebar-placeholder">Connecting page index…</div>
@@ -12407,12 +12358,6 @@
           <p class="error">{loginError}</p>
         {/if}
       </section>
-    {:else if seeding}
-      <div class="splash">
-        <div class="splash-mark">✦</div>
-        <h2>Setting up your workspace…</h2>
-        <p class="muted">Creating a welcome page, a checklist, and a reference property.</p>
-      </div>
     {:else if profileUserId}
       {#key profileUserId}
         <UserProfile
@@ -12509,27 +12454,15 @@
           {#if treeError}
             <p class="error">{treeError}</p>
           {/if}
-          {#if seedError}
-            <p class="error">{seedError}</p>
-          {/if}
-          {#if session && !seededOnce}
+          {#if DEV_TOOLS_ENABLED}
             <div class="folder-view-actions">
               <button
-                class="secondary"
-                onclick={() => void seedStarterWorkspace()}
-                disabled={seeding}
+                class="secondary button-with-icon"
+                onclick={openDevTools}
               >
-                Create starter pages
+                {@render pencilIcon()}
+                Edit page index
               </button>
-              {#if DEV_TOOLS_ENABLED}
-                <button
-                  class="secondary button-with-icon"
-                  onclick={openDevTools}
-                >
-                  {@render pencilIcon()}
-                  Edit page index
-                </button>
-              {/if}
             </div>
           {/if}
         </section>
@@ -12546,9 +12479,6 @@
           {/if}
           {#if treeError}
             <p class="error">{treeError}</p>
-          {/if}
-          {#if seedError}
-            <p class="error">{seedError}</p>
           {/if}
           {#if DEV_TOOLS_ENABLED}
             <div class="row">
@@ -13610,8 +13540,7 @@
       {@const canCreatePageHere =
         !!pageFolder &&
         canWriteFolderKey(pageFolder.filter.folder) &&
-        !creatingPage &&
-        !seeding}
+        !creatingPage}
       {#if pageWritable}
         <button
           role="menuitem"
@@ -13771,18 +13700,16 @@
       {@const canNewPage =
         !!folder &&
         canWriteFolderKey(folder.filter.folder) &&
-        !creatingPage &&
-        !seeding}
+        !creatingPage}
       {@const canNewSubfolder =
-        isAdmin && !!folder && !seeding &&
+        isAdmin && !!folder &&
         creatingFolderParentId !== target.folderId}
       {@const canRenameFolder =
-        isAdmin && !!folder && !seeding && renamingFolderId !== target.folderId}
+        isAdmin && !!folder && renamingFolderId !== target.folderId}
       {@const canDeleteFolder =
         isAdmin &&
         !!folder &&
         !creatingPage &&
-        !seeding &&
         (target.folderId.includes('.') || indexTree.nodes.length > 1)}
       {#if canNewPage}
         <button
@@ -13867,9 +13794,8 @@
       {@const canNewPage =
         !!selectedFolder &&
         canWriteFolderKey(selectedFolder.filter.folder) &&
-        !creatingPage &&
-        !seeding}
-      {@const canNewFolder = isAdmin && indexReady && !seeding}
+        !creatingPage}
+      {@const canNewFolder = isAdmin && indexReady}
       {@const canSelectAll = sidebarRows.length > 0}
       {@const canResolve = indexReady && !treeResolving}
       {#if canNewPage}
@@ -14505,22 +14431,12 @@ bun run dev</pre>
         {#if indexError}
           <p class="error">{indexError}</p>
         {/if}
-        {#if seedError}
-          <p class="error">{seedError}</p>
-        {/if}
         {#if orphanStatus}
           <p class="muted small">{orphanStatus}</p>
         {/if}
         <div class="row wrap">
-          <button onclick={() => void newPage()} disabled={creatingPage || seeding}>
+          <button onclick={() => void newPage()} disabled={creatingPage}>
             New page
-          </button>
-          <button
-            class="secondary"
-            onclick={() => void seedStarterWorkspace()}
-            disabled={seeding || seededOnce}
-          >
-            Create starter pages
           </button>
           <button
             class="secondary"
