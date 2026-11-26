@@ -1959,6 +1959,15 @@ tr.property-editing td {
   pointer-events: none;
 }
 
+.remote-selection-chips.inline {
+  position: static;
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+  max-width: 32%;
+  transform: none;
+}
+
 .remote-selection-chip {
   max-width: 100%;
   overflow: hidden;

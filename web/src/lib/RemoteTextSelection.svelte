@@ -11,9 +11,19 @@
      * highlight.
      */
     fallback?: 'none' | 'chip'
+    /** `chip` skips range rendering for offset-only selections. */
+    mode?: 'both' | 'chip'
+    /** Place chips in flow instead of overlaying the content. */
+    chipLayout?: 'overlay' | 'inline'
   }
 
-  let { text, selections, fallback = 'none' }: Props = $props()
+  let {
+    text,
+    selections,
+    fallback = 'none',
+    mode = 'both',
+    chipLayout = 'overlay',
+  }: Props = $props()
 
   interface RangeLayer {
     selection: AwarenessSelection
@@ -29,7 +39,8 @@
     const ranges: RangeLayer[] = []
     const chips: ChipLayer[] = []
     for (const selection of selections) {
-      const range = resolveTextSelection(text, selection)
+      const range =
+        mode === 'chip' ? null : resolveTextSelection(text, selection)
       if (range) ranges.push({ selection, ...range })
       else if (fallback === 'chip') chips.push({ selection })
     }
@@ -66,7 +77,11 @@
 {/if}
 
 {#if layers.chips.length > 0}
-  <div class="remote-selection-chips" aria-hidden="true">
+  <div
+    class="remote-selection-chips"
+    class:inline={chipLayout === 'inline'}
+    aria-hidden="true"
+  >
     {#each layers.chips as layer, index (layer.selection.clientId)}
       <span
         class="remote-selection-chip"

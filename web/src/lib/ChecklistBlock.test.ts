@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import ChecklistBlock from './ChecklistBlock.svelte'
+import type { AwarenessSelection } from './awareness'
 import type { ChecklistItemState } from './checklist'
 import { newDocumentId } from './ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
@@ -30,6 +31,7 @@ function setup(
     supported?: boolean
     canWriteSource?: boolean
     itemCanWrite?: boolean
+    remoteSelections?: Record<string, AwarenessSelection[]>
   } = {},
 ) {
   const items = options.items ?? [item()]
@@ -53,6 +55,7 @@ function setup(
     canWriteSource: () => options.canWriteSource ?? true,
     itemCanWrite: () => options.itemCanWrite ?? true,
     collaborationFor: () => null,
+    remoteSelections: options.remoteSelections ?? {},
     linkOptions: [],
     currentUser: null,
     users: [],
@@ -93,6 +96,30 @@ function setup(
 }
 
 describe('ChecklistBlock', () => {
+  it('shows a selection chip for linked property labels', () => {
+    const linked = item({ labelIsProperty: true })
+    setup({
+      items: [linked],
+      remoteSelections: {
+        [`checklist:${linked.targetId}`]: [
+          {
+            clientId: 7,
+            name: 'Alice',
+            color: '#123456',
+            anchor: 0,
+            head: 4,
+            text: '',
+            prefix: '',
+            suffix: '',
+          },
+        ],
+      },
+    })
+
+    expect(screen.getByText('Alice')).toBeInTheDocument()
+    expect(screen.getByText('selecting')).toBeInTheDocument()
+  })
+
   it('renders items with their checked state and plain-text labels', () => {
     const items = [
       item({ label: 'First task', done: false }),

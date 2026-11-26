@@ -2625,6 +2625,13 @@
     return element?.closest<HTMLElement>('[data-selection-key]') ?? null
   }
 
+  function privateSelectionHolder(holder: HTMLElement): boolean {
+    return (
+      holder.matches('.table-cell') ||
+      holder.dataset.selectionPrivate === 'true'
+    )
+  }
+
   function textOffsetWithin(
     root: HTMLElement,
     node: Node,
@@ -2657,9 +2664,10 @@
     const backward = active.selectionDirection === 'backward'
     const from = Math.min(start, end)
     const to = Math.max(start, end)
-    // Table cell values may belong to a source page the receiver cannot read.
-    // Publish offsets only; the reader maps them onto its own readable copy.
-    const privateText = holder.matches('.table-cell')
+    // Table cells and linked checklist labels may belong to a source page the
+    // receiver cannot read. Publish offsets only; readers map them onto their
+    // own readable copy.
+    const privateText = privateSelectionHolder(holder)
     return {
       key,
       anchor: backward ? end : start,
@@ -2684,14 +2692,6 @@
     const holder = selectionHolder(anchorNode)
     const key = holder?.dataset.selectionKey
     if (!holder || !key || !holder.contains(focusNode)) return null
-    // Rich text has its own collaborative cursor protocol.
-    if (
-      holder.closest(
-        '.rich-text-content, [contenteditable="true"], .ProseMirror',
-      )
-    ) {
-      return null
-    }
     const anchor = textOffsetWithin(
       holder,
       anchorNode,
@@ -2702,7 +2702,7 @@
     const from = Math.min(anchor, head)
     const to = Math.max(anchor, head)
     const value = holder.textContent ?? ''
-    const privateText = holder.matches('.table-cell')
+    const privateText = privateSelectionHolder(holder)
     return {
       key,
       anchor,
@@ -8367,6 +8367,8 @@
     if (networkOnline) void loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
+      // TODO(share): check whether an empty objectRelations response can make
+      // the dialog look empty in a cached or older client.
       const relations = await workspace.objectRelations(
         target.kind,
         target.id,
@@ -9978,7 +9980,24 @@
   {#if config && column}
     {@const cellValue = viewTableCellValue(config, row.$ref, column)}
     {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
-    <div class="table-cell">
+    {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
+    {@const cellSelections = cellRedacted
+      ? []
+      : (remoteSelections[cellSelectionKey] ?? [])}
+    {@const cellSelectionText = tableCellSelectionText(cellValue)}
+    <div
+      class="table-cell"
+      data-selection-key={cellSelectionKey}
+      data-selection-private="true"
+    >
+      {#if cellSelections.length > 0}
+        <RemoteTextSelection
+          text={cellSelectionText ?? ''}
+          selections={cellSelections}
+          fallback="chip"
+          mode={cellSelectionText === null ? 'chip' : 'both'}
+        />
+      {/if}
       {#if cellValue === undefined && !cellRedacted}
         <span class="muted">—</span>
       {:else}
@@ -10019,6 +10038,7 @@
       class:is-editing={editing}
       data-table-cell={cellSelectionKey}
       data-selection-key={cellSelectionKey}
+      data-selection-private="true"
       role={pageCanWrite && !editing ? 'button' : undefined}
       tabindex={pageCanWrite && !editing ? 0 : -1}
       onclick={pageCanWrite
@@ -10044,6 +10064,7 @@
           text={cellSelectionText ?? ''}
           selections={cellSelections}
           fallback="chip"
+          mode={cellSelectionText === null ? 'chip' : 'both'}
         />
       {/if}
       {#if cellValue === undefined && !cellRedacted}
@@ -11735,6 +11756,7 @@
                         pageCanWrite && checklistSourceCanWrite()}
                       itemCanWrite={checklistItemCanWrite}
                       collaborationFor={collaborationFor}
+                      remoteSelections={remoteSelections}
                       linkOptions={linkOptions}
                       currentUser={currentUserSummary}
                       users={userDirectory}

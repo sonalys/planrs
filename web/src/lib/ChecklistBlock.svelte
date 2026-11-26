@@ -8,6 +8,8 @@
     ChecklistItemState,
   } from './checklist'
   import type RichTextEditor from './RichTextEditor.svelte'
+  import type { AwarenessSelection } from './awareness'
+  import RemoteTextSelection from './RemoteTextSelection.svelte'
   import Icon from './Icon.svelte'
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
@@ -23,6 +25,7 @@
     canWriteSource: () => boolean
     itemCanWrite: (item: ChecklistItemState) => boolean
     collaborationFor: (key: string) => RichTextEditorProps['collaboration']
+    remoteSelections: Record<string, AwarenessSelection[]>
     linkOptions: RichTextEditorProps['referenceOptions']
     currentUser: RichTextEditorProps['currentUser']
     users: RichTextEditorProps['users']
@@ -72,6 +75,7 @@
     canWriteSource,
     itemCanWrite,
     collaborationFor,
+    remoteSelections,
     linkOptions,
     currentUser,
     users,
@@ -104,6 +108,12 @@
   <div class="checklist" role="list">
     {#each items as item (item.key)}
       {@const itemLabel = richTextToPlainText(item.label)}
+      {@const selectionKey = item.labelIsProperty
+        ? `checklist:${item.targetId}`
+        : null}
+      {@const rowSelections = selectionKey
+        ? (remoteSelections[selectionKey] ?? [])
+        : []}
       <div
         class="check-row"
         role="listitem"
@@ -139,7 +149,12 @@
           aria-label={`Mark ${itemLabel || labelName} complete`}
           onchange={() => onToggle(item)}
         />
-        <div class="check-label-editor" data-focus-key={`checklist:${item.targetId}`}>
+        <div
+          class="check-label-editor"
+          data-focus-key={`checklist:${item.targetId}`}
+          data-selection-key={selectionKey ?? undefined}
+          data-selection-private={selectionKey ? 'true' : undefined}
+        >
           {#if item.label === REDACTED_REFERENCE}
             <div class="redacted-checklist-label" title={REDACTED_REASON}>
               {REDACTED_REFERENCE}
@@ -184,6 +199,15 @@
             <div class="rich-text-loading" aria-hidden="true"></div>
           {/if}
         </div>
+        {#if rowSelections.length > 0}
+          <RemoteTextSelection
+            text=""
+            selections={rowSelections}
+            fallback="chip"
+            mode="chip"
+            chipLayout="inline"
+          />
+        {/if}
         {#if itemCanWrite(item) && canWriteSource()}
           <button
             type="button"

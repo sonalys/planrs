@@ -202,6 +202,7 @@ describe('seed page rendering', () => {
       canWriteSource: () => false,
       itemCanWrite: () => false,
       collaborationFor: () => null,
+      remoteSelections: {},
       linkOptions: [],
       currentUser: null,
       users: [],

@@ -72,6 +72,21 @@ describe('RemoteTextSelection', () => {
     expect(chip).toHaveTextContent('“gone”')
   })
 
+  it('renders offset-only selections as inline chips in chip mode', () => {
+    const { container } = render(RemoteTextSelection, {
+      text: '',
+      fallback: 'chip',
+      mode: 'chip',
+      chipLayout: 'inline',
+      selections: [selection({ anchor: 0, head: 3, text: '' })],
+    })
+
+    expect(container.querySelector('.remote-text-selections')).toBeNull()
+    const chips = container.querySelector('.remote-selection-chips')
+    expect(chips).toHaveClass('inline')
+    expect(chips).toHaveTextContent('selecting')
+  })
+
   it('does not render a chip fallback by default', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello',
