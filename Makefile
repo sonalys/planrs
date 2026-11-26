@@ -11,7 +11,7 @@ DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/nul
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	test fmt-check clippy web-install web-check web-build check verify
+	test fmt-check clippy web-install web-check web-test web-build check verify
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -56,9 +56,12 @@ web-install: ## Install the web dependencies
 web-check: ## Type-check the web application
 	cd web && bun run check
 
+web-test: ## Run the web test suite
+	cd web && bun run test
+
 web-build: ## Build the web application
 	cd web && bun run build
 
-check: fmt-check clippy test web-check ## Run the full CI check set
+check: fmt-check clippy test web-check web-test ## Run the full CI check set
 
 verify: check web-build ## Run CI checks and a production web build

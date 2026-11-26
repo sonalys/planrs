@@ -65,6 +65,10 @@ jobs:
         working-directory: web
         run: bun run check
 
+      - name: Test
+        working-directory: web
+        run: bun run test
+
       - name: Build
         working-directory: web
         run: bun run build

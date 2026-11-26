@@ -588,6 +588,47 @@ fn reference(id: DocumentId, label: &str, property: Option<&str>) -> String {
 mod tests {
     use super::*;
     use crate::adapters::repository::{InMemoryAccessRepository, InMemoryDocumentRepository};
+    use crate::auth::{AccessControl, DocumentMeta, Role};
+    use std::collections::BTreeSet;
+
+    fn collect_strings(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.push(text.clone()),
+            Value::Array(items) => {
+                for item in items {
+                    collect_strings(item, out);
+                }
+            }
+            Value::Object(entries) => {
+                for item in entries.values() {
+                    collect_strings(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn attribute(tag: &str, name: &str) -> Option<String> {
+        let marker = format!("{name}=\"");
+        let start = tag.find(&marker)? + marker.len();
+        let end = tag[start..].find('"')? + start;
+        Some(tag[start..end].to_string())
+    }
+
+    fn references(html: &str) -> Vec<(String, Option<String>, Option<String>)> {
+        html.split("<span ")
+            .skip(1)
+            .filter_map(|chunk| {
+                let tag = chunk.split('>').next()?;
+                let id = attribute(tag, "data-doc-ref")?;
+                Some((
+                    id,
+                    attribute(tag, "data-doc-section"),
+                    attribute(tag, "data-doc-property"),
+                ))
+            })
+            .collect()
+    }
 
     #[tokio::test]
     async fn seeds_index_pages_and_public_sharing() {
@@ -648,5 +689,164 @@ mod tests {
         assert!(public_relations.iter().any(|relation| {
             relation.object_type == "document" && relation.relation == "blocked"
         }));
+    }
+
+    #[tokio::test]
+    async fn seeded_pages_render_references_and_public_view_access() {
+        let documents = InMemoryDocumentRepository::default();
+        let access = InMemoryAccessRepository::default();
+        let actor = UserId::new();
+
+        create_starter_workspace(&documents, &access, actor, "admin")
+            .await
+            .unwrap();
+
+        let pages = documents
+            .list_documents(
+                None,
+                100,
+                &BTreeMap::from([("content_type".into(), PAGE_CONTENT_TYPE.into())]),
+                false,
+            )
+            .await
+            .unwrap();
+        let page_docs = pages
+            .iter()
+            .filter(|page| page.properties.get("parent").is_none())
+            .collect::<Vec<_>>();
+        let titles = page_docs
+            .iter()
+            .map(|page| {
+                (
+                    page.properties["title"].as_str().unwrap().to_string(),
+                    page.id,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        assert_eq!(
+            titles.keys().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "👋 Welcome to planrs".to_string(),
+                "🧭 Feature tour".to_string(),
+                "📚 Project hub".to_string(),
+                "🚀 Launch checklist".to_string(),
+                "📊 Release tracker".to_string(),
+                "🌐 Shared resources".to_string(),
+                "🔒 Private notes".to_string(),
+            ])
+        );
+
+        let known_ids = pages
+            .iter()
+            .map(|page| page.id.to_string())
+            .collect::<BTreeSet<_>>();
+        let mut refs_by_title = BTreeMap::new();
+        let mut snapshots = BTreeMap::new();
+
+        for page in &page_docs {
+            let title = page.properties["title"].as_str().unwrap().to_string();
+            let loaded = documents.load_document(page.id).await.unwrap().unwrap();
+            let snapshot = loaded.document.snapshot().unwrap();
+            assert_eq!(snapshot.shape.as_ref().unwrap().name, "page");
+
+            let mut section_ids = BTreeSet::new();
+            for section in &snapshot.page_sections {
+                let id = section["id"].as_str().unwrap();
+                assert!(section_ids.insert(id.to_string()), "duplicate section id");
+                let kind = section["type"].as_str().unwrap();
+                assert!(
+                    matches!(kind, "heading" | "text" | "checklist" | "view" | "table"),
+                    "unexpected section type {kind}"
+                );
+            }
+
+            let mut strings = Vec::new();
+            collect_strings(&Value::Array(snapshot.page_sections.clone()), &mut strings);
+            collect_strings(
+                &Value::Array(snapshot.sections.values().cloned().collect()),
+                &mut strings,
+            );
+            let refs = strings
+                .iter()
+                .flat_map(|value| references(value))
+                .collect::<Vec<_>>();
+            for (id, _, _) in &refs {
+                assert!(known_ids.contains(id), "reference to unknown document {id}");
+            }
+            refs_by_title.insert(title, refs);
+            snapshots.insert(page.id, snapshot);
+        }
+
+        for (source, target, property) in [
+            ("👋 Welcome to planrs", "🧭 Feature tour", "title"),
+            ("👋 Welcome to planrs", "📚 Project hub", "title"),
+            ("👋 Welcome to planrs", "🚀 Launch checklist", "title"),
+            ("👋 Welcome to planrs", "📊 Release tracker", "title"),
+            ("👋 Welcome to planrs", "🌐 Shared resources", "title"),
+            ("👋 Welcome to planrs", "🔒 Private notes", "title"),
+            ("👋 Welcome to planrs", "📚 Project hub", "Status"),
+            ("🧭 Feature tour", "🚀 Launch checklist", "title"),
+            ("📚 Project hub", "🧭 Feature tour", "title"),
+            ("🌐 Shared resources", "🔒 Private notes", "title"),
+        ] {
+            let target_id = titles[target].to_string();
+            assert!(
+                refs_by_title[source].iter().any(|(id, _, referenced)| {
+                    id == &target_id && referenced.as_deref() == Some(property)
+                }),
+                "{source} should reference {target} ({property})"
+            );
+        }
+
+        let welcome = snapshots[&titles["👋 Welcome to planrs"]]
+            .properties
+            .clone();
+        assert_eq!(
+            welcome["Related page"]["value"]["$ref"],
+            json!(titles["📚 Project hub"].to_string())
+        );
+        assert_eq!(welcome["Owner"]["value"]["$user"], json!(actor.to_string()));
+
+        let project = &snapshots[&titles["📚 Project hub"]];
+        let linked = project.sections["checklist"].as_array().unwrap();
+        assert_eq!(linked.len(), 1);
+        assert_eq!(
+            linked[0]["$ref"],
+            json!(titles["🚀 Launch checklist"].to_string())
+        );
+        assert_eq!(linked[0]["section"], json!("checklist"));
+
+        let tracker = &snapshots[&titles["📊 Release tracker"]];
+        let table = tracker
+            .page_sections
+            .iter()
+            .find(|section| section["type"] == json!("table"))
+            .expect("release tracker table section");
+        let cells = table["table"]["cells"].as_object().unwrap();
+        assert!(!cells.is_empty());
+        for cell in cells.values() {
+            let target = cell["$ref"].as_str().unwrap();
+            assert!(known_ids.contains(target));
+        }
+
+        let public_relations = access
+            .list_subject_relations(&SubjectId::public())
+            .await
+            .unwrap();
+        let public_control = AccessControl::new(
+            Role::Public,
+            public_relations,
+            pages
+                .iter()
+                .map(|page| DocumentMeta::from_properties(page.id, &page.properties)),
+        );
+        let shared = titles["🌐 Shared resources"];
+        let private = titles["🔒 Private notes"];
+        assert!(public_control.can_read_document_id(shared));
+        assert!(!public_control.can_write_document_id(shared));
+        assert!(!public_control.can_read_document_id(private));
+        assert!(!public_control.can_write_document_id(private));
+        assert!(!public_control.can_read_document_id(titles["👋 Welcome to planrs"]));
     }
 }
