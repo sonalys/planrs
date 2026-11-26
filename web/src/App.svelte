@@ -14,6 +14,7 @@
   import {
     cacheRoute,
     parseRoute,
+    profileRouteHash,
     readCachedRoute,
     routeHash,
     type AppRoute,
@@ -24,6 +25,8 @@
   import PagePicker from './lib/PagePicker.svelte'
   import Breadcrumb from './lib/Breadcrumb.svelte'
   import PresenceAvatars from './lib/PresenceAvatars.svelte'
+  import PageToc from './lib/PageToc.svelte'
+  import UserProfile from './lib/UserProfile.svelte'
   import {
     createTable,
     FlexRender,
@@ -370,6 +373,8 @@
   let sidebarResizeStartX = 0
   let sidebarResizeStartWidth = SIDEBAR_DEFAULT_WIDTH
   let mobileSidebarOpen = $state(false)
+  let tocOpen = $state(false)
+  let tocAvailable = $state(false)
 
   let booting = $state(true)
   let bootError = $state('')
@@ -400,14 +405,14 @@
   ]
   let collabDoc = $state.raw<Y.Doc | null>(null)
   let collabAwareness = $state.raw<Awareness | null>(null)
-  let collabUser = $state<{ name: string; color: string } | null>(null)
+  let collabUser = $state<{ id?: string; name: string; color: string } | null>(null)
   let collabUpdateTarget: { socket: DocumentSocket; token: number } | null = null
   let collabUpdateBuffer: Uint8Array[] = []
   let collabUpdateTimer: ReturnType<typeof setTimeout> | null = null
   const COLLAB_SEND_DELAY = 40
-  let awarenessUsers = $state<Array<{ clientId: number; name: string; color: string }>>(
-    [],
-  )
+  let awarenessUsers = $state<
+    Array<{ clientId: number; id?: string; name: string; color: string }>
+  >([])
   let pageActivity = $state<DocumentActivity | null>(null)
 
   let documents = $state<DocumentSummary[]>(
@@ -449,6 +454,7 @@
   let pageTree = $state<ResolvedFolder[]>([])
   let pageFolderMap = $state<Record<string, string>>({})
   let selectedFolderId = $state<string | null>(null)
+  let profileUserId = $state<string | null>(null)
   let networkOnline = $state(
     typeof navigator === 'undefined' || navigator.onLine,
   )
@@ -658,6 +664,7 @@
         : (selectedDocument?.deleted_at ?? null)
       : null,
   )
+  let propertiesOpen = $state(readJson<boolean>('propertiesOpen', true))
   let pageProperties = $derived.by(() => {
     const stored = selectedDocument?.properties ?? {}
     const crdt = snapshot.properties
@@ -676,6 +683,10 @@
       )
       .sort(([left], [right]) => left.localeCompare(right)),
   )
+  function toggleProperties(): void {
+    propertiesOpen = !propertiesOpen
+    cacheJson('propertiesOpen', propertiesOpen)
+  }
   let trashGroups = $derived.by(() => {
     const groups = new Map<string, DocumentSummary[]>()
     for (const document of trashDocuments) {
@@ -1248,6 +1259,13 @@
         ...(pageTree[0] ? { documents: folderDocuments(pageTree[0]) } : {}),
       },
     ]
+    if (profileUserId) {
+      items.push({
+        id: `profile:${profileUserId}`,
+        label: userLabel(profileUserId),
+      })
+      return items
+    }
     const pageId = selectedDocument?.id ?? null
     const folderId = pageId
       ? (pageFolderMap[pageId] ?? null)
@@ -1372,6 +1390,13 @@
     void copyLinkHash(hash, 'Section link copied.')
   }
 
+  function openPageFocus(focusKey: string): void {
+    if (!selectedId || focusKey === '') return
+    pushRoute(selectedId, selectedFolderId, focusKey)
+    focusedSectionKey = focusKey
+    restoreFocusKey(focusKey)
+  }
+
   function handleUnauthorized(error: unknown): boolean {
     if (error instanceof ApiError && error.status === 401) {
       session = null
@@ -1477,6 +1502,7 @@
 
   const REDACTED_REFERENCE = '[Redacted]'
   const REDACTED_REASON = 'You do not have access to this document.'
+  const CIRCULAR_REFERENCE = '[CIRCULAR REF]'
   const LINK_UNAVAILABLE = 'This link is not available.'
 
   function accessDocumentMetas(
@@ -2660,6 +2686,7 @@
   }
 
   function currentRouteHash(): string {
+    if (profileUserId) return profileRouteHash(profileUserId)
     const folder = findFolderById(pageTree, selectedFolderId)
     return routeHash(
       folderRouteKey(folder),
@@ -2673,8 +2700,24 @@
     folderId: string | null,
     focus: string | null = null,
   ): void {
+    profileUserId = null
     const folder = findFolderById(pageTree, folderId)
     const hash = routeHash(folderRouteKey(folder), pageId, focus)
+    if (hash !== location.hash) window.history.pushState(null, '', hash)
+    lastAppliedHash = hash
+    cacheRoute(hash)
+  }
+
+  function openUserProfile(userId: string | null | undefined): void {
+    if (!userId || userId === '*') return
+    if (publicMode && !session) return
+    settingsOpen = false
+    if (selectedId) closeSelectedPage()
+    profileUserId = userId
+    focusedSectionKey = null
+    selectedFolderId = null
+    mobileSidebarOpen = false
+    const hash = profileRouteHash(userId)
     if (hash !== location.hash) window.history.pushState(null, '', hash)
     lastAppliedHash = hash
     cacheRoute(hash)
@@ -2706,8 +2749,60 @@
     return wrapper.querySelector<HTMLElement>('.rich-text-content') ?? wrapper
   }
 
+  const flashTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
+
+  function flashTarget(element: HTMLElement): void {
+    const existing = flashTimers.get(element)
+    if (existing) clearTimeout(existing)
+    element.classList.remove('section-target-flash')
+    void element.offsetWidth
+    element.classList.add('section-target-flash')
+    flashTimers.set(
+      element,
+      setTimeout(() => {
+        element.classList.remove('section-target-flash')
+        flashTimers.delete(element)
+      }, 1600),
+    )
+  }
+
+  function scrollToTarget(element: HTMLElement): void {
+    const host = document.querySelector<HTMLElement>('.main')
+    if (!host) {
+      element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    const top =
+      element.getBoundingClientRect().top -
+      host.getBoundingClientRect().top +
+      host.scrollTop -
+      82
+    host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  }
+
   function restoreFocusKey(key: string | null, attempt = 0): void {
     if (!key || focusedSectionKey !== key) return
+    if (key.startsWith('toc:')) {
+      const [, sectionId = '', indexValue = '0'] = key.split(':')
+      const section = document.querySelector<HTMLElement>(
+        `[data-page-section="${CSS.escape(sectionId)}"]`,
+      )
+      const headings = section
+        ? [...section.querySelectorAll<HTMLElement>('h1, h2, h3')].filter(
+            (element) => (element.textContent ?? '').trim() !== '',
+          )
+        : []
+      const target = headings[Number(indexValue)] ?? null
+      if (!target) {
+        if (attempt < 40) {
+          setTimeout(() => restoreFocusKey(key, attempt + 1), 50)
+        }
+        return
+      }
+      scrollToTarget(target)
+      flashTarget(target.closest<HTMLElement>('[data-focus-key]') ?? target)
+      return
+    }
     const element = focusElementForKey(key)
     if (!element) {
       if (attempt < 40) {
@@ -2715,6 +2810,8 @@
       }
       return
     }
+    scrollToTarget(element)
+    flashTarget(element.closest<HTMLElement>('[data-focus-key]') ?? element)
     if (document.activeElement === element) return
     element.focus()
     suppressFocusClearUntil = Date.now() + 250
@@ -2749,6 +2846,11 @@
   async function applyRoute(route: AppRoute | null): Promise<boolean> {
     if (!route) return false
     if (publicMode && !session) {
+      if (route.profileId) {
+        leavePublicMode()
+        loginError = LINK_UNAVAILABLE
+        return false
+      }
       if (route.pageId) {
         try {
           const access = await api.getDocumentAccess(route.pageId)
@@ -2774,6 +2876,14 @@
         }
       }
     }
+    if (route.profileId) {
+      if (selectedId) closeSelectedPage()
+      profileUserId = route.profileId
+      selectedFolderId = null
+      focusedSectionKey = null
+      return true
+    }
+    profileUserId = null
     if (!route.folderKey && !route.pageId) {
       if (selectedId) closeSelectedPage()
       selectedFolderId = null
@@ -2999,7 +3109,11 @@
     }
   }
 
-  function collaborationIdentity(): { name: string; color: string } {
+  function collaborationIdentity(): {
+    id?: string
+    name: string
+    color: string
+  } {
     const id = session?.account_id ?? 'public'
     const username =
       session?.username?.trim() || (publicMode ? 'Guest' : '')
@@ -3008,6 +3122,7 @@
       hash = (hash * 31 + id.charCodeAt(index)) >>> 0
     }
     return {
+      ...(session?.account_id ? { id: session.account_id } : {}),
       name: username || `User ${id.slice(0, 6)}`,
       color: COLLAB_COLORS[hash % COLLAB_COLORS.length]!,
     }
@@ -3019,11 +3134,16 @@
 
   function refreshAwarenessUsers(awareness: Awareness): void {
     const seen = new Set<string>()
-    const users: Array<{ clientId: number; name: string; color: string }> = []
+    const users: Array<{
+      clientId: number
+      id?: string
+      name: string
+      color: string
+    }> = []
     for (const [clientId, state] of awareness.getStates()) {
       if (clientId === awareness.clientID) continue
       const user = state.user as
-        | { name?: unknown; color?: unknown }
+        | { id?: unknown; name?: unknown; color?: unknown }
         | undefined
       const name =
         typeof user?.name === 'string' ? user.name.trim() : ''
@@ -3033,6 +3153,9 @@
       seen.add(key)
       users.push({
         clientId,
+        ...(typeof user?.id === 'string' && user.id !== ''
+          ? { id: user.id }
+          : {}),
         name,
         color:
           typeof user?.color === 'string'
@@ -5976,9 +6099,8 @@
   ): string {
     const raw = referenceRawValues.get(key)
     if (raw === undefined) return ''
-    if (path.has(key) || path.size > 8) {
-      return referenceDisplayValue(raw)
-    }
+    if (path.has(key)) return CIRCULAR_REFERENCE
+    if (path.size > 8) return referenceDisplayValue(raw)
     if (typeof raw === 'string' && raw.includes('data-doc-ref')) {
       const container = document.createElement('div')
       container.innerHTML = raw
@@ -7246,10 +7368,10 @@
           return
         }
       }
-      if (!findFolderById(folders, selectedFolderId)) {
+      if (!profileUserId && !findFolderById(folders, selectedFolderId)) {
         selectedFolderId = firstFolderWithFilter(folders)?.id ?? null
       }
-      if (!selectedId) {
+      if (!selectedId && !profileUserId) {
         const first = firstPageInTree(folders)
         if (first) {
           selectedFolderId = folderMap[first.id] ?? selectedFolderId
@@ -10088,6 +10210,7 @@
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           onOpenDocument={(id) => void openDocumentReference(id)}
+          onOpenUser={openUserProfile}
         />
       {/if}
     </div>
@@ -10161,6 +10284,7 @@
             documents={propertyDocumentOptions}
             users={propertyUserOptions}
             onOpenDocument={(id) => void openDocumentReference(id)}
+            onOpenUser={openUserProfile}
           />
         {/if}
         {#if tableCellConfig(row.$ref, column) && pageCanWrite}
@@ -10514,6 +10638,20 @@
     <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
     <path d="M6 7v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7" />
   </svg>
+{/snippet}
+
+{#snippet personLink(person: ActivityPerson | null | undefined)}
+  {#if person && person.id !== '*' && person.username}
+    <button
+      type="button"
+      class="inline-user-link"
+      onclick={() => openUserProfile(person.id)}
+    >
+      {activityName(person)}
+    </button>
+  {:else}
+    {activityName(person)}
+  {/if}
 {/snippet}
 
 {#snippet closeIcon()}
@@ -11161,7 +11299,13 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="account-row">
+        <button
+          type="button"
+          class="account-row"
+          title={session ? `View ${displayUsername()}'s profile` : undefined}
+          disabled={!session}
+          onclick={() => openUserProfile(session?.account_id)}
+        >
           <span class="avatar" aria-hidden="true">
             {displayUsername().slice(0, 1).toUpperCase()}
           </span>
@@ -11175,7 +11319,7 @@
             class:offline={connectionStatus === 'offline'}
             title={connectionDetail || connectionStatus}
           ></span>
-        </div>
+        </button>
         {#if session}
         <button
           class="sidebar-action with-icon"
@@ -11262,11 +11406,11 @@
           onopenpage={openBreadcrumbPage}
         />
         {#if awarenessUsers.length > 0}
-          <PresenceAvatars users={awarenessUsers} />
+          <PresenceAvatars users={awarenessUsers} onopenuser={openUserProfile} />
         {/if}
       </div>
       <div class="topbar-actions">
-        {#if selectedId}
+        {#if selectedId && !profileUserId}
           {#if isAdmin}
             <button
               class="icon-button borderless"
@@ -11297,7 +11441,7 @@
             {@render trashIcon()}
           </button>
           {/if}
-        {:else if selectedFolder}
+        {:else if selectedFolder && !profileUserId}
           {#if isAdmin}
             <button
               class="icon-button borderless"
@@ -11400,6 +11544,15 @@
         <h2>Setting up your workspace…</h2>
         <p class="muted">Creating a welcome page, a checklist, and a reference property.</p>
       </div>
+    {:else if profileUserId}
+      {#key profileUserId}
+        <UserProfile
+          userId={profileUserId}
+          username={userLabel(profileUserId)}
+          color={accountAvatarColor(profileUserId)}
+          onOpenDocument={(id) => void openDocumentReference(id)}
+        />
+      {/key}
     {:else if !selectedId}
       {#if selectedFolder}
         <section class="folder-view">
@@ -11542,6 +11695,11 @@
       {/if}
     {:else}
       {#key selectedId}
+      <div
+        class="page-shell"
+        class:toc-visible={tocAvailable}
+        class:toc-open={tocAvailable && tocOpen}
+      >
       <article class="page">
         <div class="page-title-row">
           {#if initialLoaded}
@@ -11570,7 +11728,7 @@
           <div class="page-meta">
             {#if pageActivity?.author}
               <span>
-                Created by {activityName(pageActivity.author)}
+                Created by {@render personLink(pageActivity.author)}
                 {#if pageActivity.author_at}
                   at {formatTime(pageActivity.author_at)}
                 {/if}
@@ -11578,7 +11736,7 @@
             {/if}
             {#if pageActivity?.last_editor}
               <span>
-                Updated by {activityName(pageActivity.last_editor)}
+                Updated by {@render personLink(pageActivity.last_editor)}
                 {#if pageActivity.last_editor_at}
                   at {formatTime(pageActivity.last_editor_at)}
                 {/if}
@@ -11591,7 +11749,7 @@
                 <strong class="trash-meta-label">In Trash</strong>
                 ·
                 {#if pageActivity?.deleted_by}
-                  Deleted by {activityName(pageActivity.deleted_by)}
+                  Deleted by {@render personLink(pageActivity.deleted_by)}
                 {:else}
                   Deleted
                 {/if}
@@ -11617,177 +11775,156 @@
           </div>
 
           {#if userPageProperties.length > 0 || pageCanWrite}
-            <section class="page-properties" aria-label="Page properties">
-              <h2>Properties</h2>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>Value</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each userPageProperties as [name, value] (name)}
-                    {@const entry = propertyEntry(value)}
-                    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-                    <tr
-                      class:property-editing={editingProperty === name}
-                      class:property-row-editable={pageCanWrite &&
-                        editingProperty !== name}
-                      onclick={(event) => beginPropertyRowEdit(event, name)}
-                      onfocusout={(event) => {
-                        if (editingProperty !== name) return
-                        if (
-                          !event.currentTarget.contains(
-                            event.relatedTarget as Node | null,
-                          )
-                        ) {
-                          finishPropertyEdit()
-                        }
-                      }}
-                      onkeydown={(event) => {
-                        if (
-                          editingProperty === name &&
-                          event.key === 'Escape'
-                        ) {
-                          event.preventDefault()
-                          finishPropertyEdit()
-                        }
-                      }}
-                    >
-                      <td><code>{name}</code></td>
-                      <td>
-                        {#if editingProperty === name && pageCanWrite}
-                          <select
-                            value={entry.type}
-                            aria-label={`Type of ${name}`}
-                            onchange={(event) =>
-                              void changePropertyType(
-                                name,
-                                event.currentTarget.value as PropertyType,
-                                event,
-                              )}
-                          >
-                            {#each PROPERTY_TYPES as type (type)}
-                              <option value={type}>{type}</option>
-                            {/each}
-                          </select>
-                        {:else}
-                          <span class="property-type-label">{entry.type}</span>
-                        {/if}
-                      </td>
-                      <td>
-                        {#if editingProperty === name && pageCanWrite}
-                          <div
-                            class="property-editor-shell"
-                            data-property-editor={name}
-                          >
-                            <PropertyValueEditor
-                              value={value}
+            <section
+              class="page-properties"
+              class:collapsed={!propertiesOpen}
+              aria-label="Page properties"
+            >
+              <h2>
+                <button
+                  type="button"
+                  class="page-properties-toggle"
+                  aria-expanded={propertiesOpen}
+                  aria-controls="page-properties-table"
+                  onclick={() => toggleProperties()}
+                >
+                  <svg
+                    class="properties-chevron"
+                    viewBox="0 0 16 16"
+                    width="12"
+                    height="12"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 4l4 4-4 4" />
+                  </svg>
+                  <span>Properties</span>
+                </button>
+              </h2>
+              {#if propertiesOpen}
+                <table id="page-properties-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>Value</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each userPageProperties as [name, value] (name)}
+                      {@const entry = propertyEntry(value)}
+                      <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+                      <tr
+                        class:property-editing={editingProperty === name}
+                        class:property-row-editable={pageCanWrite &&
+                          editingProperty !== name}
+                        onclick={(event) => beginPropertyRowEdit(event, name)}
+                        onfocusout={(event) => {
+                          if (editingProperty !== name) return
+                          if (
+                            !event.currentTarget.contains(
+                              event.relatedTarget as Node | null,
+                            )
+                          ) {
+                            finishPropertyEdit()
+                          }
+                        }}
+                        onkeydown={(event) => {
+                          if (
+                            editingProperty === name &&
+                            event.key === 'Escape'
+                          ) {
+                            event.preventDefault()
+                            finishPropertyEdit()
+                          }
+                        }}
+                      >
+                        <td><code>{name}</code></td>
+                        <td>
+                          {#if editingProperty === name && pageCanWrite}
+                            <select
+                              value={entry.type}
+                              aria-label={`Type of ${name}`}
+                              onchange={(event) =>
+                                void changePropertyType(
+                                  name,
+                                  event.currentTarget.value as PropertyType,
+                                  event,
+                                )}
+                            >
+                              {#each PROPERTY_TYPES as type (type)}
+                                <option value={type}>{type}</option>
+                              {/each}
+                            </select>
+                          {:else}
+                            <span class="property-type-label">{entry.type}</span>
+                          {/if}
+                        </td>
+                        <td>
+                          {#if editingProperty === name && pageCanWrite}
+                            <div
+                              class="property-editor-shell"
+                              data-property-editor={name}
+                            >
+                              <PropertyValueEditor
+                                value={value}
+                                documents={propertyDocumentOptions}
+                                users={propertyUserOptions}
+                                readOnly={!pageCanWrite}
+                                showType={false}
+                                onchange={(next) =>
+                                  void savePageProperties({ [name]: next })}
+                              />
+                            </div>
+                          {:else}
+                            <PropertyValueDisplay
+                              {value}
                               documents={propertyDocumentOptions}
                               users={propertyUserOptions}
-                              readOnly={!pageCanWrite}
-                              showType={false}
-                              onchange={(next) =>
-                                void savePageProperties({ [name]: next })}
+                              onOpenDocument={(id) =>
+                                void openDocumentReference(id)}
+                              onOpenUser={openUserProfile}
                             />
-                          </div>
-                        {:else}
-                          <PropertyValueDisplay
-                            {value}
-                            documents={propertyDocumentOptions}
-                            users={propertyUserOptions}
-                            onOpenDocument={(id) =>
-                              void openDocumentReference(id)}
-                          />
-                        {/if}
-                      </td>
-                      <td>
-                        {#if editingProperty === name && pageCanWrite}
-                          <button
-                            class="row-action property-row-delete"
-                            title={`Delete property ${name}`}
-                            aria-label={`Delete property ${name}`}
-                            onclick={() => confirmRemovePageProperty(name)}
-                          >
-                            {@render trashIcon()}
-                          </button>
-                        {:else if pageCanWrite}
-                          <button
-                            class="row-action property-row-edit"
-                            title={`Edit ${name}`}
-                            aria-label={`Edit ${name}`}
-                            onclick={(event) => {
-                              event.stopPropagation()
-                              void startPropertyEdit(name)
-                            }}
-                          >
-                            {@render pencilIcon()}
-                          </button>
-                        {/if}
-                      </td>
-                    </tr>
-                  {/each}
-                  {#if pageCanWrite}
-                    <tr class="new-property-row">
-                      <td>
-                        <input
-                          bind:value={newPropertyName}
-                          placeholder="property-name"
-                          aria-label="New property name"
-                          onkeydown={(event) => {
-                            if (event.key === 'Enter') {
-                              event.preventDefault()
-                              void addPageProperty()
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>
-                        <select
-                          bind:value={newPropertyType}
-                          aria-label="New property type"
-                        >
-                          {#each PROPERTY_TYPES as type (type)}
-                            <option value={type}>{type}</option>
-                          {/each}
-                        </select>
-                      </td>
-                      <td>
-                        {#if newPropertyType === 'reference'}
-                          <select
-                            bind:value={newPropertyValue}
-                            aria-label="New property value"
-                          >
-                            <option value="">Choose a document…</option>
-                            {#each propertyDocumentOptions as option (option.id)}
-                              <option value={option.id}>{option.title}</option>
-                            {/each}
-                          </select>
-                        {:else if newPropertyType === 'user'}
-                          <select
-                            bind:value={newPropertyValue}
-                            aria-label="New property value"
-                          >
-                            <option value="">Choose a user…</option>
-                            {#each propertyUserOptions as option (option.id)}
-                              <option value={option.id}>@{option.username}</option>
-                            {/each}
-                          </select>
-                        {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
-                          <span class="muted small">
-                            Add, then fill the children below.
-                          </span>
-                        {:else}
+                          {/if}
+                        </td>
+                        <td>
+                          {#if editingProperty === name && pageCanWrite}
+                            <button
+                              class="row-action property-row-delete"
+                              title={`Delete property ${name}`}
+                              aria-label={`Delete property ${name}`}
+                              onclick={() => confirmRemovePageProperty(name)}
+                            >
+                              {@render trashIcon()}
+                            </button>
+                          {:else if pageCanWrite}
+                            <button
+                              class="row-action property-row-edit"
+                              title={`Edit ${name}`}
+                              aria-label={`Edit ${name}`}
+                              onclick={(event) => {
+                                event.stopPropagation()
+                                void startPropertyEdit(name)
+                              }}
+                            >
+                              {@render pencilIcon()}
+                            </button>
+                          {/if}
+                        </td>
+                      </tr>
+                    {/each}
+                    {#if pageCanWrite}
+                      <tr class="new-property-row">
+                        <td>
                           <input
-                            type={newPropertyType === 'date'
-                              ? 'date'
-                              : 'text'}
-                            bind:value={newPropertyValue}
-                            placeholder="value"
-                            aria-label="New property value"
+                            bind:value={newPropertyName}
+                            placeholder="property-name"
+                            aria-label="New property name"
                             onkeydown={(event) => {
                               if (event.key === 'Enter') {
                                 event.preventDefault()
@@ -11795,21 +11932,73 @@
                               }
                             }}
                           />
-                        {/if}
-                      </td>
-                      <td>
-                        <button
-                          class="secondary small"
-                          onclick={() => void addPageProperty()}
-                          disabled={newPropertyName.trim() === ''}
-                        >
-                          Add
-                        </button>
-                      </td>
-                    </tr>
-                  {/if}
-                </tbody>
-              </table>
+                        </td>
+                        <td>
+                          <select
+                            bind:value={newPropertyType}
+                            aria-label="New property type"
+                          >
+                            {#each PROPERTY_TYPES as type (type)}
+                              <option value={type}>{type}</option>
+                            {/each}
+                          </select>
+                        </td>
+                        <td>
+                          {#if newPropertyType === 'reference'}
+                            <select
+                              bind:value={newPropertyValue}
+                              aria-label="New property value"
+                            >
+                              <option value="">Choose a document…</option>
+                              {#each propertyDocumentOptions as option (option.id)}
+                                <option value={option.id}>{option.title}</option>
+                              {/each}
+                            </select>
+                          {:else if newPropertyType === 'user'}
+                            <select
+                              bind:value={newPropertyValue}
+                              aria-label="New property value"
+                            >
+                              <option value="">Choose a user…</option>
+                              {#each propertyUserOptions as option (option.id)}
+                                <option value={option.id}>@{option.username}</option>
+                              {/each}
+                            </select>
+                          {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
+                            <span class="muted small">
+                              Add, then fill the children below.
+                            </span>
+                          {:else}
+                            <input
+                              type={newPropertyType === 'date'
+                                ? 'date'
+                                : 'text'}
+                              bind:value={newPropertyValue}
+                              placeholder="value"
+                              aria-label="New property value"
+                              onkeydown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault()
+                                  void addPageProperty()
+                                }
+                              }}
+                            />
+                          {/if}
+                        </td>
+                        <td>
+                          <button
+                            class="secondary small"
+                            onclick={() => void addPageProperty()}
+                            disabled={newPropertyName.trim() === ''}
+                          >
+                            Add
+                          </button>
+                        </td>
+                      </tr>
+                    {/if}
+                  </tbody>
+                </table>
+              {/if}
             </section>
           {/if}
 
@@ -11937,6 +12126,7 @@
                         referenceValueResolver={resolveReferenceValue}
                       referencePropertyValueResolver={resolveReferencePropertyValue}
                       onOpenReference={openDocumentReference}
+                      onOpenUser={openUserProfile}
                       loadReferenceTarget={loadReferenceTarget}
                         referenceValues={referenceValues}
                               onreferenceschange={(ids) =>
@@ -12214,6 +12404,7 @@
                       referenceValueResolver={resolveReferenceValue}
                       referencePropertyValueResolver={resolveReferencePropertyValue}
                       onOpenReference={openDocumentReference}
+                      onOpenUser={openUserProfile}
                       loadReferenceTarget={loadReferenceTarget}
                       referenceValues={referenceValues}
                         onreferenceschange={(ids) =>
@@ -12306,6 +12497,15 @@
           {/if}
         {/if}
       </article>
+      <PageToc
+        pageId={selectedId}
+        onstatechange={(state) => {
+          tocOpen = state.open
+          tocAvailable = state.available
+        }}
+        onopen={openPageFocus}
+      />
+      </div>
       {/key}
     {/if}
   </main>
@@ -13021,7 +13221,13 @@
                     </span>
                     <div class="user-identity">
                       <div class="user-name-line">
-                        <strong>{user.username}</strong>
+                        <button
+                          type="button"
+                          class="inline-user-link user-name-link"
+                          onclick={() => openUserProfile(user.id)}
+                        >
+                          {user.username}
+                        </button>
                         {#if isSelf}
                           <span class="you-pill">You</span>
                         {/if}
@@ -13160,7 +13366,13 @@
         {#each accountUsers as user (user.id)}
           <li class="share-row">
             <div class="user-identity">
-              <strong>{user.username}</strong>
+              <button
+                type="button"
+                class="inline-user-link user-name-link"
+                onclick={() => openUserProfile(user.id)}
+              >
+                {user.username}
+              </button>
               <span class="muted small">
                 {user.role}{user.id === session?.account_id ? ' · you' : ''}
               </span>

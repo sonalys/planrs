@@ -19,6 +19,7 @@
   --shadow: 0 10px 30px rgba(15, 15, 15, 0.12);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --toc-edge: 16px;
   color-scheme: light dark;
 }
 
@@ -752,8 +753,24 @@ button.folder-icon {
   display: flex;
   align-items: center;
   gap: 7px;
+  width: 100%;
   padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.account-row:disabled {
+  cursor: default;
 }
 
 .avatar {
@@ -927,6 +944,26 @@ button.folder-icon {
   padding: 58px 48px 140px;
 }
 
+.page-shell {
+  width: 100%;
+  min-height: calc(100vh - 44px);
+  padding-right: 0;
+  transition: padding-right 160ms ease;
+}
+
+.page-shell.toc-visible {
+  padding-right: calc(var(--toc-edge) + 28px);
+}
+
+.page-shell.toc-open {
+  padding-right: calc(var(--toc-edge) + 288px);
+}
+
+.page-shell > .page {
+  width: min(760px, 100%);
+  margin: 0 auto;
+}
+
 .page-title-row {
   display: flex;
   align-items: center;
@@ -986,6 +1023,25 @@ button.folder-icon {
   font-size: 12px;
 }
 
+.inline-user-link {
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  cursor: pointer;
+}
+
+.inline-user-link:hover,
+.inline-user-link:focus-visible {
+  color: var(--text);
+  text-decoration-color: currentColor;
+  outline: none;
+}
+
 .page-properties {
   margin: 0 0 28px;
 }
@@ -996,6 +1052,40 @@ button.folder-icon {
   font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+.page-properties.collapsed h2 {
+  margin-bottom: 0;
+}
+
+.page-properties-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 2px;
+  margin: 0 0 0 -2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.page-properties-toggle:hover {
+  background: var(--hover);
+}
+
+.properties-chevron {
+  flex: none;
+  transform: rotate(90deg);
+  transition: transform 120ms ease;
+}
+
+.page-properties.collapsed .properties-chevron {
+  transform: rotate(0deg);
 }
 
 .page-properties table {
@@ -1311,6 +1401,23 @@ tr.property-editing td {
 
 .page-block.dragging {
   opacity: 0.45;
+}
+
+.section-target-flash {
+  animation: section-target-flash 1.6s ease-out;
+  border-radius: 4px;
+}
+
+@keyframes section-target-flash {
+  0% {
+    background-color: transparent;
+  }
+  12% {
+    background-color: var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
 }
 
 .page-section-dropzone {
@@ -1857,6 +1964,19 @@ tr.property-editing td {
   text-decoration: underline dotted;
 }
 
+.rich-text-content .document-reference.reference-circular {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bad-bg);
+  color: var(--bad);
+  text-decoration: underline dotted;
+  cursor: help;
+}
+
+.rich-text-content .document-reference.reference-circular:hover {
+  background: var(--bad-bg);
+}
+
 .reference-picker {
   position: fixed;
   z-index: 40;
@@ -2182,6 +2302,21 @@ tr.property-editing td {
 .property-user {
   color: var(--accent);
   font-weight: 500;
+}
+
+.property-user-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.property-user-link:hover,
+.property-user-link:focus-visible {
+  text-decoration: underline;
+  outline: none;
 }
 
 .rich-text-content a:hover {
@@ -4410,6 +4545,20 @@ button:disabled {
   white-space: nowrap;
 }
 
+.user-name-link {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-name-link:hover,
+.user-name-link:focus-visible {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
 .you-pill {
   padding: 0 6px;
   border-radius: 999px;
@@ -4814,6 +4963,11 @@ th {
 
   .page {
     padding: 36px 22px 100px;
+  }
+
+  .page-shell.toc-visible,
+  .page-shell.toc-open {
+    padding-right: 0;
   }
 
   .page-title-input {

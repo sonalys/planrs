@@ -1,0 +1,437 @@
+<script lang="ts">
+  import { tick } from 'svelte'
+  import { cacheJson, readJson } from './offline'
+
+  interface Props {
+    pageId?: string | null
+    onstatechange?: (state: { open: boolean; available: boolean }) => void
+    onopen?: (focusKey: string) => void
+  }
+
+  interface TocHeading {
+    element: HTMLElement
+    text: string
+    level: number
+    focusKey: string
+  }
+
+  let {
+    pageId = null,
+    onstatechange,
+    onopen,
+  }: Props = $props()
+
+  let headings = $state.raw<TocHeading[]>([])
+  let open = $state(readJson<boolean>('tocOpen', false))
+  let activeIndex = $state(-1)
+
+  function setOpen(value: boolean): void {
+    open = value
+    cacheJson('tocOpen', value)
+  }
+
+  $effect(() => {
+    onstatechange?.({ open, available: headings.length > 0 })
+  })
+
+  let observer: MutationObserver | null = null
+  let scanTimer: ReturnType<typeof setTimeout> | null = null
+  let frame = 0
+
+  function scan(): void {
+    const page = document.querySelector<HTMLElement>('.page')
+    if (!page) {
+      headings = []
+      activeIndex = -1
+      return
+    }
+    const next: TocHeading[] = []
+    const sectionCounts = new Map<string, number>()
+    for (const element of page.querySelectorAll<HTMLElement>(
+      '.page-block.text-block .section-editor .rich-text-content h1, ' +
+        '.page-block.text-block .section-editor .rich-text-content h2, ' +
+        '.page-block.text-block .section-editor .rich-text-content h3',
+    )) {
+      const text = (element.textContent ?? '').replace(/\s+/g, ' ').trim()
+      if (text === '') continue
+      const sectionId =
+        element.closest<HTMLElement>('[data-page-section]')?.dataset
+          .pageSection ?? ''
+      const index = sectionCounts.get(sectionId) ?? 0
+      sectionCounts.set(sectionId, index + 1)
+      const focusKey =
+        sectionId === '' ? '' : `toc:${sectionId}:${index}`
+      next.push({
+        element,
+        text,
+        level: Number(element.tagName.slice(1)) || 2,
+        focusKey,
+      })
+    }
+    const previous = headings
+    const unchanged =
+      previous.length === next.length &&
+      next.every(
+        (heading, index) =>
+          previous[index]?.element === heading.element &&
+          previous[index]?.text === heading.text &&
+          previous[index]?.level === heading.level &&
+          previous[index]?.focusKey === heading.focusKey,
+      )
+    if (!unchanged) headings = next
+    if (next.length === 0) {
+      activeIndex = -1
+    } else {
+      requestAnimationFrame(updateActive)
+    }
+  }
+  function scheduleScan(): void {
+    if (scanTimer !== null) return
+    scanTimer = setTimeout(() => {
+      scanTimer = null
+      scan()
+    }, 120)
+  }
+
+  function updateActive(): void {
+    if (frame !== 0) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      const host = document.querySelector<HTMLElement>('.main')
+      if (!host) return
+      const list = headings
+      const threshold = host.getBoundingClientRect().top + 90
+      let next = -1
+      for (let index = 0; index < list.length; index += 1) {
+        const heading = list[index]
+        if (!heading?.element.isConnected) continue
+        if (heading.element.getBoundingClientRect().top <= threshold) {
+          next = index
+        } else {
+          break
+        }
+      }
+      if (next !== activeIndex) activeIndex = next
+    })
+  }
+
+  function goTo(index: number): void {
+    const heading = headings[index]
+    if (!heading) return
+    const mobile = window.matchMedia('(max-width: 860px)').matches
+    if (onopen && heading.focusKey !== '') {
+      onopen(heading.focusKey)
+      activeIndex = index
+      if (mobile) open = false
+      return
+    }
+    const host = document.querySelector<HTMLElement>('.main')
+    if (!host) return
+    const top =
+      heading.element.getBoundingClientRect().top -
+      host.getBoundingClientRect().top +
+      host.scrollTop -
+      72
+    host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    activeIndex = index
+    if (mobile) open = false
+  }
+
+  $effect(() => {
+    pageId
+    void tick().then(() => {
+      scan()
+      const page = document.querySelector<HTMLElement>('.page')
+      observer?.disconnect()
+      observer = null
+      if (!page) return
+      observer = new MutationObserver(scheduleScan)
+      observer.observe(page, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      })
+    })
+    return () => {
+      observer?.disconnect()
+      observer = null
+      if (scanTimer !== null) {
+        clearTimeout(scanTimer)
+        scanTimer = null
+      }
+      if (frame !== 0) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+    }
+  })
+
+  $effect(() => {
+    const host = document.querySelector<HTMLElement>('.main')
+    const onScroll = () => updateActive()
+    host?.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll)
+    return () => {
+      host?.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
+  })
+</script>
+
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key !== 'Escape' || !open) return
+    event.preventDefault()
+    setOpen(false)
+  }}
+/>
+
+{#if headings.length > 0}
+  {#if open}
+    <button
+      type="button"
+      class="page-toc-backdrop"
+      aria-label="Close contents"
+      onclick={() => setOpen(false)}
+    ></button>
+  {/if}
+  <div class="page-toc" class:open>
+    {#if open}
+      <aside class="page-toc-panel" id="page-toc-panel" aria-label="Table of contents">
+        <header class="page-toc-header">
+          <span>Contents</span>
+          <button
+            type="button"
+            class="page-toc-close"
+            aria-label="Close table of contents"
+            onclick={() => setOpen(false)}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </header>
+        <nav class="page-toc-list" aria-label="Page headings">
+          <ul>
+            {#each headings as heading, index (heading.element)}
+              <li>
+                <button
+                  type="button"
+                  class:active={index === activeIndex}
+                  style={`padding-left: ${8 + (heading.level - 1) * 12}px`}
+                  onclick={() => goTo(index)}
+                >
+                  {heading.text}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </nav>
+      </aside>
+    {/if}
+    <button
+      type="button"
+      class="page-toc-tab"
+      aria-expanded={open}
+      aria-controls="page-toc-panel"
+      aria-label={open ? 'Collapse contents' : 'Open contents'}
+      title={open ? 'Collapse contents' : 'Open contents'}
+      onclick={() => setOpen(!open)}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M8 6h13M8 12h13M8 18h13" />
+        <path d="M3 6h.01M3 12h.01M3 18h.01" />
+      </svg>
+      <span class="page-toc-tab-label">Contents</span>
+    </button>
+  </div>
+{/if}
+
+<style>
+  .page-toc {
+    position: fixed;
+    top: 44px;
+    right: var(--toc-edge, 16px);
+    z-index: 32;
+    display: flex;
+    align-items: flex-start;
+    height: calc(100vh - 44px);
+  }
+
+  .page-toc-backdrop {
+    display: none;
+  }
+
+  .page-toc-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 28px;
+    height: 96px;
+    padding: 11px 3px;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+    box-shadow: none;
+  }
+
+  .page-toc-tab:hover,
+  .page-toc.open .page-toc-tab {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .page-toc-tab-label {
+    writing-mode: vertical-rl;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .page-toc-panel {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    width: min(260px, calc(100vw - 48px));
+    height: calc(100vh - 44px);
+    max-height: none;
+    padding: 14px 12px;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    background: var(--page);
+    box-shadow: none;
+    animation: page-toc-slide 160ms ease-out;
+  }
+
+  @keyframes page-toc-slide {
+    from {
+      opacity: 0;
+      transform: translateX(14px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  .page-toc-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 4px 8px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .page-toc-close {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .page-toc-close:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .page-toc-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .page-toc-list ul {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .page-toc-list button {
+    display: block;
+    width: 100%;
+    padding: 6px 8px;
+    overflow: hidden;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .page-toc-list button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .page-toc-list button.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  @media (max-width: 860px) {
+    .page-toc {
+      z-index: 40;
+    }
+
+    .page-toc-panel {
+      width: min(300px, 85vw);
+    }
+
+    .page-toc-backdrop {
+      display: block;
+      position: fixed;
+      inset: 44px 0 0;
+      z-index: 39;
+      padding: 0;
+      border: 0;
+      background: rgba(15, 15, 15, 0.35);
+      cursor: default;
+    }
+  }
+</style>

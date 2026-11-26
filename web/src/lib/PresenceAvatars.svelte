@@ -3,15 +3,22 @@
     clientId: number
     name: string
     color: string
+    id?: string
   }
 
   interface Props {
     users: PresenceUser[]
     avatarSize?: number
     overlap?: number
+    onopenuser?: (id: string) => void
   }
 
-  let { users, avatarSize = 24, overlap = 5 }: Props = $props()
+  let {
+    users,
+    avatarSize = 24,
+    overlap = 5,
+    onopenuser,
+  }: Props = $props()
 
   let host = $state<HTMLDivElement | null>(null)
   let counterButton = $state<HTMLButtonElement | null>(null)
@@ -112,6 +119,7 @@
       <p class="presence-popover-heading">Viewing this page</p>
       <ul class="presence-list">
         {#each users as user (user.clientId)}
+          {@const personId = user.id ?? ''}
           <li class="presence-person">
             <span
               class="presence-person-avatar"
@@ -120,9 +128,23 @@
             >
               {user.name.slice(0, 1).toUpperCase()}
             </span>
-            <span class="presence-person-name" title={user.name}>
-              {user.name}
-            </span>
+            {#if onopenuser && personId !== ''}
+              <button
+                type="button"
+                class="presence-person-name presence-person-link"
+                title={user.name}
+                onclick={() => {
+                  open = false
+                  onopenuser(personId)
+                }}
+              >
+                {user.name}
+              </button>
+            {:else}
+              <span class="presence-person-name" title={user.name}>
+                {user.name}
+              </span>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -254,5 +276,21 @@
     font-size: 13px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .presence-person-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .presence-person-link:hover,
+  .presence-person-link:focus-visible {
+    color: var(--accent);
+    outline: none;
   }
 </style>

@@ -14,6 +14,7 @@
     documents: DocumentOption[]
     users?: UserOption[]
     onOpenDocument: (id: string) => void
+    onOpenUser?: (id: string) => void
   }
 
   let {
@@ -21,6 +22,7 @@
     documents,
     users = [],
     onOpenDocument,
+    onOpenUser,
   }: Props = $props()
 
   type PropertyType =
@@ -148,6 +150,13 @@
     event.stopPropagation()
     onOpenDocument(id)
   }
+
+  function openUser(event: MouseEvent, id: string): void {
+    if (!onOpenUser) return
+    event.preventDefault()
+    event.stopPropagation()
+    onOpenUser(id)
+  }
 </script>
 
 {#snippet scalar(type: PropertyType, input: unknown)}
@@ -162,6 +171,14 @@
   {:else if type === 'user'}
     {#if userId(input) === ''}
       <span class="muted">—</span>
+    {:else if onOpenUser}
+      <button
+        type="button"
+        class="property-user property-user-link"
+        onclick={(event) => openUser(event, userId(input))}
+      >
+        @{userName(userId(input))}
+      </button>
     {:else}
       <span class="property-user">@{userName(userId(input))}</span>
     {/if}

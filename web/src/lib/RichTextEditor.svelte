@@ -581,6 +581,7 @@
       section: string | null,
       property: string | null,
     ) => void
+    onOpenUser?: (id: string) => void
     referenceValueResolver?: (
       id: string,
       section: string,
@@ -614,6 +615,7 @@
     currentUser = null,
     onDocumentReferencePick,
     onOpenReference,
+    onOpenUser,
     referenceValueResolver,
     referencePropertyValueResolver,
     loadReferenceTarget,
@@ -923,11 +925,19 @@
       const property = element.getAttribute('data-doc-property') || ''
       const redacted =
         referenceValues[`${id}|${section}|${property}`] === '[Redacted]'
+      const circular =
+        referenceValues[`${id}|${section}|${property}`] === '[CIRCULAR REF]'
       element.classList.toggle('reference-redacted', redacted)
+      element.classList.toggle('reference-circular', circular)
       if (redacted) {
         element.setAttribute(
           'title',
           'You do not have access to this document.',
+        )
+      } else if (circular) {
+        element.setAttribute(
+          'title',
+          'This reference points back to itself.',
         )
       } else {
         element.removeAttribute('title')
@@ -1658,6 +1668,22 @@
     })
     const openLink = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null
+      const mention = target?.closest('[data-user-id]')
+      if (
+        mention &&
+        editorElement?.contains(mention) &&
+        onOpenUser &&
+        !event.metaKey &&
+        !event.ctrlKey
+      ) {
+        const userId = mention.getAttribute('data-user-id') ?? ''
+        if (userId !== '') {
+          event.preventDefault()
+          event.stopPropagation()
+          onOpenUser(userId)
+          return
+        }
+      }
       const reference = target?.closest('[data-doc-ref]')
       if (reference && editorElement?.contains(reference) && editor) {
         const docId = reference.getAttribute('data-doc-ref') ?? ''

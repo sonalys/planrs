@@ -15,6 +15,7 @@ use crate::{
         AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
         DocumentActivity, DocumentRepository, DocumentSectionChange, DocumentSummary,
         DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
+        UserDocumentActivity,
     },
 };
 
@@ -626,6 +627,7 @@ impl DocumentRepository for PostgresRepository {
             sqlx::query(
                 "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, \
                  state_current = true, updated_at = now(), \
+                 author_id = COALESCE(author_id, $5), \
                  properties = COALESCE( \
                      $4::jsonb || jsonb_strip_nulls(jsonb_build_object( \
                          'content_type', properties->'content_type', \
@@ -639,6 +641,7 @@ impl DocumentRepository for PostgresRepository {
             .bind(document.encode_state())
             .bind(event_id)
             .bind(projected_properties)
+            .bind(actor_id)
             .execute(&mut *transaction)
             .await
             .map_err(|error| format!("Failed to persist current document state: {error}"))?;
@@ -648,6 +651,7 @@ impl DocumentRepository for PostgresRepository {
             // INSERT on the hot path.
             sqlx::query(
                 "UPDATE documents SET state_current = false, updated_at = now(), \
+                 author_id = COALESCE(author_id, $4), \
                  properties = COALESCE( \
                      $3::jsonb || jsonb_strip_nulls(jsonb_build_object( \
                          'content_type', properties->'content_type', \
@@ -660,6 +664,7 @@ impl DocumentRepository for PostgresRepository {
             .bind(id)
             .bind(snapshot_event_id)
             .bind(projected_properties)
+            .bind(actor_id)
             .execute(&mut *transaction)
             .await
             .map_err(|error| format!("Failed to persist projected properties: {error}"))?;
@@ -756,6 +761,101 @@ impl DocumentRepository for PostgresRepository {
             last_editor_id: row.get("last_editor_id"),
             last_editor_at: row.get("last_editor_at"),
         }))
+    }
+
+    async fn list_user_activity(
+        &self,
+        actor_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<UserDocumentActivity>, String> {
+        let rows = sqlx::query(
+            "WITH activity AS ( \
+                 SELECT document_id, MAX(id) AS last_event_id, \
+                        MAX(created_at) AS last_activity_at, \
+                        COUNT(*) AS activity_count \
+                 FROM document_updates \
+                 WHERE actor_id = $1 \
+                 GROUP BY document_id \
+                 HAVING ($2::bigint IS NULL OR MAX(id) < $2) \
+                 ORDER BY MAX(id) DESC \
+                 LIMIT $3 \
+             ) \
+             SELECT a.last_event_id, a.last_activity_at, a.activity_count, \
+                    d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, \
+                    d.properties \
+             FROM activity a \
+             JOIN documents d ON d.id = a.document_id \
+                 AND d.deleted_at IS NULL \
+                 AND d.properties->>'content_type' = 'page' \
+                 AND d.properties ? 'folder' \
+             ORDER BY a.last_event_id DESC",
+        )
+        .bind(actor_id)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list member activity: {error}"))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| UserDocumentActivity {
+                document: DocumentSummary {
+                    id: row.get("id"),
+                    created_at: row.get("created_at"),
+                    updated_at: row.get("updated_at"),
+                    deleted_at: row.get("deleted_at"),
+                    deleted_by: row.get("deleted_by"),
+                    properties: row.get::<Json<Value>, _>("properties").0,
+                },
+                last_activity_at: row.get("last_activity_at"),
+                activity_count: row.get("activity_count"),
+                last_event_id: row.get("last_event_id"),
+            })
+            .collect())
+    }
+
+    async fn list_documents_created_by(
+        &self,
+        actor_id: &str,
+        before: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<DocumentSummary>, String> {
+        let (before_created_at, before_id) = match before {
+            Some((created_at, id)) => (Some(created_at), Some(id)),
+            None => (None, None),
+        };
+        let rows = sqlx::query(
+            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+             FROM documents \
+             WHERE author_id = $1 \
+               AND ($2::timestamptz IS NULL \
+                    OR (created_at, id) < ($2::timestamptz, $3::uuid)) \
+               AND deleted_at IS NULL \
+               AND properties->>'content_type' = 'page' \
+               AND properties ? 'folder' \
+             ORDER BY created_at DESC, id DESC LIMIT $4",
+        )
+        .bind(actor_id)
+        .bind(before_created_at)
+        .bind(before_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list documents created by member: {error}"))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| DocumentSummary {
+                id: row.get("id"),
+                created_at: row.get("created_at"),
+                updated_at: row.get("updated_at"),
+                deleted_at: row.get("deleted_at"),
+                deleted_by: row.get("deleted_by"),
+                properties: row.get::<Json<Value>, _>("properties").0,
+            })
+            .collect())
     }
 
     async fn update_document_properties(

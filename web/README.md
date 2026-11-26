@@ -186,6 +186,10 @@ property, including its leading emoji. There is no separate page icon section;
 the page icon is the emoji at the start of the name. Changing the icon replaces
 that prefix.
 
+The page’s property table is collapsible from its **Properties** header. The
+open/closed state is a single global preference, so collapsing it on one page
+collapses it everywhere and survives reloads.
+
 Page section layout is independent of the shape:
 
 - `page_sections` is a reserved CRDT map keyed by section id. Each value is a
@@ -298,6 +302,15 @@ The page section vector can be reordered by dragging a section handle or with
 Alt+↑/↓. Reordering only moves the section id in `page_section_order`; section
 contents are untouched. Adding a section writes its map entry and inserts its id
 at the requested index. Removing it deletes both.
+
+A **Contents** tab on the top-right lists the headings from the page’s text
+sections. It is fixed to the viewport edge below the topbar, so it stays visible
+while scrolling, and its list scrolls internally. On desktop it opens as a
+flat, full-height drawer that shrinks the page column; below the sidebar
+breakpoint it becomes an overlay with a backdrop and closes after choosing an
+entry. The open/closed preference is shared across documents. ToC entries update
+the page URL with a section focus, and arriving from a section or ToC link
+briefly highlights the targeted block.
 
 Hovering a page section reveals a `+` button at the end of its left-side drag
 lane. It opens a local draft below that section. Typing plain text and pressing
@@ -417,7 +430,15 @@ page/folder closes it. The page tree scrolls vertically and horizontally, so
 deeply indented folders and long titles stay reachable instead of being clipped.
 
 The sidebar footer shows the signed-in username, which is also the name shown
-on collaboration cursors. **Settings** opens a drawer with:
+on collaboration cursors. Clicking a username — in the sidebar, page byline,
+`@` mentions, presence list, share/user settings, or a `user` property — opens
+that member’s profile at `#/u/<account-id>`. The profile loads two paginated
+lists in parallel: **Recent activity** (documents they edited, newest touch and
+update count) and **Created** (pages whose first update they authored). Both
+lists only include pages that appear in the workspace index (a `folder`
+property), so table rows and checklist child documents are skipped. They also
+respect the viewer’s access relations and load 20 rows at a time.
+**Settings** opens a drawer with:
 
 - **Account** — change your username. It updates the sidebar, session, and live
   awareness identity immediately.
@@ -466,6 +487,7 @@ The app uses hash routes so a deep link never depends on a server rewrite:
 #/w/workspace                       the Workspace folder
 #/w/workspace/projects              the Projects folder
 #/w/workspace/projects/p/<page-id>  a page inside Projects
+#/u/<account-id>                    a member profile
 ```
 
 Clicking a page or folder writes the route with the History API. Refreshing

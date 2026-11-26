@@ -11,6 +11,7 @@ use crate::{
         AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
         DocumentActivity, DocumentRepository, DocumentSectionChange, DocumentSummary,
         DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
+        UserDocumentActivity,
     },
 };
 
@@ -258,6 +259,18 @@ pub struct InMemoryDocumentRepository {
     next_event_id: Mutex<i64>,
 }
 
+impl InMemoryDocumentRepository {
+    fn is_workspace_page(&self, document: &MemoryDocument) -> bool {
+        document.deleted_at.is_none()
+            && document.properties.get("content_type").and_then(Value::as_str) == Some("page")
+            && document
+                .properties
+                .get("folder")
+                .and_then(Value::as_str)
+                .is_some()
+    }
+}
+
 #[async_trait::async_trait]
 impl DocumentRepository for InMemoryDocumentRepository {
     async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
@@ -452,6 +465,86 @@ impl DocumentRepository for InMemoryDocumentRepository {
             last_editor_id: last_editor.map(|event| event.actor_id.clone()),
             last_editor_at: last_editor.map(|event| event.created_at),
         }))
+    }
+
+    async fn list_user_activity(
+        &self,
+        actor_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<UserDocumentActivity>, String> {
+        let documents = self.documents.lock().await;
+        let mut results = documents
+            .iter()
+            .filter(|(_, document)| self.is_workspace_page(document))
+            .filter_map(|(id, document)| {
+                let events = document
+                    .events
+                    .iter()
+                    .filter(|event| event.actor_id == actor_id)
+                    .collect::<Vec<_>>();
+                let latest = events.iter().max_by_key(|event| event.id)?;
+                if before.is_some_and(|before| latest.id >= before) {
+                    return None;
+                }
+                Some(UserDocumentActivity {
+                    document: DocumentSummary {
+                        id: *id,
+                        created_at: document.created_at,
+                        updated_at: document.updated_at,
+                        deleted_at: document.deleted_at,
+                        deleted_by: document.deleted_by.clone(),
+                        properties: document.properties.clone(),
+                    },
+                    last_activity_at: latest.created_at,
+                    activity_count: events.len() as i64,
+                    last_event_id: latest.id,
+                })
+            })
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| right.last_event_id.cmp(&left.last_event_id));
+        results.truncate(limit as usize);
+        Ok(results)
+    }
+
+    async fn list_documents_created_by(
+        &self,
+        actor_id: &str,
+        before: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<DocumentSummary>, String> {
+        let documents = self.documents.lock().await;
+        let mut results = documents
+            .iter()
+            .filter(|(_, document)| self.is_workspace_page(document))
+            .filter(|(_, document)| {
+                document
+                    .events
+                    .first()
+                    .is_some_and(|event| event.actor_id == actor_id)
+            })
+            .filter(|(id, document)| {
+                before.is_none_or(|(created_at, before_id)| {
+                    (document.created_at, **id) < (created_at, before_id)
+                })
+            })
+            .map(|(id, document)| DocumentSummary {
+                id: *id,
+                created_at: document.created_at,
+                updated_at: document.updated_at,
+                deleted_at: document.deleted_at,
+                deleted_by: document.deleted_by.clone(),
+                properties: document.properties.clone(),
+            })
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        results.truncate(limit as usize);
+        Ok(results)
     }
 
     async fn update_document_properties(

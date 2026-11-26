@@ -78,6 +78,18 @@ pub trait DocumentRepository: Sync + Send {
         limit: i64,
     ) -> Result<Option<Vec<DocumentUpdate>>, String>;
     async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String>;
+    async fn list_user_activity(
+        &self,
+        actor_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<UserDocumentActivity>, String>;
+    async fn list_documents_created_by(
+        &self,
+        actor_id: &str,
+        before: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<DocumentSummary>, String>;
     async fn update_document_properties(
         &self,
         id: Uuid,
@@ -108,6 +120,13 @@ pub struct DocumentActivity {
     pub author_at: Option<DateTime<Utc>>,
     pub last_editor_id: Option<String>,
     pub last_editor_at: Option<DateTime<Utc>>,
+}
+
+pub struct UserDocumentActivity {
+    pub document: DocumentSummary,
+    pub last_activity_at: DateTime<Utc>,
+    pub activity_count: i64,
+    pub last_event_id: i64,
 }
 
 pub struct LoadedDocument {

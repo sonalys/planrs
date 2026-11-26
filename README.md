@@ -59,6 +59,25 @@ workspace. It includes admins plus accounts with `viewer` or `editor` access to
 the workspace folder or one of its descendants, and is used to resolve `@`
 mentions and `user` property values without exposing roles or password data.
 
+Each member name opens a profile view backed by two independent, paginated
+endpoints:
+
+```http
+GET /users/<account-id>/activity?limit=20&before=<event-id>
+GET /users/<account-id>/documents?limit=20&before=<created-at>|<document-uuid>
+```
+
+Activity groups the member's CRDT updates by document, returning the newest
+touch, the number of updates, and the document summary. Created documents are
+ordered by `created_at` (newest first). Both lists only include workspace-indexed
+pages — documents with `content_type: "page"` and a `folder` property — so table
+rows and checklist child documents do not appear. Results are filtered through
+the caller's access relations, so a profile never reveals a page the caller
+cannot read. `documents.author_id` records the actor of the first update,
+maintained on append and backfilled by migration, and indexes cover
+`(actor_id, created_at, id)` plus `(actor_id, id)` on the update log so neither
+endpoint replays document history.
+
 ## Roles and relationship-based access
 
 Accounts have one of two roles:

@@ -5,6 +5,7 @@ import type {
   DocumentSummary,
   HistoryEvent,
   Page,
+  UserActivityEntry,
   UserSummary,
   WhoAmI,
 } from './types'
@@ -86,6 +87,26 @@ export const api = {
   getDocumentActivity(id: string): Promise<DocumentActivity> {
     return jsonRequest<DocumentActivity>(
       `/documents/${encodeURIComponent(id)}/activity`,
+    )
+  },
+
+  getUserActivity(
+    userId: string,
+    cursor: string | null = null,
+    limit = 20,
+  ): Promise<Page<UserActivityEntry>> {
+    return jsonRequest<Page<UserActivityEntry>>(
+      `/users/${encodeURIComponent(userId)}/activity?${pageQuery(cursor, limit)}`,
+    )
+  },
+
+  getUserDocuments(
+    userId: string,
+    cursor: string | null = null,
+    limit = 20,
+  ): Promise<Page<DocumentSummary>> {
+    return jsonRequest<Page<DocumentSummary>>(
+      `/users/${encodeURIComponent(userId)}/documents?${pageQuery(cursor, limit)}`,
     )
   },
 

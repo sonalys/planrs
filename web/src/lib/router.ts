@@ -13,6 +13,7 @@ export interface AppRoute {
   folderKey: string | null
   pageId: string | null
   focus: string | null
+  profileId?: string | null
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -43,6 +44,12 @@ export function parseRoute(hash: string): AppRoute | null {
   const raw = hash.replace(/^#/, '')
   if (raw === '' || raw === '/') {
     return { folderKey: null, pageId: null, focus: null }
+  }
+  if (raw.startsWith('/u/')) {
+    const profileId = safeDecode(raw.slice(3))
+    return profileId
+      ? { folderKey: null, pageId: null, focus: null, profileId }
+      : null
   }
   if (raw.startsWith('/p/')) {
     const page = parsePageAndFocus(raw.slice(3))
@@ -77,6 +84,10 @@ function parsePageAndFocus(value: string): {
     return { pageId: pageId || null, focus: focus || null }
   }
   return { pageId: safeDecode(value) || null, focus: null }
+}
+
+export function profileRouteHash(userId: string): string {
+  return `#/u/${encodeURIComponent(userId)}`
 }
 
 export function routeHash(

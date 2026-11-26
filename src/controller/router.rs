@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta, Role},
     crdt::{CrdtDocument, PROPERTIES_SECTION, SectionType, SetSection},
-    ports::repository::{DocumentSectionChange, DocumentUpdate},
+    ports::repository::{DocumentSectionChange, DocumentSummary, DocumentUpdate},
     ports::{self, repository::AccountSummary},
 };
 
@@ -65,6 +65,8 @@ pub fn router(dependencies: Dependencies) -> Router {
             patch(update_account).delete(delete_account),
         )
         .route("/users", get(list_users))
+        .route("/users/{user_id}/activity", get(get_user_activity))
+        .route("/users/{user_id}/documents", get(get_user_documents))
         .route(
             "/access/{object_type}/{object_id}",
             get(list_access_relations),
@@ -993,6 +995,130 @@ async fn get_document_activity(
     .into_response()
 }
 
+#[derive(Serialize)]
+struct UserActivityEntry {
+    document: DocumentSummary,
+    last_activity_at: chrono::DateTime<chrono::Utc>,
+    activity_count: i64,
+}
+
+async fn get_user_activity(
+    State(state): State<Arc<AppState>>,
+    account: Option<Extension<AuthenticatedAccount>>,
+    Path(user_id): Path<String>,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    if account.is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let principal = AccessPrincipal::from_extension(&account);
+    let before = match query.before.as_deref().map(str::parse).transpose() {
+        Ok(before) => before,
+        Err(_) => return (StatusCode::BAD_REQUEST, "Invalid activity cursor").into_response(),
+    };
+    let limit = page_size(query.limit);
+    let mut activity = match state
+        .dependencies
+        .document_repository
+        .list_user_activity(&user_id, before, i64::from(limit) * 4 + 1)
+        .await
+    {
+        Ok(activity) => activity,
+        Err(error) => {
+            tracing::error!(%error, %user_id, "Failed to list member activity");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let readable = match filter_readable_documents(
+        &state,
+        &principal,
+        activity
+            .iter()
+            .map(|entry| entry.document.clone())
+            .collect(),
+    )
+    .await
+    {
+        Ok(documents) => documents,
+        Err(error) => {
+            tracing::error!(%error, "Failed to load access relations");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let allowed = readable
+        .into_iter()
+        .map(|document| document.id)
+        .collect::<HashSet<_>>();
+    activity.retain(|entry| allowed.contains(&entry.document.id));
+    let has_more = activity.len() > limit as usize;
+    activity.truncate(limit as usize);
+    let next_cursor = has_more
+        .then(|| activity.last().map(|entry| entry.last_event_id.to_string()))
+        .flatten();
+    Json(Page {
+        items: activity
+            .into_iter()
+            .map(|entry| UserActivityEntry {
+                document: entry.document,
+                last_activity_at: entry.last_activity_at,
+                activity_count: entry.activity_count,
+            })
+            .collect::<Vec<_>>(),
+        next_cursor,
+    })
+    .into_response()
+}
+
+async fn get_user_documents(
+    State(state): State<Arc<AppState>>,
+    account: Option<Extension<AuthenticatedAccount>>,
+    Path(user_id): Path<String>,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    if account.is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let principal = AccessPrincipal::from_extension(&account);
+    let before = match parse_created_document_cursor(query.before.as_deref()) {
+        Ok(before) => before,
+        Err(()) => return (StatusCode::BAD_REQUEST, "Invalid document cursor").into_response(),
+    };
+    let limit = page_size(query.limit);
+    let mut documents = match state
+        .dependencies
+        .document_repository
+        .list_documents_created_by(&user_id, before, i64::from(limit) * 4 + 1)
+        .await
+    {
+        Ok(documents) => documents,
+        Err(error) => {
+            tracing::error!(%error, %user_id, "Failed to list member documents");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    documents = match filter_readable_documents(&state, &principal, documents).await {
+        Ok(documents) => documents,
+        Err(error) => {
+            tracing::error!(%error, "Failed to load access relations");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let has_more = documents.len() > limit as usize;
+    documents.truncate(limit as usize);
+    let next_cursor = has_more
+        .then(|| {
+            documents.last().map(|document| {
+                format!("{}|{}", document.created_at.to_rfc3339(), document.id)
+            })
+        })
+        .flatten();
+    Json(Page {
+        items: documents,
+        next_cursor,
+    })
+    .into_response()
+}
+
 async fn create_document(
     State(state): State<Arc<AppState>>,
     account: Option<Extension<AuthenticatedAccount>>,
@@ -1372,6 +1498,20 @@ fn page_size(requested: Option<u32>) -> u32 {
 
 fn parse_uuid_cursor(cursor: Option<&str>) -> Result<Option<Uuid>, ()> {
     cursor.map(str::parse).transpose().map_err(|_| ())
+}
+
+fn parse_created_document_cursor(
+    cursor: Option<&str>,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, Uuid)>, ()> {
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    let (created_at, id) = cursor.split_once('|').ok_or(())?;
+    let created_at = chrono::DateTime::parse_from_rfc3339(created_at)
+        .map_err(|_| ())?
+        .with_timezone(&chrono::Utc);
+    let id = Uuid::parse_str(id).map_err(|_| ())?;
+    Ok(Some((created_at, id)))
 }
 
 const ACCESS_CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -2668,6 +2808,120 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(usernames, vec!["alice", "bob"]);
         assert!(users.as_array().unwrap()[0].get("role").is_none());
+    }
+
+    #[tokio::test]
+    async fn user_profile_lists_activity_and_created_documents() {
+        let state = test_state();
+        let first = state
+            .dependencies
+            .document_repository
+            .create_document(&serde_json::json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "First"
+            }))
+            .await
+            .unwrap();
+        let second = state
+            .dependencies
+            .document_repository
+            .create_document(&serde_json::json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Second"
+            }))
+            .await
+            .unwrap();
+        let checklist_item = state
+            .dependencies
+            .document_repository
+            .create_document(&serde_json::json!({
+                "content_type": "page",
+                "parent": first.id.to_string(),
+                "checklist_created": true,
+                "title": "Checklist item"
+            }))
+            .await
+            .unwrap();
+        let mut first_client = CrdtDocument::default();
+        first_client
+            .define_shape(
+                "note".into(),
+                [("title".into(), SectionType::String)].into(),
+            )
+            .unwrap();
+        persist_update(&state, first.id, "actor-a", &first_client.encode_state())
+            .await
+            .unwrap();
+        persist_update(&state, first.id, "actor-a", &first_client.encode_state())
+            .await
+            .unwrap();
+        let mut second_client = CrdtDocument::default();
+        second_client
+            .define_shape(
+                "note".into(),
+                [("title".into(), SectionType::String)].into(),
+            )
+            .unwrap();
+        persist_update(&state, second.id, "actor-b", &second_client.encode_state())
+            .await
+            .unwrap();
+        persist_update(&state, second.id, "actor-a", &second_client.encode_state())
+            .await
+            .unwrap();
+        persist_update(
+            &state,
+            checklist_item.id,
+            "actor-a",
+            &second_client.encode_state(),
+        )
+        .await
+        .unwrap();
+
+        let account = Some(Extension(AuthenticatedAccount {
+            account_id: "actor-a".to_string(),
+            username: "alice".to_string(),
+            role: "admin".to_string(),
+        }));
+        let response = get_user_activity(
+            State(state.clone()),
+            account.clone(),
+            Path("actor-a".to_string()),
+            Query(PageQuery {
+                before: None,
+                limit: Some(10),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["document"]["id"], second.id.to_string());
+        assert_eq!(items[0]["activity_count"], 1);
+        assert_eq!(items[1]["document"]["id"], first.id.to_string());
+        assert_eq!(items[1]["activity_count"], 2);
+
+        let response = get_user_documents(
+            State(state.clone()),
+            account,
+            Path("actor-a".to_string()),
+            Query(PageQuery {
+                before: None,
+                limit: Some(10),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let documents = page["items"].as_array().unwrap();
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0]["id"], first.id.to_string());
     }
 
     #[tokio::test]

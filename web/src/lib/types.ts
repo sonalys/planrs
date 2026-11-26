@@ -123,6 +123,12 @@ export interface DocumentActivity {
   deleted_at: string | null
 }
 
+export interface UserActivityEntry {
+  document: DocumentSummary
+  last_activity_at: string
+  activity_count: number
+}
+
 export interface AccessRelation {
   subject_id: string
   object_type: 'document' | 'folder'
