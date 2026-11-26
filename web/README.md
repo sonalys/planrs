@@ -207,8 +207,7 @@ Page section layout is independent of the shape:
 - The snapshot combines both into a `page_sections` vector for the UI.
 - Editing a section updates one map entry; reordering moves an id in the order
   array; adding or removing a section updates both.
-- Section ids are stable. Text sections use a UUID; the initial text section
-  uses `text`, and the checklist uses `checklist`.
+- Section ids are client-generated UUIDs.
 - Sections have no title metadata. The UI derives a generic label from the
   section kind.
 - The CRDT layer does not enumerate section kinds. `text`, `checklist`,
@@ -261,7 +260,7 @@ reference annotation for compatibility. Table views store the link on the view
 section:
 
 ```json
-{"id":"view","type":"view","view":{"$ref":"<source-page-uuid>","section":"table"}}
+{"id":"<section-uuid>","type":"view","view":{"$ref":"<source-page-uuid>","section":"table"}}
 ```
 
 A chain action in the block gutter reopens the source picker; the picker reads
@@ -395,7 +394,7 @@ values appear as dot paths such as `meta.color` and are shown as
 `property`/`properties` alongside `$ref`, subscribe to the target’s `properties`
 section, and update their inline label when the value changes.
 
-The first text section is a generic `text` entry in `page_sections`. It is
+The first text section is a generic entry in `page_sections`. It is
 edited with a lazily-loaded TipTap editor, stored as HTML in the section value,
 and mirrored into the Yjs `XmlFragment` keyed by the section id. Formatting
 controls appear as a floating bubble

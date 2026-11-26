@@ -144,7 +144,6 @@
     introHeadingLevel?: HeadingLevel
     checklist: ChecklistEntryOptions[]
     extraText?: Array<{
-      id: string
       value: string
       heading?: string
       level?: HeadingLevel
@@ -305,10 +304,6 @@
     'view',
     'table',
   ]
-  const DEFAULT_PAGE_SECTIONS: PageSectionEntry[] = [
-    { id: 'text', type: 'text', value: '' },
-    { id: 'checklist', type: 'checklist' },
-  ]
   const PROPERTY_TYPES = [
     'string',
     'url',
@@ -368,14 +363,14 @@
   }
   const NEW_SECTION_COMMANDS = [
     {
-      id: 'text',
+      command: 'text',
       type: 'text',
       label: 'Text',
       icon: '¶',
       aliases: 'text paragraph p',
     },
     {
-      id: 'heading1',
+      command: 'heading1',
       type: 'heading',
       level: 1,
       label: 'Heading 1',
@@ -383,7 +378,7 @@
       aliases: 'h1 heading1 heading-1 title',
     },
     {
-      id: 'heading2',
+      command: 'heading2',
       type: 'heading',
       level: 2,
       label: 'Heading 2',
@@ -391,7 +386,7 @@
       aliases: 'h2 heading2 heading-2 subtitle',
     },
     {
-      id: 'heading3',
+      command: 'heading3',
       type: 'heading',
       level: 3,
       label: 'Heading 3',
@@ -399,21 +394,21 @@
       aliases: 'h3 heading3 heading-3',
     },
     {
-      id: 'checklist',
+      command: 'checklist',
       type: 'checklist',
       label: 'Checklist',
       icon: '☑',
       aliases: 'checklist todo task',
     },
     {
-      id: 'view',
+      command: 'view',
       type: 'view',
       label: 'View',
       icon: '▤',
       aliases: 'view linked table checklist',
     },
     {
-      id: 'table',
+      command: 'table',
       type: 'table',
       label: 'Table',
       icon: '▦',
@@ -421,7 +416,7 @@
     },
   ] as const
   type NewSectionCommand = (typeof NEW_SECTION_COMMANDS)[number]
-  type NewSectionCommandId = NewSectionCommand['id']
+  type NewSectionCommandId = NewSectionCommand['command']
   const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     checklist: 'array',
     scratch: 'string',
@@ -2273,7 +2268,10 @@
   }
 
   function defaultPageSections(): PageSectionEntry[] {
-    return DEFAULT_PAGE_SECTIONS.map((section) => ({ ...section }))
+    return [
+      { id: crypto.randomUUID(), type: 'text', value: '' },
+      { id: crypto.randomUUID(), type: 'checklist' },
+    ]
   }
 
   function normalizeTableConfig(value: unknown): TableSectionConfig {
@@ -2357,7 +2355,7 @@
           : null
       if (id === '' || type === null || seenIds.has(id)) continue
       if (type !== 'text' && type !== 'heading') {
-        if (id !== type || seenTypes.has(type)) continue
+        if (seenTypes.has(type)) continue
         seenTypes.add(type)
       }
       seenIds.add(id)
@@ -2398,6 +2396,15 @@
 
   function isPageSectionKey(key: string): boolean {
     return pageSections.some((section) => section.id === key)
+  }
+
+  function isFocusKeyAllowed(key: string): boolean {
+    return (
+      key === 'title' ||
+      key.startsWith('toc:') ||
+      key.startsWith('checklist:') ||
+      isPageSectionKey(key)
+    )
   }
 
   function focusAdjacentPageSection(id: string, direction: -1 | 1): boolean {
@@ -2851,6 +2858,10 @@
 
   function focusOnMount(node: HTMLElement): void {
     node.focus()
+  }
+
+  function focusOnMountAfterLayout(node: HTMLElement): void {
+    requestAnimationFrame(() => node.focus())
   }
 
   function floatChecklistEntryPanel(node: HTMLElement): {
@@ -3410,6 +3421,15 @@
 
   $effect(() => {
     if (!initialRouteDone || routeApplying) return
+    const focus = focusedSectionKey
+    if (
+      focus &&
+      Array.isArray(snapshot.page_sections) &&
+      !isFocusKeyAllowed(focus)
+    ) {
+      focusedSectionKey = null
+      return
+    }
     const hash = currentRouteHash()
     cacheRoute(hash)
     if (hash === location.hash) {
@@ -5531,6 +5551,13 @@
   ): void {
     if (!requirePageWrite()) return
     if (!tableSection) return
+    if (
+      tableCellSetup?.rowRef === rowRef &&
+      tableCellSetup.columnId === column.id
+    ) {
+      closeTableCellSetup()
+      return
+    }
     const existing = tableCellConfig(rowRef, column)
     tableCellEdit = null
     tableCellSetup = {
@@ -6482,7 +6509,7 @@
     const query = draft.slice(1).trim().toLowerCase()
     const hasTable = pageSections.some((section) => section.type === 'table')
     return NEW_SECTION_COMMANDS.filter((command) => {
-      if (command.id === 'table' && hasTable) return false
+      if (command.command === 'table' && hasTable) return false
       if (query === '') return true
       return `${command.label} ${command.aliases}`
         .toLowerCase()
@@ -6491,10 +6518,12 @@
   }
 
   async function insertBuiltInBlockAfter(
-    id: NewSectionCommandId,
+    commandId: NewSectionCommandId,
     afterKey: PageSectionKey,
   ): Promise<void> {
-    const command = NEW_SECTION_COMMANDS.find((entry) => entry.id === id)
+    const command = NEW_SECTION_COMMANDS.find(
+      (entry) => entry.command === commandId,
+    )
     if (!command) return
     if (command.type === 'text') {
       await addSectionAfter(afterKey)
@@ -6534,14 +6563,14 @@
         await removeSection(checklist)
         await insertPageSection(
           Math.max(0, Math.min(checklistIndex, pageSections.length)),
-          { id: 'view', type: 'view' },
+          { id: crypto.randomUUID(), type: 'view' },
         )
         return
       }
       const index = pageSectionIndex(afterKey)
       await insertPageSection(
         index >= 0 ? index + 1 : pageSections.length,
-        { id: 'view', type: 'view' },
+        { id: crypto.randomUUID(), type: 'view' },
       )
       return
     }
@@ -6550,23 +6579,24 @@
       return
     }
     const index = pageSectionIndex(afterKey)
+    const sectionId = crypto.randomUUID()
     await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
       command.type === 'table'
         ? {
-            id: command.type,
+            id: sectionId,
             type: command.type,
             table: { columns: [], rows: [], cells: {} },
           }
-        : { id: command.type, type: command.type },
+        : { id: sectionId, type: command.type },
     )
   }
 
-  function chooseNewSectionCommand(id: NewSectionCommandId): void {
+  function chooseNewSectionCommand(commandId: NewSectionCommandId): void {
     const afterKey = newSectionAfterKey
     cancelNewSection()
     if (!afterKey) return
-    void insertBuiltInBlockAfter(id, afterKey)
+    void insertBuiltInBlockAfter(commandId, afterKey)
   }
 
   async function commitNewSection(): Promise<void> {
@@ -6600,7 +6630,7 @@
       if (event.key === 'Enter') {
         event.preventDefault()
         const command = commands[newSectionMenuIndex] ?? commands[0]
-        if (command) chooseNewSectionCommand(command.id)
+        if (command) chooseNewSectionCommand(command.command)
         return
       }
     } else if (event.key === 'Enter') {
@@ -9905,24 +9935,28 @@
     const pageSections: PageSectionEntry[] = []
     if (options.introHeading) {
       pageSections.push({
-        id: 'intro-heading',
+        id: crypto.randomUUID(),
         type: 'heading',
         level: options.introHeadingLevel ?? 2,
         value: options.introHeading,
       })
     }
-    pageSections.push({ id: 'text', type: 'text', value: options.intro })
+    pageSections.push({
+      id: crypto.randomUUID(),
+      type: 'text',
+      value: options.intro,
+    })
     for (const section of options.extraText ?? []) {
       if (section.heading) {
         pageSections.push({
-          id: `${section.id}-heading`,
+          id: crypto.randomUUID(),
           type: 'heading',
           level: section.level ?? 2,
           value: section.heading,
         })
       }
       pageSections.push({
-        id: section.id,
+        id: crypto.randomUUID(),
         type: 'text',
         value: section.value,
       })
@@ -9930,14 +9964,14 @@
     if (options.table) {
       if (options.tableHeading) {
         pageSections.push({
-          id: 'table-heading',
+          id: crypto.randomUUID(),
           type: 'heading',
           level: options.tableHeadingLevel ?? 2,
           value: options.tableHeading,
         })
       }
       pageSections.push({
-        id: 'table',
+        id: crypto.randomUUID(),
         type: 'table',
         table: options.table,
       })
@@ -9945,8 +9979,8 @@
     if (options.includeChecklist !== false) {
       pageSections.push(
         options.linkedChecklist
-          ? { id: 'view', type: 'view' }
-          : { id: 'checklist', type: 'checklist' },
+          ? { id: crypto.randomUUID(), type: 'view' }
+          : { id: crypto.randomUUID(), type: 'checklist' },
       )
     }
     await withPageSocket(page.id, async (document, pageSocket) => {
@@ -10087,19 +10121,16 @@
         intro: `<p>Every block is a generic <code>page_sections</code> entry addressed by id. Use the <strong>+</strong> handle beside a block to add another, or drag the handle to reorder. This page links to the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
         extraText: [
           {
-            id: 'views',
             heading: 'Views and checklists',
             value:
               '<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>',
           },
           {
-            id: 'references',
             heading: 'References and mentions',
             value:
               '<p>Type <code>#</code> in a text block to insert a reference to a page, a section, or a property. Type <code>@</code> to mention a workspace member, or <code>@me</code> to tag yourself. Labels resolve live and redact when the target is not readable.</p>',
           },
           {
-            id: 'offline',
             heading: 'Offline first',
             value:
               '<p>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</p>',
@@ -10226,12 +10257,10 @@
         intro: `<p>This workspace shows the full page model: generic sections, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the ${richTextReference(tour.id, '🧭 Feature tour')} or open the ${richTextReference(project.id, '📚 Project hub')}.</p><p>The Project hub is currently ${richTextReference(project.id, 'Active', { property: 'Status' })} and its checklist is a live view of the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
         extraText: [
           {
-            id: 'try-these',
             heading: 'Try these features',
             value: `<ul><li>Type <code>/</code> in a new block to add a heading, a checklist, or a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${richTextReference(tracker.id, '📊 Release tracker')} to see table cells linking properties from different documents.</li><li>Open the ${richTextReference(shared.id, '🌐 Shared resources')} page through its public link.</li><li>Compare it with ${richTextReference(privateNotes.id, '🔒 Private notes')} while signed out.</li></ul>`,
           },
           {
-            id: 'sharing',
             heading: 'Sharing model',
             value:
               '<p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> overrides that with a blocked public relation. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>',
@@ -11148,7 +11177,25 @@
       class="table-cell-setup floating"
       role="group"
       aria-label="Link a table cell value"
+      tabindex="-1"
       use:floatAnchoredPanel={tableCellSetup.anchor}
+      use:focusOnMountAfterLayout
+      onfocusout={(event) => {
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        if (next instanceof HTMLElement) {
+          const setup = tableCellSetup
+          if (setup) {
+            const key = tableCellKey(setup.rowRef, setup.columnId)
+            if (
+              next.closest(`[data-table-cell="${CSS.escape(key)}"]`)
+            ) {
+              return
+            }
+          }
+        }
+        closeTableCellSetup()
+      }}
     >
       <PagePicker
         value={tableCellSetup.docId}
@@ -13405,12 +13452,12 @@
                       aria-label="Section types"
                       onmousedown={(event) => event.preventDefault()}
                     >
-                      {#each availableNewSectionCommands() as command, index (command.id)}
+                      {#each availableNewSectionCommands() as command, index (command.command)}
                         <button
                           type="button"
                           class:active={index === newSectionMenuIndex}
                           onmouseenter={() => (newSectionMenuIndex = index)}
-                          onclick={() => chooseNewSectionCommand(command.id)}
+                          onclick={() => chooseNewSectionCommand(command.command)}
                         >
                           <span class="new-block-menu-icon">{command.icon}</span>
                           <span>{command.label}</span>
