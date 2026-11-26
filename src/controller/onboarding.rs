@@ -55,19 +55,20 @@ impl Onboarding {
                 match self.user_repository.create_user(&user).await {
                     Ok(_) => {
                         info!(
+                            target: "audit",
+                            event = "user.created",
+                            actor_id = "system",
+                            user_id = %user.id,
                             username = user.username.clone(),
+                            role = "admin",
                             password = random_password.clone(),
                             "Created onboarding user",
                         );
 
+                        let workspace_subject = SubjectId::user(user.id);
                         if let Err(error) = self
                             .access_repository
-                            .set_relation(
-                                &SubjectId::user(user.id),
-                                "folder",
-                                WORKSPACE_FOLDER,
-                                "viewer",
-                            )
+                            .set_relation(&workspace_subject, "folder", WORKSPACE_FOLDER, "viewer")
                             .await
                         {
                             error!(
@@ -78,6 +79,17 @@ impl Onboarding {
                                 "Failed to grant onboarding user workspace access: {error}"
                             ));
                         }
+                        info!(
+                            target: "audit",
+                            event = "access.relation_set",
+                            actor_id = "system",
+                            subject_id = %workspace_subject,
+                            object_type = "folder",
+                            object_id = WORKSPACE_FOLDER,
+                            relation = "viewer",
+                            reason = "onboarding",
+                            "Granted onboarding user workspace access",
+                        );
 
                         match seed::create_starter_workspace(
                             self.document_repository.as_ref(),
@@ -89,6 +101,9 @@ impl Onboarding {
                         {
                             Ok(result) => {
                                 info!(
+                                    target: "audit",
+                                    event = "workspace.seeded",
+                                    actor_id = %user.id,
                                     index_id = %result.index_id,
                                     welcome_page_id = %result.welcome_page_id,
                                     "Seeded starter workspace",

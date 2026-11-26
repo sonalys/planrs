@@ -46,6 +46,7 @@ use uuid::Uuid;
 const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 100;
 const WORKSPACE_FOLDER: &str = "workspace";
+const INDEX_TREE_SECTION: &str = "tree";
 const WS_CHUNK_SIZE: usize = 256 * 1024;
 const WS_CHUNK_HEADER_SIZE: usize = 40;
 const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
@@ -356,6 +357,7 @@ async fn create_user(
     if !user.is_admin() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let actor_id = user.user_id;
     let username = payload.username.trim().to_string();
     if username.is_empty() {
         return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
@@ -375,18 +377,46 @@ async fn create_user(
     let id = user.id;
     match state.dependencies.user_repository.create_user(&user).await {
         Ok(()) => {
+            let workspace_subject = SubjectId::user(id);
             if let Err(error) = state
                 .dependencies
                 .access_repository
-                .set_relation(&SubjectId::user(id), "folder", WORKSPACE_FOLDER, "viewer")
+                .set_relation(&workspace_subject, "folder", WORKSPACE_FOLDER, "viewer")
                 .await
             {
                 tracing::warn!(
+                    target: "audit",
+                    event = "access.relation_set_failed",
+                    actor_id = %actor_id,
+                    subject_id = %workspace_subject,
+                    object_type = "folder",
+                    object_id = WORKSPACE_FOLDER,
+                    relation = "viewer",
                     %error,
-                    user_id = %id,
                     "Failed to grant the new user workspace access"
                 );
+            } else {
+                tracing::info!(
+                    target: "audit",
+                    event = "access.relation_set",
+                    actor_id = %actor_id,
+                    subject_id = %workspace_subject,
+                    object_type = "folder",
+                    object_id = WORKSPACE_FOLDER,
+                    relation = "viewer",
+                    reason = "user_created",
+                    "Granted workspace access"
+                );
             }
+            tracing::info!(
+                target: "audit",
+                event = "user.created",
+                actor_id = %actor_id,
+                user_id = %id,
+                username = %username,
+                role = %role,
+                "Created user"
+            );
             (
                 StatusCode::CREATED,
                 Json(UserSummary { id, username, role }),
@@ -419,6 +449,8 @@ async fn update_user(
     if current.user_id != user_id && !current.is_admin() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let actor_id = current.user_id;
+    let password_changed = payload.password.is_some();
     let existing = match state
         .dependencies
         .user_repository
@@ -480,6 +512,8 @@ async fn update_user(
         }
         None => existing.role.clone(),
     };
+    let username_changed = existing.username != username;
+    let role_changed = existing.role != role;
     let updated = ports::repository::User {
         id: existing.id,
         username: username.clone(),
@@ -492,12 +526,26 @@ async fn update_user(
         .update_user(&updated)
         .await
     {
-        Ok(()) => Json(UserSummary {
-            id: existing.id,
-            username,
-            role,
-        })
-        .into_response(),
+        Ok(()) => {
+            tracing::info!(
+                target: "audit",
+                event = "user.updated",
+                actor_id = %actor_id,
+                user_id = %existing.id,
+                username = %username,
+                role = %role,
+                username_changed,
+                password_changed,
+                role_changed,
+                "Updated user"
+            );
+            Json(UserSummary {
+                id: existing.id,
+                username,
+                role,
+            })
+            .into_response()
+        }
         Err(error) if error == "Username already exists" => {
             (StatusCode::CONFLICT, error).into_response()
         }
@@ -523,6 +571,7 @@ async fn delete_user(
     if current.user_id == user_id {
         return (StatusCode::BAD_REQUEST, "You cannot remove your own user").into_response();
     }
+    let actor_id = current.user_id;
     let users = match state.dependencies.user_repository.list_users().await {
         Ok(users) => users,
         Err(error) => {
@@ -541,13 +590,28 @@ async fn delete_user(
     {
         return (StatusCode::BAD_REQUEST, "At least one admin is required").into_response();
     }
+    let username = users
+        .iter()
+        .find(|user| user.id == user_id)
+        .map(|user| user.username.clone())
+        .unwrap_or_default();
     match state
         .dependencies
         .user_repository
         .delete_user(user_id)
         .await
     {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            tracing::info!(
+                target: "audit",
+                event = "user.deleted",
+                actor_id = %actor_id,
+                user_id = %user_id,
+                username = %username,
+                "Deleted user"
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
             tracing::error!(%error, "Failed to delete user");
@@ -786,12 +850,31 @@ async fn create_document_service(
     } else if !principal.is_admin() {
         return Err(ServiceError::Forbidden);
     }
-    state
+    let document = state
         .dependencies
         .document_repository
         .create_document(&properties)
         .await
-        .map_err(service_backend)
+        .map_err(service_backend)?;
+    let folder = properties
+        .get("folder")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let parent = properties
+        .get("parent")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    tracing::info!(
+        target: "audit",
+        event = "document.created",
+        actor_id = %principal.subject_id,
+        document_id = %document.id,
+        content_type = %content_type,
+        folder = %folder,
+        parent = %parent,
+        "Created document"
+    );
+    Ok(document)
 }
 
 #[tracing::instrument(
@@ -837,6 +920,7 @@ async fn update_document_properties_service(
             return Err(ServiceError::Forbidden);
         }
     }
+    let changed_fields = object.keys().cloned().collect::<Vec<_>>().join(",");
     let document = state
         .dependencies
         .document_repository
@@ -844,6 +928,14 @@ async fn update_document_properties_service(
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
+    tracing::info!(
+        target: "audit",
+        event = "document.updated",
+        actor_id = %principal.subject_id,
+        document_id = %document_id,
+        changed_fields = %changed_fields,
+        "Updated document properties"
+    );
     if let Err(error) = publish_document_access_change(state, document_id) {
         tracing::error!(%error, %document_id, "Failed to publish document access change");
     }
@@ -882,6 +974,13 @@ async fn delete_document_service(
         if let Err(error) = publish_document_access_change(state, document_id) {
             tracing::error!(%error, %document_id, "Failed to publish document access change");
         }
+        tracing::info!(
+            target: "audit",
+            event = "document.deleted",
+            actor_id = %principal.subject_id,
+            document_id = %document_id,
+            "Deleted document"
+        );
         Ok(true)
     } else {
         Err(ServiceError::NotFound)
@@ -926,6 +1025,13 @@ async fn restore_document_service(
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
+    tracing::info!(
+        target: "audit",
+        event = "document.restored",
+        actor_id = %principal.subject_id,
+        document_id = %document_id,
+        "Restored document"
+    );
     if let Err(error) = publish_document_access_change(state, document_id) {
         tracing::error!(%error, %document_id, "Failed to publish document access change");
     }
@@ -1211,6 +1317,16 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             )
             .await
             .map_err(workspace_backend_error)?;
+        tracing::info!(
+            target: "audit",
+            event = "access.relation_set",
+            actor_id = %self.principal.subject_id,
+            subject_id = %input.subject_id,
+            object_type = %input.object_type,
+            object_id = %input.object_id,
+            relation = %input.relation,
+            "Set access relation"
+        );
         publish_subject_relations(self.state, &input.subject_id)
             .await
             .map_err(workspace_backend_error)?;
@@ -1224,7 +1340,8 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
-        self.state
+        let relation_existed = self
+            .state
             .dependencies
             .access_repository
             .delete_relation(
@@ -1234,6 +1351,16 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             )
             .await
             .map_err(workspace_backend_error)?;
+        tracing::info!(
+            target: "audit",
+            event = "access.relation_deleted",
+            actor_id = %self.principal.subject_id,
+            subject_id = %input.subject_id,
+            object_type = %input.object_type,
+            object_id = %input.object_id,
+            relation_existed,
+            "Deleted access relation"
+        );
         publish_subject_relations(self.state, &input.subject_id)
             .await
             .map_err(workspace_backend_error)?;
@@ -2727,6 +2854,24 @@ async fn persist_update(
         .section_changes
         .iter()
         .any(|change| change.section == PROPERTIES_SECTION);
+    let metadata_sections = event
+        .section_changes
+        .iter()
+        .filter(|change| {
+            change.section == PROPERTIES_SECTION || change.section == INDEX_TREE_SECTION
+        })
+        .map(|change| change.section.as_str())
+        .collect::<Vec<_>>();
+    if !metadata_sections.is_empty() {
+        tracing::info!(
+            target: "audit",
+            event = "document.metadata_changed",
+            actor_id = %actor_id,
+            document_id = %document_id,
+            sections = %metadata_sections.join(","),
+            "Document metadata changed"
+        );
+    }
     publish_update(state, document_id, event.clone())?;
     if access_changed {
         publish_document_access_change(state, document_id)?;
@@ -3128,6 +3273,13 @@ async fn login(
             )
         })?
         .ok_or_else(|| {
+            tracing::warn!(
+                target: "audit",
+                event = "auth.login_failed",
+                username = %payload.username,
+                reason = "unknown_user",
+                "Login failed"
+            );
             (
                 StatusCode::UNAUTHORIZED,
                 "Invalid username or password".to_string(),
@@ -3135,6 +3287,14 @@ async fn login(
         })?;
 
     if !user.verify_password(&payload.password) {
+        tracing::warn!(
+            target: "audit",
+            event = "auth.login_failed",
+            actor_id = %user.id,
+            username = %user.username,
+            reason = "invalid_password",
+            "Login failed"
+        );
         return Err((
             StatusCode::UNAUTHORIZED,
             "Invalid username or password".to_string(),
@@ -3153,6 +3313,13 @@ async fn login(
                 format!("Failed to create session: {error}"),
             )
         })?;
+    tracing::info!(
+        target: "audit",
+        event = "auth.login_succeeded",
+        actor_id = %user.id,
+        username = %user.username,
+        "Login succeeded"
+    );
 
     let secure = if session_cookie_secure() {
         "; Secure"
