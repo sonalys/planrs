@@ -2985,6 +2985,77 @@ tr.property-editing td {
   font-weight: 600;
 }
 
+.data-table thead th.dragging {
+  opacity: 0.45;
+}
+
+.data-table thead th.drop-before::after,
+.data-table thead th.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 2px;
+  background: var(--accent);
+}
+
+.data-table thead th.drop-before::after {
+  left: 0;
+}
+
+.data-table thead th.drop-after::after {
+  right: 0;
+}
+
+.table-column-head {
+  position: relative;
+}
+
+.table-column-drag {
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.data-table thead th:hover .table-column-drag,
+.table-column-drag:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.table-column-drag:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-column-drag:active {
+  cursor: grabbing;
+}
+
+.table-column-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.table-column-drag + .table-column-button {
+  padding-left: 22px;
+}
+
 .table-column-handle {
   position: absolute;
   top: 50%;
@@ -3027,6 +3098,7 @@ tr.property-editing td {
   width: 100%;
   padding: 6px 8px;
   border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -3139,22 +3211,77 @@ tr.property-editing td {
   opacity: 1;
 }
 
+.data-table tbody tr.dragging td {
+  opacity: 0.45;
+}
+
+.data-table tbody tr.drop-before td {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.data-table tbody tr.drop-after td {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
 .data-table .table-tools-cell {
-  width: 36px;
+  width: 54px;
   padding: 0;
   text-align: center;
   vertical-align: middle;
 }
 
-.table-tools-cell .table-row-delete {
-  position: absolute;
-  inset: 0;
+.table-row-tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: 100%;
+  min-height: 30px;
+}
+
+.table-row-drag {
   display: grid;
   place-items: center;
-  width: 100%;
-  height: 100%;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.data-table tbody tr:hover .table-row-drag,
+.table-row-drag:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.table-row-drag:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-row-drag:active {
+  cursor: grabbing;
+}
+
+.table-row-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.table-tools-cell .table-row-delete {
+  position: static;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   min-height: 0;
-  border-radius: 0;
+  border-radius: 4px;
 }
 
 .table-empty-row-cell {
@@ -3227,7 +3354,7 @@ tr.property-editing td {
 
 .table-tools-head {
   position: relative;
-  width: 36px;
+  width: 54px;
   padding: 0;
 }
 

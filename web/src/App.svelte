@@ -929,6 +929,16 @@
   let tableRowSearch = $state<{
     query: string
   } | null>(null)
+  let tableColumnDrag = $state<ColumnId | null>(null)
+  let tableColumnDrop = $state<{
+    columnId: ColumnId
+    after: boolean
+  } | null>(null)
+  let tableRowDrag = $state<TableRowKey | null>(null)
+  let tableRowDrop = $state<{
+    rowRef: TableRowKey
+    after: boolean
+  } | null>(null)
   let viewTableConfig = $state<TableSectionConfig | null>(null)
   let viewTableStatus = $state<'idle' | 'loading' | 'ready' | 'error'>('idle')
   let viewTableError = $state('')
@@ -5504,8 +5514,19 @@
 
   function removeTableColumn(): void {
     const editor = tableColumnEditor
-    if (!editor?.columnId) return
+    const section = tableSection
+    if (!editor?.columnId || !section) return
     const columnId = editor.columnId
+    if (tableConfig.columns.length <= 1) {
+      requestConfirm({
+        title: 'Remove table?',
+        message:
+          'A table needs at least one column. Removing the last column removes the table from the page.',
+        confirmLabel: 'Remove table',
+        action: () => removeSection(section),
+      })
+      return
+    }
     requestConfirm({
       title: 'Remove column?',
       message:
@@ -5531,6 +5552,195 @@
         if (tableCellEdit?.columnId === columnId) tableCellEdit = null
       },
     })
+  }
+
+  async function moveTableColumn(
+    columnId: ColumnId,
+    offset: number,
+  ): Promise<void> {
+    if (!requirePageWrite()) return
+    const columns = [...tableConfig.columns]
+    const index = columns.findIndex((column) => column.id === columnId)
+    const target = index + offset
+    if (index < 0 || target < 0 || target >= columns.length) return
+    const [moved] = columns.splice(index, 1)
+    if (!moved) return
+    columns.splice(target, 0, moved)
+    await saveTableConfig({ ...tableConfig, columns })
+    await tick()
+    document
+      .querySelector<HTMLElement>(
+        `[data-table-column-drag="${CSS.escape(columnId)}"]`,
+      )
+      ?.focus()
+  }
+
+  function beginTableColumnDrag(
+    event: DragEvent,
+    columnId: ColumnId,
+  ): void {
+    if (!requirePageWrite()) return
+    if (!tableConfig.columns.some((column) => column.id === columnId)) return
+    tableColumnDrag = columnId
+    tableColumnDrop = null
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', columnId)
+    }
+  }
+
+  function endTableColumnDrag(): void {
+    tableColumnDrag = null
+    tableColumnDrop = null
+  }
+
+  function dragOverTableColumn(event: DragEvent, columnId: string): void {
+    if (!tableColumnDrag) return
+    const column = tableConfig.columns.find((entry) => entry.id === columnId)
+    if (!column || column.id === tableColumnDrag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    tableColumnDrop = {
+      columnId: column.id,
+      after: event.clientX > rect.left + rect.width / 2,
+    }
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  }
+
+  function dropTableColumn(event: DragEvent, columnId: string): void {
+    if (!tableColumnDrag) return
+    const column = tableConfig.columns.find((entry) => entry.id === columnId)
+    if (!column) return
+    event.preventDefault()
+    event.stopPropagation()
+    const sourceId = tableColumnDrag
+    const drop = tableColumnDrop
+    endTableColumnDrag()
+    reorderTableColumn(
+      sourceId,
+      column.id,
+      drop?.columnId === column.id ? drop.after : false,
+    )
+  }
+
+  function reorderTableColumn(
+    sourceId: ColumnId,
+    targetId: ColumnId,
+    after: boolean,
+  ): void {
+    const columns = [...tableConfig.columns]
+    const sourceIndex = columns.findIndex((column) => column.id === sourceId)
+    const targetIndex = columns.findIndex((column) => column.id === targetId)
+    if (sourceIndex < 0 || targetIndex < 0) return
+    let insertIndex = after ? targetIndex + 1 : targetIndex
+    if (sourceIndex < insertIndex) insertIndex -= 1
+    if (insertIndex === sourceIndex) return
+    const [moved] = columns.splice(sourceIndex, 1)
+    if (!moved) return
+    columns.splice(insertIndex, 0, moved)
+    void saveTableConfig({ ...tableConfig, columns })
+  }
+
+  function handleTableColumnHandleKeydown(
+    event: KeyboardEvent,
+    columnId: ColumnId,
+  ): void {
+    if (!event.altKey) return
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    void moveTableColumn(columnId, event.key === 'ArrowLeft' ? -1 : 1)
+  }
+
+  async function moveTableRow(
+    rowRef: TableRowKey,
+    offset: number,
+  ): Promise<void> {
+    if (!requirePageWrite()) return
+    const rows = [...tableConfig.rows]
+    const index = rows.findIndex((row) => row.$ref === rowRef)
+    const target = index + offset
+    if (index < 0 || target < 0 || target >= rows.length) return
+    const [moved] = rows.splice(index, 1)
+    if (!moved) return
+    rows.splice(target, 0, moved)
+    await saveTableConfig({ ...tableConfig, rows })
+    await tick()
+    document
+      .querySelector<HTMLElement>(
+        `[data-table-row-drag="${CSS.escape(rowRef)}"]`,
+      )
+      ?.focus()
+  }
+
+  function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
+    if (!requirePageWrite()) return
+    if (!tableConfig.rows.some((row) => row.$ref === rowRef)) return
+    tableRowDrag = rowRef
+    tableRowDrop = null
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', rowRef)
+    }
+  }
+
+  function endTableRowDrag(): void {
+    tableRowDrag = null
+    tableRowDrop = null
+  }
+
+  function dragOverTableRow(event: DragEvent, rowRef: TableRowKey): void {
+    if (!tableRowDrag || tableRowDrag === rowRef) return
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    tableRowDrop = {
+      rowRef,
+      after: event.clientY > rect.top + rect.height / 2,
+    }
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  }
+
+  function dropTableRow(event: DragEvent, rowRef: TableRowKey): void {
+    if (!tableRowDrag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const sourceRef = tableRowDrag
+    const drop = tableRowDrop
+    endTableRowDrag()
+    reorderTableRow(
+      sourceRef,
+      rowRef,
+      drop?.rowRef === rowRef ? drop.after : false,
+    )
+  }
+
+  function reorderTableRow(
+    sourceRef: TableRowKey,
+    targetRef: TableRowKey,
+    after: boolean,
+  ): void {
+    const rows = [...tableConfig.rows]
+    const sourceIndex = rows.findIndex((row) => row.$ref === sourceRef)
+    const targetIndex = rows.findIndex((row) => row.$ref === targetRef)
+    if (sourceIndex < 0 || targetIndex < 0) return
+    let insertIndex = after ? targetIndex + 1 : targetIndex
+    if (sourceIndex < insertIndex) insertIndex -= 1
+    if (insertIndex === sourceIndex) return
+    const [moved] = rows.splice(sourceIndex, 1)
+    if (!moved) return
+    rows.splice(insertIndex, 0, moved)
+    void saveTableConfig({ ...tableConfig, rows })
+  }
+
+  function handleTableRowHandleKeydown(
+    event: KeyboardEvent,
+    rowRef: TableRowKey,
+  ): void {
+    if (!event.altKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
   }
 
   function openTableCellSetup(
@@ -6580,7 +6790,11 @@
         ? {
             id: sectionId,
             type: command.type,
-            table: { columns: [], rows: [], cells: {} },
+            table: {
+              columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+              rows: [],
+              cells: {},
+            },
           }
         : { id: sectionId, type: command.type },
     )
@@ -7124,6 +7338,10 @@
       tableColumnEditor = null
       tableCellSetup = null
       tableRowSearch = null
+      tableColumnDrag = null
+      tableColumnDrop = null
+      tableRowDrag = null
+      tableRowDrop = null
       stopTableSubscriptions()
     }
     await removePageSection(section.id)
@@ -10649,6 +10867,20 @@
       {#if pageCanWrite}
         <button
           type="button"
+          class="table-column-drag"
+          draggable="true"
+          data-table-column-drag={column.id}
+          title={`Reorder column ${column.name} (Alt+←/→)`}
+          aria-label={`Reorder column ${column.name}`}
+          ondragstart={(event) => beginTableColumnDrag(event, column.id)}
+          ondragend={endTableColumnDrag}
+          onkeydown={(event) =>
+            handleTableColumnHandleKeydown(event, column.id)}
+        >
+          {@render gripIcon()}
+        </button>
+        <button
+          type="button"
           class="table-column-button"
           data-table-column={column.id}
           title="Edit column"
@@ -10704,15 +10936,30 @@
 {#snippet tableActionsSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
   {@const row = context.row.original}
   {#if pageCanWrite}
-    <button
-      type="button"
-      class="row-action table-row-delete"
-      title="Remove row"
-      aria-label="Remove table row"
-      onclick={() => void removeTableRow(row)}
-    >
-      {@render trashIcon()}
-    </button>
+    <div class="table-row-tools">
+      <button
+        type="button"
+        class="table-row-drag"
+        draggable="true"
+        data-table-row-drag={row.$ref}
+        title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
+        aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
+        ondragstart={(event) => beginTableRowDrag(event, row.$ref)}
+        ondragend={endTableRowDrag}
+        onkeydown={(event) => handleTableRowHandleKeydown(event, row.$ref)}
+      >
+        {@render gripIcon()}
+      </button>
+      <button
+        type="button"
+        class="row-action table-row-delete"
+        title="Remove row"
+        aria-label="Remove table row"
+        onclick={() => void removeTableRow(row)}
+      >
+        {@render trashIcon()}
+      </button>
+    </div>
   {/if}
 {/snippet}
 
@@ -12943,6 +13190,16 @@
                                   <th
                                     class:table-tools-head={header.column.id ===
                                       '__tools'}
+                                    class:dragging={tableColumnDrag ===
+                                      header.column.id}
+                                    class:drop-before={tableColumnDrop?.columnId ===
+                                      header.column.id && !tableColumnDrop.after}
+                                    class:drop-after={tableColumnDrop?.columnId ===
+                                      header.column.id && tableColumnDrop.after}
+                                    ondragover={(event) =>
+                                      dragOverTableColumn(event, header.column.id)}
+                                    ondrop={(event) =>
+                                      dropTableColumn(event, header.column.id)}
                                   >
                                     <FlexRender {header} />
                                   </th>
@@ -12953,7 +13210,17 @@
                         </thead>
                         <tbody>
                           {#each dataTable.getRowModel().rows as row (row.id)}
-                            <tr>
+                            <tr
+                              class:dragging={tableRowDrag === row.original.$ref}
+                              class:drop-before={tableRowDrop?.rowRef ===
+                                row.original.$ref && !tableRowDrop.after}
+                              class:drop-after={tableRowDrop?.rowRef ===
+                                row.original.$ref && tableRowDrop.after}
+                              ondragover={(event) =>
+                                dragOverTableRow(event, row.original.$ref)}
+                              ondrop={(event) =>
+                                dropTableRow(event, row.original.$ref)}
+                            >
                               {#each row.getAllCells() as cell (cell.id)}
                                 <td
                                   class:table-tools-cell={cell.column.id ===
