@@ -167,9 +167,9 @@ pub struct AccountSummary {
 #[bon::bon]
 impl Account {
     #[builder]
-    pub fn new(id: String, username: String, password: String) -> Self {
+    pub fn new(username: String, password: String) -> Self {
         Account {
-            id,
+            id: Uuid::new_v4().to_string(),
             username,
             password_hash: Self::compute_password_hash(&password),
             role: "member".to_string(),

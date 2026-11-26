@@ -327,13 +327,12 @@ async fn create_account(
     if role != "admin" && role != "member" {
         return (StatusCode::BAD_REQUEST, "Role must be admin or member").into_response();
     }
-    let id = Uuid::new_v4().to_string();
     let account = ports::repository::Account::builder()
-        .id(id.clone())
         .username(username.clone())
         .password(payload.password)
         .build()
         .with_role(&role);
+    let id = account.id.clone();
     match state
         .dependencies
         .account_repository
@@ -3091,16 +3090,12 @@ mod tests {
     async fn login_sets_persisted_session_only_after_password_verification() {
         let account_repository = Arc::new(InMemoryAccountRepository::new());
         let session_repository = Arc::new(InMemorySessionRepository::default());
-        account_repository
-            .create_account(
-                &Account::builder()
-                    .id("42".to_string())
-                    .username("alice".to_string())
-                    .password("correct-password".to_string())
-                    .build(),
-            )
-            .await
-            .unwrap();
+        let account = Account::builder()
+            .username("alice".to_string())
+            .password("correct-password".to_string())
+            .build();
+        let account_id = account.id.clone();
+        account_repository.create_account(&account).await.unwrap();
 
         let state = Arc::new(AppState {
             dependencies: Dependencies {
@@ -3147,7 +3142,7 @@ mod tests {
                 .await
                 .unwrap()
                 .as_deref(),
-            Some("42")
+            Some(account_id.as_str())
         );
 
         let Err((status, _)) = login(
@@ -3168,11 +3163,12 @@ mod tests {
     async fn accounts_can_be_managed() {
         let state = test_state();
         let alice = Account::builder()
-            .id("1".to_string())
             .username("alice".to_string())
             .password("secret".to_string())
             .build()
             .with_role("admin");
+        let alice_id = alice.id.clone();
+        assert!(Uuid::parse_str(&alice_id).is_ok());
         state
             .dependencies
             .account_repository
@@ -3180,7 +3176,7 @@ mod tests {
             .await
             .unwrap();
         let caller = Some(Extension(AuthenticatedAccount {
-            account_id: "1".to_string(),
+            account_id: alice_id.clone(),
             username: "alice".to_string(),
             role: "admin".to_string(),
         }));
@@ -3199,6 +3195,7 @@ mod tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let created: Value = serde_json::from_slice(&bytes).unwrap();
         let bob_id = created["id"].as_str().unwrap().to_string();
+        assert!(Uuid::parse_str(&bob_id).is_ok());
         assert_eq!(created["username"], "bob");
 
         let response = list_accounts(State(state.clone()), caller.clone()).await;
@@ -3223,7 +3220,7 @@ mod tests {
         let response = delete_account(State(state.clone()), caller.clone(), Path(bob_id)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
-        let response = delete_account(State(state.clone()), caller, Path("1".to_string())).await;
+        let response = delete_account(State(state.clone()), caller, Path(alice_id)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 

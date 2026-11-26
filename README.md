@@ -50,10 +50,10 @@ Content-Type: application/json
 DELETE /accounts/<account-id>
 ```
 
-Passwords are bcrypt-hashed and never returned. Removing an account deletes its
-sessions; document history keeps the old actor id so collaboration records are
-not lost. An account cannot remove itself, and the last remaining account
-cannot be removed.
+Passwords are bcrypt-hashed and never returned. Account ids are generated
+UUIDs. Removing an account deletes its sessions; document history keeps the old
+actor id so collaboration records are not lost. An account cannot remove itself,
+and the last remaining account cannot be removed.
 
 The GraphQL `users` query returns the minimal `{id, username}` directory for the
 current workspace. It includes admins plus accounts with `viewer` or `editor`

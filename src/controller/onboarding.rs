@@ -36,7 +36,6 @@ impl Onboarding {
                 let random_password = Alphanumeric.sample_string(&mut rand::rng(), 5);
 
                 let account = ports::repository::Account::builder()
-                    .id("1".to_string())
                     .username(random_username)
                     .password(random_password.clone())
                     .build()
