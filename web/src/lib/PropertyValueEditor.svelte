@@ -429,9 +429,10 @@
           </select>
         {:else}
           <input
-            type={entry.itemType === 'date' ? 'date' : 'text'}
+            type="text"
             value={scalarText(entry.itemType, item)}
             readonly={readOnly}
+            placeholder={entry.itemType === 'date' ? 'YYYY-MM-DD' : undefined}
             aria-label={`List item ${index + 1}`}
             use:preserveTextSelection
             onblur={(event) => setListValue(index, event.currentTarget.value)}
@@ -507,9 +508,10 @@
     ></textarea>
   {:else}
     <input
-      type={entry.type === 'date' ? 'date' : 'text'}
+      type="text"
       value={scalarText(entry.type as ListItemType, entry.value)}
       readonly={readOnly}
+      placeholder={entry.type === 'date' ? 'YYYY-MM-DD' : undefined}
       aria-label="Property value"
       use:preserveTextSelection
       onblur={(event) => setScalar(event.currentTarget.value)}
