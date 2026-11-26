@@ -9,6 +9,7 @@
     | 'copy'
     | 'offline'
     | 'clip'
+    | 'more'
 
   interface Props {
     name: IconName
@@ -149,6 +150,19 @@
       <path d="M12 13v8" />
       <path d="m8 17 4 4 4-4" />
     {/if}
+  </svg>
+{:else if name === 'more'}
+  <svg
+    class={className}
+    viewBox="0 0 16 16"
+    width="16"
+    height="16"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    <circle cx="3" cy="8" r="1.4" />
+    <circle cx="8" cy="8" r="1.4" />
+    <circle cx="13" cy="8" r="1.4" />
   </svg>
 {:else if name === 'clip'}
   <svg

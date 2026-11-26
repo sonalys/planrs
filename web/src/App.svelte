@@ -10591,6 +10591,19 @@
                       <span class="selection-check" aria-hidden="true">✓</span>
                     {/if}
                   </div>
+                  <button
+                    type="button"
+                    class="page-list-menu"
+                    title="Folder menu"
+                    aria-label={`Folder menu for ${row.folder.name}`}
+                    onclick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      openFolderContextMenu(event, row.folder.id)
+                    }}
+                  >
+                    <Icon name="more" />
+                  </button>
                 </div>
               {/if}
             {:else if row.kind === 'new-folder'}
@@ -10617,32 +10630,47 @@
                   oncancel={cancelPageRename}
                 />
               {:else}
-                <button
-                  class="page-list-item"
-                  class:selected={row.page.id === selectedId}
-                  class:checked={selectedPageIds.includes(row.page.id)}
-                  class:dragging={dragging?.kind === 'pages' &&
-                    dragging.ids.includes(row.page.id)}
-                  style={`padding-left: ${8 + row.depth * 14}px`}
-                  draggable={isAdmin ||
-                    (!!session && canWriteReference(row.page.id))}
-                  ondragstart={(event) =>
-                    beginPageDrag(event, row.page.id)}
-                  ondblclick={() => {
-                    if (isAdmin || canWriteReference(row.page.id)) {
-                      startPageRename(row.page.id)
-                    }
-                  }}
-                  oncontextmenu={(event) =>
-                    openPageContextMenu(event, row.page.id, row.folderId)}
-                  onclick={(event) =>
-                    handlePageClick(event, row.page.id, row.folderId)}
-                >
-                  <span class="page-list-title">{pageTitle(row.page.id)}</span>
-                  {#if selectedPageIds.includes(row.page.id)}
-                    <span class="selection-check" aria-hidden="true">✓</span>
-                  {/if}
-                </button>
+                <div class="page-row">
+                  <button
+                    class="page-list-item"
+                    class:selected={row.page.id === selectedId}
+                    class:checked={selectedPageIds.includes(row.page.id)}
+                    class:dragging={dragging?.kind === 'pages' &&
+                      dragging.ids.includes(row.page.id)}
+                    style={`padding-left: ${8 + row.depth * 14}px`}
+                    draggable={isAdmin ||
+                      (!!session && canWriteReference(row.page.id))}
+                    ondragstart={(event) =>
+                      beginPageDrag(event, row.page.id)}
+                    ondblclick={() => {
+                      if (isAdmin || canWriteReference(row.page.id)) {
+                        startPageRename(row.page.id)
+                      }
+                    }}
+                    oncontextmenu={(event) =>
+                      openPageContextMenu(event, row.page.id, row.folderId)}
+                    onclick={(event) =>
+                      handlePageClick(event, row.page.id, row.folderId)}
+                  >
+                    <span class="page-list-title">{pageTitle(row.page.id)}</span>
+                    {#if selectedPageIds.includes(row.page.id)}
+                      <span class="selection-check" aria-hidden="true">✓</span>
+                    {/if}
+                  </button>
+                  <button
+                    type="button"
+                    class="page-list-menu"
+                    title="Page menu"
+                    aria-label={`Page menu for ${pageTitle(row.page.id)}`}
+                    onclick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      openPageContextMenu(event, row.page.id, row.folderId)
+                    }}
+                  >
+                    <Icon name="more" />
+                  </button>
+                </div>
               {/if}
             {/if}
           {/each}
