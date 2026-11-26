@@ -578,6 +578,7 @@
     referenceValues?: Record<string, string>
     onreferenceschange?: (references: ReferenceSelection[]) => void
     onEnterAtEnd?: () => void
+    onNavigateSection?: (direction: 'previous' | 'next') => void
     onchange: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
@@ -604,6 +605,7 @@
     referenceValues = {},
     onreferenceschange,
     onEnterAtEnd,
+    onNavigateSection,
     onchange,
     onfocus,
     onblur,
@@ -1579,6 +1581,42 @@
             }
           }
           if (
+            onNavigateSection &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+            view.state.selection.empty
+          ) {
+            try {
+              const current = view.coordsAtPos(view.state.selection.from)
+              const first = view.coordsAtPos(1)
+              const last = view.coordsAtPos(
+                Math.max(1, view.state.doc.content.size - 1),
+              )
+              const tolerance = 3
+              if (
+                event.key === 'ArrowUp' &&
+                Math.abs(current.top - first.top) <= tolerance
+              ) {
+                event.preventDefault()
+                onNavigateSection('previous')
+                return true
+              }
+              if (
+                event.key === 'ArrowDown' &&
+                Math.abs(current.top - last.top) <= tolerance
+              ) {
+                event.preventDefault()
+                onNavigateSection('next')
+                return true
+              }
+            } catch {
+              // Fall back to the editor's normal arrow handling.
+            }
+          }
+          if (
             event.key === 'Enter' &&
             !event.shiftKey &&
             !event.ctrlKey &&
@@ -1597,7 +1635,7 @@
               return true
             }
           }
-          if (singleLine && event.key === 'Enter') {
+          if (singleLine && event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault()
             view.dom.blur()
             return true

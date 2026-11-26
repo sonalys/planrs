@@ -2395,6 +2395,67 @@
     return pageSections.some((section) => section.id === key)
   }
 
+  function focusAdjacentPageSection(id: string, direction: -1 | 1): boolean {
+    const index = pageSectionIndex(id)
+    const next = pageSections[index + direction]
+    if (!next) return false
+    const wrapper = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(next.id)}"]`,
+    )
+    if (!wrapper) return false
+    const content =
+      wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
+    const candidates = [
+      ...content.querySelectorAll<HTMLElement>(
+        '.rich-text-content, .heading-input, .table-cell',
+      ),
+    ]
+    const target =
+      direction < 0 ? candidates[candidates.length - 1] : candidates[0]
+    if (!target) return false
+    scrollToTarget(wrapper)
+    focusSectionTarget(target, direction)
+    return true
+  }
+
+  function focusSectionTarget(target: HTMLElement, direction: -1 | 1): void {
+    target.focus()
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement
+    ) {
+      const position = direction < 0 ? target.value.length : 0
+      target.setSelectionRange(position, position)
+    } else if (target.isContentEditable) {
+      const range = document.createRange()
+      range.selectNodeContents(target)
+      range.collapse(direction > 0)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    }
+  }
+
+  function focusAdjacentChecklistEntry(
+    item: ChecklistItemState,
+    direction: -1 | 1,
+    sectionId: string,
+  ): void {
+    const index = checklistItems.findIndex((entry) => entry.key === item.key)
+    const target = checklistItems[index + direction]
+    if (!target) {
+      focusAdjacentPageSection(sectionId, direction)
+      return
+    }
+    const wrapper = document.querySelector<HTMLElement>(
+      `[data-focus-key="checklist:${CSS.escape(target.targetId)}"]`,
+    )
+    const editor = wrapper?.querySelector<HTMLElement>('.rich-text-content')
+    if (!wrapper || !editor) return
+    scrollToTarget(wrapper)
+    focusSectionTarget(editor, direction)
+  }
+
   function normalizeBooleanArray(value: unknown, length: number): boolean[] {
     const values = Array.isArray(value) ? value.map((item) => item === true) : []
     while (values.length < length) values.push(false)
@@ -3098,7 +3159,7 @@
     if (!(target instanceof Element)) return false
     return Boolean(
       target.closest(
-        '[data-focus-key], .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
+        '[data-focus-key], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
       ),
     )
   }
@@ -4820,10 +4881,57 @@
     }
     tableCellSetup = null
     tableCellEdit = { rowRef, columnId: column.id }
+    void tick().then(() =>
+      focusTableCellEditor(rowRef, column.id),
+    )
+  }
+
+  function focusTableCellEditor(rowRef: string, columnId: string): void {
+    const cell = document.querySelector<HTMLElement>(
+      `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
+    )
+    const editor = cell?.querySelector<HTMLElement>('.table-cell-editor')
+    const field = editor?.querySelector<HTMLElement>(
+      'textarea, input:not([type="hidden"]), select',
+    )
+    if (!field) return
+    field.focus()
+    if (
+      field instanceof HTMLInputElement ||
+      field instanceof HTMLTextAreaElement
+    ) {
+      const position = field.value.length
+      field.setSelectionRange(position, position)
+    }
   }
 
   function finishTableCellEdit(): void {
     tableCellEdit = null
+  }
+
+  function focusAdjacentTableCell(
+    rowRef: string,
+    column: TableColumnConfig,
+    direction: -1 | 1,
+  ): void {
+    const rowIndex = tableConfig.rows.findIndex(
+      (row) => row.$ref === rowRef,
+    )
+    const targetRow = tableConfig.rows[rowIndex + direction]
+    if (!targetRow) {
+      finishTableCellEdit()
+      focusAdjacentPageSection('table', direction)
+      return
+    }
+    finishTableCellEdit()
+    const element = document.querySelector<HTMLElement>(
+      `[data-table-cell="${CSS.escape(
+        tableCellKey(targetRow.$ref, column.id),
+      )}"]`,
+    )
+    if (!element) return
+    scrollToTarget(element)
+    element.focus()
   }
 
   async function saveTableCell(
@@ -4889,7 +4997,6 @@
             : document,
         )
       }
-      tableCellEdit = null
     } catch (error) {
       editorError = errorText(error)
     }
@@ -5216,6 +5323,14 @@
     anchor = '[data-table-add-column]',
   ): void {
     if (!requirePageWrite()) return
+    if (
+      tableColumnEditor?.mode === 'new' &&
+      tableColumnEditor.insertIndex === insertIndex &&
+      tableColumnEditor.anchor === anchor
+    ) {
+      closeTableColumnEditor()
+      return
+    }
     tableColumnEditor = {
       mode: 'new',
       columnId: null,
@@ -10754,81 +10869,87 @@
     {@const editing =
       tableCellEdit?.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
-    {#if editing}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        class="table-cell-editor"
-        role="group"
-        aria-label="Edit cell value"
-        onfocusout={(event) => {
-          if (
-            !event.currentTarget.contains(event.relatedTarget as Node | null)
-          ) {
-            finishTableCellEdit()
-          }
-        }}
-        onkeydown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            finishTableCellEdit()
-          }
-        }}
-      >
-        <PropertyValueEditor
-          value={tableCellEditorValue(row.$ref, column)}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      class="table-cell"
+      class:is-editing={editing}
+      data-table-cell={tableCellKey(row.$ref, column.id)}
+      role={editing ? undefined : 'button'}
+      tabindex={editing ? -1 : 0}
+      onclick={(event) => {
+        if (editing) return
+        const target = event.target as HTMLElement | null
+        if (target?.closest('a, button, input, select, textarea')) return
+        startTableCellEdit(row.$ref, column)
+      }}
+      onkeydown={(event) => {
+        if (editing || event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          startTableCellEdit(row.$ref, column)
+        }
+      }}
+    >
+      {#if cellValue === undefined}
+        <span class="muted">—</span>
+      {:else}
+        <PropertyValueDisplay
+          value={cellValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
-          readOnly={!tableCellCanWrite(row.$ref, column)}
-          showType={false}
-          onchange={(next) => void saveTableCell(row.$ref, column, next)}
+          onOpenDocument={(id) => void openDocumentReference(id)}
+          onOpenUser={openUserProfile}
         />
-      </div>
-    {:else}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        class="table-cell"
-        data-table-cell={tableCellKey(row.$ref, column.id)}
-        role="button"
-        tabindex="0"
-        onclick={(event) => {
-          const target = event.target as HTMLElement | null
-          if (target?.closest('a, button, input, select, textarea')) return
-          startTableCellEdit(row.$ref, column)
-        }}
-        onkeydown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault()
-            startTableCellEdit(row.$ref, column)
-          }
-        }}
-      >
-        {#if cellValue === undefined}
-          <span class="muted">—</span>
-        {:else}
-          <PropertyValueDisplay
-            value={cellValue}
+      {/if}
+      {#if tableCellConfig(row.$ref, column) && pageCanWrite}
+        <button
+          type="button"
+          class="table-cell-link-action"
+          title="Change linked property"
+          aria-label="Change linked property"
+          onclick={(event) => {
+            event.stopPropagation()
+            openTableCellSetup(row.$ref, column)
+          }}
+        >
+          {@render clipIcon()}
+        </button>
+      {/if}
+      {#if editing}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class="table-cell-editor"
+          role="group"
+          aria-label="Edit cell value"
+          onfocusout={(event) => {
+            if (
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            ) {
+              finishTableCellEdit()
+            }
+          }}
+          onkeydown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              finishTableCellEdit()
+            }
+          }}
+        >
+          <PropertyValueEditor
+            value={tableCellEditorValue(row.$ref, column)}
             documents={propertyDocumentOptions}
             users={propertyUserOptions}
-            onOpenDocument={(id) => void openDocumentReference(id)}
-            onOpenUser={openUserProfile}
+            readOnly={!tableCellCanWrite(row.$ref, column)}
+            showType={false}
+            multiline
+            onNavigate={(direction) =>
+              focusAdjacentTableCell(row.$ref, column, direction)}
+            onchange={(next) => void saveTableCell(row.$ref, column, next)}
           />
-        {/if}
-        {#if tableCellConfig(row.$ref, column) && pageCanWrite}
-          <button
-            type="button"
-            class="table-cell-link-action"
-            title="Change linked property"
-            aria-label="Change linked property"
-            onclick={(event) => {
-              event.stopPropagation()
-              openTableCellSetup(row.$ref, column)
-            }}
-          >
-            {@render clipIcon()}
-          </button>
-        {/if}
-      </div>
-    {/if}
+        </div>
+      {/if}
+    </div>
   {/if}
 {/snippet}
 
@@ -10841,6 +10962,18 @@
         ? 'Edit table column'
         : 'New table column'}
       use:floatAnchoredPanel={tableColumnEditor.anchor}
+      onfocusout={(event) => {
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        if (
+          next instanceof HTMLElement &&
+          tableColumnEditor &&
+          next.matches(tableColumnEditor.anchor)
+        ) {
+          return
+        }
+        closeTableColumnEditor()
+      }}
     >
       <label class="checklist-page-field">
         <span>Column name</span>
@@ -12564,6 +12697,7 @@
                   class="block checklist-block page-block"
                   class:view-block={section.type === 'view'}
                   class:dragging={pageSectionDrag === section.id}
+                  data-page-section={section.id}
                   role="group"
                   aria-label={pageSectionLabel(section)}
                   ondragover={(event) => {
@@ -12671,6 +12805,12 @@
                                   `checklist:${item.targetId}`,
                                   ids,
                                 )}
+                              onNavigateSection={(direction) =>
+                                focusAdjacentChecklistEntry(
+                                  item,
+                                  direction === 'previous' ? -1 : 1,
+                                  section.id,
+                                )}
                               onchange={() => {}}
                               onblur={(html) =>
                                 void saveChecklistLabel(
@@ -12750,6 +12890,7 @@
                 <section
                   class="block table-block page-block view-block"
                   class:dragging={pageSectionDrag === section.id}
+                  data-page-section={section.id}
                   role="group"
                   aria-label={pageSectionLabel(section)}
                   ondragover={(event) => {
@@ -12804,6 +12945,7 @@
                 <section
                   class="block table-block page-block"
                   class:dragging={pageSectionDrag === section.id}
+                  data-page-section={section.id}
                   role="group"
                   aria-label={pageSectionLabel(section)}
                   ondragover={(event) => {
@@ -12939,6 +13081,25 @@
                             return
                           }
                           if (
+                            (event.key === 'ArrowUp' ||
+                              event.key === 'ArrowDown') &&
+                            !event.shiftKey &&
+                            !event.ctrlKey &&
+                            !event.metaKey &&
+                            !event.altKey &&
+                            event.currentTarget.selectionStart ===
+                              event.currentTarget.selectionEnd
+                          ) {
+                            const moved = focusAdjacentPageSection(
+                              section.id,
+                              event.key === 'ArrowUp' ? -1 : 1,
+                            )
+                            if (moved) {
+                              event.preventDefault()
+                              return
+                            }
+                          }
+                          if (
                             event.key !== 'Enter' ||
                             event.shiftKey ||
                             event.ctrlKey ||
@@ -13035,6 +13196,12 @@
                         onreferenceschange={(ids) =>
                           updateRichTextReferences(section.id, ids)}
                         onEnterAtEnd={() => void addSectionAfter(section.id)}
+                        onNavigateSection={(direction) => {
+                          focusAdjacentPageSection(
+                            section.id,
+                            direction === 'previous' ? -1 : 1,
+                          )
+                        }}
                         onchange={(html) => {
                           if (collabDoc) {
                             if (sectionDrafts[section.id] === html) return

@@ -349,6 +349,14 @@ section below it; Shift+Enter never does. Text and heading blocks therefore show
 only the drag handle, while checklist, view, and table sections still expose the
 `+` action for inserting another section.
 
+Up/Down arrows move to the previous/next section when the caret is on the first
+or last line of a text or heading section. Checklist labels move between
+adjacent checklist entries first, falling back to the adjacent page section at
+the ends. Table cells move to the cell above/below in the same column, falling
+back to the adjacent section at the first/last row. Shift+Enter inserts a hard
+line break in checklist labels and multiline table text cells; plain Enter
+commits the entry or cell.
+
 A page link is now a typed `reference` property, for example
 `{"type":"reference","value":{"$ref":"<page-uuid>"}}`. The properties table
 opens the target directly, so no special linked-page section or link card is

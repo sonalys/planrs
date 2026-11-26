@@ -3059,7 +3059,11 @@ tr.property-editing td {
   cursor: text;
 }
 
-.table-cell:hover {
+.table-cell.is-editing > :not(.table-cell-editor) {
+  visibility: hidden;
+}
+
+.table-cell:not(.is-editing):hover {
   background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
 }
 
@@ -3069,12 +3073,61 @@ tr.property-editing td {
 }
 
 .table-cell-editor {
-  min-width: 180px;
-  padding: 4px 6px;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
 .table-cell-editor .property-value-editor {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
   flex-wrap: wrap;
+  min-width: 0;
+  min-height: 0;
+}
+
+.property-multiline {
+  width: 100%;
+  min-height: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+  field-sizing: content;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.table-cell-editor input,
+.table-cell-editor textarea,
+.table-cell-editor select {
+  min-height: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  line-height: 1.5;
+}
+
+.table-cell-editor input:focus,
+.table-cell-editor textarea:focus,
+.table-cell-editor select:focus,
+.table-cell-editor input:focus-visible,
+.table-cell-editor textarea:focus-visible,
+.table-cell-editor select:focus-visible {
+  border-color: transparent;
+  background: transparent;
+  outline: none;
 }
 
 .data-table tbody td {

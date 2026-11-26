@@ -42,6 +42,8 @@
     users?: UserOption[]
     readOnly?: boolean
     showType?: boolean
+    multiline?: boolean
+    onNavigate?: (direction: -1 | 1) => void
     onchange: (value: unknown) => void
   }
 
@@ -51,6 +53,8 @@
     users = [],
     readOnly = false,
     showType = true,
+    multiline = false,
+    onNavigate,
     onchange,
   }: Props = $props()
 
@@ -101,6 +105,47 @@
     }
     if (input === undefined || input === null) return ''
     return typeof input === 'string' ? input : String(input)
+  }
+
+  function handleTextKeydown(event: KeyboardEvent): void {
+    const target = event.currentTarget as
+      | HTMLInputElement
+      | HTMLTextAreaElement
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      target.blur()
+      return
+    }
+    if (
+      !onNavigate ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+    ) {
+      return
+    }
+    if (
+      target instanceof HTMLInputElement &&
+      target.type !== 'text' &&
+      target.type !== 'url'
+    ) {
+      return
+    }
+    const position = target.selectionStart ?? 0
+    const text = target.value
+    const atFirstLine = text.lastIndexOf('\n', Math.max(0, position - 1)) === -1
+    const atLastLine = text.indexOf('\n', position) === -1
+    if (event.key === 'ArrowUp' && atFirstLine) {
+      event.preventDefault()
+      onNavigate(-1)
+      return
+    }
+    if (event.key === 'ArrowDown' && atLastLine) {
+      event.preventDefault()
+      onNavigate(1)
+    }
   }
 
   function parseScalar(type: ListItemType, raw: string): unknown {
@@ -444,10 +489,18 @@
       placeholder="lat, lng"
       aria-label="Coordinates"
       onblur={(event) => setScalar(event.currentTarget.value)}
-      onkeydown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur()
-      }}
+      onkeydown={handleTextKeydown}
     />
+  {:else if multiline && entry.type === 'string'}
+    <textarea
+      class="property-multiline"
+      rows="1"
+      value={scalarText(entry.type as ListItemType, entry.value)}
+      readonly={readOnly}
+      aria-label="Property value"
+      onblur={(event) => setScalar(event.currentTarget.value)}
+      onkeydown={handleTextKeydown}
+    ></textarea>
   {:else}
     <input
       type={entry.type === 'date' ? 'date' : 'text'}
@@ -455,9 +508,7 @@
       readonly={readOnly}
       aria-label="Property value"
       onblur={(event) => setScalar(event.currentTarget.value)}
-      onkeydown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur()
-      }}
+      onkeydown={handleTextKeydown}
     />
   {/if}
   {#if error}<p class="error small">{error}</p>{/if}
