@@ -13,7 +13,7 @@ use std::{env, sync::Arc, time::Duration};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use tracing::{error, info};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 const TRASH_RETENTION_DAYS: i64 = 30;
 const UPDATE_RETENTION_DAYS: i64 = 30;
@@ -21,7 +21,9 @@ const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let log_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
+        .with(log_filter)
         .with(tracing_subscriber::fmt::layer())
         .init();
 
