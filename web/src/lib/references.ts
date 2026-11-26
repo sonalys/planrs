@@ -8,6 +8,11 @@ export interface PageReference {
   property: string | null
 }
 
+export const REDACTED_REFERENCE = '[Redacted]'
+export const REDACTED_REASON = 'You do not have access to this document.'
+export const CIRCULAR_REFERENCE = '[CIRCULAR REF]'
+export const LINK_UNAVAILABLE = 'This link is not available.'
+
 export function referenceValueKey(
   id: string,
   section: string | null,

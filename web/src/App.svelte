@@ -26,6 +26,11 @@
   import FieldDropdown from './lib/FieldDropdown.svelte'
   import InlineForm from './lib/InlineForm.svelte'
   import PopupForm from './lib/PopupForm.svelte'
+  import PageTitle from './lib/PageTitle.svelte'
+  import Icon from './lib/Icon.svelte'
+  import ChecklistBlock from './lib/ChecklistBlock.svelte'
+  import TableBlock from './lib/TableBlock.svelte'
+  import ViewTableBlock from './lib/ViewTableBlock.svelte'
   import PagePicker from './lib/PagePicker.svelte'
   import { createDraft, sameRecord } from './lib/draft.svelte'
   import Breadcrumb from './lib/Breadcrumb.svelte'
@@ -74,9 +79,9 @@
   import {
     normalizeFolderIcon,
     pageNameWithIcon,
-    splitPageName,
     PAGE_SECTION_LABELS,
   } from './lib/pageModel'
+  import { committedTitle } from './lib/pageTitle'
   import {
     buildSidebarRows,
     filterFoldersForSearch,
@@ -120,6 +125,10 @@
     referenceKey,
     referenceSections,
     referenceValueKey,
+    CIRCULAR_REFERENCE,
+    LINK_UNAVAILABLE,
+    REDACTED_REASON,
+    REDACTED_REFERENCE,
     type PageReference,
   } from './lib/references'
   import { positionFloatingPanel } from './lib/floatingPanel'
@@ -127,6 +136,17 @@
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
   import { displayValue, formatTime, logTone, updateBytes } from './lib/format'
   import { moveItemByOffset, reorderItems } from './lib/reorder'
+  import {
+    checklistEntryMapping,
+    checklistEntryPathIsProperty,
+    checklistEntryValue,
+    checklistPropertyValue,
+    checklistValueIsProperty,
+    withChecklistEntryMapping,
+    type ChecklistDraft,
+    type ChecklistEntryEditor,
+    type ChecklistItemState,
+  } from './lib/checklist'
   import {
     DocumentSocket,
     parseSections,
@@ -203,30 +223,6 @@
     eventId?: number
     error?: string
     redacted?: boolean
-  }
-
-  interface ChecklistEntryOptions {
-    label: string
-    done: boolean
-  }
-
-  interface ChecklistEntryMapping {
-    label: string
-    done: string
-  }
-
-  interface ChecklistItemState {
-    key: string
-    index: number
-    targetId: DocumentId
-    mapping: ChecklistEntryMapping
-    values?: Record<string, unknown>
-    labelIsProperty: boolean
-    label: string
-    done: boolean
-    loaded: boolean
-    status: ReferenceState['status']
-    error?: string
   }
 
   type PageSectionKey = string
@@ -768,26 +764,10 @@
   let linkedChecklistItemRedacted = $state<Record<DocumentId, boolean>>({})
   let linkedChecklistSocket: DocumentSocket | null = null
   const linkedChecklistItemSockets = new Map<DocumentId, DocumentSocket>()
-  let checklistEntryEditor = $state<{
-    mode: 'new' | 'edit'
-    key: string | null
-    index: number | null
-    targetId: DocumentId | null
-    loading: boolean
-    fields: Array<{ path: string; label: string; type: string }>
-    label: string
-    done: string
-    newPropertyOpen: boolean
-    newPropertyName: string
-    error: string
-  } | null>(null)
+  let checklistEntryEditor = $state<ChecklistEntryEditor | null>(null)
   let checklistMigrationPage = $state<DocumentId | null>(null)
   let pendingChecklistFocus = $state<string | null>(null)
-  let checklistDraft = $state<{
-    key: string
-    label: string
-    creating: boolean
-  } | null>(null)
+  let checklistDraft = $state<ChecklistDraft | null>(null)
   const ownedChecklistPages = new Set<DocumentId>()
   let tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   let tableDocRedacted = $state<Record<DocumentId, boolean>>({})
@@ -852,61 +832,6 @@
   let pageTitleValue = $derived(
     typeof pageProperties.title === 'string' ? pageProperties.title : '',
   )
-
-  function checklistValueIsProperty(
-    values: Record<string, unknown> | undefined,
-    path: string,
-  ): boolean {
-    const properties = values?.properties
-    if (
-      properties &&
-      typeof properties === 'object' &&
-      !Array.isArray(properties)
-    ) {
-      if (
-        propertyValueAtPath(properties as Record<string, unknown>, path) !==
-        undefined
-      ) {
-        return true
-      }
-    }
-    if (values && path in values) return false
-    return true
-  }
-
-  function checklistEntryMapping(
-    annotation: ReferenceAnnotation,
-  ): ChecklistEntryMapping {
-    const properties = annotation.properties
-    if (properties && !Array.isArray(properties)) {
-      return {
-        label:
-          typeof properties.label === 'string' ? properties.label : '',
-        done: typeof properties.done === 'string' ? properties.done : '',
-      }
-    }
-    return { label: 'label', done: 'done' }
-  }
-
-  function checklistEntryValue(
-    values: Record<string, unknown> | undefined,
-    path: string,
-  ): unknown {
-    if (!values || path === '') return undefined
-    const properties = values.properties
-    if (
-      properties &&
-      typeof properties === 'object' &&
-      !Array.isArray(properties)
-    ) {
-      const value = propertyValueAtPath(
-        properties as Record<string, unknown>,
-        path,
-      )
-      if (value !== undefined) return value
-    }
-    return values[path]
-  }
 
   let checklistSection = $derived(
     isChecklistView(snapshot.shape?.sections.checklist)
@@ -1516,11 +1441,6 @@
         typeof properties?.parent === 'string' ? properties.parent : null,
     }
   }
-
-  const REDACTED_REFERENCE = '[Redacted]'
-  const REDACTED_REASON = 'You do not have access to this document.'
-  const CIRCULAR_REFERENCE = '[CIRCULAR REF]'
-  const LINK_UNAVAILABLE = 'This link is not available.'
 
   function accessDocumentMetas(
     source: DocumentSummary[] = documents,
@@ -3446,10 +3366,7 @@
 
   function commitTitle(): void {
     if (!crdt || !initialLoaded) return
-    const value =
-      titleText.trim() === ''
-        ? pageNameWithIcon('Untitled', titleIcon)
-        : titleDraft.value
+    const value = committedTitle(titleDraft.value)
     if (titleDraft.value !== value) titleDraft.value = value
     if (selectedId) {
       pageTitles = { ...pageTitles, [selectedId]: value.trim() }
@@ -3475,41 +3392,21 @@
     commitTitle()
   }
 
-  let titleIcon = $derived(splitPageName(titleDraft.value).icon)
-  let titleText = $derived(splitPageName(titleDraft.value).title)
-
-  function titleWithIcon(text: string): string {
-    return `${titleIcon} ${text}`
-  }
-
-  function updateTitleText(text: string): void {
-    titleDraft.value = titleWithIcon(text)
-  }
-
   function openTitleEmojiPicker(anchor: HTMLElement): void {
     if (!selectedId || !pageCanWrite) return
     emojiDrawer.openFor(anchor, { kind: 'page', pageId: selectedId })
   }
 
-  function handleTitleInput(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement
-    const text = input.value
-    const data = (event as InputEvent).data
-    const caret = input.selectionStart ?? text.length
-    const before = text.slice(0, Math.max(0, caret - 1))
-    if (data === ':' && (before === '' || /\s$/.test(before))) {
-      const next = text.slice(0, caret - 1) + text.slice(caret)
-      input.value = next
-      updateTitleText(next)
-      openTitleEmojiPicker(input)
-      return
-    }
-    updateTitleText(text)
-    scheduleTitleCommit()
+  function handleTitleValue(
+    value: string,
+    source: 'input' | 'shortcut',
+  ): void {
+    titleDraft.value = value
+    if (source === 'input') scheduleTitleCommit()
   }
 
-  function openPageIconPicker(event: MouseEvent): void {
-    openTitleEmojiPicker(event.currentTarget as HTMLElement)
+  function openPageIconPicker(anchor: HTMLElement): void {
+    openTitleEmojiPicker(anchor)
   }
 
   function openFolderIconPicker(event: Event, folderId: string): void {
@@ -3823,43 +3720,6 @@
       },
       sourceSection,
     )
-  }
-
-  function checklistEntryPathIsProperty(
-    item: ChecklistItemState,
-    path: string,
-  ): boolean {
-    return checklistValueIsProperty(item.values, path)
-  }
-
-  function checklistPropertyValue(
-    item: ChecklistItemState,
-    path: string,
-    value: unknown,
-  ): unknown {
-    const properties = item.values?.properties
-    if (
-      !properties ||
-      typeof properties !== 'object' ||
-      Array.isArray(properties)
-    ) {
-      return value
-    }
-    const segments = path.split('.').filter((segment) => segment !== '')
-    if (segments.length !== 1) return value
-    const existing = (properties as Record<string, unknown>)[segments[0]!]
-    if (
-      existing &&
-      typeof existing === 'object' &&
-      !Array.isArray(existing) &&
-      'type' in existing
-    ) {
-      return {
-        ...(existing as Record<string, unknown>),
-        value,
-      }
-    }
-    return value
   }
 
   async function updateChecklistValue(
@@ -4261,19 +4121,6 @@
             }
           : document,
       )
-    }
-  }
-
-  function withChecklistEntryMapping(
-    annotation: ReferenceAnnotation,
-  ): ReferenceAnnotation {
-    if (annotation.section !== undefined) return annotation
-    if (annotation.properties && !Array.isArray(annotation.properties)) {
-      return annotation
-    }
-    return {
-      $ref: annotation.$ref,
-      properties: { label: 'label', done: 'done' },
     }
   }
 
@@ -9730,55 +9577,11 @@
   })
 </script>
 
-{#snippet gripIcon()}
-  <svg
-    viewBox="0 0 12 20"
-    width="12"
-    height="20"
-    fill="currentColor"
-    aria-hidden="true"
-  >
-    <circle cx="3.5" cy="3.5" r="1.2" />
-    <circle cx="8.5" cy="3.5" r="1.2" />
-    <circle cx="3.5" cy="10" r="1.2" />
-    <circle cx="8.5" cy="10" r="1.2" />
-    <circle cx="3.5" cy="16.5" r="1.2" />
-    <circle cx="8.5" cy="16.5" r="1.2" />
-  </svg>
-{/snippet}
+{#snippet gripIcon()}<Icon name="grip" />{/snippet}
 
-{#snippet pencilIcon()}
-  <svg
-    class="pencil-icon"
-    viewBox="0 0 24 24"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M12 20h9" />
-    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-  </svg>
-{/snippet}
+{#snippet pencilIcon()}<Icon name="pencil" />{/snippet}
 
-{#snippet plusIcon()}
-  <svg
-    viewBox="0 0 16 16"
-    width="14"
-    height="14"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.7"
-    stroke-linecap="round"
-    aria-hidden="true"
-  >
-    <path d="M8 2v12M2 8h12" />
-  </svg>
-{/snippet}
+{#snippet plusIcon()}<Icon name="plus" />{/snippet}
 
 {#snippet checklistEntryEditorPanel()}
   {#if checklistEntryEditor}
@@ -10470,23 +10273,7 @@
   {/if}
 {/snippet}
 
-{#snippet trashIcon()}
-  <svg
-    viewBox="0 0 24 24"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M4 7h16" />
-    <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
-    <path d="M6 7v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7" />
-  </svg>
-{/snippet}
+{#snippet trashIcon()}<Icon name="trash" />{/snippet}
 
 {#snippet personLink(person: ActivityPerson | null | undefined)}
   {#if person && person.id !== '*' && person.username}
@@ -10502,99 +10289,15 @@
   {/if}
 {/snippet}
 
-{#snippet closeIcon()}
-  <svg
-    viewBox="0 0 16 16"
-    width="14"
-    height="14"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.7"
-    stroke-linecap="round"
-    aria-hidden="true"
-  >
-    <path d="M4 4l8 8M12 4l-8 8" />
-  </svg>
-{/snippet}
+{#snippet closeIcon()}<Icon name="close" />{/snippet}
 
-{#snippet shareIcon()}
-  <svg
-    viewBox="0 0 24 24"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-    <circle cx="9" cy="7" r="4" />
-    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-  </svg>
-{/snippet}
+{#snippet shareIcon()}<Icon name="share" />{/snippet}
 
-{#snippet copyIcon()}
-  <svg
-    viewBox="0 0 24 24"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <rect x="9" y="9" width="12" height="12" rx="2" />
-    <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-  </svg>
-{/snippet}
+{#snippet copyIcon()}<Icon name="copy" />{/snippet}
 
-{#snippet offlineIcon(saved: boolean)}
-  <svg
-    viewBox="0 0 24 24"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M4.4 15.3A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.4 8.3" />
-    {#if saved}
-      <path d="m8 17 3 3 5-6" />
-    {:else}
-      <path d="M12 13v8" />
-      <path d="m8 17 4 4 4-4" />
-    {/if}
-  </svg>
-{/snippet}
+{#snippet offlineIcon(saved: boolean)}<Icon name="offline" saved={saved} />{/snippet}
 
-{#snippet clipIcon()}
-  <svg
-    viewBox="0 0 24 24"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path
-      d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
-    />
-    <path
-      d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
-    />
-  </svg>
-{/snippet}
+{#snippet clipIcon()}<Icon name="clip" />{/snippet}
 
 {#snippet pageSectionActions(
   key: PageSectionKey,
@@ -11504,37 +11207,16 @@
         class:toc-open={tocAvailable && tocOpen}
       >
       <article class="page">
-        <div class="page-title-row">
-          {#if initialLoaded}
-            <button
-              type="button"
-              class="page-icon"
-              class:static={!pageCanWrite}
-              aria-label="Change page icon"
-              title="Change page icon"
-              disabled={!pageCanWrite}
-              onclick={openPageIconPicker}
-            >
-              {titleIcon}
-            </button>
-            <input
-              class="page-title-input"
-              data-focus-key="title"
-              value={titleText}
-              placeholder="Untitled"
-              aria-label="Page title"
-              readonly={!pageCanWrite}
-              onfocus={() => (titleEditing = true)}
-              oninput={handleTitleInput}
-              onblur={saveTitle}
-              onkeydown={(event) => {
-                if (event.key === 'Enter') {
-                  ;(event.currentTarget as HTMLInputElement).blur()
-                }
-              }}
-            />
-          {/if}
-        </div>
+        {#if initialLoaded}
+          <PageTitle
+            value={titleDraft.value}
+            editable={pageCanWrite}
+            onchange={handleTitleValue}
+            oncommit={saveTitle}
+            onfocus={() => (titleEditing = true)}
+            oniconclick={openPageIconPicker}
+          />
+        {/if}
 
         {#if !initialLoaded}
           <div class="page-loading">Loading page…</div>
@@ -11842,222 +11524,54 @@
                     class="page-block-content"
                     data-focus-key={section.id}
                   >
-                    {#if checklistSupported}
-                <div class="checklist" role="list">
-                  {#each checklistItems as item (item.key)}
-                    {@const itemLabel = richTextToPlainText(item.label)}
-                    <div
-                      class="check-row"
-                      role="listitem"
-                      data-checklist-key={item.key}
-                      class:done={item.done}
-                      class:redacted={item.label === REDACTED_REFERENCE}
-                      class:dragging={checklistDragKey === item.key}
-                      class:drop-before={checklistDrop?.key === item.key &&
-                        !checklistDrop.after}
-                      class:drop-after={checklistDrop?.key === item.key &&
-                        checklistDrop.after}
-                      title={item.label === REDACTED_REFERENCE
-                        ? REDACTED_REASON
-                        : item.error}
-                      ondragover={(event) =>
-                        dragOverChecklistRow(event, item.key)}
-                      ondrop={(event) => dropChecklistRow(event, item.key)}
-                    >
-                      {#if checklistItemCanWrite(item) && checklistSourceCanWrite()}
-                        <button
-                          type="button"
-                          class="check-drag"
-                          draggable="true"
-                          data-checklist-handle={item.targetId}
-                          title="Drag to reorder (Alt+↑/↓)"
-                          aria-label="Reorder checklist item"
-                          ondragstart={(event) =>
-                            beginChecklistDrag(event, item.key)}
-                          ondragend={endChecklistDrag}
-                          onkeydown={(event) =>
-                            handleChecklistHandleKeydown(event, item.key)}
-                        >
-                          {@render gripIcon()}
-                        </button>
-                      {/if}
-                      <input
-                        type="checkbox"
-                        checked={item.done}
-                        disabled={!checklistItemCanWrite(item)}
-                        aria-label={`Mark ${
-                          itemLabel || checklistLabelName
-                        } complete`}
-                        onchange={() => void toggleChecklist(item)}
-                      />
-                      <div
-                        class="check-label-editor"
-                        data-focus-key={`checklist:${item.targetId}`}
-                      >
-                        {#if item.label === REDACTED_REFERENCE}
-                          <div
-                            class="redacted-checklist-label"
-                            title={REDACTED_REASON}
-                          >{REDACTED_REFERENCE}</div>
-                        {:else if item.loaded}
-                          {#await import('./lib/RichTextEditor.svelte')}
-                            <div
-                              class="rich-text-loading"
-                              aria-hidden="true"
-                            ></div>
-                          {:then { default: RichTextEditor }}
-                            <RichTextEditor
-                              value={item.label}
-                              collaboration={item.labelIsProperty
-                                ? null
-                                : collaborationFor(
-                                    `checklist:${item.targetId}`,
-                                  )}
-                              readOnly={!checklistItemCanWrite(item)}
-                              compact
-                              inlineOnly
-                              singleLine
-                              placeholder={checklistLabelName}
-                              ariaLabel={checklistLabelName}
-                              referenceOptions={linkOptions}
-                        users={userDirectory}
-                        currentUser={currentUserSummary}
-                        referenceValueResolver={resolveReferenceValue}
-                      referencePropertyValueResolver={resolveReferencePropertyValue}
-                      onOpenReference={openDocumentReference}
-                      onOpenUser={openUserProfile}
+                    <ChecklistBlock
+                      items={checklistItems}
+                      draft={checklistDraft}
+                      supported={checklistSupported}
+                      labelName={checklistLabelName}
+                      editor={checklistEntryEditor}
+                      dragKey={checklistDragKey}
+                      drop={checklistDrop}
+                      canWriteSource={checklistSourceCanWrite}
+                      itemCanWrite={checklistItemCanWrite}
+                      collaborationFor={collaborationFor}
+                      linkOptions={linkOptions}
+                      currentUser={currentUserSummary}
+                      users={userDirectory}
+                      referenceValues={referenceValues}
+                      resolveReferenceValue={resolveReferenceValue}
+                      resolveReferencePropertyValue={resolveReferencePropertyValue}
+                      openDocumentReference={openDocumentReference}
+                      openUser={openUserProfile}
                       loadReferenceTarget={loadReferenceTarget}
-                        referenceValues={referenceValues}
-                              onreferenceschange={(ids) =>
-                                updateRichTextReferences(
-                                  `checklist:${item.targetId}`,
-                                  ids,
-                                )}
-                              onNavigateSection={(direction) =>
-                                focusAdjacentChecklistEntry(
-                                  item,
-                                  direction === 'previous' ? -1 : 1,
-                                  section.id,
-                                )}
-                              onchange={() => {}}
-                              onblur={(html) =>
-                                void saveChecklistLabel(
-                                  item,
-                                  isRichTextEmpty(html) ? '' : html,
-                                )}
-                            />
-                          {/await}
-                        {:else}
-                          <div
-                            class="rich-text-loading"
-                            aria-hidden="true"
-                          ></div>
-                        {/if}
-                      </div>
-                      {#if checklistItemCanWrite(item) && checklistSourceCanWrite()}
-                        <button
-                          type="button"
-                          class="row-action check-entry-props"
-                          class:active={checklistEntryEditor?.mode ===
-                            'edit' && checklistEntryEditor.key === item.key}
-                          title="Edit entry"
-                          aria-label="Edit entry"
-                          onclick={() => openEditChecklistEntryEditor(item)}
-                        >
-                          {@render pencilIcon()}
-                        </button>
-                        <button
-                          class="row-action"
-                          title="Remove item"
-                          aria-label="Remove checklist item"
-                          onclick={() => void removeChecklistItem(item)}
-                        >
-                          {@render trashIcon()}
-                        </button>
-                      {/if}
-                    </div>
-                    {#if checklistEntryEditor?.mode === 'edit' &&
-                      checklistEntryEditor.key === item.key}
-                      {@render checklistEntryEditorPanel()}
-                    {/if}
-                  {/each}
-                  {#if checklistDraft && checklistSourceCanWrite()}
-                    <div
-                      class="check-row checklist-draft"
-                      role="listitem"
-                      data-checklist-key={checklistDraft.key}
-                      data-focus-key="checklist:draft"
-                    >
-                      <input
-                        type="checkbox"
-                        disabled
-                        aria-label={checklistLabelName}
-                      />
-                      <div class="check-label-editor">
-                        {#await import('./lib/RichTextEditor.svelte')}
-                          <div
-                            class="rich-text-loading"
-                            aria-hidden="true"
-                          ></div>
-                        {:then { default: RichTextEditor }}
-                          <RichTextEditor
-                            value={checklistDraft?.label ?? ''}
-                            collaboration={null}
-                            compact
-                            inlineOnly
-                            singleLine
-                            placeholder={checklistLabelName}
-                            ariaLabel={checklistLabelName}
-                            referenceOptions={linkOptions}
-                            users={userDirectory}
-                            currentUser={currentUserSummary}
-                            referenceValueResolver={resolveReferenceValue}
-                            referencePropertyValueResolver={resolveReferencePropertyValue}
-                            onOpenReference={openDocumentReference}
-                            onOpenUser={openUserProfile}
-                            loadReferenceTarget={loadReferenceTarget}
-                            referenceValues={referenceValues}
-                            onchange={(html) => {
-                              if (checklistDraft) {
-                                checklistDraft.label = html
-                              }
-                            }}
-                            onblur={(html) => void commitChecklistDraft(html)}
-                          />
-                        {/await}
-                      </div>
-                    </div>
-                  {/if}
-                </div>
-                {#if checklistSourceCanWrite()}
-                  <div class="add-row-actions">
-                    <button
-                      type="button"
-                      class="add-row"
-                      onclick={() => void addChecklistItem()}
-                    >
-                      <span class="add-row-label">+ Add</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="add-row-page"
-                      title="Add from an existing page"
-                      aria-label="Add from an existing page"
-                      onclick={openNewChecklistEntryEditor}
-                    >
-                      #
-                    </button>
-                  </div>
-                  {#if checklistEntryEditor?.mode === 'new'}
-                    {@render checklistEntryEditorPanel()}
-                  {/if}
-                {/if}
-              {:else}
-                <p class="muted small">
-                  This page uses an older checklist format. Create a new page to
-                  use document-backed checklist items.
-                </p>
-              {/if}
+                      onToggle={(item) => void toggleChecklist(item)}
+                      onSaveLabel={(item, html) =>
+                        void saveChecklistLabel(item, html)}
+                      onEdit={openEditChecklistEntryEditor}
+                      onRemove={(item) => void removeChecklistItem(item)}
+                      onAdd={() => void addChecklistItem()}
+                      onOpenNewEntry={openNewChecklistEntryEditor}
+                      onDraftLabel={(html) => {
+                        if (checklistDraft) checklistDraft.label = html
+                      }}
+                      onDraftBlur={(html) => void commitChecklistDraft(html)}
+                      onReferencesChange={(item, ids) =>
+                        updateRichTextReferences(
+                          `checklist:${item.targetId}`,
+                          ids,
+                        )}
+                      onFocusAdjacent={(item, direction) =>
+                        focusAdjacentChecklistEntry(item, direction, section.id)}
+                      onDragStart={(event, key) =>
+                        beginChecklistDrag(event, key)}
+                      onDragEnd={endChecklistDrag}
+                      onDragOver={(event, key) =>
+                        dragOverChecklistRow(event, key)}
+                      onDrop={(event, key) => dropChecklistRow(event, key)}
+                      onHandleKeydown={(event, key) =>
+                        handleChecklistHandleKeydown(event, key)}
+                      editorPanel={checklistEntryEditorPanel}
+                    />
                 </div>
                 {@render pageSectionActions(section.id, section.type === 'view')}
                 </section>
@@ -12079,40 +11593,12 @@
                 >
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content" data-focus-key={section.id}>
-                    {#if viewTableStatus === 'error'}
-                      <p class="muted small">{viewTableError}</p>
-                    {:else if viewTableConfig}
-                      <div class="data-table-wrap">
-                        <table class="data-table">
-                          <thead>
-                            {#each viewDataTable.getHeaderGroups() as group (group.id)}
-                              <tr>
-                                {#each group.headers as header (header.id)}
-                                  {#if !header.isPlaceholder}
-                                    <th>
-                                      <FlexRender {header} />
-                                    </th>
-                                  {/if}
-                                {/each}
-                              </tr>
-                            {/each}
-                          </thead>
-                          <tbody>
-                            {#each viewDataTable.getRowModel().rows as row (row.id)}
-                              <tr>
-                                {#each row.getAllCells() as cell (cell.id)}
-                                  <td>
-                                    <FlexRender {cell} />
-                                  </td>
-                                {/each}
-                              </tr>
-                            {/each}
-                          </tbody>
-                        </table>
-                      </div>
-                    {:else}
-                      <p class="muted small">Loading linked table…</p>
-                    {/if}
+                    <ViewTableBlock
+                      table={viewDataTable}
+                      config={viewTableConfig}
+                      status={viewTableStatus}
+                      error={viewTableError}
+                    />
                   </div>
                   {@render pageSectionActions(section.id, section.type === 'view')}
                 </section>
@@ -12134,95 +11620,25 @@
                 >
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content" data-focus-key={section.id}>
-                    <div class="data-table-wrap">
-                      <table class="data-table">
-                        <thead>
-                          {#each dataTable.getHeaderGroups() as group (group.id)}
-                            <tr>
-                              {#each group.headers as header (header.id)}
-                                {#if !header.isPlaceholder}
-                                  <th
-                                    class:table-tools-head={header.column.id ===
-                                      '__tools'}
-                                    class:dragging={tableColumnDrag ===
-                                      header.column.id}
-                                    class:drop-before={tableColumnDrop?.columnId ===
-                                      header.column.id && !tableColumnDrop.after}
-                                    class:drop-after={tableColumnDrop?.columnId ===
-                                      header.column.id && tableColumnDrop.after}
-                                    ondragover={(event) =>
-                                      dragOverTableColumn(event, header.column.id)}
-                                    ondrop={(event) =>
-                                      dropTableColumn(event, header.column.id)}
-                                  >
-                                    <FlexRender {header} />
-                                  </th>
-                                {/if}
-                              {/each}
-                            </tr>
-                          {/each}
-                        </thead>
-                        <tbody>
-                          {#each dataTable.getRowModel().rows as row (row.id)}
-                            <tr
-                              class:dragging={tableRowDrag === row.original.$ref}
-                              class:drop-before={tableRowDrop?.rowRef ===
-                                row.original.$ref && !tableRowDrop.after}
-                              class:drop-after={tableRowDrop?.rowRef ===
-                                row.original.$ref && tableRowDrop.after}
-                              ondragover={(event) =>
-                                dragOverTableRow(event, row.original.$ref)}
-                              ondrop={(event) =>
-                                dropTableRow(event, row.original.$ref)}
-                            >
-                              {#each row.getAllCells() as cell (cell.id)}
-                                <td
-                                  class:table-tools-cell={cell.column.id ===
-                                    '__tools'}
-                                >
-                                  <FlexRender {cell} />
-                                </td>
-                              {/each}
-                              {#if row.getAllCells().length === 0}
-                                <td class="table-empty-row-cell"></td>
-                              {/if}
-                            </tr>
-                          {/each}
-                          {#if pageCanWrite}
-                            <tr class="table-ghost-row">
-                              <td
-                                class="table-ghost-row-cell"
-                                colspan={Math.max(
-                                  1,
-                                  tableConfig.columns.length + 1,
-                                )}
-                              >
-                                <div class="table-ghost-row-actions">
-                                  <button
-                                    type="button"
-                                    class="table-ghost-add"
-                                    onclick={() => void addTableRow()}
-                                  >
-                                    + New row
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="table-ghost-link"
-                                    data-table-link-row
-                                    title="Link an existing page as a row"
-                                    aria-label="Link an existing page as a row"
-                                    onclick={openTableRowSearch}
-                                  >
-                                    # Link page
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          {/if}
-                        </tbody>
-                      </table>
-                    </div>
-                    {@render tableRowSearchPanel()}
+                    <TableBlock
+                      table={dataTable}
+                      config={tableConfig}
+                      pageCanWrite={pageCanWrite}
+                      columnDrag={tableColumnDrag}
+                      columnDrop={tableColumnDrop}
+                      rowDrag={tableRowDrag}
+                      rowDrop={tableRowDrop}
+                      onColumnDragOver={(event, columnId) =>
+                        dragOverTableColumn(event, columnId)}
+                      onColumnDrop={(event, columnId) =>
+                        dropTableColumn(event, columnId)}
+                      onRowDragOver={(event, rowRef) =>
+                        dragOverTableRow(event, rowRef)}
+                      onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+                      onAddRow={() => void addTableRow()}
+                      onOpenRowSearch={openTableRowSearch}
+                      rowSearchPanel={tableRowSearchPanel}
+                    />
                   </div>
                   {@render pageSectionActions(section.id)}
                   {@render tableColumnEditorPanel()}

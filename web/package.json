@@ -8,17 +8,24 @@
     "build": "vite build",
     "build:wasm": "cargo build --manifest-path ../Cargo.toml --target wasm32-unknown-unknown --lib --release && wasm-bindgen --target web --typescript ../target/wasm32-unknown-unknown/release/planrs.wasm --out-dir src/wasm",
     "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "check": "svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/svelte": "^5.4.2",
+    "@testing-library/user-event": "^14.6.13",
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^26.6.7",
     "@typescript/native": "npm:typescript@7",
+    "jsdom": "^31.0.1",
     "svelte": "^5.59.1",
     "svelte-check": "^4.7.8",
     "typescript": "~6",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@tanstack/svelte-table": "9.3.2",

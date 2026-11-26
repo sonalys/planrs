@@ -1,0 +1,89 @@
+import { render, screen } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import PageTitle from './PageTitle.svelte'
+
+function setup(value = '📄 Hello', editable = true) {
+  const onchange = vi.fn()
+  const oncommit = vi.fn()
+  const onfocus = vi.fn()
+  const oniconclick = vi.fn()
+  render(PageTitle, {
+    value,
+    editable,
+    onchange,
+    oncommit,
+    onfocus,
+    oniconclick,
+  })
+  return { onchange, oncommit, onfocus, oniconclick }
+}
+
+describe('PageTitle', () => {
+  it('renders the icon and title text separately', () => {
+    setup('🎉 Launch')
+    expect(
+      screen.getByRole('button', { name: 'Change page icon' }),
+    ).toHaveTextContent('🎉')
+    expect(
+      screen.getByRole('textbox', { name: 'Page title' }),
+    ).toHaveValue('Launch')
+  })
+
+  it('opens the emoji picker when the icon is clicked', async () => {
+    const { oniconclick } = setup('🎉 Launch')
+    const button = screen.getByRole('button', { name: 'Change page icon' })
+    await userEvent.click(button)
+    expect(oniconclick).toHaveBeenCalledOnce()
+    expect(oniconclick).toHaveBeenCalledWith(button)
+  })
+
+  it('opens the emoji picker for a colon at the start', async () => {
+    const { onchange, oniconclick } = setup('📄 ')
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.type(input, ':')
+    expect(oniconclick).toHaveBeenCalledOnce()
+    expect(input).toHaveValue('')
+    expect(onchange).toHaveBeenLastCalledWith('📄 ', 'shortcut')
+  })
+
+  it('opens the emoji picker for a colon after whitespace', async () => {
+    const { onchange, oniconclick } = setup('🎉 Hello ')
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.type(input, ':')
+    expect(oniconclick).toHaveBeenCalledOnce()
+    expect(input).toHaveValue('Hello ')
+    expect(onchange).toHaveBeenLastCalledWith('🎉 Hello ', 'shortcut')
+  })
+
+  it('keeps a colon that is glued to preceding text', async () => {
+    const { onchange, oniconclick } = setup('🎉 Hello')
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.type(input, ':')
+    expect(oniconclick).not.toHaveBeenCalled()
+    expect(input).toHaveValue('Hello:')
+    expect(onchange).toHaveBeenLastCalledWith('🎉 Hello:', 'input')
+  })
+
+  it('keeps the icon when the title text is edited', async () => {
+    const { onchange } = setup('🎉 Launch')
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.type(input, '!')
+    expect(onchange).toHaveBeenLastCalledWith('🎉 Launch!', 'input')
+  })
+
+  it('commits on blur', async () => {
+    const { oncommit } = setup()
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.click(input)
+    await userEvent.tab()
+    expect(oncommit).toHaveBeenCalledOnce()
+  })
+
+  it('disables the icon button for read-only pages', () => {
+    setup('📄 Hello', false)
+    expect(
+      screen.getByRole('button', { name: 'Change page icon' }),
+    ).toBeDisabled()
+  })
+})
