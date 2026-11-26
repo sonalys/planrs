@@ -6,7 +6,7 @@ use tracing::{debug, error, info};
 use crate::ports;
 
 pub struct Onboarding {
-    account_repository: Arc<dyn ports::repository::AccountRepository>,
+    user_repository: Arc<dyn ports::repository::UserRepository>,
     onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
 }
 
@@ -14,11 +14,11 @@ pub struct Onboarding {
 impl Onboarding {
     #[builder]
     pub fn new(
-        account_repository: Arc<dyn ports::repository::AccountRepository>,
+        user_repository: Arc<dyn ports::repository::UserRepository>,
         onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
     ) -> Self {
         Self {
-            account_repository,
+            user_repository,
             onboarding_repository,
         }
     }
@@ -35,25 +35,25 @@ impl Onboarding {
                 let random_username = Alphanumeric.sample_string(&mut rand::rng(), 5);
                 let random_password = Alphanumeric.sample_string(&mut rand::rng(), 5);
 
-                let account = ports::repository::Account::builder()
+                let user = ports::repository::User::builder()
                     .username(random_username)
                     .password(random_password.clone())
                     .build()
                     .with_role("admin");
 
-                match self.account_repository.create_account(&account).await {
+                match self.user_repository.create_user(&user).await {
                     Ok(_) => {
                         info!(
-                            username = account.username.clone(),
+                            username = user.username.clone(),
                             password = random_password.clone(),
-                            "Created onboarding account",
+                            "Created onboarding user",
                         );
 
                         Ok(true)
                     }
                     Err(e) => {
-                        error!("Failed to create account: {}", e);
-                        Err(format!("Failed to create account: {}", e))
+                        error!("Failed to create user: {}", e);
+                        Err(format!("Failed to create user: {}", e))
                     }
                 }
             }

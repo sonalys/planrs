@@ -1,25 +1,26 @@
+use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role};
 
 fn relation(relation: &str, object_type: &str, object_id: &str) -> AccessRelation {
     AccessRelation {
-        subject_id: "user-1".to_string(),
+        subject_id: SubjectId::user(UserId::new()),
         object_type: object_type.to_string(),
-        object_id: object_id.to_string(),
+        object_id: ObjectId::from(object_id),
         relation: relation.to_string(),
     }
 }
 
 fn document(
-    id: &str,
+    id: DocumentId,
     content_type: &str,
     folder: Option<&str>,
-    parent: Option<&str>,
+    parent: Option<DocumentId>,
 ) -> DocumentMeta {
     DocumentMeta {
-        id: id.to_string(),
+        id,
         content_type: content_type.to_string(),
         folder: folder.map(ToString::to_string),
-        parent: parent.map(ToString::to_string),
+        parent: parent.map(|id| id.to_string()),
     }
 }
 
@@ -56,8 +57,8 @@ fn roles_expose_admin_capabilities() {
     assert!(admin.can_share());
     assert!(admin.can_read_folder("workspace"));
     assert!(admin.can_write_folder("workspace"));
-    assert!(admin.can_read_document(&document("page", "page", None, None)));
-    assert!(admin.can_write_document(&document("page", "page", None, None)));
+    assert!(admin.can_read_document(&document(DocumentId::new(), "page", None, None)));
+    assert!(admin.can_write_document(&document(DocumentId::new(), "page", None, None)));
 
     let member = member(vec![], vec![]);
     assert!(!member.is_admin());
@@ -69,7 +70,7 @@ fn roles_expose_admin_capabilities() {
 
 #[test]
 fn folder_relations_inherit_to_descendants() {
-    let doc = document("page", "page", Some("workspace/projects"), None);
+    let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
 
     let viewer = member(
         vec![relation("viewer", "folder", "workspace")],
@@ -102,12 +103,13 @@ fn folder_relations_inherit_to_descendants() {
 
 #[test]
 fn document_relations_override_inherited_folder_access() {
-    let doc = document("page", "page", Some("workspace/projects"), None);
+    let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
+    let document_id = doc.id.to_string();
 
     let downgraded = member(
         vec![
             relation("editor", "folder", "workspace"),
-            relation("viewer", "document", "page"),
+            relation("viewer", "document", &document_id),
         ],
         vec![doc.clone()],
     );
@@ -120,7 +122,7 @@ fn document_relations_override_inherited_folder_access() {
     let upgraded = member(
         vec![
             relation("blocked", "folder", "workspace"),
-            relation("editor", "document", "page"),
+            relation("editor", "document", &document_id),
         ],
         vec![doc.clone()],
     );
@@ -129,7 +131,7 @@ fn document_relations_override_inherited_folder_access() {
     let blocked = member(
         vec![
             relation("editor", "folder", "workspace"),
-            relation("blocked", "document", "page"),
+            relation("blocked", "document", &document_id),
         ],
         vec![doc.clone()],
     );
@@ -138,8 +140,9 @@ fn document_relations_override_inherited_folder_access() {
 
 #[test]
 fn parent_document_relations_inherit_to_child_documents() {
-    let page = document("page", "page", Some("workspace"), None);
-    let child = document("item", "checklist", None, Some("page"));
+    let page_id = DocumentId::new();
+    let page = document(page_id, "page", Some("workspace"), None);
+    let child = document(DocumentId::new(), "checklist", None, Some(page_id));
 
     let viewer = member(
         vec![relation("viewer", "folder", "workspace")],
@@ -156,7 +159,7 @@ fn parent_document_relations_inherit_to_child_documents() {
     assert!(editor.can_write_document(&child));
 
     let blocked_parent = member(
-        vec![relation("blocked", "document", "page")],
+        vec![relation("blocked", "document", &page_id.to_string())],
         vec![page.clone(), child.clone()],
     );
     assert!(!blocked_parent.can_read_document(&child));
@@ -164,8 +167,10 @@ fn parent_document_relations_inherit_to_child_documents() {
 
 #[test]
 fn parent_cycles_terminate_without_access() {
-    let left = document("left", "page", None, Some("right"));
-    let right = document("right", "page", None, Some("left"));
+    let left_id = DocumentId::new();
+    let right_id = DocumentId::new();
+    let left = document(left_id, "page", None, Some(right_id));
+    let right = document(right_id, "page", None, Some(left_id));
     let control = member(
         vec![relation("viewer", "folder", "workspace")],
         vec![left.clone(), right.clone()],
@@ -176,8 +181,8 @@ fn parent_cycles_terminate_without_access() {
 
 #[test]
 fn index_and_legacy_checklist_rules_are_preserved() {
-    let index = document("index", "workspace-index", None, None);
-    let legacy_item = document("legacy-item", "checklist", None, None);
+    let index = document(DocumentId::new(), "workspace-index", None, None);
+    let legacy_item = document(DocumentId::new(), "checklist", None, None);
 
     let control = member(vec![], vec![index.clone(), legacy_item.clone()]);
     assert_eq!(control.document_access(&index), AccessLevel::Read);
@@ -197,11 +202,11 @@ fn index_and_legacy_checklist_rules_are_preserved() {
 
 #[test]
 fn public_wildcard_subject_uses_the_same_model() {
-    let doc = document("page", "page", Some("workspace/public"), None);
+    let doc = document(DocumentId::new(), "page", Some("workspace/public"), None);
     let public_relation = |relation: &str, object_type: &str, object_id: &str| AccessRelation {
-        subject_id: planrs_auth::PUBLIC_SUBJECT.to_string(),
+        subject_id: SubjectId::public(),
         object_type: object_type.to_string(),
-        object_id: object_id.to_string(),
+        object_id: ObjectId::from(object_id),
         relation: relation.to_string(),
     };
 
@@ -234,20 +239,23 @@ fn public_wildcard_subject_uses_the_same_model() {
 
 #[test]
 fn document_metadata_is_read_from_properties() {
+    let page_id = DocumentId::new();
+    let parent_id = DocumentId::new();
     let meta = DocumentMeta::from_properties(
-        "page-id",
+        page_id,
         &serde_json::json!({
             "content_type": "page",
             "folder": "workspace/projects",
-            "parent": "parent-id"
+            "parent": parent_id.to_string()
         }),
     );
-    assert_eq!(meta.id, "page-id");
+    assert_eq!(meta.id, page_id);
     assert_eq!(meta.content_type, "page");
     assert_eq!(meta.folder.as_deref(), Some("workspace/projects"));
-    assert_eq!(meta.parent.as_deref(), Some("parent-id"));
+    let parent_value = parent_id.to_string();
+    assert_eq!(meta.parent.as_deref(), Some(parent_value.as_str()));
 
-    let empty = DocumentMeta::from_properties("empty", &serde_json::json!({}));
+    let empty = DocumentMeta::from_properties(DocumentId::new(), &serde_json::json!({}));
     assert_eq!(empty.content_type, "");
     assert_eq!(empty.folder, None);
     assert_eq!(empty.parent, None);

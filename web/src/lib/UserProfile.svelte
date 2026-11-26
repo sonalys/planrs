@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { DocumentSummary, UserActivityEntry } from './types'
+  import type { DocumentId, UserId } from './ids'
+import type { DocumentSummary, UserActivityEntry } from './types'
   import type { WorkspaceSocket } from './workspaceSocket'
 
   interface Props {
-    userId: string
+    userId: UserId
     username: string
     color?: string
     workspace: WorkspaceSocket
-    onOpenDocument: (id: string) => void
+    onOpenDocument: (id: DocumentId) => void
   }
 
   let {

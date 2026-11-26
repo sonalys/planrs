@@ -44,7 +44,9 @@ fn validate_page_section(section: &Value) -> Result<String, CrdtError> {
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| CrdtError::InvalidSnapshot("page section id is required".into()))?;
-    Ok(id.to_string())
+    planrs_api::PageSectionId::parse(id)
+        .map(|id| id.to_string())
+        .map_err(|_| CrdtError::InvalidSnapshot(format!("invalid page section id '{id}'")))
 }
 
 fn validate_page_sections(sections: &[Value]) -> Result<(), CrdtError> {

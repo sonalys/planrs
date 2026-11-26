@@ -1,5 +1,6 @@
 import { ApiError } from './api'
-import type { WhoAmI } from './types'
+import { userId } from './ids'
+import type { UserDirectoryEntry, WhoAmI } from './types'
 
 /** Thin client for the single server GraphQL endpoint. The WS remains the
  * real-time transport; everything transactional goes through here. */
@@ -42,18 +43,19 @@ export async function graphqlMe(): Promise<WhoAmI | null> {
   }>(`query Me { me { id username role } }`)
   return data.me
     ? {
-        account_id: data.me.id,
+        user_id: userId(data.me.id),
         username: data.me.username,
         role: data.me.role,
       }
     : null
 }
 
-export async function graphqlUsers(): Promise<
-  Array<{ id: string; username: string }>
-> {
+export async function graphqlUsers(): Promise<UserDirectoryEntry[]> {
   const data = await graphqlRequest<{
     users: Array<{ id: string; username: string }>
   }>(`query Users { users { id username } }`)
-  return data.users
+  return data.users.map((user) => ({
+    id: userId(user.id),
+    username: user.username,
+  }))
 }

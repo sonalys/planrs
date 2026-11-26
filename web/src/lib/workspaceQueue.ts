@@ -1,4 +1,5 @@
 import { cacheJson, readJson } from './offline'
+import type { DocumentId, FolderKey, SubjectId } from './ids'
 import type { AccessRelation } from './types'
 
 /**
@@ -13,16 +14,16 @@ import type { AccessRelation } from './types'
 export type RelationMutation =
   | {
       kind: 'set_relation'
-      subject_id: string
+      subject_id: SubjectId
       object_type: 'document' | 'folder'
-      object_id: string
+      object_id: DocumentId | FolderKey
       relation: AccessRelation['relation']
     }
   | {
       kind: 'delete_relation'
-      subject_id: string
+      subject_id: SubjectId
       object_type: 'document' | 'folder'
-      object_id: string
+      object_id: DocumentId | FolderKey
     }
 
 export interface QueuedMutation {
@@ -35,9 +36,9 @@ export interface QueuedMutation {
 const QUEUE_KEY = 'workspaceMutations'
 
 function relationKey(
-  subjectId: string,
+  subjectId: SubjectId,
   objectType: string,
-  objectId: string,
+  objectId: DocumentId | FolderKey,
 ): string {
   return `${subjectId}|${objectType}|${objectId}`
 }
@@ -108,13 +109,16 @@ export function mergeQueuedMutations(
   )
 }
 
-function objectRelationsKey(objectType: string, objectId: string): string {
+function objectRelationsKey(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+): string {
   return `shareRelations:${objectType}:${objectId}`
 }
 
 export function readObjectRelationsCache(
   objectType: string,
-  objectId: string,
+  objectId: DocumentId | FolderKey,
 ): AccessRelation[] {
   return readJson<AccessRelation[]>(
     objectRelationsKey(objectType, objectId),
@@ -124,7 +128,7 @@ export function readObjectRelationsCache(
 
 export function cacheObjectRelations(
   objectType: string,
-  objectId: string,
+  objectId: DocumentId | FolderKey,
   relations: AccessRelation[],
 ): void {
   cacheJson(objectRelationsKey(objectType, objectId), relations)

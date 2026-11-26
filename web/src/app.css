@@ -749,7 +749,7 @@ button.folder-icon {
   border-top: 1px solid var(--border);
 }
 
-.account-row {
+.sidebar-user {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -765,11 +765,11 @@ button.folder-icon {
   cursor: pointer;
 }
 
-.account-row:hover:not(:disabled) {
+.sidebar-user:hover:not(:disabled) {
   background: var(--hover);
 }
 
-.account-row:disabled {
+.sidebar-user:disabled {
   cursor: default;
 }
 
@@ -785,7 +785,7 @@ button.folder-icon {
   font-weight: 700;
 }
 
-.account-name {
+.sidebar-user-name {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;

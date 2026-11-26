@@ -114,7 +114,7 @@ reserved for relinking properties and view sources.
   and only considers pages the current session can read. It uses the local
   tree, cache, and auth model, so it works offline.
 - **Trash** is a collapsible section at the bottom of the page tree, above the
-  account/settings footer. Expanding it groups trashed pages by folder, shows
+  user/settings footer. Expanding it groups trashed pages by folder, shows
   when each page was deleted, and offers a one-click restore. Trashed pages can
   still be opened read-only from the panel.
 
@@ -207,7 +207,8 @@ Page section layout is independent of the shape:
 - The snapshot combines both into a `page_sections` vector for the UI.
 - Editing a section updates one map entry; reordering moves an id in the order
   array; adding or removing a section updates both.
-- Section ids are client-generated UUIDs.
+- Section ids are client-generated UUIDv7 values. User, document, section,
+  column, and local table-row ids use distinct branded TypeScript types.
 - Sections have no title metadata. The UI derives a generic label from the
   section kind.
 - The CRDT layer does not enumerate section kinds. `text`, `checklist`,
@@ -405,7 +406,7 @@ formatting. Typing `#` opens a document picker, then a table picker for the chos
 document’s textual sections and properties. The selection is inserted as an
 inline document reference. Typing `@` opens the workspace member picker and
 inserts an inline user mention; the `@me` alias resolves to the signed-in
-account. Mentions store the user id and render the current username, so renaming
+user. Mentions store the user id and render the current username, so renaming
 a user updates every mention after the directory refreshes. Outgoing references
 are extracted from the rendered rich text at runtime; they are not stored as a
 page property. Referenced
@@ -467,7 +468,7 @@ deeply indented folders and long titles stay reachable instead of being clipped.
 The sidebar footer shows the signed-in username, which is also the name shown
 on collaboration cursors. Clicking a username — in the sidebar, page byline,
 `@` mentions, presence list, share/user settings, or a `user` property — opens
-that member’s profile at `#/u/<account-id>`. The profile loads two paginated
+that member’s profile at `#/u/<user-id>`. The profile loads two paginated
 lists in parallel: **Recent activity** (documents they edited, newest touch and
 update count) and **Created** (pages whose first update they authored). Both
 lists only include pages that appear in the workspace index (a `folder`
@@ -477,19 +478,19 @@ lists stay fast regardless of edit-history length. They also respect the
 viewer’s access relations and load 20 rows at a time.
 **Settings** opens a drawer with:
 
-- **Account** — change your username. It updates the sidebar, session, and live
+- **User** — change your username. It updates the sidebar, session, and live
   awareness identity immediately.
-- **Users** — visible to admins only. List workspace accounts, add users, choose
+- **Users** — visible to admins only. List workspace users, add users, choose
   `admin` or `member` roles, edit usernames or reset passwords, and remove
-  accounts. You cannot remove your own account, change your own role, remove the
-  last account, or demote/remove the last admin. `@` mentions and `user`
+  users. You cannot remove your own user, change your own role, remove the
+  last user, or demote/remove the last admin. `@` mentions and `user`
   property values resolve through the narrower workspace `users` GraphQL
-  query, which includes admins and accounts with access to the workspace folder
+  query, which includes admins and users with access to the workspace folder
   tree.
 
 Pages and folders can be shared by admins. Use the Share button in the page top
 bar, **Share page** in a page context menu, or **Share folder** in a folder
-context menu. Each account can be set to:
+context menu. Each user can be set to:
 
 - **Inherited / no direct access** — remove the direct relation.
 - **Can view** — read-only access.
@@ -524,7 +525,7 @@ The app uses hash routes so a deep link never depends on a server rewrite:
 #/w/workspace                       the Workspace folder
 #/w/workspace/projects              the Projects folder
 #/w/workspace/projects/p/<page-id>  a page inside Projects
-#/u/<account-id>                    a member profile
+#/u/<user-id>                    a member profile
 ```
 
 Clicking a page or folder writes the route with the History API. Refreshing
@@ -575,7 +576,7 @@ The app is local-first:
 - The cached session and page/folder metadata are used to boot the workspace
   immediately; the server is validated in the background and becomes the
   source of truth again as sockets reconnect.
-- The signed-in role and the account’s access relations are cached and loaded
+- The signed-in role and the user’s access relations are cached and loaded
   into the WASM `WasmAccessControl` from the shared `planrs-auth` crate. Offline
   page filtering and read-only gating use the same relationship model as the
   API. Relation snapshots are pushed over the WebSocket on connect and whenever
@@ -603,11 +604,11 @@ The app is local-first:
   The server validates each edit; rejected edits are dropped and the
   authoritative relation snapshot replaces the optimistic state.
 - A salted device-local credential verifier is created by the WASM core after
-  an online login. If the network is unavailable, the cached account can sign
+  an online login. If the network is unavailable, the cached user can sign
   in with the last verified password and open the cached workspace. The API
   still enforces the real session and ReBAC tuples on every request when the
   server is reachable.
-- Public share links open without an account while the API is reachable. Guests
+- Public share links open without an user while the API is reachable. Guests
   get only the public pages, never the workspace index, and cannot manage users
   or sharing. An unavailable link always shows the same message whether the
   page is private or missing. Relation changes can be made offline: they enter
@@ -640,7 +641,7 @@ bun install
 bun run dev
 ```
 
-Open <http://localhost:5173>. The Vite proxy forwards `/login`, `/accounts`,
+Open <http://localhost:5173>. The Vite proxy forwards `/login`, `/users`,
 `/graphql`, and `/ws` to `127.0.0.1:3000`, so the session cookie stays on one
 origin and no CORS configuration is needed. The backend sets a `Secure` cookie,
 which browsers accept on `localhost`.
@@ -651,7 +652,7 @@ available from the cache when the network or local servers are down. A
 production build also emits `sw-assets.json` so lazy chunks (including the
 rich-text editor) are precached on install.
 
-Log in with the bootstrap account printed in the server log, or any account
+Log in with the bootstrap user printed in the server log, or any user
 already in the development database.
 
 ## First run
@@ -676,9 +677,11 @@ Resources folder is public to anyone with the link, while Private notes has a
 blocked public relation, so guests see its reference redacted and cannot open
 it. The welcome page is selected on first load.
 
-The starter-workspace migration clears pre-existing document data; the client
-recreates the demo on the next load. A unique partial index in PostgreSQL
-allows exactly one active `workspace-index` document.
+The database uses one baseline migration; recreate the Postgres volume when
+the pre-release schema changes instead of carrying legacy rows forward. The
+client stores a data-version marker and drops older workspace caches once, then
+recreates the demo from the empty server state. A unique partial index in
+PostgreSQL allows exactly one active `workspace-index` document.
 
 ## Dev tools
 
@@ -727,7 +730,7 @@ trash; `restoreDocument` restores it.
 
 The workspace read path, document activity/history, document mutations, relation
 mutations, `me`, and the user directory are served by `POST /graphql`. Login and
-account administration remain REST; the legacy REST document/access routes were
+user administration remain REST; the legacy REST document/access routes were
 removed.
 
 ## WASM package

@@ -42,6 +42,39 @@
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
   import { fuzzyScore } from './lib/search'
   import {
+    accessObjectId,
+    documentId,
+    folderKey,
+    isDocumentId,
+    isSectionId,
+    isTableRowKey,
+    isUuid,
+    isSubjectId,
+    isUserId,
+    newColumnId,
+    newLocalRowId,
+    newSectionId,
+    isLocalRowId,
+    subjectId,
+    tryDocumentId,
+    tryFolderKey,
+    trySectionId,
+    tryUserId,
+    userId,
+    uuidv7,
+  } from './lib/ids'
+  import type {
+    ColumnId,
+    DocumentId,
+    FolderKey,
+    LocalRowId,
+    SectionId,
+    SubjectId,
+    TableRowKey,
+    UserId,
+    Uuid,
+  } from './lib/ids'
+  import {
     DocumentSocket,
     parseSections,
     reconnectAccess,
@@ -68,9 +101,15 @@
     type SimpleSectionType,
     type Snapshot,
     type WhoAmI,
-    type AccountSummary,
     type UserSummary,
+    type UserDirectoryEntry,
     type AccessRelation,
+    type PageSectionEntry,
+    type TableColumnConfig,
+    type TableRowConfig,
+    type TableCellConfig,
+    type TableSectionConfig,
+    type ViewSectionConfig,
   } from './lib/types'
   import {
     WasmAccessControl,
@@ -100,7 +139,7 @@
     key: string
     sourceSection: string
     sourceIndex: number | null
-    targetId: string
+    targetId: DocumentId
     sections: string[]
     property: string | null
     status: 'connecting' | 'live' | 'error' | 'closed'
@@ -125,7 +164,7 @@
   interface ChecklistItemState {
     key: string
     index: number
-    targetId: string
+    targetId: DocumentId
     mapping: ChecklistEntryMapping
     values?: Record<string, unknown>
     labelIsProperty: boolean
@@ -151,7 +190,7 @@
     table?: TableSectionConfig
     tableHeading?: string
     tableHeadingLevel?: HeadingLevel
-    linkedChecklist?: { id: string; section: string }
+    linkedChecklist?: { id: DocumentId; section: string }
     includeChecklist?: boolean
     properties?: Record<string, string>
     userProperties?: Record<string, unknown>
@@ -162,49 +201,14 @@
   type HeadingLevel = 1 | 2 | 3
   const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
 
-  interface TableColumnConfig {
-    id: string
-    name: string
-    type: string
-  }
-
-  interface TableRowConfig {
-    $ref: string
-  }
-
-  interface TableCellConfig {
-    $ref: string
-    path: string
-  }
-
-  interface TableSectionConfig {
-    columns: TableColumnConfig[]
-    rows: TableRowConfig[]
-    cells: Record<string, TableCellConfig>
-  }
-
-  interface PageSectionEntry {
-    id: string
-    type: PageSectionType
-    level?: HeadingLevel
-    value?: string
-    table?: TableSectionConfig
-    view?: ViewSectionConfig
-  }
-
-  interface ViewSectionConfig {
-    $ref: string
-    section: 'checklist' | 'table'
-  }
-
   interface PageReference {
-    id: string
+    id: DocumentId
     section: string | null
     property: string | null
   }
 
   interface LocalAuth {
-    account_id: string
+    user_id: UserId
     username: string
     role: string
     salt: string
@@ -212,8 +216,8 @@
   }
 
   type ContextTarget =
-    | { kind: 'page'; pageId: string; folderId: string }
-    | { kind: 'pages'; pageIds: string[] }
+    | { kind: 'page'; pageId: DocumentId; folderId: string }
+    | { kind: 'pages'; pageIds: DocumentId[] }
     | { kind: 'folder'; folderId: string }
     | { kind: 'folders'; folderIds: string[] }
     | { kind: 'root' }
@@ -250,7 +254,7 @@
     | { kind: 'folder'; id: string; depth: number; folder: ResolvedFolder }
     | {
         kind: 'page'
-        id: string
+        id: DocumentId
         depth: number
         folderId: string
         page: DocumentSummary
@@ -470,29 +474,29 @@
   ]
   let collabDoc = $state.raw<Y.Doc | null>(null)
   let collabAwareness = $state.raw<Awareness | null>(null)
-  let collabUser = $state<{ id?: string; name: string; color: string } | null>(null)
+  let collabUser = $state<{ id?: UserId; name: string; color: string } | null>(null)
   let collabUpdateTarget: { socket: DocumentSocket; token: number } | null = null
   let collabUpdateBuffer: Uint8Array[] = []
   let collabUpdateTimer: ReturnType<typeof setTimeout> | null = null
   const COLLAB_SEND_DELAY = 40
   let awarenessUsers = $state<
-    Array<{ clientId: number; id?: string; name: string; color: string }>
+    Array<{ clientId: number; id?: UserId; name: string; color: string }>
   >([])
   let pageActivity = $state<DocumentActivity | null>(null)
 
   let documents = $state<DocumentSummary[]>(
     readJson<DocumentSummary[]>('documents', []),
   )
-  let selectedId = $state<string | null>(null)
+  let selectedId = $state<DocumentId | null>(null)
   let pageCanWrite = $state(true)
   let pageAccessCache = $state<
-    Record<string, { read: boolean; write: boolean }>
+    Record<DocumentId, { read: boolean; write: boolean }>
   >(readJson('pageAccess', {}))
-  let offlineDocumentIds = $state<string[]>(
-    readJson<string[]>('offlineDocuments', []),
+  let offlineDocumentIds = $state<DocumentId[]>(
+    readJson<string[]>('offlineDocuments', []).filter(isDocumentId),
   )
   let offlineStatus = $state<
-    Record<string, 'idle' | 'caching' | 'cached' | 'error'>
+    Record<DocumentId, 'idle' | 'caching' | 'cached' | 'error'>
   >({})
   let offlineBusy = $state(false)
   let offlineSearch = $state('')
@@ -500,20 +504,22 @@
     readJson<{ documents?: DocumentMetaJson[] }>('offlineAccess', {})
       .documents ?? [],
   )
-  let documentMetadata = $state<Record<string, DocumentSummary>>({})
-  let documentDeletedAt = $state<Record<string, string | null>>({})
+  let documentMetadata = $state<Record<DocumentId, DocumentSummary>>({})
+  let documentDeletedAt = $state<Record<DocumentId, string | null>>({})
 
-  let pageTitles = $state<Record<string, string>>(
+  let pageTitles = $state<Record<DocumentId, string>>(
     readJson<Record<string, string>>('pageTitles', {}),
   )
-  const metadataSockets = new Map<string, DocumentSocket>()
+  const metadataSockets = new Map<DocumentId, DocumentSocket>()
   let seeding = $state(false)
   let seededOnce = $state(false)
   let seedError = $state('')
   let creatingPage = $state(false)
   let devToolsOpen = $state(false)
 
-  let indexId = $state<string | null>(readJson<string | null>('indexId', null))
+  let indexId = $state<DocumentId | null>(
+    tryDocumentId(readJson<string | null>('indexId', null)),
+  )
   let indexTitle = $state('planrs')
   let indexStatus = $state<SocketStatus | 'idle'>('idle')
   let indexError = $state('')
@@ -529,9 +535,9 @@
   let indexResolveTimer: ReturnType<typeof setTimeout> | null = null
 
   let pageTree = $state<ResolvedFolder[]>([])
-  let pageFolderMap = $state<Record<string, string>>({})
+  let pageFolderMap = $state<Record<DocumentId, string>>({})
   let selectedFolderId = $state<string | null>(null)
-  let profileUserId = $state<string | null>(null)
+  let profileUserId = $state<UserId | null>(null)
   let networkOnline = $state(
     typeof navigator === 'undefined' || navigator.onLine,
   )
@@ -563,10 +569,10 @@
   let newFolderName = $state('')
   let renamingFolderId = $state<string | null>(null)
   let renameDraft = $state('')
-  let renamingPageId = $state<string | null>(null)
+  let renamingPageId = $state<DocumentId | null>(null)
   let pageRenameDraft = $state('')
-  let selectedPageIds = $state<string[]>([])
-  let selectionAnchorId = $state<string | null>(null)
+  let selectedPageIds = $state<DocumentId[]>([])
+  let selectionAnchorId = $state<DocumentId | null>(null)
   let selectedFolderIds = $state<string[]>([])
   let folderSelectionAnchorId = $state<string | null>(null)
   let bulkBusy = $state(false)
@@ -576,7 +582,7 @@
     target: ContextTarget
   } | null>(null)
   type EmojiTarget =
-    | { kind: 'page'; pageId: string }
+    | { kind: 'page'; pageId: DocumentId }
     | { kind: 'folder'; folderId: string }
   let emojiPicker = $state<{
     x: number
@@ -587,7 +593,7 @@
   let confirmBusy = $state(false)
   const pendingPageRenames = new Map<string, string>()
   let dragging = $state<
-    | { kind: 'pages'; ids: string[] }
+    | { kind: 'pages'; ids: DocumentId[] }
     | { kind: 'folders'; ids: string[] }
     | null
   >(null)
@@ -596,7 +602,7 @@
   let treeError = $state('')
   let orphanStatus = $state('')
   let orphanRunning = $state(false)
-  let resolvedPageIds = $state<string[]>([])
+  let resolvedPageIds = $state<DocumentId[]>([])
   let treeResolveToken = 0
   let documentsSyncedAt = 0
   let documentsSyncPromise: Promise<DocumentSummary[]> | null = null
@@ -609,13 +615,15 @@
   let documentSearchQuery = $state('')
 
   let settingsOpen = $state(false)
-  let settingsTab = $state<'account' | 'users' | 'offline'>('account')
-  let accountUsers = $state<AccountSummary[]>([])
-  let userDirectory = $state<UserSummary[]>(readJson<UserSummary[]>('users', []))
+  let settingsTab = $state<'user' | 'users' | 'offline'>('user')
+  let managedUsers = $state<UserSummary[]>([])
+  let userDirectory = $state<UserDirectoryEntry[]>(
+    readJson<UserDirectoryEntry[]>('users', []),
+  )
   let settingsUsers = $derived(
-    [...accountUsers].sort((left, right) => {
-      const leftSelf = left.id === session?.account_id
-      const rightSelf = right.id === session?.account_id
+    [...managedUsers].sort((left, right) => {
+      const leftSelf = left.id === session?.user_id
+      const rightSelf = right.id === session?.user_id
       if (leftSelf !== rightSelf) return leftSelf ? -1 : 1
       return left.username.localeCompare(right.username)
     }),
@@ -627,7 +635,7 @@
   let newUserRole = $state<'admin' | 'member'>('member')
   let creatingUser = $state(false)
   let editingUser = $state<{
-    id: string
+    id: UserId
     username: string
     password: string
     role: 'admin' | 'member'
@@ -642,7 +650,7 @@
   let savingPassword = $state(false)
   let shareTarget = $state<{
     kind: 'document' | 'folder'
-    id: string
+    id: DocumentId | FolderKey
     label: string
   } | null>(null)
   let shareRelations = $state<Record<string, string>>({})
@@ -835,8 +843,8 @@
   let currentUserSummary = $derived(
     session
       ? {
-          id: session.account_id,
-          username: session.username?.trim() || session.account_id,
+          id: session.user_id,
+          username: session.username?.trim() || session.user_id,
         }
       : null,
   )
@@ -860,7 +868,9 @@
     }
     return null
   })
-  let checklistSourceId = $derived(checklistSourceRef?.$ref ?? '')
+  let checklistSourceId = $derived<DocumentId | null>(
+    checklistSourceRef?.$ref ?? null,
+  )
   let checklistSourceSection = $derived(
     checklistSourceRef?.section ?? 'checklist',
   )
@@ -868,26 +878,28 @@
     pageSections.find((section) => section.type === 'view') ?? null,
   )
   let viewLink = $derived(viewSection?.view ?? null)
-  let viewSourceId = $derived(viewLink?.$ref ?? checklistSourceId)
+  let viewSourceId = $derived<DocumentId | null>(
+    viewLink?.$ref ?? checklistSourceId,
+  )
   let viewSourceKind = $derived(viewLink?.section ?? 'checklist')
-  let viewTableSourceId = $derived(
-    viewSourceKind === 'table' ? viewSourceId : '',
+  let viewTableSourceId = $derived<DocumentId | null>(
+    viewSourceKind === 'table' ? viewSourceId : null,
   )
   let viewSourcePageOptions = $derived(
     propertyDocumentOptions.filter((option) => option.id !== selectedId),
   )
   let linkedChecklistAnnotations = $state<ReferenceAnnotation[]>([])
   let linkedChecklistItemValues = $state<
-    Record<string, Record<string, unknown>>
+    Record<DocumentId, Record<string, unknown>>
   >({})
-  let linkedChecklistItemRedacted = $state<Record<string, boolean>>({})
+  let linkedChecklistItemRedacted = $state<Record<DocumentId, boolean>>({})
   let linkedChecklistSocket: DocumentSocket | null = null
-  const linkedChecklistItemSockets = new Map<string, DocumentSocket>()
+  const linkedChecklistItemSockets = new Map<DocumentId, DocumentSocket>()
   let checklistEntryEditor = $state<{
     mode: 'new' | 'edit'
     key: string | null
     index: number | null
-    targetId: string
+    targetId: DocumentId | null
     loading: boolean
     fields: Array<{ path: string; label: string; type: string }>
     label: string
@@ -896,24 +908,24 @@
     newPropertyName: string
     error: string
   } | null>(null)
-  let checklistMigrationPage = $state<string | null>(null)
+  let checklistMigrationPage = $state<DocumentId | null>(null)
   let pendingChecklistFocus = $state<string | null>(null)
   let checklistDraft = $state<{
     key: string
     label: string
     creating: boolean
   } | null>(null)
-  const ownedChecklistPages = new Set<string>()
-  let tableDocValues = $state<Record<string, Record<string, unknown>>>({})
-  let tableDocRedacted = $state<Record<string, boolean>>({})
-  const tableDocSockets = new Map<string, DocumentSocket>()
+  const ownedChecklistPages = new Set<DocumentId>()
+  let tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
+  let tableDocRedacted = $state<Record<DocumentId, boolean>>({})
+  const tableDocSockets = new Map<DocumentId, DocumentSocket>()
   let tableCellEdit = $state<{
-    rowRef: string
-    columnId: string
+    rowRef: TableRowKey
+    columnId: ColumnId
   } | null>(null)
   let tableColumnEditor = $state<{
     mode: 'new' | 'edit'
-    columnId: string | null
+    columnId: ColumnId | null
     anchor: string
     name: string
     type: PropertyType
@@ -921,10 +933,10 @@
     error: string
   } | null>(null)
   let tableCellSetup = $state<{
-    rowRef: string
-    columnId: string
+    rowRef: TableRowKey
+    columnId: ColumnId
     anchor: string
-    docId: string
+    docId: DocumentId | null
     loading: boolean
     fields: Array<{ path: string; label: string; type: string }>
     path: string
@@ -943,14 +955,14 @@
   let viewTableDocument: WasmCrdtDocument | null = null
   let viewSourceEditor = $state<{
     anchor: string
-    docId: string
+    docId: DocumentId | null
     section: 'checklist' | 'table'
     availableSections: Array<'checklist' | 'table'>
     loading: boolean
     loadingSections: boolean
     error: string
   } | null>(null)
-  const ownedTablePages = new Set<string>()
+  const ownedTablePages = new Set<DocumentId>()
   let isTemplatePage = $derived(
     snapshot.shape !== null && 'checklist' in snapshot.shape.sections,
   )
@@ -1304,10 +1316,7 @@
         id: document.id,
         title: pageTitle(document.id),
       }))
-    if (
-      setup.docId !== '' &&
-      !options.some((option) => option.id === setup.docId)
-    ) {
+    if (setup.docId && !options.some((option) => option.id === setup.docId)) {
       options.unshift({
         id: setup.docId,
         title: tableRowLabel(setup.docId),
@@ -1365,7 +1374,7 @@
       id: string
       label: string
       icon?: string
-      documents?: Array<{ id: string; label: string }>
+      documents?: Array<{ id: DocumentId; label: string }>
     }> = [
       {
         id: 'workspace',
@@ -1531,10 +1540,10 @@
   function saveLocalAuth(password: string): void {
     if (!session) return
     try {
-      const salt = crypto.randomUUID()
+      const salt = uuidv7()
       const verifier = localCredentialVerifier(password, salt)
       localAuth = {
-        account_id: session.account_id,
+        user_id: session.user_id,
         username: session.username ?? '',
         role: session.role ?? 'member',
         salt,
@@ -1575,7 +1584,7 @@
       return false
     }
     session = {
-      account_id: localAuth.account_id,
+      user_id: localAuth.user_id,
       username: localAuth.username,
       role: localAuth.role,
     }
@@ -1599,7 +1608,7 @@
   }
 
   interface OfflineAccessSnapshot {
-    accountId: string
+    userId: string
     role: string
     relations: AccessRelation[]
     documents: DocumentMetaJson[]
@@ -1745,7 +1754,7 @@
     // later. The second request almost always returns the same relations, so
     // collapse rapid duplicates for the same identity (online/storage events
     // and identity changes still force through).
-    const subject = session?.account_id ?? (publicMode ? '*' : '')
+    const subject = session?.user_id ?? (publicMode ? '*' : '')
     if (
       !force &&
       subject === accessRelationsFetchedFor &&
@@ -1770,7 +1779,7 @@
    * the WASM auth model; there is no polling.
    */
   function applyAccessRelations(relations: AccessRelation[]): void {
-    const subject = session?.account_id ?? (publicMode ? '*' : '')
+    const subject = session?.user_id ?? (publicMode ? '*' : '')
     const nextRelations = mergeQueuedMutations(relations)
     const changed =
       JSON.stringify(accessRelations) !== JSON.stringify(nextRelations)
@@ -1789,17 +1798,17 @@
     }
   }
 
-  function accessMetaFor(id: string): DocumentMetaJson | null {
+  function accessMetaFor(id: DocumentId): DocumentMetaJson | null {
     const summary = documentSummary(id)
     if (summary) return documentMeta(summary.id, summary.properties)
     return offlineAccessMetas.find((meta) => meta.id === id) ?? null
   }
 
-  function addAncestorIds(id: string, keep: Set<string>): void {
+  function addAncestorIds(id: DocumentId, keep: Set<DocumentId>): void {
     let current = accessMetaFor(id)
     let depth = 0
     while (current && depth < 16) {
-      const parent = current.parent
+      const parent = tryDocumentId(current.parent)
       if (!parent || keep.has(parent)) break
       keep.add(parent)
       current = accessMetaFor(parent)
@@ -1816,8 +1825,8 @@
   function persistOfflineAccess(
     relations: AccessRelation[] = accessRelations,
   ): void {
-    const subject = session?.account_id ?? (publicMode ? '*' : '')
-    const keep = new Set<string>(offlineDocumentIds)
+    const subject = session?.user_id ?? (publicMode ? '*' : '')
+    const keep = new Set<DocumentId>(offlineDocumentIds)
     if (keep.size === 0) {
       for (const document of documents) keep.add(document.id)
     } else {
@@ -1829,7 +1838,7 @@
       if (meta) metas.push(meta)
     }
     const snapshot: OfflineAccessSnapshot = {
-      accountId: subject,
+      userId: subject,
       role: session?.role ?? (publicMode ? 'public' : 'member'),
       relations,
       documents: metas,
@@ -1846,8 +1855,8 @@
       null,
     )
     if (!snapshot) return
-    const subject = session?.account_id ?? (publicMode ? '*' : '')
-    if (snapshot.accountId !== subject) return
+    const subject = session?.user_id ?? (publicMode ? '*' : '')
+    if (snapshot.userId !== subject) return
     accessRelations = snapshot.relations
     accessRelationsFetchedAt = Date.now()
     accessRelationsFetchedFor = subject
@@ -1856,18 +1865,15 @@
   }
 
   function addCachedAncestors(
-    id: string,
-    keep: Set<string>,
+    id: DocumentId,
+    keep: Set<DocumentId>,
     cached: DocumentSummary[],
   ): void {
     let current =
       cached.find((document) => document.id === id) ?? documentSummary(id)
     let depth = 0
     while (current && depth < 16) {
-      const parent =
-        typeof current.properties.parent === 'string'
-          ? current.properties.parent
-          : ''
+      const parent = tryDocumentId(current.properties.parent)
       if (!parent || keep.has(parent)) break
       keep.add(parent)
       current =
@@ -1885,12 +1891,12 @@
     cached: DocumentSummary[],
   ): DocumentSummary[] {
     if (offlineDocumentIds.length === 0) return cached
-    const keep = new Set<string>(offlineDocumentIds)
+    const keep = new Set<DocumentId>(offlineDocumentIds)
     for (const id of [...keep]) addCachedAncestors(id, keep, cached)
     return cached.filter((document) => keep.has(document.id))
   }
 
-  function toggleOfflineDocument(id: string): void {
+  function toggleOfflineDocument(id: DocumentId): void {
     const next = offlineDocumentIds.includes(id)
       ? offlineDocumentIds.filter((item) => item !== id)
       : [...offlineDocumentIds, id]
@@ -1913,8 +1919,8 @@
 
   function collectReferenceIds(
     value: unknown,
-    out: Set<string> = new Set(),
-  ): Set<string> {
+    out: Set<DocumentId> = new Set(),
+  ): Set<DocumentId> {
     if (Array.isArray(value)) {
       for (const item of value) collectReferenceIds(item, out)
       return out
@@ -1926,7 +1932,8 @@
         typeof item === 'string' &&
         item.trim() !== ''
       ) {
-        out.add(item.trim())
+        const id = tryDocumentId(item.trim())
+        if (id) out.add(id)
       } else {
         collectReferenceIds(item, out)
       }
@@ -1940,12 +1947,12 @@
    * compete with the editor's own socket.
    */
   async function prefetchOfflineDocuments(
-    ids: string[] = offlineDocumentIds,
+    ids: DocumentId[] = offlineDocumentIds,
   ): Promise<void> {
     if (!networkOnline || ids.length === 0) return
     offlineBusy = true
     const queue = [...ids]
-    const seen = new Set<string>()
+    const seen = new Set<DocumentId>()
     try {
       while (queue.length > 0 && seen.size < 250) {
         const id = queue.shift()!
@@ -1979,7 +1986,7 @@
     }
   }
 
-  function documentSummary(documentId: string): DocumentSummary | null {
+  function documentSummary(documentId: DocumentId): DocumentSummary | null {
     return (
       documentsById.get(documentId) ??
       documentMetadata[documentId] ??
@@ -1987,14 +1994,14 @@
     )
   }
 
-  function isDocumentTrashed(documentId: string): boolean {
+  function isDocumentTrashed(documentId: DocumentId): boolean {
     if (documentId in documentDeletedAt) {
       return documentDeletedAt[documentId] != null
     }
     return documentSummary(documentId)?.deleted_at != null
   }
 
-  function cachedWriteAccess(documentId: string): boolean {
+  function cachedWriteAccess(documentId: DocumentId): boolean {
     const summary = documentSummary(documentId)
     if (isDocumentTrashed(documentId)) return false
     if (!summary) return pageAccessCache[documentId]?.write ?? true
@@ -2013,14 +2020,14 @@
    * Local write guard backed by the WASM access control model. Every local
    * mutation goes through this so offline and online edits agree on access.
    */
-  function canWriteLocally(documentId: string | null | undefined = selectedId): boolean {
+  function canWriteLocally(documentId: DocumentId | null | undefined = selectedId): boolean {
     if (!documentId) return false
     if (isDocumentTrashed(documentId)) return false
     return canWriteReference(documentId)
   }
 
   function requireLocalWrite(
-    documentId: string | null | undefined = selectedId,
+    documentId: DocumentId | null | undefined = selectedId,
   ): boolean {
     if (canWriteLocally(documentId)) return true
     showNotice(
@@ -2052,8 +2059,8 @@
    * means the WASM core is unavailable, `null` means no metadata was found.
    */
   function referenceAccessControl(
-    id: string,
-    parentId?: string,
+    id: DocumentId,
+    parentId?: DocumentId,
   ): WasmAccessControl | null | undefined {
     const key = `${id}|${parentId ?? ''}`
     if (referenceAccessCache.has(key)) {
@@ -2065,8 +2072,8 @@
   }
 
   function computeReferenceAccessControl(
-    id: string,
-    parentId?: string,
+    id: DocumentId,
+    parentId?: DocumentId,
   ): WasmAccessControl | null | undefined {
     const extra: DocumentMetaJson[] = parentId
       ? [
@@ -2096,8 +2103,8 @@
   }
 
   function canReadReference(
-    id: string | null | undefined,
-    parentId?: string,
+    id: DocumentId | null | undefined,
+    parentId?: DocumentId,
   ): boolean {
     if (!id) return false
     const control = referenceAccessControl(id, parentId)
@@ -2111,8 +2118,8 @@
   }
 
   function canWriteReference(
-    id: string | null | undefined,
-    parentId?: string,
+    id: DocumentId | null | undefined,
+    parentId?: DocumentId,
   ): boolean {
     if (!id) return false
     const control = referenceAccessControl(id, parentId)
@@ -2269,8 +2276,8 @@
 
   function defaultPageSections(): PageSectionEntry[] {
     return [
-      { id: crypto.randomUUID(), type: 'text', value: '' },
-      { id: crypto.randomUUID(), type: 'checklist' },
+      { id: newSectionId(), type: 'text', value: '' },
+      { id: newSectionId(), type: 'checklist' },
     ]
   }
 
@@ -2287,10 +2294,10 @@
       const column = item as Record<string, unknown>
       const id = typeof column.id === 'string' ? column.id.trim() : ''
       const name = typeof column.name === 'string' ? column.name.trim() : ''
-      if (id === '' || columnIds.has(id)) continue
+      if (!isUuid(id) || columnIds.has(id)) continue
       columnIds.add(id)
       config.columns.push({
-        id,
+        id: id as ColumnId,
         name: name || 'Untitled',
         type:
           typeof column.type === 'string' && column.type.trim() !== ''
@@ -2304,7 +2311,7 @@
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
       const row = item as Record<string, unknown>
       const ref = typeof row.$ref === 'string' ? row.$ref.trim() : ''
-      if (ref === '' || rowIds.has(ref)) continue
+      if (!isTableRowKey(ref) || rowIds.has(ref)) continue
       rowIds.add(ref)
       config.rows.push({ $ref: ref })
     }
@@ -2317,7 +2324,7 @@
       const cell = item as Record<string, unknown>
       const ref = typeof cell.$ref === 'string' ? cell.$ref.trim() : ''
       const path = typeof cell.path === 'string' ? cell.path.trim() : ''
-      if (ref === '') continue
+      if (!isDocumentId(ref)) continue
       config.cells[key] = { $ref: ref, path }
     }
     return config
@@ -2335,7 +2342,7 @@
       record.section === 'checklist' || record.section === 'table'
         ? record.section
         : null
-    if (ref === '' || section === null) return undefined
+    if (!isDocumentId(ref) || section === null) return undefined
     return { $ref: ref, section }
   }
 
@@ -2353,7 +2360,7 @@
         PAGE_SECTION_TYPES.includes(record.type as PageSectionType)
           ? (record.type as PageSectionType)
           : null
-      if (id === '' || type === null || seenIds.has(id)) continue
+      if (!isSectionId(id) || type === null || seenIds.has(id)) continue
       if (type !== 'text' && type !== 'heading') {
         if (seenTypes.has(type)) continue
         seenTypes.add(type)
@@ -2501,7 +2508,7 @@
     return Array.from(value.trim()).slice(0, 2).join('')
   }
 
-  function pageTitle(id: string): string {
+  function pageTitle(id: DocumentId): string {
     const known = pageTitles[id]
     if (known) return known
     const title = documentSummary(id)?.properties.title
@@ -2510,13 +2517,13 @@
       : '📄 Untitled'
   }
 
-  function userLabel(id: string): string {
+  function userLabel(id: UserId): string {
     if (id === '') return ''
     return userDirectory.find((user) => user.id === id)?.username ?? id
   }
 
   async function resolveReferenceValue(
-    id: string,
+    id: DocumentId,
     section: string,
   ): Promise<string> {
     if (!canReadReference(id)) return REDACTED_REFERENCE
@@ -2546,7 +2553,7 @@
   }
 
   async function resolveReferencePropertyValue(
-    id: string,
+    id: DocumentId,
     property: string,
   ): Promise<string> {
     if (!canReadReference(id)) return REDACTED_REFERENCE
@@ -2648,7 +2655,7 @@
     })
   }
 
-  function referenceProperties(id: string) {
+  function referenceProperties(id: DocumentId) {
     const properties = (documentSummary(id)?.properties ?? {}) as Record<
       string,
       unknown
@@ -2656,7 +2663,7 @@
     return referencePropertyOptions(properties)
   }
 
-  async function loadReferenceTarget(id: string): Promise<{
+  async function loadReferenceTarget(id: DocumentId): Promise<{
     properties: ReturnType<typeof referencePropertyOptions>
     sections: Array<{ key: string; label: string; value: string }>
     fields: Array<{ path: string; label: string; type: string }>
@@ -2778,7 +2785,7 @@
 
   function folderDocuments(
     folder: ResolvedFolder | null,
-  ): Array<{ id: string; label: string }> {
+  ): Array<{ id: DocumentId; label: string }> {
     if (!folder) return []
     return folder.pages.map((page) => ({
       id: page.id,
@@ -2845,7 +2852,7 @@
       for (const page of folder.pages) {
         rows.push({
           kind: 'page',
-          id: `${folder.id}:${page.id}`,
+          id: page.id,
           depth: folder.depth + 1,
           folderId: folder.id,
           page,
@@ -3112,12 +3119,12 @@
     return null
   }
 
-  function folderRouteKey(folder: ResolvedFolder | null): string | null {
+  function folderRouteKey(folder: ResolvedFolder | null): FolderKey | null {
     if (!folder) return null
     const key = folder.filter.folder
-    return typeof key === 'string' && key.trim() !== ''
-      ? key
-      : `node~${folder.id}`
+    return tryFolderKey(
+      typeof key === 'string' && key.trim() !== '' ? key : `node~${folder.id}`,
+    )
   }
 
   function findFolderByRouteKey(key: string): ResolvedFolder | null {
@@ -3138,7 +3145,7 @@
   }
 
   function pushRoute(
-    pageId: string | null,
+    pageId: DocumentId | null,
     folderId: string | null,
     focus: string | null = null,
   ): void {
@@ -3150,7 +3157,7 @@
     cacheRoute(hash)
   }
 
-  function openUserProfile(userId: string | null | undefined): void {
+  function openUserProfile(userId: UserId | null | undefined): void {
     if (!userId || userId === '*') return
     if (publicMode && !session) return
     settingsOpen = false
@@ -3557,11 +3564,11 @@
   }
 
   function collaborationIdentity(): {
-    id?: string
+    id?: UserId
     name: string
     color: string
   } {
-    const id = session?.account_id ?? 'public'
+    const id = session?.user_id ?? 'public'
     const username =
       session?.username?.trim() || (publicMode ? 'Guest' : '')
     let hash = 0
@@ -3569,7 +3576,7 @@
       hash = (hash * 31 + id.charCodeAt(index)) >>> 0
     }
     return {
-      ...(session?.account_id ? { id: session.account_id } : {}),
+      ...(session?.user_id ? { id: session.user_id } : {}),
       name: username || `User ${id.slice(0, 6)}`,
       color: COLLAB_COLORS[hash % COLLAB_COLORS.length]!,
     }
@@ -3583,7 +3590,7 @@
     const seen = new Set<string>()
     const users: Array<{
       clientId: number
-      id?: string
+      id?: UserId
       name: string
       color: string
     }> = []
@@ -3600,9 +3607,7 @@
       seen.add(key)
       users.push({
         clientId,
-        ...(typeof user?.id === 'string' && user.id !== ''
-          ? { id: user.id }
-          : {}),
+        ...(tryUserId(user?.id) ? { id: tryUserId(user?.id)! } : {}),
         name,
         color:
           typeof user?.color === 'string'
@@ -3627,7 +3632,7 @@
     collabUser = user
     collabAwareness.setLocalStateField('user', user)
     refreshAwarenessUsers(collabAwareness)
-    if (settingsOpen && settingsTab === 'account') {
+    if (settingsOpen && settingsTab === 'user') {
       profileUsername = session?.username ?? ''
     }
   }
@@ -3775,7 +3780,7 @@
     pageSocket.requestAwareness()
   }
 
-  async function connectDocument(id: string, kind: ModeKind = mode): Promise<void> {
+  async function connectDocument(id: DocumentId, kind: ModeKind = mode): Promise<void> {
     destroyCollaboration()
     const token = ++connectToken
     if (historyTimer) {
@@ -4012,8 +4017,8 @@
       case 'array':
         return JSON.stringify(JSON.parse(valueDraft))
       case 'reference': {
-        const target = refTarget.trim()
-        if (target === '') {
+        const target = tryDocumentId(refTarget.trim())
+        if (!target) {
           throw new Error('Reference target document ID is required')
         }
         const annotation: ReferenceAnnotation = { $ref: target }
@@ -4118,7 +4123,7 @@
     })
   }
 
-  async function setPageIcon(id: string, emoji: string): Promise<void> {
+  async function setPageIcon(id: DocumentId, emoji: string): Promise<void> {
     const next = pageNameWithIcon(pageTitles[id] ?? '📄 Untitled', emoji)
     if (id === selectedId && crdt) {
       titleDraft = next
@@ -4268,7 +4273,7 @@
   }
 
   function connectLinkedChecklist(
-    sourceId: string,
+    sourceId: DocumentId,
     sourceSection: string,
   ): void {
     stopLinkedChecklist()
@@ -4360,7 +4365,7 @@
   })
 
   $effect(() => {
-    const targetId = pendingChecklistFocus
+    const targetId = tryDocumentId(pendingChecklistFocus)
     if (!targetId) return
     const item = checklistItems.find((entry) => entry.targetId === targetId)
     if (!item?.loaded) return
@@ -4523,7 +4528,7 @@
       return
     }
     checklistDraft = {
-      key: `draft:${crypto.randomUUID()}`,
+      key: `draft:${uuidv7()}`,
       label: '',
       creating: false,
     }
@@ -4580,7 +4585,7 @@
     }
   }
 
-  function focusChecklistLabel(targetId: string): boolean {
+  function focusChecklistLabel(targetId: DocumentId): boolean {
     const editor = document.querySelector<HTMLElement>(
       `[data-focus-key="checklist:${CSS.escape(targetId)}"] .rich-text-content`,
     )
@@ -4604,7 +4609,7 @@
       mode: 'new',
       key: null,
       index: null,
-      targetId: '',
+      targetId: null,
       loading: false,
       fields: [],
       label: '',
@@ -4644,7 +4649,7 @@
   }
 
   async function loadChecklistEntryTarget(
-    targetId: string,
+    targetId: DocumentId,
     preserve: boolean,
   ): Promise<void> {
     const editor = checklistEntryEditor
@@ -4687,7 +4692,7 @@
     }
   }
 
-  function chooseChecklistEntryPage(targetId: string): void {
+  function chooseChecklistEntryPage(targetId: DocumentId): void {
     const editor = checklistEntryEditor
     if (!editor) return
     editor.targetId = targetId
@@ -4726,7 +4731,7 @@
     if (!editor) return
     const pageId = editor.targetId
     const name = editor.newPropertyName.trim()
-    if (pageId === '' || name === '') return
+    if (!pageId || name === '') return
     if (!canWriteReference(pageId)) {
       editor.error = 'You do not have write access to this page.'
       return
@@ -4762,7 +4767,7 @@
     const editor = checklistEntryEditor
     if (!editor) return
     if (
-      editor.targetId === '' ||
+      !editor.targetId ||
       editor.label === '' ||
       editor.done === ''
     ) {
@@ -4874,40 +4879,39 @@
     return { type: value, value: '' }
   }
 
-  function tableRowLabel(ref: string): string {
-    if (tableDocRedacted[ref]) return REDACTED_REFERENCE
-    const title = propertyValueAtPath(tableDocValues[ref] ?? {}, 'title')
+  function tableRowLabel(ref: TableRowKey): string {
+    if (isDocumentId(ref) && tableDocRedacted[ref]) return REDACTED_REFERENCE
+    const values = isDocumentId(ref) ? (tableDocValues[ref] ?? {}) : {}
+    const title = propertyValueAtPath(values, 'title')
     const text = typeof title === 'string' ? richTextToPlainText(title) : ''
     if (text.trim() !== '') return text
-    return pageTitle(ref)
+    return isDocumentId(ref) ? pageTitle(ref) : 'New row'
   }
 
-  const LOCAL_TABLE_ROW_PREFIX = 'local-row:'
-
-  function isLocalTableRow(rowRef: string): boolean {
-    return rowRef.startsWith(LOCAL_TABLE_ROW_PREFIX)
+  function isLocalTableRow(rowRef: TableRowKey): rowRef is LocalRowId {
+    return isLocalRowId(rowRef)
   }
 
-  function tableCellKey(rowRef: string, columnId: string): string {
+  function tableCellKey(rowRef: TableRowKey, columnId: ColumnId): string {
     return `${rowRef}|${columnId}`
   }
 
   function tableCellConfig(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): TableCellConfig | null {
     return tableConfig.cells[tableCellKey(rowRef, column.id)] ?? null
   }
 
   function tableCellSourceId(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
-  ): string {
-    return tableCellConfig(rowRef, column)?.$ref ?? ''
+  ): DocumentId | null {
+    return tableCellConfig(rowRef, column)?.$ref ?? null
   }
 
   function tableCellValue(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): unknown {
     const cell = tableCellConfig(rowRef, column)
@@ -4920,7 +4924,7 @@
 
   function viewTableCellValue(
     config: TableSectionConfig,
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): unknown {
     const cell = config.cells[tableCellKey(rowRef, column.id)]
@@ -4932,7 +4936,7 @@
   }
 
   function tableCellEditorValue(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): unknown {
     const value = tableCellValue(rowRef, column)
@@ -4942,15 +4946,15 @@
   }
 
   function tableCellCanWrite(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): boolean {
     const source = tableCellSourceId(rowRef, column)
-    return source !== '' && canWriteReference(source)
+    return source !== null && canWriteReference(source)
   }
 
   function startTableCellEdit(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): void {
     if (!requirePageWrite()) return
@@ -4973,7 +4977,7 @@
     )
   }
 
-  function focusTableCellEditor(rowRef: string, columnId: string): void {
+  function focusTableCellEditor(rowRef: TableRowKey, columnId: ColumnId): void {
     const cell = document.querySelector<HTMLElement>(
       `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
     )
@@ -5022,7 +5026,7 @@
   }
 
   async function saveTableCell(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
     value: unknown,
   ): Promise<void> {
@@ -5106,7 +5110,7 @@
   function syncTableSubscriptions(
     ...configs: TableSectionConfig[]
   ): void {
-    const required = new Set<string>()
+    const required = new Set<DocumentId>()
     for (const config of configs) {
       for (const row of config.rows) {
         if (!isLocalTableRow(row.$ref)) required.add(row.$ref)
@@ -5212,7 +5216,7 @@
     }
   }
 
-  function startViewTable(id: string): void {
+  function startViewTable(id: DocumentId): void {
     stopViewTable()
     viewTableStatus = 'loading'
     const socket = new DocumentSocket(
@@ -5258,7 +5262,7 @@
     const page = selectedId
     const source = viewTableSourceId
     untrack(() => {
-      if (!page || source === '') {
+      if (!page || !source) {
         stopViewTable()
         return
       }
@@ -5267,7 +5271,7 @@
     return () => untrack(stopViewTable)
   })
 
-  async function fetchPageSections(id: string): Promise<PageSectionEntry[]> {
+  async function fetchPageSections(id: DocumentId): Promise<PageSectionEntry[]> {
     if (!canReadReference(id)) {
       throw new Error('You do not have access to that page.')
     }
@@ -5294,8 +5298,8 @@
   }
 
   async function createTableRowDocument(
-    parentId?: string,
-  ): Promise<string> {
+    parentId?: DocumentId,
+  ): Promise<DocumentId> {
     const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
@@ -5340,7 +5344,7 @@
     try {
       const id = await createTableRowDocument(selectedId ?? undefined)
       const sourceRef = setup.rowRef
-      const rows = tableConfig.rows.map((row) =>
+      const rows: TableRowConfig[] = tableConfig.rows.map((row) =>
         row.$ref === sourceRef ? { $ref: id } : row,
       )
       const cells: TableSectionConfig['cells'] = {}
@@ -5370,7 +5374,7 @@
   function addTableRow(): void {
     if (!requirePageWrite()) return
     if (!tableSection) return
-    const rowRef = `${LOCAL_TABLE_ROW_PREFIX}${crypto.randomUUID()}`
+    const rowRef = newLocalRowId()
     void saveTableConfig({
       ...tableConfig,
       rows: [...tableConfig.rows, { $ref: rowRef }],
@@ -5392,7 +5396,7 @@
     tableRowSearch = null
   }
 
-  function linkTableRow(id: string): void {
+  function linkTableRow(id: DocumentId): void {
     if (id === '') return
     if (tableConfig.rows.some((row) => row.$ref === id)) {
       closeTableRowSearch()
@@ -5419,12 +5423,15 @@
     })
     if (tableCellEdit?.rowRef === row.$ref) tableCellEdit = null
     if (tableCellSetup?.rowRef === row.$ref) tableCellSetup = null
-    const properties = tableDocValues[row.$ref] ?? {}
+    const properties = isDocumentId(row.$ref)
+      ? (tableDocValues[row.$ref] ?? {})
+      : {}
     const ownsPage =
-      !isLocalTableRow(row.$ref) &&
+      isDocumentId(row.$ref) &&
       (ownedTablePages.has(row.$ref) || properties.table_created === true)
     if (!ownsPage) return
     try {
+      if (!isDocumentId(row.$ref)) return
       await workspace.deleteDocument(row.$ref)
       ownedTablePages.delete(row.$ref)
       documents = documents.filter((document) => document.id !== row.$ref)
@@ -5492,7 +5499,7 @@
       return
     }
     const column: TableColumnConfig = {
-      id: editor.columnId ?? crypto.randomUUID(),
+      id: editor.columnId ?? newColumnId(),
       name,
       type: editor.type,
     }
@@ -5546,7 +5553,7 @@
   }
 
   function openTableCellSetup(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
   ): void {
     if (!requirePageWrite()) return
@@ -5566,8 +5573,7 @@
       anchor: `[data-table-cell="${CSS.escape(
         tableCellKey(rowRef, column.id),
       )}"]`,
-      docId:
-        existing?.$ref ?? (isLocalTableRow(rowRef) ? '' : rowRef),
+      docId: existing?.$ref ?? (isLocalTableRow(rowRef) ? null : rowRef),
       loading: true,
       fields: [],
       path: existing?.path ?? '',
@@ -5583,10 +5589,10 @@
     tableCellSetup = null
   }
 
-  async function loadTableCellFields(docId: string): Promise<void> {
+  async function loadTableCellFields(docId: DocumentId | null): Promise<void> {
     const setup = tableCellSetup
     if (!setup) return
-    if (docId === '') {
+    if (!docId) {
       setup.fields = []
       setup.loading = false
       return
@@ -5626,7 +5632,7 @@
     }
   }
 
-  function chooseTableCellDoc(id: string): void {
+  function chooseTableCellDoc(id: DocumentId): void {
     const setup = tableCellSetup
     if (!setup) return
     setup.docId = id
@@ -5688,6 +5694,7 @@
     const type = setup.newPropertyType
     setup.error = ''
     try {
+      if (!setup.docId) return
       await withDocumentSocket(
         setup.docId,
         (document, socket) => {
@@ -5721,8 +5728,12 @@
     const field = documentOnly
       ? undefined
       : setup.fields.find((entry) => entry.path === setup.path)
+    if (!setup.docId) {
+      setup.error = 'Choose a page first.'
+      return
+    }
     const key = tableCellKey(setup.rowRef, setup.columnId)
-    const cells = {
+    const cells: Record<string, TableCellConfig> = {
       ...tableConfig.cells,
       [key]: {
         $ref: setup.docId,
@@ -5943,7 +5954,7 @@
   }
 
   function applyLocalProperties(
-    id: string,
+    id: DocumentId,
     properties: Record<string, unknown>,
   ): void {
     const apply = (document: DocumentSummary): DocumentSummary => ({
@@ -5967,7 +5978,7 @@
   }
 
   async function updateDocumentProperties(
-    id: string,
+    id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary | null> {
     if (!requireLocalWrite(id)) return null
@@ -6222,14 +6233,16 @@
     const entry = propertyEntry(value)
     if (entry.type === 'reference') {
       const reference = entry.value as { $ref?: unknown } | null
-      return typeof reference?.$ref === 'string'
-        ? pageTitle(reference.$ref)
+      const ref = tryDocumentId(reference?.$ref)
+      return ref
+        ? pageTitle(ref)
         : ''
     }
     if (entry.type === 'user') {
       const user = entry.value as { $user?: unknown } | null
-      return typeof user?.$user === 'string'
-        ? `@${userLabel(user.$user)}`
+      const mention = tryUserId(user?.$user)
+      return mention
+        ? `@${userLabel(mention)}`
         : ''
     }
     if (entry.type === 'coordinates') {
@@ -6531,7 +6544,7 @@
     }
     if (command.type === 'heading') {
       const index = pageSectionIndex(afterKey)
-      const sectionId = crypto.randomUUID()
+      const sectionId = newSectionId()
       const saved = await insertPageSection(
         index >= 0 ? index + 1 : pageSections.length,
         {
@@ -6563,14 +6576,14 @@
         await removeSection(checklist)
         await insertPageSection(
           Math.max(0, Math.min(checklistIndex, pageSections.length)),
-          { id: crypto.randomUUID(), type: 'view' },
+          { id: newSectionId(), type: 'view' },
         )
         return
       }
       const index = pageSectionIndex(afterKey)
       await insertPageSection(
         index >= 0 ? index + 1 : pageSections.length,
-        { id: crypto.randomUUID(), type: 'view' },
+        { id: newSectionId(), type: 'view' },
       )
       return
     }
@@ -6579,7 +6592,7 @@
       return
     }
     const index = pageSectionIndex(afterKey)
-    const sectionId = crypto.randomUUID()
+    const sectionId = newSectionId()
     await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
       command.type === 'table'
@@ -6664,7 +6677,7 @@
     const seen = new Set<string>()
     for (const element of container.querySelectorAll('[data-doc-ref]')) {
       const id = element.getAttribute('data-doc-ref') ?? ''
-      if (id === '') continue
+      if (!isDocumentId(id)) continue
       const section = element.getAttribute('data-doc-section') || null
       const property = element.getAttribute('data-doc-property') || null
       const key = referenceValueKey(id, section, property)
@@ -6743,7 +6756,7 @@
       nextPath.add(key)
       for (const element of container.querySelectorAll('[data-doc-ref]')) {
         const id = element.getAttribute('data-doc-ref') ?? ''
-        if (id === '') continue
+        if (!isDocumentId(id)) continue
         if (!canReadReference(id)) {
           element.textContent = REDACTED_REFERENCE
           continue
@@ -6860,7 +6873,7 @@
     return null
   }
 
-  function linkChecklistSource(option: { id: string; title: string }): void {
+  function linkChecklistSource(option: { id: DocumentId; title: string }): void {
     const linked = {
       $ref: option.id,
       section: 'checklist',
@@ -6873,7 +6886,7 @@
     ])
   }
 
-  function openViewSourceEditor(sectionId: string): void {
+  function openViewSourceEditor(sectionId: SectionId): void {
     if (!pageCanWrite) return
     const docId = viewSourceId
     viewSourceEditor = {
@@ -6885,10 +6898,10 @@
       loadingSections: false,
       error: '',
     }
-    if (docId !== '') void refreshViewSourceSections(docId)
+    if (docId) void refreshViewSourceSections(docId)
   }
 
-  async function refreshViewSourceSections(docId: string): Promise<void> {
+  async function refreshViewSourceSections(docId: DocumentId): Promise<void> {
     const editor = viewSourceEditor
     if (!editor) return
     editor.loadingSections = true
@@ -6922,8 +6935,8 @@
   }
 
   async function applyViewChecklistSource(
-    option: { id: string; title: string },
-    sectionId: string,
+    option: { id: DocumentId; title: string },
+    sectionId: SectionId,
   ): Promise<void> {
     const editor = viewSourceEditor
     if (editor) {
@@ -6947,7 +6960,7 @@
   async function saveViewSource(): Promise<void> {
     const editor = viewSourceEditor
     if (!editor || editor.loading || editor.loadingSections) return
-    if (editor.docId === '') {
+    if (!editor.docId) {
       editor.error = 'Choose a page.'
       return
     }
@@ -7008,7 +7021,7 @@
     value = '',
   ): Promise<void> {
     if (!requirePageWrite()) return
-    const id = crypto.randomUUID()
+    const id = newSectionId()
     const index = pageSectionIndex(afterKey)
     const saved = await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
@@ -7427,11 +7440,13 @@
           existing.close()
           resolvers.delete(key)
         }
+        const targetId = tryDocumentId(info.targetId)
+        if (!targetId) continue
         state = {
           key,
           sourceSection: info.sourceSection,
           sourceIndex: info.sourceIndex,
-          targetId: info.targetId,
+          targetId,
           sections: info.sections,
           property: info.property,
           status: 'connecting',
@@ -7588,12 +7603,13 @@
     properties: Record<string, string>,
   ): Promise<DocumentSummary[]> {
     const pages: DocumentSummary[] = []
-    let cursor: string | null = null
+    let cursor: DocumentId | null = null
     for (let page = 0; page < 20; page += 1) {
       const result = await workspace.listDocuments(properties, cursor, 100)
       pages.push(...result.items)
       if (!result.next_cursor) break
-      cursor = result.next_cursor
+      cursor = tryDocumentId(result.next_cursor)
+      if (!cursor) break
     }
     return pages
   }
@@ -7789,7 +7805,7 @@
     return { id: index.id, created: true, pageCount: pages.length }
   }
 
-  async function connectIndex(id: string): Promise<void> {
+  async function connectIndex(id: DocumentId): Promise<void> {
     if (indexResolveTimer) {
       clearTimeout(indexResolveTimer)
       indexResolveTimer = null
@@ -8016,7 +8032,7 @@
         orphanStatus = 'No orphaned pages.'
         return
       }
-      const deleted: string[] = []
+      const deleted: DocumentId[] = []
       for (const page of orphans) {
         try {
           await workspace.deleteDocument(page.id)
@@ -8074,7 +8090,7 @@
       )
       pageTree = folders
       pageFolderMap = folderMap
-      resolvedPageIds = [...seen].sort()
+      resolvedPageIds = [...seen].filter(isDocumentId).sort()
       if (token !== treeResolveToken) return
       if (!initialRouteDone) {
         initialRouteDone = true
@@ -8213,7 +8229,7 @@
     if (saved) showNotice(`Folder renamed to "${name}".`)
   }
 
-  function startPageRename(id: string): void {
+  function startPageRename(id: DocumentId): void {
     renamingPageId = id
     const current = pageTitles[id]
     pageRenameDraft = current ?? ''
@@ -8238,7 +8254,7 @@
     await renamePage(id, title)
   }
 
-  async function renamePage(id: string, title: string): Promise<void> {
+  async function renamePage(id: DocumentId, title: string): Promise<void> {
     if (!requireLocalWrite(id)) return
     const previous = pageTitles[id] ?? '📄 Untitled'
     const optimistic = title.trim() || '📄 Untitled'
@@ -8316,7 +8332,7 @@
     }
   }
 
-  function confirmTrashPage(id: string): void {
+  function confirmTrashPage(id: DocumentId): void {
     requestConfirm({
       title: 'Move page to trash?',
       message: `"${pageTitle(id)}" will be moved to Trash. Trashed pages are permanently deleted after 30 days.`,
@@ -8325,7 +8341,7 @@
     })
   }
 
-  function confirmTrashPages(ids: string[]): void {
+  function confirmTrashPages(ids: DocumentId[]): void {
     const unique = [...new Set(ids)]
     if (unique.length === 0) return
     requestConfirm({
@@ -8462,7 +8478,7 @@
   }
 
   async function movePagesToFolder(
-    pageIds: string[],
+    pageIds: DocumentId[],
     target: ResolvedFolder,
   ): Promise<void> {
     if (pageIds.length === 0 || Object.keys(target.filter).length === 0) return
@@ -8555,7 +8571,7 @@
     }
   }
 
-  function beginPageDrag(event: DragEvent, pageId: string): void {
+  function beginPageDrag(event: DragEvent, pageId: DocumentId): void {
     if (isGuest) return
     if (!selectedPageIds.includes(pageId)) {
       selectedPageIds = [pageId]
@@ -8710,19 +8726,19 @@
   }
 
   function openSettings(
-    tab: 'account' | 'users' | 'offline' = 'account',
+    tab: 'user' | 'users' | 'offline' = 'user',
   ): void {
     if (!session) return
     mobileSidebarOpen = false
     trashOpen = false
     devToolsOpen = false
     settingsOpen = true
-    settingsTab = tab === 'users' && !isAdmin ? 'account' : tab
+    settingsTab = tab === 'users' && !isAdmin ? 'user' : tab
     profileError = ''
     passwordError = ''
     profilePassword = ''
     profilePasswordConfirm = ''
-    if (settingsTab === 'account') {
+    if (settingsTab === 'user') {
       profileUsername = session?.username ?? ''
     } else if (settingsTab === 'users') {
       void loadUsers()
@@ -8759,7 +8775,7 @@
     savingProfile = true
     profileError = ''
     try {
-      const updated = await api.updateAccount(session.account_id, {
+      const updated = await api.updateUser(session.user_id, {
         username,
       })
       session = { ...session, username: updated.username }
@@ -8796,7 +8812,7 @@
     savingPassword = true
     passwordError = ''
     try {
-      await api.updateAccount(session.account_id, {
+      await api.updateUser(session.user_id, {
         password: profilePassword,
       })
       saveLocalAuth(profilePassword)
@@ -8814,7 +8830,7 @@
     }
   }
 
-  function accountAvatarColor(id: string): string {
+  function userAvatarColor(id: string): string {
     let hash = 0
     for (let index = 0; index < id.length; index += 1) {
       hash = (hash * 31 + id.charCodeAt(index)) >>> 0
@@ -8822,7 +8838,7 @@
     return COLLAB_COLORS[hash % COLLAB_COLORS.length] ?? 'var(--accent)'
   }
 
-  function accountInitial(user: AccountSummary): string {
+  function userInitial(user: UserSummary): string {
     const name = user.username.trim()
     return (name.slice(0, 1) || '?').toUpperCase()
   }
@@ -8835,8 +8851,8 @@
     usersLoading = true
     usersError = ''
     try {
-      accountUsers = await api.listAccounts()
-      if (!accountUsers.some((user) => user.id === session?.account_id)) {
+      managedUsers = await api.listUsers()
+      if (!managedUsers.some((user) => user.id === session?.user_id)) {
         const fresh = await graphqlMe()
         if (fresh) {
           session = fresh
@@ -8873,12 +8889,12 @@
     creatingUser = true
     usersError = ''
     try {
-      const created = await api.createAccount(
+      const created = await api.createUser(
         username,
         newPassword,
         newUserRole,
       )
-      accountUsers = [...accountUsers, created].sort((left, right) =>
+      managedUsers = [...managedUsers, created].sort((left, right) =>
         left.username.localeCompare(right.username),
       )
       newUsername = ''
@@ -8897,7 +8913,7 @@
     }
   }
 
-  function startUserEdit(user: AccountSummary): void {
+  function startUserEdit(user: UserSummary): void {
     editingUser = {
       id: user.id,
       username: user.username,
@@ -8928,18 +8944,18 @@
     usersError = ''
     try {
       const roleChange =
-        edit.id !== session?.account_id &&
+        edit.id !== session?.user_id &&
         edit.role !==
-          accountUsers.find((user) => user.id === edit.id)?.role
-      const updated = await api.updateAccount(edit.id, {
+          managedUsers.find((user) => user.id === edit.id)?.role
+      const updated = await api.updateUser(edit.id, {
         username,
         ...(edit.password !== '' ? { password: edit.password } : {}),
         ...(roleChange ? { role: edit.role } : {}),
       })
-      accountUsers = accountUsers
+      managedUsers = managedUsers
         .map((user) => (user.id === updated.id ? updated : user))
         .sort((left, right) => left.username.localeCompare(right.username))
-      if (session?.account_id === updated.id) {
+      if (session?.user_id === updated.id) {
         session = { ...session, username: updated.username }
         cacheJson('session', session)
         updateLocalAuthIdentity()
@@ -8960,28 +8976,28 @@
     }
   }
 
-  function removeUser(user: AccountSummary): void {
+  function removeUser(user: UserSummary): void {
     if (!isAdmin) {
       usersError = 'Only admins can remove users.'
       return
     }
-    if (user.id === session?.account_id) {
-      usersError = 'You cannot remove your own account.'
+    if (user.id === session?.user_id) {
+      usersError = 'You cannot remove your own user.'
       return
     }
-    if (accountUsers.length <= 1) {
-      usersError = 'At least one account is required.'
+    if (managedUsers.length <= 1) {
+      usersError = 'At least one user is required.'
       return
     }
     requestConfirm({
       title: `Remove ${user.username}?`,
       message:
-        'Their sessions will be signed out. Document history keeps the old account id.',
+        'Their sessions will be signed out. Document history keeps the old user id.',
       confirmLabel: 'Remove user',
       action: async () => {
         try {
-          await api.deleteAccount(user.id)
-          accountUsers = accountUsers.filter((entry) => entry.id !== user.id)
+          await api.deleteUser(user.id)
+          managedUsers = managedUsers.filter((entry) => entry.id !== user.id)
           if (editingUser?.id === user.id) editingUser = null
           showNotice(`Removed ${user.username}.`)
           void refreshUserDirectory()
@@ -9001,7 +9017,7 @@
     sharePageById(selectedId)
   }
 
-  function sharePageById(pageId: string): void {
+  function sharePageById(pageId: DocumentId): void {
     if (!isAdmin) return
     void openShare({
       kind: 'document',
@@ -9012,7 +9028,7 @@
 
   function shareFolder(folder: ResolvedFolder): void {
     if (!isAdmin) return
-    const key = folder.filter.folder
+    const key = tryFolderKey(folder.filter.folder)
     if (!key) {
       showNotice('This folder has no folder key to share.')
       return
@@ -9022,7 +9038,7 @@
 
   async function openShare(target: {
     kind: 'document' | 'folder'
-    id: string
+    id: DocumentId | FolderKey
     label: string
   }): Promise<void> {
     if (!isAdmin) return
@@ -9063,7 +9079,7 @@
 
   async function refreshShareRelations(target: {
     kind: 'document' | 'folder'
-    id: string
+    id: DocumentId | FolderKey
   }): Promise<void> {
     try {
       const relations = await workspace.objectRelations(target.kind, target.id)
@@ -9078,7 +9094,7 @@
   }
 
   async function updateShareRelation(
-    user: AccountSummary,
+    user: UserSummary,
     relation: string,
   ): Promise<void> {
     const target = shareTarget
@@ -9168,7 +9184,7 @@
     pushRoute(page.id, null)
   }
 
-  async function restoreTrashedPage(id: string): Promise<void> {
+  async function restoreTrashedPage(id: DocumentId): Promise<void> {
     if (!requireOnline('Restoring a page')) return
     try {
       const restored = await workspace.restoreDocument(id)
@@ -9189,12 +9205,12 @@
     }
   }
 
-  async function deletePageIds(ids: string[]): Promise<void> {
+  async function deletePageIds(ids: DocumentId[]): Promise<void> {
     if (!requireOnline('Moving pages to trash')) return
     const unique = [...new Set(ids)]
     if (unique.length === 0) return
     bulkBusy = true
-    const deleted: string[] = []
+    const deleted: DocumentId[] = []
     let lastError = ''
     try {
       for (const id of unique) {
@@ -9236,11 +9252,11 @@
     }
   }
 
-  async function trashPageById(id: string): Promise<void> {
+  async function trashPageById(id: DocumentId): Promise<void> {
     await deletePageIds([id])
   }
 
-  async function trashPagesByIds(ids: string[]): Promise<void> {
+  async function trashPagesByIds(ids: DocumentId[]): Promise<void> {
     await deletePageIds([...new Set(ids)])
   }
 
@@ -9274,7 +9290,7 @@
     return parts.join(', ')
   }
 
-  function pageOrder(): string[] {
+  function pageOrder(): DocumentId[] {
     return sidebarRows
       .filter((row) => row.kind === 'page')
       .map((row) => row.page.id)
@@ -9316,14 +9332,14 @@
     folderSelectionAnchorId = id
   }
 
-  function togglePageSelection(id: string): void {
+  function togglePageSelection(id: DocumentId): void {
     selectedPageIds = selectedPageIds.includes(id)
       ? selectedPageIds.filter((pageId) => pageId !== id)
       : [...selectedPageIds, id]
     selectionAnchorId = id
   }
 
-  function selectPageRange(targetId: string): void {
+  function selectPageRange(targetId: DocumentId): void {
     const order = pageOrder()
     const anchor = selectionAnchorId ?? targetId
     const start = order.indexOf(anchor)
@@ -9383,7 +9399,7 @@
 
   function handlePageClick(
     event: MouseEvent,
-    pageId: string,
+    pageId: DocumentId,
     folderId: string,
   ): void {
     if (event.metaKey || event.ctrlKey) {
@@ -9413,7 +9429,7 @@
     mobileSidebarOpen = false
   }
 
-  function openBreadcrumbPage(pageId: string): void {
+  function openBreadcrumbPage(pageId: DocumentId): void {
     void openDocumentReference(pageId)
   }
 
@@ -9468,7 +9484,7 @@
 
   function openPageContextMenu(
     event: MouseEvent,
-    pageId: string,
+    pageId: DocumentId,
     folderId: string,
   ): void {
     if (selectedPageIds.length > 1 && selectedPageIds.includes(pageId)) {
@@ -9482,7 +9498,7 @@
     openContextMenu(event, { kind: 'page', pageId, folderId })
   }
 
-  async function readPageState(id: string): Promise<Uint8Array> {
+  async function readPageState(id: DocumentId): Promise<Uint8Array> {
     const sourceSocket = new DocumentSocket(id, { kind: 'stream' }, {})
     sourceSocket.connect()
     try {
@@ -9493,7 +9509,7 @@
   }
 
   async function duplicatePage(
-    id: string,
+    id: DocumentId,
     propertiesOverride?: Record<string, unknown>,
   ): Promise<void> {
     const source = documents.find((document) => document.id === id)
@@ -9541,7 +9557,7 @@
     }
   }
 
-  async function duplicatePages(ids: string[]): Promise<void> {
+  async function duplicatePages(ids: DocumentId[]): Promise<void> {
     if (!requireOnline('Duplicating pages')) return
     const unique = [...new Set(ids)]
     if (unique.length === 0) return
@@ -9702,7 +9718,7 @@
     pageTitles = next
   }
 
-  function ensurePageMetadata(id: string): DocumentSocket {
+  function ensurePageMetadata(id: DocumentId): DocumentSocket {
     const existing = metadataSockets.get(id)
     if (existing) return existing
     let metadataSocket: DocumentSocket | null = null
@@ -9771,7 +9787,7 @@
     }, 250)
   }
 
-  async function loadPageActivity(id: string): Promise<void> {
+  async function loadPageActivity(id: DocumentId): Promise<void> {
     try {
       const activity = await workspace.documentActivity(id)
       if (selectedId === id) pageActivity = activity
@@ -9814,7 +9830,7 @@
     }
   }
 
-  async function selectPage(id: string): Promise<void> {
+  async function selectPage(id: DocumentId): Promise<void> {
     const folderId = pageFolderMap[id]
     if (folderId) selectedFolderId = folderId
     closeChecklistEntryEditor()
@@ -9830,7 +9846,7 @@
   }
 
   async function openDocumentReference(
-    id: string,
+    id: DocumentId,
     section: string | null = null,
     _property: string | null = null,
   ): Promise<void> {
@@ -9893,7 +9909,7 @@
   }
 
   async function withDocumentSocket(
-    id: string,
+    id: DocumentId,
     action: (
       document: WasmCrdtDocument,
       pageSocket: DocumentSocket,
@@ -9914,7 +9930,7 @@
   }
 
   async function withPageSocket(
-    id: string,
+    id: DocumentId,
     action: (
       document: WasmCrdtDocument,
       pageSocket: DocumentSocket,
@@ -9935,28 +9951,28 @@
     const pageSections: PageSectionEntry[] = []
     if (options.introHeading) {
       pageSections.push({
-        id: crypto.randomUUID(),
+        id: newSectionId(),
         type: 'heading',
         level: options.introHeadingLevel ?? 2,
         value: options.introHeading,
       })
     }
     pageSections.push({
-      id: crypto.randomUUID(),
+      id: newSectionId(),
       type: 'text',
       value: options.intro,
     })
     for (const section of options.extraText ?? []) {
       if (section.heading) {
         pageSections.push({
-          id: crypto.randomUUID(),
+          id: newSectionId(),
           type: 'heading',
           level: section.level ?? 2,
           value: section.heading,
         })
       }
       pageSections.push({
-        id: crypto.randomUUID(),
+        id: newSectionId(),
         type: 'text',
         value: section.value,
       })
@@ -9964,14 +9980,14 @@
     if (options.table) {
       if (options.tableHeading) {
         pageSections.push({
-          id: crypto.randomUUID(),
+          id: newSectionId(),
           type: 'heading',
           level: options.tableHeadingLevel ?? 2,
           value: options.tableHeading,
         })
       }
       pageSections.push({
-        id: crypto.randomUUID(),
+        id: newSectionId(),
         type: 'table',
         table: options.table,
       })
@@ -9979,8 +9995,8 @@
     if (options.includeChecklist !== false) {
       pageSections.push(
         options.linkedChecklist
-          ? { id: crypto.randomUUID(), type: 'view' }
-          : { id: crypto.randomUUID(), type: 'checklist' },
+          ? { id: newSectionId(), type: 'view' }
+          : { id: newSectionId(), type: 'checklist' },
       )
     }
     await withPageSocket(page.id, async (document, pageSocket) => {
@@ -10016,7 +10032,7 @@
   }
 
   async function setPageUserProperties(
-    id: string,
+    id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<void> {
     await withPageSocket(id, (document, pageSocket) => {
@@ -10187,37 +10203,45 @@
         tableHeading: 'Tracked releases',
         checklist: [],
         includeChecklist: false,
-        table: {
-          columns: [
-            { id: 'title', name: 'Title', type: 'reference' },
-            { id: 'status', name: 'Status', type: 'string' },
-            { id: 'due', name: 'Due', type: 'date' },
-          ],
-          rows: [{ $ref: launch.id }, { $ref: project.id }],
-          cells: {
-            [`${launch.id}|title`]: {
-              $ref: launch.id,
-              path: 'title',
+        table: (() => {
+          const titleColumn = newColumnId()
+          const statusColumn = newColumnId()
+          const dueColumn = newColumnId()
+          return {
+            columns: [
+              { id: titleColumn, name: 'Title', type: 'reference' },
+              { id: statusColumn, name: 'Status', type: 'string' },
+              { id: dueColumn, name: 'Due', type: 'date' },
+            ],
+            rows: [{ $ref: launch.id }, { $ref: project.id }],
+            cells: {
+              [`${launch.id}|${titleColumn}`]: {
+                $ref: launch.id,
+                path: 'title',
+              },
+              [`${launch.id}|${statusColumn}`]: {
+                $ref: launch.id,
+                path: 'Status',
+              },
+              [`${launch.id}|${dueColumn}`]: {
+                $ref: launch.id,
+                path: 'Due',
+              },
+              [`${project.id}|${titleColumn}`]: {
+                $ref: project.id,
+                path: 'title',
+              },
+              [`${project.id}|${statusColumn}`]: {
+                $ref: project.id,
+                path: 'Status',
+              },
+              [`${project.id}|${dueColumn}`]: {
+                $ref: project.id,
+                path: 'Launch date',
+              },
             },
-            [`${launch.id}|status`]: {
-              $ref: launch.id,
-              path: 'Status',
-            },
-            [`${launch.id}|due`]: { $ref: launch.id, path: 'Due' },
-            [`${project.id}|title`]: {
-              $ref: project.id,
-              path: 'title',
-            },
-            [`${project.id}|status`]: {
-              $ref: project.id,
-              path: 'Status',
-            },
-            [`${project.id}|due`]: {
-              $ref: project.id,
-              path: 'Launch date',
-            },
-          },
-        },
+          }
+        })(),
         properties: { ...projectFolder.filter },
       })
 
@@ -10284,8 +10308,8 @@
             item_type: 'string',
             value: ['CRDT', 'offline', 'ReBAC'],
           },
-          Owner: session?.account_id
-            ? { type: 'user', value: { $user: session.account_id } }
+          Owner: session?.user_id
+            ? { type: 'user', value: { $user: session.user_id } }
             : { type: 'string', value: owner },
           Visibility: { type: 'string', value: 'Workspace members' },
         },
@@ -10306,7 +10330,7 @@
       }
       if (isAdmin) {
         try {
-          const folderKey = resourcesFolder.filter.folder
+          const folderKey = tryFolderKey(resourcesFolder.filter.folder)
           if (folderKey) {
             await workspace.setRelation('*', 'folder', folderKey, 'viewer')
           }
@@ -10366,7 +10390,7 @@
     void refreshUserDirectory()
     try {
       const indexInfo = await ensureIndexDocument()
-      await connectIndex(indexInfo.id)
+      await connectIndex(documentId(indexInfo.id))
       if (indexInfo.created && indexInfo.pageCount === 0) {
         await seedStarterWorkspace()
       }
@@ -11583,7 +11607,10 @@
           data-view-link={key}
           title="Change linked source"
           aria-label="Change linked source"
-          onclick={() => openViewSourceEditor(key)}
+          onclick={() => {
+            const id = trySectionId(key)
+            if (id) openViewSourceEditor(id)
+          }}
         >
           {@render clipIcon()}
         </button>
@@ -12150,15 +12177,15 @@
       <div class="sidebar-footer">
         <button
           type="button"
-          class="account-row"
+          class="sidebar-user"
           title={session ? `View ${displayUsername()}'s profile` : undefined}
           disabled={!session}
-          onclick={() => openUserProfile(session?.account_id)}
+          onclick={() => openUserProfile(session?.user_id)}
         >
           <span class="avatar" aria-hidden="true">
             {displayUsername().slice(0, 1).toUpperCase()}
           </span>
-          <span class="account-name" title={session?.account_id}>
+          <span class="sidebar-user-name" title={session?.user_id}>
             {displayUsername()}
           </span>
           <span
@@ -12172,7 +12199,7 @@
         {#if session}
         <button
           class="sidebar-action with-icon"
-          onclick={() => openSettings('account')}
+          onclick={() => openSettings('user')}
         >
           <svg
             viewBox="0 0 24 24"
@@ -12355,7 +12382,7 @@
         <div class="splash-mark">p</div>
         <h1>Sign in to planrs</h1>
         <p class="muted">
-          Use the bootstrap account from the server logs, or any account in the
+          Use the bootstrap user from the server logs, or any user in the
           development database.
         </p>
         {#if offlineLoginAvailable && localAuth}
@@ -12398,7 +12425,7 @@
         <UserProfile
           userId={profileUserId}
           username={userLabel(profileUserId)}
-          color={accountAvatarColor(profileUserId)}
+          color={userAvatarColor(profileUserId)}
           workspace={workspace}
           onOpenDocument={(id) => void openDocumentReference(id)}
         />
@@ -12856,7 +12883,7 @@
             {#each pageSections as section, index (section.id)}
               {@render pageSectionDropzone(index)}
               {#if section.type === 'checklist' ||
-                (section.type === 'view' && viewTableSourceId === '')}
+                (section.type === 'view' && !viewTableSourceId)}
                 <section
                   class="block checklist-block page-block"
                   class:view-block={section.type === 'view'}
@@ -13560,11 +13587,7 @@
   >
     <div class="context-menu-title">{contextMenuTitle(menu.target)}</div>
     {#if menu.target.kind === 'page'}
-      {@const target = menu.target as {
-        kind: 'page'
-        pageId: string
-        folderId: string
-      }}
+      {@const target = menu.target}
       {@const pageFolder = findFolderById(pageTree, target.folderId)}
       {@const pageWritable =
         isAdmin || canWriteReference(target.pageId)}
@@ -13653,10 +13676,7 @@
         </button>
       {/if}
     {:else if menu.target.kind === 'pages'}
-      {@const target = menu.target as {
-        kind: 'pages'
-        pageIds: string[]
-      }}
+      {@const target = menu.target}
       {@const pagesWritable =
         isAdmin ||
         target.pageIds.every((pageId) => canWriteReference(pageId))}
@@ -13947,7 +13967,7 @@
     <header class="settings-header">
       <div>
         <h2>Settings</h2>
-        <p class="muted small">Your account and workspace members.</p>
+        <p class="muted small">Your user and workspace members.</p>
       </div>
       <button
         class="drawer-close"
@@ -13961,16 +13981,16 @@
       <button
         type="button"
         role="tab"
-        aria-selected={settingsTab === 'account'}
-        class:active={settingsTab === 'account'}
+        aria-selected={settingsTab === 'user'}
+        class:active={settingsTab === 'user'}
         onclick={() => {
-          settingsTab = 'account'
+          settingsTab = 'user'
           profileUsername = session?.username ?? ''
           profileError = ''
           passwordError = ''
         }}
       >
-        Account
+        User
       </button>
       <button
         type="button"
@@ -14000,11 +14020,11 @@
       {/if}
     </div>
     <div class="drawer-content settings-content">
-      {#if settingsTab === 'account' && session}
+      {#if settingsTab === 'user' && session}
         <section class="settings-profile">
           <span
             class="settings-avatar"
-            style={`--avatar-color: ${accountAvatarColor(session.account_id)}`}
+            style={`--avatar-color: ${userAvatarColor(session.user_id)}`}
             aria-hidden="true"
           >
             {displayUsername().slice(0, 1).toUpperCase()}
@@ -14145,8 +14165,8 @@
           </div>
           {#if isAdmin}
             <p class="muted small">
-              Remove accounts and change roles from the Members tab. Removing an
-              account keeps document history.
+              Remove users and change roles from the Members tab. Removing an
+              user keeps document history.
             </p>
           {/if}
         </section>
@@ -14278,7 +14298,7 @@
           <div class="settings-section-head">
             <h3>
               Members
-              <span class="count-pill">{accountUsers.length}</span>
+              <span class="count-pill">{managedUsers.length}</span>
             </h3>
             {#if usersLoading}
               <span class="muted small">Loading…</span>
@@ -14287,12 +14307,12 @@
           {#if usersError}
             <p class="error small">{usersError}</p>
           {/if}
-          {#if !usersLoading && accountUsers.length === 0}
+          {#if !usersLoading && managedUsers.length === 0}
             <div class="card settings-empty">No members yet.</div>
           {:else}
             <ul class="user-list">
               {#each settingsUsers as user (user.id)}
-                {@const isSelf = user.id === session?.account_id}
+                {@const isSelf = user.id === session?.user_id}
                 <li
                   class="user-row"
                   class:editing={editingUser?.id === user.id}
@@ -14300,10 +14320,10 @@
                   <div class="user-main">
                     <span
                       class="user-avatar"
-                      style={`--avatar-color: ${accountAvatarColor(user.id)}`}
+                      style={`--avatar-color: ${userAvatarColor(user.id)}`}
                       aria-hidden="true"
                     >
-                      {accountInitial(user)}
+                      {userInitial(user)}
                     </span>
                     <div class="user-identity">
                       <div class="user-name-line">
@@ -14339,7 +14359,7 @@
                         <button
                           class="secondary small danger-text"
                           onclick={() => removeUser(user)}
-                          disabled={isSelf || accountUsers.length <= 1}
+                          disabled={isSelf || managedUsers.length <= 1}
                         >
                           Remove
                         </button>
@@ -14452,7 +14472,7 @@
             <option value="blocked">Blocked</option>
           </select>
         </li>
-        {#each accountUsers as user (user.id)}
+        {#each managedUsers as user (user.id)}
           <li class="share-row">
             <div class="user-identity">
               <button
@@ -14463,7 +14483,7 @@
                 {user.username}
               </button>
               <span class="muted small">
-                {user.role}{user.id === session?.account_id ? ' · you' : ''}
+                {user.role}{user.id === session?.user_id ? ' · you' : ''}
               </span>
             </div>
             <select
@@ -14572,7 +14592,7 @@ bun run dev</pre>
           </button>
         </div>
         {#if session}
-          <p class="muted small">Signed in as <code>{session.account_id}</code>.</p>
+          <p class="muted small">Signed in as <code>{session.user_id}</code>.</p>
         {/if}
       </section>
 

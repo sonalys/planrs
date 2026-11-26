@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { tryDocumentId, tryUserId } from './ids'
+  import type { DocumentId, UserId } from './ids'
+
   interface DocumentOption {
-    id: string
+    id: DocumentId
     title: string
   }
 
   interface UserOption {
-    id: string
+    id: UserId
     username: string
   }
 
@@ -13,8 +16,8 @@
     value: unknown
     documents: DocumentOption[]
     users?: UserOption[]
-    onOpenDocument: (id: string) => void
-    onOpenUser?: (id: string) => void
+    onOpenDocument: (id: DocumentId) => void
+    onOpenUser?: (id: UserId) => void
   }
 
   let {
@@ -78,7 +81,8 @@
 
   let entry = $derived(entryOf(value))
 
-  function documentTitle(id: string): string {
+  function documentTitle(id: DocumentId | null): string {
+    if (!id) return 'Untitled'
     return documents.find((document) => document.id === id)?.title ?? 'Untitled'
   }
 
@@ -108,19 +112,20 @@
     return typeof input === 'string' ? input : String(input)
   }
 
-  function referenceId(input: unknown): string {
-    if (!input || typeof input !== 'object') return ''
+  function referenceId(input: unknown): DocumentId | null {
+    if (!input || typeof input !== 'object') return null
     const id = (input as { $ref?: unknown }).$ref
-    return typeof id === 'string' ? id : ''
+    return tryDocumentId(id)
   }
 
-  function userId(input: unknown): string {
-    if (!input || typeof input !== 'object') return ''
+  function userId(input: unknown): UserId | null {
+    if (!input || typeof input !== 'object') return null
     const id = (input as { $user?: unknown }).$user
-    return typeof id === 'string' ? id : ''
+    return tryUserId(id)
   }
 
-  function userName(id: string): string {
+  function userName(id: UserId | null): string {
+    if (!id) return ''
     return users.find((user) => user.id === id)?.username ?? id
   }
 
@@ -145,13 +150,13 @@
     return false
   }
 
-  function openReference(event: MouseEvent, id: string): void {
+  function openReference(event: MouseEvent, id: DocumentId): void {
     event.preventDefault()
     event.stopPropagation()
     onOpenDocument(id)
   }
 
-  function openUser(event: MouseEvent, id: string): void {
+  function openUser(event: MouseEvent, id: UserId): void {
     if (!onOpenUser) return
     event.preventDefault()
     event.stopPropagation()
@@ -160,11 +165,14 @@
 </script>
 
 {#snippet scalar(type: PropertyType, input: unknown)}
-  {#if type === 'reference' && referenceId(input) !== ''}
+  {#if type === 'reference' && referenceId(input)}
     <a
       class="property-display-link"
       href={`#/p/${referenceId(input)}`}
-      onclick={(event) => openReference(event, referenceId(input))}
+      onclick={(event) => {
+        const id = referenceId(input)
+        if (id) openReference(event, id)
+      }}
     >
       {documentTitle(referenceId(input))}
     </a>
@@ -175,7 +183,10 @@
       <button
         type="button"
         class="property-user property-user-link"
-        onclick={(event) => openUser(event, userId(input))}
+        onclick={(event) => {
+          const id = userId(input)
+          if (id) openUser(event, id)
+        }}
       >
         @{userName(userId(input))}
       </button>

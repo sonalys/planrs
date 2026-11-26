@@ -5,8 +5,8 @@ use planrs::{
         router::{self, Dependencies},
     },
     ports::repository::{
-        AccessRepository, AccountRepository, DocumentRepository, OnboardingRepository,
-        SessionRepository,
+        AccessRepository, DocumentRepository, OnboardingRepository, SessionRepository,
+        UserRepository,
     },
 };
 use std::{env, sync::Arc, time::Duration};
@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_url = env::var("DATABASE_URL")?;
     let postgres = Arc::new(PostgresRepository::connect(&database_url).await?);
     postgres.migrate().await?;
-    let account_repository: Arc<dyn AccountRepository> = postgres.clone();
+    let user_repository: Arc<dyn UserRepository> = postgres.clone();
     let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
     let session_repository: Arc<dyn SessionRepository> = postgres.clone();
     let access_repository: Arc<dyn AccessRepository> = postgres.clone();
@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let onboarding = Onboarding::builder()
-        .account_repository(account_repository.clone())
+        .user_repository(user_repository.clone())
         .onboarding_repository(onboarding_repository)
         .build();
 
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let router = router::router(Dependencies {
-        account_repository,
+        user_repository,
         document_repository,
         session_repository,
         access_repository,

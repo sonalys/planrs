@@ -3,88 +3,84 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
-        DocumentActivity, DocumentRepository, DocumentSectionChange, DocumentSummary,
-        DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
-        UserDocumentActivity,
+        AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
+        DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
+        OnboardingRepository, SessionRepository, SubjectId, User, UserDocumentActivity, UserId,
+        UserRepository, UserSummary,
     },
 };
 
-pub struct InMemoryAccountRepository {
-    accounts: std::sync::Mutex<Vec<Account>>,
+pub struct InMemoryUserRepository {
+    users: std::sync::Mutex<Vec<User>>,
 }
 
-impl InMemoryAccountRepository {
+impl InMemoryUserRepository {
     pub fn new() -> Self {
-        InMemoryAccountRepository {
-            accounts: std::sync::Mutex::new(Vec::new()),
+        InMemoryUserRepository {
+            users: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
 
 #[async_trait::async_trait]
-impl AccountRepository for InMemoryAccountRepository {
-    async fn create_account(&self, account: &Account) -> Result<(), String> {
-        let mut accounts = self.accounts.lock().unwrap();
-        if accounts.iter().any(|a| a.username == account.username) {
+impl UserRepository for InMemoryUserRepository {
+    async fn create_user(&self, user: &User) -> Result<(), String> {
+        let mut users = self.users.lock().unwrap();
+        if users.iter().any(|a| a.username == user.username) {
             return Err("Username already exists".to_string());
         }
-        accounts.push(account.clone());
+        users.push(user.clone());
         Ok(())
     }
 
-    async fn get_account_by_username(&self, username: &str) -> Result<Option<Account>, String> {
-        let accounts = self.accounts.lock().unwrap();
-        Ok(accounts.iter().find(|a| a.username == username).cloned())
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
+        let users = self.users.lock().unwrap();
+        Ok(users.iter().find(|a| a.username == username).cloned())
     }
 
-    async fn get_account_by_id(&self, id: &str) -> Result<Option<Account>, String> {
-        let accounts = self.accounts.lock().unwrap();
-        Ok(accounts.iter().find(|a| a.id == id).cloned())
+    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String> {
+        let users = self.users.lock().unwrap();
+        Ok(users.iter().find(|a| a.id == id).cloned())
     }
 
-    async fn list_accounts(&self) -> Result<Vec<AccountSummary>, String> {
-        let accounts = self.accounts.lock().unwrap();
-        let mut summaries: Vec<AccountSummary> = accounts
+    async fn list_users(&self) -> Result<Vec<UserSummary>, String> {
+        let users = self.users.lock().unwrap();
+        let mut summaries: Vec<UserSummary> = users
             .iter()
-            .map(|account| AccountSummary {
-                id: account.id.clone(),
-                username: account.username.clone(),
-                role: account.role.clone(),
+            .map(|user| UserSummary {
+                id: user.id,
+                username: user.username.clone(),
+                role: user.role.clone(),
             })
             .collect();
         summaries.sort_by(|left, right| left.username.cmp(&right.username));
         Ok(summaries)
     }
 
-    async fn update_account(&self, account: &Account) -> Result<(), String> {
-        let mut accounts = self.accounts.lock().unwrap();
-        if accounts
+    async fn update_user(&self, user: &User) -> Result<(), String> {
+        let mut users = self.users.lock().unwrap();
+        if users
             .iter()
-            .any(|existing| existing.id != account.id && existing.username == account.username)
+            .any(|existing| existing.id != user.id && existing.username == user.username)
         {
             return Err("Username already exists".to_string());
         }
-        let Some(existing) = accounts
-            .iter_mut()
-            .find(|existing| existing.id == account.id)
-        else {
-            return Err("Account not found".to_string());
+        let Some(existing) = users.iter_mut().find(|existing| existing.id == user.id) else {
+            return Err("User not found".to_string());
         };
-        *existing = account.clone();
+        *existing = user.clone();
         Ok(())
     }
 
-    async fn delete_account(&self, id: &str) -> Result<bool, String> {
-        let mut accounts = self.accounts.lock().unwrap();
-        let before = accounts.len();
-        accounts.retain(|account| account.id != id);
-        Ok(accounts.len() != before)
+    async fn delete_user(&self, id: UserId) -> Result<bool, String> {
+        let mut users = self.users.lock().unwrap();
+        let before = users.len();
+        users.retain(|user| user.id != id);
+        Ok(users.len() != before)
     }
 }
 
@@ -106,9 +102,9 @@ impl AccessRepository for InMemoryAccessRepository {
             .filter(|((_, kind, id), _)| kind == object_type && id == object_id)
             .map(
                 |((subject_id, object_type, object_id), relation)| AccessRelation {
-                    subject_id: subject_id.clone(),
+                    subject_id: subject_id.parse().expect("stored subject id is valid"),
                     object_type: object_type.clone(),
-                    object_id: object_id.clone(),
+                    object_id: object_id.clone().into(),
                     relation: relation.clone(),
                 },
             )
@@ -117,17 +113,17 @@ impl AccessRepository for InMemoryAccessRepository {
 
     async fn list_subject_relations(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
     ) -> Result<Vec<AccessRelation>, String> {
         let relations = self.relations.lock().await;
         let mut results = relations
             .iter()
-            .filter(|((subject, _, _), _)| subject == subject_id)
+            .filter(|((subject, _, _), _)| subject == subject_id.as_str())
             .map(
                 |((subject_id, object_type, object_id), relation)| AccessRelation {
-                    subject_id: subject_id.clone(),
+                    subject_id: subject_id.parse().expect("stored subject id is valid"),
                     object_type: object_type.clone(),
-                    object_id: object_id.clone(),
+                    object_id: object_id.clone().into(),
                     relation: relation.clone(),
                 },
             )
@@ -141,7 +137,7 @@ impl AccessRepository for InMemoryAccessRepository {
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<UserId>, String> {
         let prefix = format!("{workspace_folder}/");
         let relations = self.relations.lock().await;
         let blocked: HashSet<&str> = relations
@@ -161,7 +157,9 @@ impl AccessRepository for InMemoryAccessRepository {
                 {
                     return None;
                 }
-                (id == workspace_folder || id.starts_with(&prefix)).then(|| subject.clone())
+                (id == workspace_folder || id.starts_with(&prefix))
+                    .then(|| subject.parse().ok())
+                    .flatten()
             })
             .collect::<Vec<_>>();
         member_ids.sort();
@@ -171,7 +169,7 @@ impl AccessRepository for InMemoryAccessRepository {
 
     async fn set_relation(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
         relation: &str,
@@ -189,7 +187,7 @@ impl AccessRepository for InMemoryAccessRepository {
 
     async fn delete_relation(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
     ) -> Result<bool, String> {
@@ -228,20 +226,20 @@ impl OnboardingRepository for InMemoryOnboardingRepository {
 
 #[derive(Default)]
 pub struct InMemorySessionRepository {
-    sessions: Mutex<HashMap<String, String>>,
+    sessions: Mutex<HashMap<String, UserId>>,
 }
 
 #[async_trait::async_trait]
 impl SessionRepository for InMemorySessionRepository {
-    async fn create_session(&self, token_hash: &str, account_id: &str) -> Result<(), String> {
+    async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String> {
         self.sessions
             .lock()
             .await
-            .insert(token_hash.to_string(), account_id.to_string());
+            .insert(token_hash.to_string(), user_id);
         Ok(())
     }
 
-    async fn get_account_id(&self, token_hash: &str) -> Result<Option<String>, String> {
+    async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String> {
         Ok(self.sessions.lock().await.get(token_hash).cloned())
     }
 }
@@ -253,13 +251,13 @@ struct MemoryDocument {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     deleted_at: Option<DateTime<Utc>>,
-    deleted_by: Option<String>,
+    deleted_by: Option<UserId>,
     properties: Value,
 }
 
 #[derive(Default)]
 pub struct InMemoryDocumentRepository {
-    documents: Mutex<HashMap<Uuid, MemoryDocument>>,
+    documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     next_event_id: Mutex<i64>,
 }
 
@@ -282,7 +280,7 @@ impl InMemoryDocumentRepository {
 #[async_trait::async_trait]
 impl DocumentRepository for InMemoryDocumentRepository {
     async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
-        let id = Uuid::new_v4();
+        let id = DocumentId::new();
         let now = Utc::now();
         self.documents.lock().await.insert(
             id,
@@ -309,7 +307,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_documents(
         &self,
-        before: Option<Uuid>,
+        before: Option<DocumentId>,
         limit: i64,
         properties: &BTreeMap<String, String>,
         trashed: bool,
@@ -338,7 +336,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(results)
     }
 
-    async fn load_document(&self, id: Uuid) -> Result<Option<LoadedDocument>, String> {
+    async fn load_document(&self, id: DocumentId) -> Result<Option<LoadedDocument>, String> {
         let documents = self.documents.lock().await;
         let Some(document) = documents.get(&id) else {
             return Ok(None);
@@ -355,7 +353,10 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }))
     }
 
-    async fn get_document_summary(&self, id: Uuid) -> Result<Option<DocumentSummary>, String> {
+    async fn get_document_summary(
+        &self,
+        id: DocumentId,
+    ) -> Result<Option<DocumentSummary>, String> {
         let documents = self.documents.lock().await;
         Ok(documents.get(&id).map(|document| DocumentSummary {
             id,
@@ -369,8 +370,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn append_update(
         &self,
-        id: Uuid,
-        actor_id: &str,
+        id: DocumentId,
+        actor_id: UserId,
         update: &[u8],
     ) -> Result<Option<DocumentUpdate>, String> {
         let mut documents = self.documents.lock().await;
@@ -423,7 +424,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         *next_event_id += 1;
         let event = DocumentUpdate {
             id: *next_event_id,
-            actor_id: actor_id.to_string(),
+            actor_id,
             created_at: Utc::now(),
             update: delta,
             section_changes,
@@ -437,7 +438,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_updates(
         &self,
-        id: Uuid,
+        id: DocumentId,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Option<Vec<DocumentUpdate>>, String> {
@@ -460,7 +461,10 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(Some(events))
     }
 
-    async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String> {
+    async fn get_document_activity(
+        &self,
+        id: DocumentId,
+    ) -> Result<Option<DocumentActivity>, String> {
         let documents = self.documents.lock().await;
         let Some(document) = documents.get(&id) else {
             return Ok(None);
@@ -477,7 +481,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_user_activity(
         &self,
-        actor_id: &str,
+        actor_id: UserId,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<UserDocumentActivity>, String> {
@@ -517,8 +521,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn list_documents_created_by(
         &self,
-        actor_id: &str,
-        before: Option<(DateTime<Utc>, Uuid)>,
+        actor_id: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> Result<Vec<DocumentSummary>, String> {
         let documents = self.documents.lock().await;
@@ -557,7 +561,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn update_document_properties(
         &self,
-        id: Uuid,
+        id: DocumentId,
         properties: &Value,
     ) -> Result<Option<DocumentSummary>, String> {
         let mut documents = self.documents.lock().await;
@@ -586,7 +590,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }))
     }
 
-    async fn delete_document(&self, id: Uuid, actor_id: &str) -> Result<bool, String> {
+    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String> {
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get_mut(&id) else {
             return Ok(false);
@@ -596,12 +600,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         let now = Utc::now();
         document.deleted_at = Some(now);
-        document.deleted_by = Some(actor_id.to_string());
+        document.deleted_by = Some(actor_id);
         document.updated_at = now;
         Ok(true)
     }
 
-    async fn restore_document(&self, id: Uuid) -> Result<Option<DocumentSummary>, String> {
+    async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String> {
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
@@ -669,6 +673,10 @@ mod tests {
     use crate::crdt::{CrdtError, SectionType, SetSection};
     use serde_json::json;
 
+    fn actor_id() -> UserId {
+        UserId::new()
+    }
+
     #[tokio::test]
     async fn latest_state_snapshot_advances_with_each_update() {
         let repository = InMemoryDocumentRepository::default();
@@ -691,7 +699,7 @@ mod tests {
             .unwrap();
 
         let event = repository
-            .append_update(summary.id, "test-account", &client.encode_state())
+            .append_update(summary.id, actor_id(), &client.encode_state())
             .await
             .unwrap()
             .unwrap();
@@ -721,10 +729,12 @@ mod tests {
         let mut client = CrdtDocument::new();
         client.define_shape("page".into(), BTreeMap::new()).unwrap();
         client.set_property("status", json!("Draft")).unwrap();
+        let intro_id = planrs_api::PageSectionId::new().to_string();
+        let checklist_id = planrs_api::PageSectionId::new().to_string();
         client
             .set_page_sections(json!([
-                {"id": "intro", "type": "intro"},
-                {"id": "checklist", "type": "checklist"}
+                {"id": intro_id, "type": "intro"},
+                {"id": checklist_id, "type": "checklist"}
             ]))
             .unwrap();
         assert!(matches!(
@@ -733,7 +743,7 @@ mod tests {
         ));
 
         repository
-            .append_update(summary.id, "test-account", &client.encode_state())
+            .append_update(summary.id, actor_id(), &client.encode_state())
             .await
             .unwrap()
             .unwrap();
@@ -752,14 +762,14 @@ mod tests {
         assert_eq!(
             snapshot.page_sections,
             vec![
-                json!({"id": "intro", "type": "intro"}),
-                json!({"id": "checklist", "type": "checklist"})
+                json!({"id": intro_id, "type": "intro"}),
+                json!({"id": checklist_id, "type": "checklist"})
             ]
         );
 
         client.remove_property("status").unwrap();
         repository
-            .append_update(summary.id, "test-account", &client.encode_state())
+            .append_update(summary.id, actor_id(), &client.encode_state())
             .await
             .unwrap()
             .unwrap();
@@ -815,13 +825,13 @@ mod tests {
 
         assert!(
             repository
-                .delete_document(document.id, "test-account")
+                .delete_document(document.id, actor_id())
                 .await
                 .unwrap()
         );
         assert!(
             !repository
-                .delete_document(document.id, "test-account")
+                .delete_document(document.id, actor_id())
                 .await
                 .unwrap()
         );
@@ -839,7 +849,7 @@ mod tests {
         assert_eq!(trash[0].id, document.id);
         assert!(trash[0].deleted_at.is_some());
         let error = repository
-            .append_update(document.id, "test-account", &[])
+            .append_update(document.id, actor_id(), &[])
             .await
             .unwrap_err();
         assert!(error.contains("trash"));
@@ -860,7 +870,7 @@ mod tests {
         );
 
         repository
-            .delete_document(document.id, "test-account")
+            .delete_document(document.id, actor_id())
             .await
             .unwrap();
         let purged = repository
@@ -890,7 +900,7 @@ mod tests {
                 .set_property(&format!("p{index}"), json!(index))
                 .unwrap();
             repository
-                .append_update(document.id, "test-account", &client.encode_state())
+                .append_update(document.id, actor_id(), &client.encode_state())
                 .await
                 .unwrap();
         }

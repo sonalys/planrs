@@ -1,3 +1,13 @@
+import type {
+  ColumnId,
+  DocumentId,
+  FolderKey,
+  SectionId,
+  SubjectId,
+  TableRowKey,
+  UserId,
+} from './ids'
+
 export type SimpleSectionType =
   | 'string'
   | 'number'
@@ -72,11 +82,11 @@ export function sectionTypeFromKey(key: string): SectionType {
 }
 
 export interface DocumentSummary {
-  id: string
+  id: DocumentId
   created_at: string
   updated_at: string
   deleted_at: string | null
-  deleted_by?: string | null
+  deleted_by?: UserId | null
   properties: Record<string, unknown>
 }
 
@@ -87,30 +97,30 @@ export interface Page<T> {
 
 export interface HistoryEvent {
   id: number
-  actor_id: string
+  actor_id: UserId
   created_at: string
   update_base64: string
 }
 
 export interface WhoAmI {
-  account_id: string
+  user_id: UserId
   username?: string
   role?: string
 }
 
-export interface AccountSummary {
-  id: string
+export interface UserSummary {
+  id: UserId
   username: string
   role: string
 }
 
-export interface UserSummary {
-  id: string
+export interface UserDirectoryEntry {
+  id: UserId
   username: string
 }
 
 export interface ActivityPerson {
-  id: string
+  id: UserId
   username: string | null
 }
 
@@ -130,9 +140,9 @@ export interface UserActivityEntry {
 }
 
 export interface AccessRelation {
-  subject_id: string
+  subject_id: SubjectId
   object_type: 'document' | 'folder'
-  object_id: string
+  object_id: DocumentId | FolderKey
   relation: 'viewer' | 'editor' | 'blocked'
 }
 
@@ -142,17 +152,17 @@ export interface Shape {
 }
 
 export interface TableColumnConfig {
-  id: string
+  id: ColumnId
   name: string
   type: string
 }
 
 export interface TableRowConfig {
-  $ref: string
+  $ref: TableRowKey
 }
 
 export interface TableCellConfig {
-  $ref: string
+  $ref: DocumentId
   path: string
 }
 
@@ -163,14 +173,14 @@ export interface TableSectionConfig {
 }
 
 export interface ViewSectionConfig {
-  $ref: string
+  $ref: DocumentId
   section: 'checklist' | 'table'
 }
 
 export type HeadingLevel = 1 | 2 | 3
 
 export interface PageSectionEntry {
-  id: string
+  id: SectionId
   type: 'text' | 'heading' | 'checklist' | 'view' | 'table'
   level?: HeadingLevel
   value?: string
@@ -186,7 +196,7 @@ export interface Snapshot {
 }
 
 export interface ReferenceAnnotation {
-  $ref: string
+  $ref: DocumentId
   section?: string
   sections?: string[]
   property?: string

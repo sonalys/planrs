@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use planrs_api::{DocumentId, ObjectId, SubjectId};
+
 /// Relation names used by the access model. Direct tuples only use the grant
 /// relations; `can_read` and `can_write` are computed and never stored.
 pub mod relation {
@@ -108,15 +110,15 @@ impl AccessLevel {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessRelation {
-    pub subject_id: String,
+    pub subject_id: SubjectId,
     pub object_type: String,
-    pub object_id: String,
+    pub object_id: ObjectId,
     pub relation: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocumentMeta {
-    pub id: String,
+    pub id: DocumentId,
     #[serde(default)]
     pub content_type: String,
     #[serde(default)]
@@ -126,9 +128,9 @@ pub struct DocumentMeta {
 }
 
 impl DocumentMeta {
-    pub fn from_properties(id: impl Into<String>, properties: &Value) -> Self {
+    pub fn from_properties(id: DocumentId, properties: &Value) -> Self {
         Self {
-            id: id.into(),
+            id,
             content_type: properties
                 .get("content_type")
                 .and_then(Value::as_str)
@@ -154,7 +156,7 @@ impl DocumentMeta {
 pub struct AccessControl {
     role: Role,
     relations: Vec<AccessRelation>,
-    documents: HashMap<String, DocumentMeta>,
+    documents: HashMap<DocumentId, DocumentMeta>,
 }
 
 impl AccessControl {
@@ -168,7 +170,7 @@ impl AccessControl {
             relations,
             documents: documents
                 .into_iter()
-                .map(|document| (document.id.clone(), document))
+                .map(|document| (document.id, document))
                 .collect(),
         }
     }
@@ -216,7 +218,7 @@ impl AccessControl {
         }
         for folder in Self::folder_chain(key) {
             if let Some(relation) = self.relations.iter().find(|relation| {
-                relation.object_type == object::FOLDER && relation.object_id == folder
+                relation.object_type == object::FOLDER && relation.object_id.as_str() == folder
             }) {
                 return Self::relation_access(&relation.relation);
             }
@@ -228,8 +230,8 @@ impl AccessControl {
         self.document_access_inner(document, &mut HashSet::new())
     }
 
-    pub fn document_access_by_id(&self, id: &str) -> AccessLevel {
-        match self.documents.get(id) {
+    pub fn document_access_by_id(&self, id: DocumentId) -> AccessLevel {
+        match self.documents.get(&id) {
             Some(document) => self.document_access(document),
             None => AccessLevel::None,
         }
@@ -238,12 +240,12 @@ impl AccessControl {
     fn document_access_inner(
         &self,
         document: &DocumentMeta,
-        visited: &mut HashSet<String>,
+        visited: &mut HashSet<DocumentId>,
     ) -> AccessLevel {
         if self.is_admin() {
             return AccessLevel::Write;
         }
-        if !document.id.is_empty() && !visited.insert(document.id.clone()) {
+        if !visited.insert(document.id) {
             return AccessLevel::None;
         }
         if document.content_type == "workspace-index" {
@@ -254,7 +256,8 @@ impl AccessControl {
             };
         }
         if let Some(relation) = self.relations.iter().find(|relation| {
-            relation.object_type == object::DOCUMENT && relation.object_id == document.id
+            relation.object_type == object::DOCUMENT
+                && relation.object_id.as_str() == document.id.to_string()
         }) {
             return Self::relation_access(&relation.relation);
         }
@@ -265,7 +268,10 @@ impl AccessControl {
             }
         }
         if let Some(parent) = document.parent.as_deref() {
-            if let Some(parent_document) = self.documents.get(parent) {
+            let parent_id = DocumentId::parse(parent).ok();
+            if let Some(parent_document) =
+                parent_id.and_then(|parent_id| self.documents.get(&parent_id))
+            {
                 return self.document_access_inner(parent_document, visited);
             }
             return AccessLevel::None;
@@ -286,15 +292,15 @@ impl AccessControl {
         self.document_access(document).can_write()
     }
 
-    pub fn has_document(&self, id: &str) -> bool {
-        self.documents.contains_key(id)
+    pub fn has_document(&self, id: DocumentId) -> bool {
+        self.documents.contains_key(&id)
     }
 
-    pub fn can_read_document_id(&self, id: &str) -> bool {
+    pub fn can_read_document_id(&self, id: DocumentId) -> bool {
         self.document_access_by_id(id).can_read()
     }
 
-    pub fn can_write_document_id(&self, id: &str) -> bool {
+    pub fn can_write_document_id(&self, id: DocumentId) -> bool {
         self.document_access_by_id(id).can_write()
     }
 
@@ -392,17 +398,17 @@ mod wasm {
 
         #[wasm_bindgen(js_name = hasDocument)]
         pub fn has_document(&self, id: &str) -> bool {
-            self.inner.has_document(id)
+            DocumentId::parse(id).is_ok_and(|id| self.inner.has_document(id))
         }
 
         #[wasm_bindgen(js_name = canReadDocumentById)]
         pub fn can_read_document_by_id(&self, id: &str) -> bool {
-            self.inner.can_read_document_id(id)
+            DocumentId::parse(id).is_ok_and(|id| self.inner.can_read_document_id(id))
         }
 
         #[wasm_bindgen(js_name = canWriteDocumentById)]
         pub fn can_write_document_by_id(&self, id: &str) -> bool {
-            self.inner.can_write_document_id(id)
+            DocumentId::parse(id).is_ok_and(|id| self.inner.can_write_document_id(id))
         }
 
         #[wasm_bindgen(js_name = canReadFolder)]

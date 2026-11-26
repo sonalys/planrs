@@ -1,4 +1,6 @@
 import * as Y from 'yjs'
+import { tryDocumentId } from './ids'
+import type { DocumentId } from './ids'
 import type { AccessRelation } from './types'
 import { ChunkAssembler, chunkFrames } from './chunks'
 import { applyWorkspaceCoreUpdate } from './workspaceCore'
@@ -491,7 +493,8 @@ class DocumentHub {
       Y.applyUpdate(document, state, 'hub')
       this.replica.set(documentId, document)
     }
-    void applyWorkspaceCoreUpdate(documentId, update)
+    const id = tryDocumentId(documentId)
+    if (id) void applyWorkspaceCoreUpdate(id, update)
 
     for (const group of this.groups.values()) {
       if (group.documentId !== documentId) continue
@@ -803,7 +806,8 @@ class DocumentHub {
     const replica = this.replica.get(documentId)
     const coreUpdate =
       existingReplica || !replica ? update : Y.encodeStateAsUpdate(replica)
-    void applyWorkspaceCoreUpdate(documentId, coreUpdate)
+    const id = tryDocumentId(documentId)
+    if (id) void applyWorkspaceCoreUpdate(id, coreUpdate)
     for (const group of this.groups.values()) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind === 'sections') continue
@@ -964,7 +968,7 @@ export class DocumentSocket {
   private graceTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
-    private readonly documentId: string,
+    private readonly documentId: DocumentId,
     private readonly mode: SubscriptionMode,
     private readonly handlers: SocketHandlers = {},
   ) {}

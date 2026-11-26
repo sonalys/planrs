@@ -6,7 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use planrs_api::{AccessRelation as ApiAccessRelation, DocumentSummary as ApiDocumentSummary};
+use planrs_api::{
+    AccessRelation as ApiAccessRelation, DocumentId, DocumentSummary as ApiDocumentSummary,
+    SubjectId, UserId,
+};
 use planrs_auth::{AccessControl, DocumentMeta, Role};
 use planrs_local_graphql::{DocumentInput, LocalGraphql, RelationInput};
 use serde::{Deserialize, Serialize};
@@ -69,11 +72,11 @@ impl WorkspaceCore {
         let document_inputs = filtered
             .iter()
             .map(|document| DocumentInput {
-                id: document.id.clone(),
+                id: document.id.to_string(),
                 created_at: document.created_at.clone(),
                 updated_at: document.updated_at.clone(),
                 deleted_at: document.deleted_at.clone(),
-                deleted_by: document.deleted_by.clone(),
+                deleted_by: document.deleted_by.map(|id| id.to_string()),
                 properties: serde_json::to_string(&document.properties)
                     .unwrap_or_else(|_| "{}".to_string()),
             })
@@ -83,9 +86,9 @@ impl WorkspaceCore {
         let relation_inputs = relations
             .iter()
             .map(|relation| RelationInput {
-                subject_id: relation.subject_id.clone(),
+                subject_id: relation.subject_id.to_string(),
                 object_type: relation.object_type.clone(),
-                object_id: relation.object_id.clone(),
+                object_id: relation.object_id.to_string(),
                 relation: relation.relation.clone(),
             })
             .collect::<Vec<_>>();
@@ -195,11 +198,11 @@ impl WorkspaceCore {
     }
 
     pub fn can_read(&self, document_id: &str) -> bool {
-        self.access.can_read_document_id(document_id)
+        DocumentId::parse(document_id).is_ok_and(|id| self.access.can_read_document_id(id))
     }
 
     pub fn can_write(&self, document_id: &str) -> bool {
-        self.access.can_write_document_id(document_id)
+        DocumentId::parse(document_id).is_ok_and(|id| self.access.can_write_document_id(id))
     }
 
     pub fn can_read_folder(&self, key: &str) -> bool {
@@ -216,7 +219,8 @@ impl WorkspaceCore {
         for document in documents {
             let properties: Value = serde_json::from_str(&document.properties)
                 .unwrap_or_else(|_| Value::Object(Default::default()));
-            metas.push(DocumentMeta::from_properties(document.id, &properties));
+            let id = DocumentId::parse(&document.id).map_err(|error| error.to_string())?;
+            metas.push(DocumentMeta::from_properties(id, &properties));
         }
         let relations = self
             .relations
@@ -248,11 +252,17 @@ fn filter_documents(
     }
     let by_id = documents
         .iter()
-        .map(|document| (document.id.as_str(), document))
+        .map(|document| (document.id, document))
         .collect::<HashMap<_, _>>();
-    let mut keep = offline_set.iter().cloned().collect::<HashSet<_>>();
+    let mut keep = offline_set
+        .iter()
+        .filter_map(|id| DocumentId::parse(id).ok())
+        .collect::<HashSet<_>>();
     for id in offline_set {
-        let mut current = by_id.get(id.as_str()).copied();
+        let Some(id) = DocumentId::parse(id).ok() else {
+            continue;
+        };
+        let mut current = by_id.get(&id).copied();
         let mut depth = 0;
         while let Some(document) = current {
             if depth >= 16 {
@@ -263,10 +273,13 @@ fn filter_documents(
                 .get("parent")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if parent.is_empty() || !keep.insert(parent.to_string()) {
+            let Some(parent_id) = DocumentId::parse(parent).ok() else {
+                break;
+            };
+            if !keep.insert(parent_id) {
                 break;
             }
-            current = by_id.get(parent).copied();
+            current = by_id.get(&parent_id).copied();
             depth += 1;
         }
     }
@@ -370,9 +383,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn document(id: &str, content_type: &str) -> ApiDocumentSummary {
+    fn document(id: DocumentId, content_type: &str) -> ApiDocumentSummary {
         ApiDocumentSummary {
-            id: id.to_string(),
+            id,
             created_at: "2026-11-26T00:00:00Z".to_string(),
             updated_at: "2026-11-26T00:00:00Z".to_string(),
             deleted_at: None,
@@ -388,11 +401,13 @@ mod tests {
     #[test]
     fn core_owns_crdt_storage_access_and_graphql() {
         let mut core = WorkspaceCore::new();
-        let documents = vec![document("doc-a", "page"), document("doc-b", "table")];
+        let doc_a = DocumentId::new();
+        let doc_b = DocumentId::new();
+        let documents = vec![document(doc_a, "page"), document(doc_b, "table")];
         let relations = vec![ApiAccessRelation {
-            subject_id: "actor-a".to_string(),
+            subject_id: SubjectId::user(UserId::new()),
             object_type: "document".to_string(),
-            object_id: "doc-a".to_string(),
+            object_id: doc_a.to_string().into(),
             relation: "viewer".to_string(),
         }];
         core.import_workspace(
@@ -403,38 +418,41 @@ mod tests {
         )
         .unwrap();
 
-        assert!(core.can_read("doc-a"));
-        assert!(!core.can_write("doc-a"));
-        assert!(!core.can_read("doc-b"));
+        assert!(core.can_read(&doc_a.to_string()));
+        assert!(!core.can_write(&doc_a.to_string()));
+        assert!(!core.can_read(&doc_b.to_string()));
 
         let listed = core.execute("{ documents { items { id } } }", "");
-        assert!(listed.contains("doc-a"), "{listed}");
-        assert!(listed.contains("doc-b"), "{listed}");
+        assert!(listed.contains(&doc_a.to_string()), "{listed}");
+        assert!(listed.contains(&doc_b.to_string()), "{listed}");
 
         let mut crdt = CrdtDocument::default();
         crdt.set_property("title", json!("Updated title")).unwrap();
-        core.apply_update("doc-a", &crdt.encode_state()).unwrap();
-        let updated = core.execute("{ document(id: \"doc-a\") { title } }", "");
+        core.apply_update(&doc_a.to_string(), &crdt.encode_state())
+            .unwrap();
+        let document_query = format!("{{ document(id: \"{doc_a}\") {{ title }} }}");
+        let updated = core.execute(&document_query, "");
         assert!(updated.contains("Updated title"), "{updated}");
 
         let snapshot = core.snapshot().unwrap();
         let mut restored = WorkspaceCore::new();
         assert!(restored.restore(&snapshot));
-        let updated = restored.execute("{ document(id: \"doc-a\") { title } }", "");
+        let updated = restored.execute(&document_query, "");
         assert!(updated.contains("Updated title"), "{updated}");
 
-        let offline = vec![document("doc-a", "page"), document("doc-b", "page")];
+        let offline = vec![document(doc_a, "page"), document(doc_b, "page")];
         let mut scoped = WorkspaceCore::new();
+        let offline_set = serde_json::to_string(&[doc_a.to_string()]).unwrap();
         scoped
             .import_workspace(
                 &serde_json::to_string(&offline).unwrap(),
                 "[]",
                 "member",
-                "[\"doc-a\"]",
+                &offline_set,
             )
             .unwrap();
         let listed = scoped.execute("{ documents { items { id } } }", "");
-        assert!(listed.contains("doc-a"), "{listed}");
-        assert!(!listed.contains("doc-b"), "{listed}");
+        assert!(listed.contains(&doc_a.to_string()), "{listed}");
+        assert!(!listed.contains(&doc_b.to_string()), "{listed}");
     }
 }

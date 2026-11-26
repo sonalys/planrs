@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { tryDocumentId } from './ids'
+  import type { DocumentId } from './ids'
+
   export interface BreadcrumbDocument {
-    id: string
+    id: DocumentId
     label: string
   }
 
@@ -15,7 +18,7 @@
     items: BreadcrumbItem[]
     maxVisible?: number
     onselect?: (item: BreadcrumbItem) => void
-    onopenpage?: (pageId: string) => void
+    onopenpage?: (pageId: DocumentId) => void
   }
 
   let { items, maxVisible = 4, onselect, onopenpage }: Props = $props()
@@ -84,7 +87,8 @@
   }
 
   function openPage(pageId: string): void {
-    onopenpage?.(pageId)
+    const id = tryDocumentId(pageId)
+    if (id) onopenpage?.(id)
     menu = null
   }
 

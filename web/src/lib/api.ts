@@ -1,4 +1,6 @@
-import type { AccountSummary } from './types'
+import { userId } from './ids'
+import type { UserId } from './ids'
+import type { UserSummary } from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -29,9 +31,13 @@ async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
 }
 
 /**
- * Remaining REST surface: login and account administration. All workspace
+ * Remaining REST surface: login and user administration. All workspace
  * data, document mutations, activity, history, and relations use `/graphql`.
  */
+function parseUserSummary(value: Omit<UserSummary, 'id'> & { id: string }): UserSummary {
+  return { ...value, id: userId(value.id) }
+}
+
 export const api = {
   async login(username: string, password: string): Promise<string> {
     const response = await fetch('/login', {
@@ -47,36 +53,44 @@ export const api = {
     return response.text()
   },
 
-  listAccounts(): Promise<AccountSummary[]> {
-    return jsonRequest<AccountSummary[]>('/accounts')
+  async listUsers(): Promise<UserSummary[]> {
+    const users = await jsonRequest<Array<Omit<UserSummary, 'id'> & { id: string }>>(
+      '/users',
+    )
+    return users.map(parseUserSummary)
   },
 
-  createAccount(
+  async createUser(
     username: string,
     password: string,
     role: string = 'member',
-  ): Promise<AccountSummary> {
-    return jsonRequest<AccountSummary>('/accounts', {
-      method: 'POST',
-      body: JSON.stringify({ username, password, role }),
-    })
+  ): Promise<UserSummary> {
+    const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
+      '/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password, role }),
+      },
+    )
+    return parseUserSummary(user)
   },
 
-  updateAccount(
-    id: string,
+  async updateUser(
+    id: UserId,
     updates: { username?: string; password?: string; role?: string },
-  ): Promise<AccountSummary> {
-    return jsonRequest<AccountSummary>(
-      `/accounts/${encodeURIComponent(id)}`,
+  ): Promise<UserSummary> {
+    const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
+      `/users/${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
         body: JSON.stringify(updates),
       },
     )
+    return parseUserSummary(user)
   },
 
-  async deleteAccount(id: string): Promise<void> {
-    const response = await fetch(`/accounts/${encodeURIComponent(id)}`, {
+  async deleteUser(id: import('./ids').UserId): Promise<void> {
+    const response = await fetch(`/users/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       credentials: 'include',
     })

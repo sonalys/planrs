@@ -8,23 +8,26 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod ids;
+pub use ids::{DocumentId, ObjectId, PageSectionId, SubjectId, UserId};
+
 pub const CONTRACT_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AccessRelation {
-    pub subject_id: String,
+    pub subject_id: SubjectId,
     pub object_type: String,
-    pub object_id: String,
+    pub object_id: ObjectId,
     pub relation: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentSummary {
-    pub id: String,
+    pub id: DocumentId,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
-    pub deleted_by: Option<String>,
+    pub deleted_by: Option<UserId>,
     pub properties: serde_json::Value,
 }
 
@@ -58,24 +61,24 @@ pub struct DocumentsQuery {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserPageQuery {
-    pub user_id: String,
+    pub user_id: UserId,
     pub before: Option<String>,
     pub limit: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetRelationInput {
-    pub subject_id: String,
+    pub subject_id: SubjectId,
     pub object_type: String,
-    pub object_id: String,
+    pub object_id: ObjectId,
     pub relation: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeleteRelationInput {
-    pub subject_id: String,
+    pub subject_id: SubjectId,
     pub object_type: String,
-    pub object_id: String,
+    pub object_id: ObjectId,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,7 +111,7 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         query: DocumentsQuery,
     ) -> Result<Page<DocumentSummary>, WorkspaceError>;
-    async fn document(&self, id: &str) -> Result<Option<DocumentSummary>, WorkspaceError>;
+    async fn document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, WorkspaceError>;
     async fn relations(&self) -> Result<Vec<AccessRelation>, WorkspaceError>;
     async fn object_relations(
         &self,

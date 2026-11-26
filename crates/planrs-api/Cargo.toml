@@ -8,3 +8,4 @@ rust-version = "1.100"
 async-trait = "0.1.92"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+uuid = { version = "1.18.1", features = ["v7", "serde"] }

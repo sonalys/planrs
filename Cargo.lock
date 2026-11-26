@@ -1650,12 +1650,14 @@ dependencies = [
  "async-trait",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
 name = "planrs-auth"
 version = "0.1.0"
 dependencies = [
+ "planrs-api",
  "serde",
  "serde_json",
  "sha2",

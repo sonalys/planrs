@@ -9,11 +9,14 @@
  *   #/p/<page-id>                       page selected without a folder key
  *   .../p/<page-id>/s/<section-key>       the focused page section
  */
+import { tryDocumentId, tryFolderKey, tryUserId } from './ids'
+import type { DocumentId, FolderKey, UserId } from './ids'
+
 export interface AppRoute {
-  folderKey: string | null
-  pageId: string | null
+  folderKey: FolderKey | null
+  pageId: DocumentId | null
   focus: string | null
-  profileId?: string | null
+  profileId?: UserId | null
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -26,18 +29,20 @@ function safeDecode(value: string): string {
   }
 }
 
-export function encodeFolderKey(key: string): string {
+export function encodeFolderKey(key: FolderKey): string {
   return key
     .split('/')
     .map((segment) => encodeURIComponent(segment))
     .join('/')
 }
 
-export function decodeFolderKey(value: string): string {
-  return value
-    .split('/')
-    .map((segment) => safeDecode(segment))
-    .join('/')
+export function decodeFolderKey(value: string): FolderKey | null {
+  return tryFolderKey(
+    value
+      .split('/')
+      .map((segment) => safeDecode(segment))
+      .join('/'),
+  )
 }
 
 export function parseRoute(hash: string): AppRoute | null {
@@ -46,7 +51,7 @@ export function parseRoute(hash: string): AppRoute | null {
     return { folderKey: null, pageId: null, focus: null }
   }
   if (raw.startsWith('/u/')) {
-    const profileId = safeDecode(raw.slice(3))
+    const profileId = tryUserId(safeDecode(raw.slice(3)))
     return profileId
       ? { folderKey: null, pageId: null, focus: null, profileId }
       : null
@@ -67,11 +72,14 @@ export function parseRoute(hash: string): AppRoute | null {
     if (!folderKey || !page.pageId) return null
     return { folderKey, pageId: page.pageId, focus: page.focus }
   }
-  return { folderKey: decodeFolderKey(rest), pageId: null, focus: null }
+  const folderKey = decodeFolderKey(rest)
+  return folderKey
+    ? { folderKey, pageId: null, focus: null }
+    : null
 }
 
 function parsePageAndFocus(value: string): {
-  pageId: string | null
+  pageId: DocumentId | null
   focus: string | null
 } {
   const focusMarker = Math.max(
@@ -79,20 +87,20 @@ function parsePageAndFocus(value: string): {
     value.lastIndexOf('/f/'),
   )
   if (focusMarker >= 0) {
-    const pageId = safeDecode(value.slice(0, focusMarker))
+    const pageId = tryDocumentId(safeDecode(value.slice(0, focusMarker)))
     const focus = safeDecode(value.slice(focusMarker + 3))
-    return { pageId: pageId || null, focus: focus || null }
+    return { pageId, focus: focus || null }
   }
-  return { pageId: safeDecode(value) || null, focus: null }
+  return { pageId: tryDocumentId(safeDecode(value)), focus: null }
 }
 
-export function profileRouteHash(userId: string): string {
+export function profileRouteHash(userId: UserId): string {
   return `#/u/${encodeURIComponent(userId)}`
 }
 
 export function routeHash(
-  folderKey: string | null,
-  pageId: string | null,
+  folderKey: FolderKey | null,
+  pageId: DocumentId | null,
   focus: string | null = null,
 ): string {
   const focusSuffix =

@@ -6,16 +6,21 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{PgPool, Row, migrate::Migrator, postgres::PgPoolOptions, types::Json};
+use sqlx::{
+    PgPool, Row,
+    migrate::Migrator,
+    postgres::{PgPoolOptions, PgRow},
+    types::Json,
+};
 use uuid::Uuid;
 
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, Account, AccountRepository, AccountSummary,
-        DocumentActivity, DocumentRepository, DocumentSectionChange, DocumentSummary,
-        DocumentUpdate, LoadedDocument, OnboardingRepository, SessionRepository,
-        UserDocumentActivity,
+        AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
+        DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
+        OnboardingRepository, SessionRepository, SubjectId, User, UserDocumentActivity, UserId,
+        UserRepository, UserSummary,
     },
 };
 
@@ -37,11 +42,11 @@ struct CachedDocument {
 
 #[derive(Default)]
 struct DocumentCache {
-    entries: HashMap<Uuid, CachedDocument>,
+    entries: HashMap<DocumentId, CachedDocument>,
 }
 
 impl DocumentCache {
-    fn store(&mut self, id: Uuid, mut entry: CachedDocument) {
+    fn store(&mut self, id: DocumentId, mut entry: CachedDocument) {
         entry.last_used = Instant::now();
         if self.entries.len() >= DOCUMENT_CACHE_CAPACITY
             && !self.entries.contains_key(&id)
@@ -93,112 +98,94 @@ impl PostgresRepository {
 }
 
 #[async_trait::async_trait]
-impl AccountRepository for PostgresRepository {
-    async fn create_account(&self, account: &Account) -> Result<(), String> {
-        sqlx::query(
-            "INSERT INTO accounts (id, username, password_hash, role) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(&account.id)
-        .bind(&account.username)
-        .bind(&account.password_hash)
-        .bind(&account.role)
-        .execute(&self.pool)
-        .await
-        .map(|_| ())
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .and_then(|error| error.code())
-                .as_deref()
-                == Some("23505")
-            {
-                "Username already exists".to_string()
-            } else {
-                format!("Failed to create account: {error}")
-            }
-        })
+impl UserRepository for PostgresRepository {
+    async fn create_user(&self, user: &User) -> Result<(), String> {
+        sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)")
+            .bind(user.id.as_uuid())
+            .bind(&user.username)
+            .bind(&user.password_hash)
+            .bind(&user.role)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref()
+                    == Some("23505")
+                {
+                    "Username already exists".to_string()
+                } else {
+                    format!("Failed to create user: {error}")
+                }
+            })
     }
 
-    async fn get_account_by_username(&self, username: &str) -> Result<Option<Account>, String> {
-        let account = sqlx::query(
-            "SELECT id, username, password_hash, role FROM accounts WHERE username = $1",
-        )
-        .bind(username)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| format!("Failed to retrieve account: {error}"))?
-        .map(|row| Account {
-            id: row.get("id"),
-            username: row.get("username"),
-            password_hash: row.get("password_hash"),
-            role: row.get("role"),
-        });
-        Ok(account)
-    }
-
-    async fn get_account_by_id(&self, id: &str) -> Result<Option<Account>, String> {
-        let account =
-            sqlx::query("SELECT id, username, password_hash, role FROM accounts WHERE id = $1")
-                .bind(id)
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
+        let user =
+            sqlx::query("SELECT id, username, password_hash, role FROM users WHERE username = $1")
+                .bind(username)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(|error| format!("Failed to retrieve account: {error}"))?
-                .map(|row| Account {
-                    id: row.get("id"),
-                    username: row.get("username"),
-                    password_hash: row.get("password_hash"),
-                    role: row.get("role"),
-                });
-        Ok(account)
+                .map_err(|error| format!("Failed to retrieve user: {error}"))?
+                .map(|row| user_from_row(&row))
+                .transpose()?;
+        Ok(user)
     }
 
-    async fn list_accounts(&self) -> Result<Vec<AccountSummary>, String> {
-        let accounts = sqlx::query("SELECT id, username, role FROM accounts ORDER BY username ASC")
+    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String> {
+        let user = sqlx::query("SELECT id, username, password_hash, role FROM users WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| format!("Failed to retrieve user: {error}"))?
+            .map(|row| user_from_row(&row))
+            .transpose()?;
+        Ok(user)
+    }
+
+    async fn list_users(&self) -> Result<Vec<UserSummary>, String> {
+        let users = sqlx::query("SELECT id, username, role FROM users ORDER BY username ASC")
             .fetch_all(&self.pool)
             .await
-            .map_err(|error| format!("Failed to list accounts: {error}"))?
+            .map_err(|error| format!("Failed to list users: {error}"))?
             .into_iter()
-            .map(|row| AccountSummary {
-                id: row.get("id"),
-                username: row.get("username"),
-                role: row.get("role"),
+            .map(|row| user_summary_from_row(&row))
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(users)
+    }
+
+    async fn update_user(&self, user: &User) -> Result<(), String> {
+        sqlx::query("UPDATE users SET username = $2, password_hash = $3, role = $4 WHERE id = $1")
+            .bind(user.id.as_uuid())
+            .bind(&user.username)
+            .bind(&user.password_hash)
+            .bind(&user.role)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref()
+                    == Some("23505")
+                {
+                    "Username already exists".to_string()
+                } else {
+                    format!("Failed to update user: {error}")
+                }
             })
-            .collect();
-        Ok(accounts)
     }
 
-    async fn update_account(&self, account: &Account) -> Result<(), String> {
-        sqlx::query(
-            "UPDATE accounts SET username = $2, password_hash = $3, role = $4 WHERE id = $1",
-        )
-        .bind(&account.id)
-        .bind(&account.username)
-        .bind(&account.password_hash)
-        .bind(&account.role)
-        .execute(&self.pool)
-        .await
-        .map(|_| ())
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .and_then(|error| error.code())
-                .as_deref()
-                == Some("23505")
-            {
-                "Username already exists".to_string()
-            } else {
-                format!("Failed to update account: {error}")
-            }
-        })
-    }
-
-    async fn delete_account(&self, id: &str) -> Result<bool, String> {
-        sqlx::query("DELETE FROM accounts WHERE id = $1")
-            .bind(id)
+    async fn delete_user(&self, id: UserId) -> Result<bool, String> {
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(id.as_uuid())
             .execute(&self.pool)
             .await
             .map(|result| result.rows_affected() > 0)
-            .map_err(|error| format!("Failed to delete account: {error}"))
+            .map_err(|error| format!("Failed to delete user: {error}"))
     }
 }
 
@@ -220,44 +207,34 @@ impl AccessRepository for PostgresRepository {
         .await
         .map_err(|error| format!("Failed to list access relations: {error}"))?
         .into_iter()
-        .map(|row| AccessRelation {
-            subject_id: row.get("subject_id"),
-            object_type: row.get("object_type"),
-            object_id: row.get("object_id"),
-            relation: row.get("relation"),
-        })
-        .collect();
+        .map(|row| access_relation_from_row(&row))
+        .collect::<Result<Vec<_>, String>>()?;
         Ok(relations)
     }
 
     async fn list_subject_relations(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
     ) -> Result<Vec<AccessRelation>, String> {
         let relations = sqlx::query(
             "SELECT subject_id, object_type, object_id, relation \
              FROM access_relations WHERE subject_id = $1 \
              ORDER BY object_type, object_id",
         )
-        .bind(subject_id)
+        .bind(subject_id.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|error| format!("Failed to list access relations: {error}"))?
         .into_iter()
-        .map(|row| AccessRelation {
-            subject_id: row.get("subject_id"),
-            object_type: row.get("object_type"),
-            object_id: row.get("object_id"),
-            relation: row.get("relation"),
-        })
-        .collect();
+        .map(|row| access_relation_from_row(&row))
+        .collect::<Result<Vec<_>, String>>()?;
         Ok(relations)
     }
 
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<UserId>, String> {
         let rows = sqlx::query(
             "SELECT DISTINCT subject_id FROM access_relations \
              WHERE object_type = 'folder' \
@@ -274,12 +251,18 @@ impl AccessRepository for PostgresRepository {
         .fetch_all(&self.pool)
         .await
         .map_err(|error| format!("Failed to list workspace members: {error}"))?;
-        Ok(rows.into_iter().map(|row| row.get("subject_id")).collect())
+        rows.into_iter()
+            .map(|row| {
+                let value: String = row.get("subject_id");
+                UserId::parse(&value)
+                    .map_err(|error| format!("Invalid workspace member id: {error}"))
+            })
+            .collect()
     }
 
     async fn set_relation(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
         relation: &str,
@@ -290,7 +273,7 @@ impl AccessRepository for PostgresRepository {
              ON CONFLICT (subject_id, object_type, object_id) \
              DO UPDATE SET relation = EXCLUDED.relation",
         )
-        .bind(subject_id)
+        .bind(subject_id.as_str())
         .bind(object_type)
         .bind(object_id)
         .bind(relation)
@@ -302,7 +285,7 @@ impl AccessRepository for PostgresRepository {
 
     async fn delete_relation(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
     ) -> Result<bool, String> {
@@ -310,7 +293,7 @@ impl AccessRepository for PostgresRepository {
             "DELETE FROM access_relations \
              WHERE subject_id = $1 AND object_type = $2 AND object_id = $3",
         )
-        .bind(subject_id)
+        .bind(subject_id.as_str())
         .bind(object_type)
         .bind(object_id)
         .execute(&self.pool)
@@ -323,7 +306,7 @@ impl AccessRepository for PostgresRepository {
 #[async_trait::async_trait]
 impl OnboardingRepository for PostgresRepository {
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts)")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
             .fetch_one(&self.pool)
             .await
             .map_err(|error| format!("Failed to check onboarding status: {error}"))
@@ -332,60 +315,54 @@ impl OnboardingRepository for PostgresRepository {
 
 #[async_trait::async_trait]
 impl SessionRepository for PostgresRepository {
-    async fn create_session(&self, token_hash: &str, account_id: &str) -> Result<(), String> {
+    async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String> {
         sqlx::query(
-            "INSERT INTO sessions (token_hash, account_id, expires_at) \
+            "INSERT INTO sessions (token_hash, user_id, expires_at) \
              VALUES ($1, $2, now() + interval '30 days')",
         )
         .bind(token_hash)
-        .bind(account_id)
+        .bind(user_id.as_uuid())
         .execute(&self.pool)
         .await
         .map(|_| ())
         .map_err(|error| format!("Failed to create session: {error}"))
     }
 
-    async fn get_account_id(&self, token_hash: &str) -> Result<Option<String>, String> {
-        sqlx::query_scalar(
-            "SELECT account_id FROM sessions WHERE token_hash = $1 AND expires_at > now()",
+    async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String> {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| format!("Failed to recover session: {error}"))
+        .map(|value| value.map(UserId::from))
     }
 }
 
 #[async_trait::async_trait]
 impl DocumentRepository for PostgresRepository {
     async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
-        let id = Uuid::new_v4();
+        let id = DocumentId::new();
         let snapshot = CrdtDocument::new().encode_state();
         let row = sqlx::query(
             "INSERT INTO documents (id, snapshot, state_current, properties) \
              VALUES ($1, $2, true, $3) \
-             RETURNING id, created_at, updated_at, properties",
+             RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .bind(snapshot)
         .bind(Json(properties))
         .fetch_one(&self.pool)
         .await
         .map_err(|error| format!("Failed to create document: {error}"))?;
 
-        Ok(DocumentSummary {
-            id: row.get("id"),
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-            deleted_at: None,
-            deleted_by: None,
-            properties: row.get::<Json<Value>, _>("properties").0,
-        })
+        document_summary_from_row(&row)
     }
 
     async fn list_documents(
         &self,
-        before: Option<Uuid>,
+        before: Option<DocumentId>,
         limit: i64,
         properties: &BTreeMap<String, String>,
         trashed: bool,
@@ -408,7 +385,7 @@ impl DocumentRepository for PostgresRepository {
                     OR (NOT $4::boolean AND deleted_at IS NULL)) \
              ORDER BY id DESC LIMIT $3",
         )
-        .bind(before)
+        .bind(before.map(|id| id.as_uuid()))
         .bind(filter)
         .bind(limit)
         .bind(trashed)
@@ -418,23 +395,16 @@ impl DocumentRepository for PostgresRepository {
 
         Ok(rows
             .into_iter()
-            .map(|row| DocumentSummary {
-                id: row.get("id"),
-                created_at: row.get("created_at"),
-                updated_at: row.get("updated_at"),
-                deleted_at: row.get("deleted_at"),
-                deleted_by: row.get("deleted_by"),
-                properties: row.get::<Json<Value>, _>("properties").0,
-            })
-            .collect())
+            .map(|row| document_summary_from_row(&row))
+            .collect::<Result<Vec<_>, String>>()?)
     }
 
-    async fn load_document(&self, id: Uuid) -> Result<Option<LoadedDocument>, String> {
+    async fn load_document(&self, id: DocumentId) -> Result<Option<LoadedDocument>, String> {
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, state_current \
              FROM documents WHERE id = $1",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| format!("Failed to load document: {error}"))?;
@@ -468,7 +438,7 @@ impl DocumentRepository for PostgresRepository {
                        WHERE u.document_id = $1 AND u.id > $4 \
                    )",
             )
-            .bind(id)
+            .bind(id.as_uuid())
             .bind(snapshot_event_id)
             .bind(document.encode_state())
             .bind(last_event_id)
@@ -483,29 +453,25 @@ impl DocumentRepository for PostgresRepository {
         }))
     }
 
-    async fn get_document_summary(&self, id: Uuid) -> Result<Option<DocumentSummary>, String> {
+    async fn get_document_summary(
+        &self,
+        id: DocumentId,
+    ) -> Result<Option<DocumentSummary>, String> {
         let row = sqlx::query(
             "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
              FROM documents WHERE id = $1",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| format!("Failed to load document summary: {error}"))?;
-        Ok(row.map(|row| DocumentSummary {
-            id: row.get("id"),
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-            deleted_at: row.get("deleted_at"),
-            deleted_by: row.get("deleted_by"),
-            properties: row.get::<Json<Value>, _>("properties").0,
-        }))
+        row.map(|row| document_summary_from_row(&row)).transpose()
     }
 
     async fn append_update(
         &self,
-        id: Uuid,
-        actor_id: &str,
+        id: DocumentId,
+        actor_id: UserId,
         update: &[u8],
     ) -> Result<Option<DocumentUpdate>, String> {
         let mut transaction = self
@@ -517,7 +483,7 @@ impl DocumentRepository for PostgresRepository {
             "SELECT snapshot, snapshot_event_id, state_current, deleted_at, properties \
              FROM documents WHERE id = $1 FOR UPDATE",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| format!("Failed to lock document: {error}"))?;
@@ -547,7 +513,7 @@ impl DocumentRepository for PostgresRepository {
                 sqlx::query_scalar::<_, Option<i64>>(
                     "SELECT MAX(id) FROM document_updates WHERE document_id = $1",
                 )
-                .bind(id)
+                .bind(id.as_uuid())
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(|error| format!("Failed to inspect document updates: {error}"))?
@@ -612,8 +578,8 @@ impl DocumentRepository for PostgresRepository {
             "INSERT INTO document_updates (document_id, actor_id, update_data) \
              VALUES ($1, $2, $3) RETURNING id, created_at",
         )
-        .bind(id)
-        .bind(actor_id)
+        .bind(id.as_uuid())
+        .bind(actor_id.as_uuid())
         .bind(&delta)
         .fetch_one(&mut *transaction)
         .await
@@ -633,8 +599,8 @@ impl DocumentRepository for PostgresRepository {
                  last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
                  activity_count = user_document_activity.activity_count + 1",
         )
-        .bind(actor_id)
-        .bind(id)
+        .bind(actor_id.as_uuid())
+        .bind(id.as_uuid())
         .bind(event_id)
         .bind(created_at)
         .execute(&mut *transaction)
@@ -658,11 +624,11 @@ impl DocumentRepository for PostgresRepository {
                      properties \
                  ) WHERE id = $1",
             )
-            .bind(id)
+            .bind(id.as_uuid())
             .bind(document.encode_state())
             .bind(event_id)
             .bind(projected_properties)
-            .bind(actor_id)
+            .bind(actor_id.as_uuid())
             .execute(&mut *transaction)
             .await
             .map_err(|error| format!("Failed to persist current document state: {error}"))?;
@@ -682,10 +648,10 @@ impl DocumentRepository for PostgresRepository {
                      properties \
                  ) WHERE id = $1 AND snapshot_event_id = $2",
             )
-            .bind(id)
+            .bind(id.as_uuid())
             .bind(snapshot_event_id)
             .bind(projected_properties)
-            .bind(actor_id)
+            .bind(actor_id.as_uuid())
             .execute(&mut *transaction)
             .await
             .map_err(|error| format!("Failed to persist projected properties: {error}"))?;
@@ -713,7 +679,7 @@ impl DocumentRepository for PostgresRepository {
 
         Ok(Some(DocumentUpdate {
             id: event_id,
-            actor_id: actor_id.to_string(),
+            actor_id,
             created_at,
             update: delta,
             section_changes,
@@ -722,13 +688,13 @@ impl DocumentRepository for PostgresRepository {
 
     async fn list_updates(
         &self,
-        id: Uuid,
+        id: DocumentId,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Option<Vec<DocumentUpdate>>, String> {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
-                .bind(id)
+                .bind(id.as_uuid())
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|error| format!("Failed to check document: {error}"))?;
@@ -740,7 +706,7 @@ impl DocumentRepository for PostgresRepository {
              WHERE document_id = $1 AND ($2::bigint IS NULL OR id < $2) \
              ORDER BY id DESC LIMIT $3",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .bind(before)
         .bind(limit)
         .fetch_all(&self.pool)
@@ -749,18 +715,23 @@ impl DocumentRepository for PostgresRepository {
 
         Ok(Some(
             rows.into_iter()
-                .map(|row| DocumentUpdate {
-                    id: row.get("id"),
-                    actor_id: row.get("actor_id"),
-                    created_at: row.get("created_at"),
-                    update: row.get("update_data"),
-                    section_changes: Vec::new(),
+                .map(|row| -> Result<DocumentUpdate, String> {
+                    Ok(DocumentUpdate {
+                        id: row.get("id"),
+                        actor_id: user_id_from_row(&row, "actor_id")?,
+                        created_at: row.get("created_at"),
+                        update: row.get("update_data"),
+                        section_changes: Vec::new(),
+                    })
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, String>>()?,
         ))
     }
 
-    async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String> {
+    async fn get_document_activity(
+        &self,
+        id: DocumentId,
+    ) -> Result<Option<DocumentActivity>, String> {
         let row = sqlx::query(
             "SELECT \
                  (SELECT actor_id FROM document_updates \
@@ -772,21 +743,21 @@ impl DocumentRepository for PostgresRepository {
                  (SELECT created_at FROM document_updates \
                   WHERE document_id = $1 ORDER BY id DESC LIMIT 1) AS last_editor_at",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .fetch_one(&self.pool)
         .await
         .map_err(|error| format!("Failed to load document activity: {error}"))?;
         Ok(Some(DocumentActivity {
-            author_id: row.get("author_id"),
+            author_id: optional_user_id_from_row(&row, "author_id")?,
             author_at: row.get("author_at"),
-            last_editor_id: row.get("last_editor_id"),
+            last_editor_id: optional_user_id_from_row(&row, "last_editor_id")?,
             last_editor_at: row.get("last_editor_at"),
         }))
     }
 
     async fn list_user_activity(
         &self,
-        actor_id: &str,
+        actor_id: UserId,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<UserDocumentActivity>, String> {
@@ -810,7 +781,7 @@ impl DocumentRepository for PostgresRepository {
              ORDER BY ua.last_event_id DESC \
              LIMIT $3",
         )
-        .bind(actor_id)
+        .bind(actor_id.as_uuid())
         .bind(before)
         .bind(limit)
         .fetch_all(&self.pool)
@@ -819,30 +790,25 @@ impl DocumentRepository for PostgresRepository {
 
         Ok(rows
             .into_iter()
-            .map(|row| UserDocumentActivity {
-                document: DocumentSummary {
-                    id: row.get("id"),
-                    created_at: row.get("created_at"),
-                    updated_at: row.get("updated_at"),
-                    deleted_at: row.get("deleted_at"),
-                    deleted_by: row.get("deleted_by"),
-                    properties: row.get::<Json<Value>, _>("properties").0,
-                },
-                last_activity_at: row.get("last_activity_at"),
-                activity_count: row.get("activity_count"),
-                last_event_id: row.get("last_event_id"),
+            .map(|row| -> Result<UserDocumentActivity, String> {
+                Ok(UserDocumentActivity {
+                    document: document_summary_from_row(&row)?,
+                    last_activity_at: row.get("last_activity_at"),
+                    activity_count: row.get("activity_count"),
+                    last_event_id: row.get("last_event_id"),
+                })
             })
-            .collect())
+            .collect::<Result<Vec<_>, String>>()?)
     }
 
     async fn list_documents_created_by(
         &self,
-        actor_id: &str,
-        before: Option<(DateTime<Utc>, Uuid)>,
+        actor_id: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> Result<Vec<DocumentSummary>, String> {
         let (before_created_at, before_id) = match before {
-            Some((created_at, id)) => (Some(created_at), Some(id)),
+            Some((created_at, id)) => (Some(created_at), Some(id.as_uuid())),
             None => (None, None),
         };
         let rows = sqlx::query(
@@ -856,7 +822,7 @@ impl DocumentRepository for PostgresRepository {
                AND properties ? 'folder' \
              ORDER BY created_at DESC, id DESC LIMIT $4",
         )
-        .bind(actor_id)
+        .bind(actor_id.as_uuid())
         .bind(before_created_at)
         .bind(before_id)
         .bind(limit)
@@ -866,20 +832,13 @@ impl DocumentRepository for PostgresRepository {
 
         Ok(rows
             .into_iter()
-            .map(|row| DocumentSummary {
-                id: row.get("id"),
-                created_at: row.get("created_at"),
-                updated_at: row.get("updated_at"),
-                deleted_at: row.get("deleted_at"),
-                deleted_by: row.get("deleted_by"),
-                properties: row.get::<Json<Value>, _>("properties").0,
-            })
-            .collect())
+            .map(|row| document_summary_from_row(&row))
+            .collect::<Result<Vec<_>, String>>()?)
     }
 
     async fn update_document_properties(
         &self,
-        id: Uuid,
+        id: DocumentId,
         properties: &Value,
     ) -> Result<Option<DocumentSummary>, String> {
         let row = sqlx::query(
@@ -887,54 +846,40 @@ impl DocumentRepository for PostgresRepository {
              WHERE id = $1 \
              RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .bind(Json(properties))
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| format!("Failed to update document properties: {error}"))?;
 
-        Ok(row.map(|row| DocumentSummary {
-            id: row.get("id"),
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-            deleted_at: row.get("deleted_at"),
-            deleted_by: row.get("deleted_by"),
-            properties: row.get::<Json<Value>, _>("properties").0,
-        }))
+        row.map(|row| document_summary_from_row(&row)).transpose()
     }
 
-    async fn delete_document(&self, id: Uuid, actor_id: &str) -> Result<bool, String> {
+    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String> {
         let result = sqlx::query(
             "UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
              WHERE id = $1 AND deleted_at IS NULL",
         )
-        .bind(id)
-        .bind(actor_id)
+        .bind(id.as_uuid())
+        .bind(actor_id.as_uuid())
         .execute(&self.pool)
         .await
         .map_err(|error| format!("Failed to move document to trash: {error}"))?;
         Ok(result.rows_affected() > 0)
     }
 
-    async fn restore_document(&self, id: Uuid) -> Result<Option<DocumentSummary>, String> {
+    async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String> {
         let row = sqlx::query(
             "UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
              WHERE id = $1 AND deleted_at IS NOT NULL \
              RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
-        .bind(id)
+        .bind(id.as_uuid())
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| format!("Failed to restore document: {error}"))?;
 
-        Ok(row.map(|row| DocumentSummary {
-            id: row.get("id"),
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-            deleted_at: row.get("deleted_at"),
-            deleted_by: row.get("deleted_by"),
-            properties: row.get::<Json<Value>, _>("properties").0,
-        }))
+        row.map(|row| document_summary_from_row(&row)).transpose()
     }
 
     async fn compact_document_updates(
@@ -979,9 +924,57 @@ impl DocumentRepository for PostgresRepository {
     }
 }
 
+fn user_id_from_row(row: &PgRow, column: &str) -> Result<UserId, String> {
+    Ok(UserId::from(row.get::<Uuid, _>(column)))
+}
+
+fn optional_user_id_from_row(row: &PgRow, column: &str) -> Result<Option<UserId>, String> {
+    Ok(row.get::<Option<Uuid>, _>(column).map(UserId::from))
+}
+
+fn user_from_row(row: &PgRow) -> Result<User, String> {
+    Ok(User {
+        id: user_id_from_row(row, "id")?,
+        username: row.get("username"),
+        password_hash: row.get("password_hash"),
+        role: row.get("role"),
+    })
+}
+
+fn user_summary_from_row(row: &PgRow) -> Result<UserSummary, String> {
+    Ok(UserSummary {
+        id: user_id_from_row(row, "id")?,
+        username: row.get("username"),
+        role: row.get("role"),
+    })
+}
+
+fn access_relation_from_row(row: &PgRow) -> Result<AccessRelation, String> {
+    let subject_id: String = row.get("subject_id");
+    Ok(AccessRelation {
+        subject_id: SubjectId::parse(&subject_id)
+            .map_err(|error| format!("Invalid access relation subject: {error}"))?,
+        object_type: row.get("object_type"),
+        object_id: crate::ports::repository::ObjectId::from(row.get::<String, _>("object_id")),
+        relation: row.get("relation"),
+    })
+}
+
+fn document_summary_from_row(row: &PgRow) -> Result<DocumentSummary, String> {
+    let deleted_by = optional_user_id_from_row(row, "deleted_by")?;
+    Ok(DocumentSummary {
+        id: DocumentId::from(row.get::<Uuid, _>("id")),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        deleted_at: row.get("deleted_at"),
+        deleted_by,
+        properties: row.get::<Json<Value>, _>("properties").0,
+    })
+}
+
 async fn load_updates_after<'e, E>(
     executor: E,
-    id: Uuid,
+    id: DocumentId,
     event_id: i64,
 ) -> Result<Vec<(i64, Vec<u8>)>, String>
 where
@@ -991,7 +984,7 @@ where
         "SELECT id, update_data FROM document_updates \
          WHERE document_id = $1 AND id > $2 ORDER BY id",
     )
-    .bind(id)
+    .bind(id.as_uuid())
     .bind(event_id)
     .fetch_all(executor)
     .await

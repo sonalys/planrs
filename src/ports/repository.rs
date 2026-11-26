@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 
 #[async_trait::async_trait]
-pub trait AccountRepository: Sync + Send {
-    async fn create_account(&self, account: &Account) -> Result<(), String>;
-    async fn get_account_by_username(&self, username: &str) -> Result<Option<Account>, String>;
-    async fn get_account_by_id(&self, id: &str) -> Result<Option<Account>, String>;
-    async fn list_accounts(&self) -> Result<Vec<AccountSummary>, String>;
-    async fn update_account(&self, account: &Account) -> Result<(), String>;
-    async fn delete_account(&self, id: &str) -> Result<bool, String>;
+pub trait UserRepository: Sync + Send {
+    async fn create_user(&self, user: &User) -> Result<(), String>;
+    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String>;
+    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String>;
+    async fn list_users(&self) -> Result<Vec<UserSummary>, String>;
+    async fn update_user(&self, user: &User) -> Result<(), String>;
+    async fn delete_user(&self, id: UserId) -> Result<bool, String>;
 }
 
 pub use crate::auth::AccessRelation;
+pub use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 
 #[async_trait::async_trait]
 pub trait AccessRepository: Sync + Send {
@@ -19,24 +20,26 @@ pub trait AccessRepository: Sync + Send {
         object_type: &str,
         object_id: &str,
     ) -> Result<Vec<AccessRelation>, String>;
-    async fn list_subject_relations(&self, subject_id: &str)
-    -> Result<Vec<AccessRelation>, String>;
+    async fn list_subject_relations(
+        &self,
+        subject_id: &SubjectId,
+    ) -> Result<Vec<AccessRelation>, String>;
     /// Subject ids that can access the workspace folder or any folder nested
     /// beneath it. Public subjects are excluded.
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
-    ) -> Result<Vec<String>, String>;
+    ) -> Result<Vec<UserId>, String>;
     async fn set_relation(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
         relation: &str,
     ) -> Result<(), String>;
     async fn delete_relation(
         &self,
-        subject_id: &str,
+        subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
     ) -> Result<bool, String>;
@@ -49,8 +52,8 @@ pub trait OnboardingRepository: Sync + Send {
 
 #[async_trait::async_trait]
 pub trait SessionRepository: Sync + Send {
-    async fn create_session(&self, token_hash: &str, account_id: &str) -> Result<(), String>;
-    async fn get_account_id(&self, token_hash: &str) -> Result<Option<String>, String>;
+    async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String>;
+    async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String>;
 }
 
 #[async_trait::async_trait]
@@ -58,45 +61,49 @@ pub trait DocumentRepository: Sync + Send {
     async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String>;
     async fn list_documents(
         &self,
-        before: Option<Uuid>,
+        before: Option<DocumentId>,
         limit: i64,
         properties: &BTreeMap<String, String>,
         trashed: bool,
     ) -> Result<Vec<DocumentSummary>, String>;
-    async fn load_document(&self, id: Uuid) -> Result<Option<LoadedDocument>, String>;
-    async fn get_document_summary(&self, id: Uuid) -> Result<Option<DocumentSummary>, String>;
+    async fn load_document(&self, id: DocumentId) -> Result<Option<LoadedDocument>, String>;
+    async fn get_document_summary(&self, id: DocumentId)
+    -> Result<Option<DocumentSummary>, String>;
     async fn append_update(
         &self,
-        id: Uuid,
-        actor_id: &str,
+        id: DocumentId,
+        actor_id: UserId,
         update: &[u8],
     ) -> Result<Option<DocumentUpdate>, String>;
     async fn list_updates(
         &self,
-        id: Uuid,
+        id: DocumentId,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Option<Vec<DocumentUpdate>>, String>;
-    async fn get_document_activity(&self, id: Uuid) -> Result<Option<DocumentActivity>, String>;
+    async fn get_document_activity(
+        &self,
+        id: DocumentId,
+    ) -> Result<Option<DocumentActivity>, String>;
     async fn list_user_activity(
         &self,
-        actor_id: &str,
+        actor_id: UserId,
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<UserDocumentActivity>, String>;
     async fn list_documents_created_by(
         &self,
-        actor_id: &str,
-        before: Option<(DateTime<Utc>, Uuid)>,
+        actor_id: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> Result<Vec<DocumentSummary>, String>;
     async fn update_document_properties(
         &self,
-        id: Uuid,
+        id: DocumentId,
         properties: &Value,
     ) -> Result<Option<DocumentSummary>, String>;
-    async fn delete_document(&self, id: Uuid, actor_id: &str) -> Result<bool, String>;
-    async fn restore_document(&self, id: Uuid) -> Result<Option<DocumentSummary>, String>;
+    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String>;
+    async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String>;
     async fn compact_document_updates(
         &self,
         before: DateTime<Utc>,
@@ -107,18 +114,18 @@ pub trait DocumentRepository: Sync + Send {
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct DocumentSummary {
-    pub id: Uuid,
+    pub id: DocumentId,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
-    pub deleted_by: Option<String>,
+    pub deleted_by: Option<UserId>,
     pub properties: Value,
 }
 
 pub struct DocumentActivity {
-    pub author_id: Option<String>,
+    pub author_id: Option<UserId>,
     pub author_at: Option<DateTime<Utc>>,
-    pub last_editor_id: Option<String>,
+    pub last_editor_id: Option<UserId>,
     pub last_editor_at: Option<DateTime<Utc>>,
 }
 
@@ -137,7 +144,7 @@ pub struct LoadedDocument {
 #[derive(Clone, Debug)]
 pub struct DocumentUpdate {
     pub id: i64,
-    pub actor_id: String,
+    pub actor_id: UserId,
     pub created_at: DateTime<Utc>,
     pub update: Vec<u8>,
     pub section_changes: Vec<DocumentSectionChange>,
@@ -150,26 +157,26 @@ pub struct DocumentSectionChange {
 }
 
 #[derive(Clone, Debug)]
-pub struct Account {
-    pub id: String,
+pub struct User {
+    pub id: UserId,
     pub username: String,
     pub password_hash: String,
     pub role: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct AccountSummary {
-    pub id: String,
+pub struct UserSummary {
+    pub id: UserId,
     pub username: String,
     pub role: String,
 }
 
 #[bon::bon]
-impl Account {
+impl User {
     #[builder]
     pub fn new(username: String, password: String) -> Self {
-        Account {
-            id: Uuid::new_v4().to_string(),
+        User {
+            id: UserId::new(),
             username,
             password_hash: Self::compute_password_hash(&password),
             role: "member".to_string(),
@@ -198,6 +205,5 @@ impl Account {
 }
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use uuid::Uuid;
 
 use crate::crdt::CrdtDocument;

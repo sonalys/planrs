@@ -1,16 +1,18 @@
 <script lang="ts">
+  import type { UserId } from './ids'
+
   export interface PresenceUser {
     clientId: number
     name: string
     color: string
-    id?: string
+    id?: UserId
   }
 
   interface Props {
     users: PresenceUser[]
     avatarSize?: number
     overlap?: number
-    onopenuser?: (id: string) => void
+    onopenuser?: (id: UserId) => void
   }
 
   let {
@@ -119,7 +121,7 @@
       <p class="presence-popover-heading">Viewing this page</p>
       <ul class="presence-list">
         {#each users as user (user.clientId)}
-          {@const personId = user.id ?? ''}
+          {@const personId = user.id ?? null}
           <li class="presence-person">
             <span
               class="presence-person-avatar"
@@ -128,7 +130,7 @@
             >
               {user.name.slice(0, 1).toUpperCase()}
             </span>
-            {#if onopenuser && personId !== ''}
+            {#if onopenuser && personId}
               <button
                 type="button"
                 class="presence-person-name presence-person-link"

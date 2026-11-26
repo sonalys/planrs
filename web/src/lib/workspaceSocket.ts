@@ -19,6 +19,21 @@ import {
   updateObjectRelationsCache,
   type RelationMutation,
 } from './workspaceQueue'
+import {
+  accessObjectId,
+  documentId,
+  isDocumentId,
+  subjectId,
+  tryFolderKey,
+  tryUserId,
+  userId,
+} from './ids'
+import type {
+  DocumentId,
+  FolderKey,
+  SubjectId,
+  UserId,
+} from './ids'
 import type {
   AccessRelation,
   DocumentActivity,
@@ -53,49 +68,49 @@ export interface WorkspaceSocket {
   readonly kind: 'remote' | 'local'
   listDocuments(
     filter: DocumentFilter,
-    before: string | null,
+    before: DocumentId | null,
     limit: number,
     trashed?: boolean,
   ): Promise<Page<DocumentSummary>>
-  getDocument(id: string): Promise<DocumentSummary | null>
+  getDocument(id: DocumentId): Promise<DocumentSummary | null>
   createDocument(
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary>
   updateDocumentProperties(
-    id: string,
+    id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary>
-  deleteDocument(id: string): Promise<void>
-  restoreDocument(id: string): Promise<DocumentSummary>
-  documentActivity(id: string): Promise<DocumentActivity>
+  deleteDocument(id: DocumentId): Promise<void>
+  restoreDocument(id: DocumentId): Promise<DocumentSummary>
+  documentActivity(id: DocumentId): Promise<DocumentActivity>
   documentEvents(
-    id: string,
+    id: DocumentId,
     before: string | null,
     limit: number,
   ): Promise<Page<HistoryEvent>>
   relations(): Promise<AccessRelation[]>
   objectRelations(
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]>
   setRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
     relation: AccessRelation['relation'],
   ): Promise<void>
   deleteRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<void>
   userActivity(
-    userId: string,
+    userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<UserActivityEntry>>
   userDocuments(
-    userId: string,
+    userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<DocumentSummary>>
@@ -130,8 +145,9 @@ function cachedDocuments(): DocumentSummary[] {
  */
 function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
   const selected = readJson<string[]>('offlineDocuments', [])
+    .filter(isDocumentId)
   if (selected.length === 0) return source
-  const keep = new Set(selected)
+  const keep = new Set<DocumentId>(selected)
   for (const id of [...keep]) {
     let current = source.find((document) => document.id === id)
     let depth = 0
@@ -140,9 +156,10 @@ function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
         typeof current.properties.parent === 'string'
           ? current.properties.parent
           : ''
-      if (!parent || keep.has(parent)) break
-      keep.add(parent)
-      current = source.find((document) => document.id === parent)
+      const parentId = isDocumentId(parent) ? parent : null
+      if (!parentId || keep.has(parentId)) break
+      keep.add(parentId)
+      current = source.find((document) => document.id === parentId)
       depth += 1
     }
   }
@@ -150,16 +167,16 @@ function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
 }
 
 function cachedRelations(): AccessRelation[] {
-  const session = readJson<{ account_id?: string } | null>('session', null)
+  const session = readJson<{ user_id?: string } | null>('session', null)
   const snapshot = readJson<{
-    accountId?: string
+    userId?: string
     relations?: AccessRelation[]
   } | null>('offlineAccess', null)
   if (
     snapshot?.relations &&
     (!session ||
-      snapshot.accountId === session.account_id ||
-      snapshot.accountId === '*')
+      snapshot.userId === session.user_id ||
+      snapshot.userId === '*')
   ) {
     return snapshot.relations
   }
@@ -213,11 +230,11 @@ function fromGraphqlDocument(document: GraphqlDocument): DocumentSummary {
     // A malformed local record still has a stable id and timestamps.
   }
   return {
-    id: document.id,
+    id: documentId(document.id),
     created_at: document.createdAt,
     updated_at: document.updatedAt,
     deleted_at: document.deletedAt,
-    deleted_by: document.deletedBy,
+    deleted_by: document.deletedBy ? userId(document.deletedBy) : null,
     properties,
   }
 }
@@ -231,11 +248,18 @@ function fromGraphqlPage(page: GraphqlDocumentPage): Page<DocumentSummary> {
 
 function fromGraphqlRelation(relation: GraphqlRelation): AccessRelation {
   return {
-    subject_id: relation.subjectId,
+    subject_id: subjectId(relation.subjectId),
     object_type: relation.objectType,
-    object_id: relation.objectId,
+    object_id: accessObjectId(relation.objectId),
     relation: relation.relation,
   }
+}
+
+function parseActivityPerson(value: {
+  id: string
+  username: string | null
+} | null): { id: UserId; username: string | null } | null {
+  return value ? { id: userId(value.id), username: value.username } : null
 }
 
 class RemoteWorkspaceSocket implements WorkspaceSocket {
@@ -243,7 +267,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
 
   async listDocuments(
     filter: DocumentFilter,
-    before: string | null,
+    before: DocumentId | null,
     limit: number,
     trashed = false,
   ): Promise<Page<DocumentSummary>> {
@@ -274,7 +298,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     return fromGraphqlPage(data.documents)
   }
 
-  async getDocument(id: string): Promise<DocumentSummary | null> {
+  async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
     const data = await graphqlRequest<{ document: GraphqlDocument | null }>(
       `query Document($id: String!) {
         document(id: $id) { ${DOCUMENT_FIELDS} }
@@ -297,7 +321,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   }
 
   async updateDocumentProperties(
-    id: string,
+    id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary> {
     const data = await graphqlRequest<{
@@ -316,14 +340,14 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     return fromGraphqlDocument(data.updateDocumentProperties)
   }
 
-  async deleteDocument(id: string): Promise<void> {
+  async deleteDocument(id: DocumentId): Promise<void> {
     await graphqlRequest(
       `mutation DeleteDocument($id: String!) { deleteDocument(id: $id) }`,
       { id },
     )
   }
 
-  async restoreDocument(id: string): Promise<DocumentSummary> {
+  async restoreDocument(id: DocumentId): Promise<DocumentSummary> {
     const data = await graphqlRequest<{ restoreDocument: GraphqlDocument }>(
       `mutation RestoreDocument($id: String!) {
         restoreDocument(id: $id) { ${DOCUMENT_FIELDS} }
@@ -333,7 +357,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     return fromGraphqlDocument(data.restoreDocument)
   }
 
-  async documentActivity(id: string): Promise<DocumentActivity> {
+  async documentActivity(id: DocumentId): Promise<DocumentActivity> {
     const data = await graphqlRequest<{
       documentActivity: {
         author: { id: string; username: string | null } | null
@@ -357,17 +381,17 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
       { id },
     )
     return {
-      author: data.documentActivity.author,
+      author: parseActivityPerson(data.documentActivity.author),
       author_at: data.documentActivity.authorAt,
-      last_editor: data.documentActivity.lastEditor,
+      last_editor: parseActivityPerson(data.documentActivity.lastEditor),
       last_editor_at: data.documentActivity.lastEditorAt,
-      deleted_by: data.documentActivity.deletedBy,
+      deleted_by: parseActivityPerson(data.documentActivity.deletedBy),
       deleted_at: data.documentActivity.deletedAt,
     }
   }
 
   async documentEvents(
-    id: string,
+    id: DocumentId,
     before: string | null,
     limit: number,
   ): Promise<Page<HistoryEvent>> {
@@ -393,7 +417,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     return {
       items: data.documentEvents.items.map((event) => ({
         id: Number(event.id),
-        actor_id: event.actorId,
+        actor_id: userId(event.actorId),
         created_at: event.createdAt,
         update_base64: event.updateBase64,
       })),
@@ -412,7 +436,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
 
   async objectRelations(
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]> {
     const data = await graphqlRequest<{
       objectRelations: GraphqlRelation[]
@@ -428,9 +452,9 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   }
 
   async setRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
     relation: AccessRelation['relation'],
   ): Promise<void> {
     await graphqlRequest(
@@ -452,9 +476,9 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   }
 
   async deleteRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<void> {
     await graphqlRequest(
       `mutation DeleteRelation(
@@ -473,7 +497,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   }
 
   async userActivity(
-    userId: string,
+    userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<UserActivityEntry>> {
@@ -508,7 +532,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   }
 
   async userDocuments(
-    userId: string,
+    userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<DocumentSummary>> {
@@ -534,7 +558,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
 
   async listDocuments(
     filter: DocumentFilter,
-    before: string | null,
+    before: DocumentId | null,
     limit: number,
     trashed = false,
   ): Promise<Page<DocumentSummary>> {
@@ -571,7 +595,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
-  async getDocument(id: string): Promise<DocumentSummary | null> {
+  async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
     const documents = cachedDocuments()
     try {
       await seedWorkspaceCore(documents, cachedRelations())
@@ -606,14 +630,14 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     )
   }
 
-  async documentActivity(_id: string): Promise<DocumentActivity> {
+  async documentActivity(_id: DocumentId): Promise<DocumentActivity> {
     throw new OfflineUnavailableError(
       'Document activity is not cached offline.',
     )
   }
 
   async documentEvents(
-    _id: string,
+    _id: DocumentId,
     _before: string | null,
     _limit: number,
   ): Promise<Page<HistoryEvent>> {
@@ -634,7 +658,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
 
   async objectRelations(
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]> {
     const cached = readObjectRelationsCache(objectType, objectId)
     if (cached.length === 0) return cached
@@ -655,9 +679,9 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
   }
 
   async setRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
     relation: AccessRelation['relation'],
   ): Promise<void> {
     updateObjectRelationsCache({
@@ -670,9 +694,9 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
   }
 
   async deleteRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<void> {
     updateObjectRelationsCache({
       kind: 'delete_relation',
@@ -683,7 +707,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
   }
 
   async userActivity(
-    userId: string,
+    userId: UserId,
     before: string | null,
     _limit: number,
   ): Promise<Page<UserActivityEntry>> {
@@ -703,7 +727,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
   }
 
   async userDocuments(
-    userId: string,
+    userId: UserId,
     before: string | null,
     _limit: number,
   ): Promise<Page<DocumentSummary>> {
@@ -770,7 +794,7 @@ export class WorkspaceClient implements WorkspaceSocket {
 
   listDocuments(
     filter: DocumentFilter,
-    before: string | null,
+    before: DocumentId | null,
     limit: number,
     trashed = false,
   ): Promise<Page<DocumentSummary>> {
@@ -780,7 +804,7 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  getDocument(id: string): Promise<DocumentSummary | null> {
+  getDocument(id: DocumentId): Promise<DocumentSummary | null> {
     return this.call(
       () => this.remote.getDocument(id),
       () => this.local.getDocument(id),
@@ -797,7 +821,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   updateDocumentProperties(
-    id: string,
+    id: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary> {
     return this.call(
@@ -806,21 +830,21 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
-  deleteDocument(id: string): Promise<void> {
+  deleteDocument(id: DocumentId): Promise<void> {
     return this.call(
       () => this.remote.deleteDocument(id),
       () => this.local.deleteDocument(),
     )
   }
 
-  restoreDocument(id: string): Promise<DocumentSummary> {
+  restoreDocument(id: DocumentId): Promise<DocumentSummary> {
     return this.call(
       () => this.remote.restoreDocument(id),
       () => this.local.restoreDocument(),
     )
   }
 
-  documentActivity(id: string): Promise<DocumentActivity> {
+  documentActivity(id: DocumentId): Promise<DocumentActivity> {
     return this.call(
       () => this.remote.documentActivity(id),
       () => this.local.documentActivity(id),
@@ -828,7 +852,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   documentEvents(
-    id: string,
+    id: DocumentId,
     before: string | null,
     limit: number,
   ): Promise<Page<HistoryEvent>> {
@@ -850,7 +874,7 @@ export class WorkspaceClient implements WorkspaceSocket {
 
   async objectRelations(
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]> {
     const relations = await this.call(
       () => this.remote.objectRelations(objectType, objectId),
@@ -870,9 +894,9 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   async setRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
     relation: AccessRelation['relation'],
   ): Promise<void> {
     await this.enqueueOrSend({
@@ -885,9 +909,9 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   async deleteRelation(
-    subjectId: string,
+    subjectId: SubjectId,
     objectType: 'document' | 'folder',
-    objectId: string,
+    objectId: DocumentId | FolderKey,
   ): Promise<void> {
     await this.enqueueOrSend({
       kind: 'delete_relation',
@@ -915,7 +939,7 @@ export class WorkspaceClient implements WorkspaceSocket {
             this.options.onOffline?.()
             return
           }
-          // The server rejected this edit (for example the account lost admin
+          // The server rejected this edit (for example the user lost admin
           // rights). Drop it and let the caller refresh authoritative state.
           removeMutation(entry.id)
           this.options.onMutationRejected?.(error)
@@ -963,7 +987,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   userActivity(
-    userId: string,
+    userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<UserActivityEntry>> {
@@ -974,7 +998,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   userDocuments(
-    userId: string,
+    userId: UserId,
     before: string | null,
     limit: number,
   ): Promise<Page<DocumentSummary>> {

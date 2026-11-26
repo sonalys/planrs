@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { isDocumentId, isUserId } from './ids'
+  import type { DocumentId, UserId } from './ids'
+
   import { onMount } from 'svelte'
   import {
     Editor,
@@ -244,9 +247,10 @@
         dom.addEventListener('click', (event) => {
           event.preventDefault()
           event.stopPropagation()
-          const docId =
-            typeof node.attrs.docId === 'string' ? node.attrs.docId : ''
-          if (docId === '') return
+          const docId = isDocumentId(node.attrs.docId)
+            ? node.attrs.docId
+            : null
+          if (!docId) return
           const docSection =
             typeof node.attrs.docSection === 'string'
               ? node.attrs.docSection
@@ -508,7 +512,7 @@
   }
 
   interface ReferenceSelection {
-    id: string
+    id: DocumentId
     section: string | null
     property: string | null
   }
@@ -522,10 +526,12 @@
   }
 
   interface ReferenceDocumentOption {
-    id: string
+    id: DocumentId
     title: string
     properties?: ReferencePropertyOption[]
   }
+
+  type MentionUser = { id: UserId; username: string }
 
   interface ReferencePickerRow {
     type: string
@@ -554,24 +560,24 @@
     readOnly?: boolean
     collaboration?: CollaborationConfig | null
     referenceOptions?: ReferenceDocumentOption[]
-    users?: UserSummary[]
-    currentUser?: UserSummary | null
+    users?: Array<{ id: UserId; username: string }>
+    currentUser?: { id: UserId; username: string } | null
     onDocumentReferencePick?: (option: ReferenceDocumentOption) => void
     onOpenReference?: (
-      id: string,
+      id: DocumentId,
       section: string | null,
       property: string | null,
     ) => void
-    onOpenUser?: (id: string) => void
+    onOpenUser?: (id: UserId) => void
     referenceValueResolver?: (
-      id: string,
+      id: DocumentId,
       section: string,
     ) => Promise<string>
     referencePropertyValueResolver?: (
-      id: string,
+      id: DocumentId,
       property: string,
     ) => Promise<string>
-    loadReferenceTarget?: (id: string) => Promise<{
+    loadReferenceTarget?: (id: DocumentId) => Promise<{
       properties: ReferencePropertyOption[]
       sections: Array<{ key: string; label: string; value?: string }>
     }>
@@ -814,7 +820,7 @@
     const seen = new Set<string>()
     for (const element of container.querySelectorAll('[data-doc-ref]')) {
       const id = element.getAttribute('data-doc-ref') ?? ''
-      if (id === '') continue
+      if (!isDocumentId(id)) continue
       const section = element.getAttribute('data-doc-section') || null
       const property = element.getAttribute('data-doc-property') || null
       const key = `${id}|${section ?? ''}|${property ?? ''}`
@@ -1169,13 +1175,13 @@
   ): void {
     const referenceElement = element.closest('[data-doc-ref]') ?? element
     const docId = referenceElement.getAttribute('data-doc-ref') ?? ''
-    if (docId === '') return
+    if (!isDocumentId(docId)) return
     const docSection =
       referenceElement.getAttribute('data-doc-section') || null
     const docProperty =
       referenceElement.getAttribute('data-doc-property') ||
       (docSection === null ? 'title' : null)
-    const option =
+    const option: ReferenceDocumentOption =
       referenceOptions.find((entry) => entry.id === docId) ?? {
         id: docId,
         title: referenceElement.textContent?.trim() || 'Document',
@@ -1237,7 +1243,7 @@
     openReferencePicker(current)
   }
 
-  function currentMentionOptions(): UserSummary[] {
+  function currentMentionOptions(): MentionUser[] {
     const query = mentionQuery.trim().toLowerCase()
     const matches = users.filter((user) => {
       if (query === '') return true
@@ -1335,7 +1341,7 @@
     openMentionPicker(current)
   }
 
-  function insertMention(user: UserSummary): void {
+  function insertMention(user: MentionUser): void {
     if (!editor || mentionStart === null) return
     const start = mentionStart
     const end = editor.state.selection.from
@@ -1713,7 +1719,7 @@
         !event.ctrlKey
       ) {
         const userId = mention.getAttribute('data-user-id') ?? ''
-        if (userId !== '') {
+        if (isUserId(userId)) {
           event.preventDefault()
           event.stopPropagation()
           onOpenUser(userId)
@@ -1722,8 +1728,9 @@
       }
       const reference = target?.closest('[data-doc-ref]')
       if (reference && editorElement?.contains(reference) && editor) {
-        const docId = reference.getAttribute('data-doc-ref') ?? ''
-        if (docId !== '' && onOpenReference) {
+        const rawDocId = reference.getAttribute('data-doc-ref') ?? ''
+        const docId = isDocumentId(rawDocId) ? rawDocId : null
+        if (docId && onOpenReference) {
           event.preventDefault()
           event.stopPropagation()
           onOpenReference(

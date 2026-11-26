@@ -3,6 +3,13 @@ import {
   readWorkspaceCoreSnapshot,
   writeWorkspaceCoreSnapshot,
 } from './offline'
+import {
+  accessObjectId,
+  documentId,
+  subjectId,
+  tryUserId,
+} from './ids'
+import type { DocumentId, FolderKey, SubjectId } from './ids'
 import type { AccessRelation, DocumentSummary, Page } from './types'
 import { WorkspaceCore, initWasm } from './wasm'
 
@@ -88,11 +95,11 @@ function fromLocalDocument(document: LocalDocument): DocumentSummary {
     // Keep an empty property map for a malformed local record.
   }
   return {
-    id: document.id,
+    id: documentId(document.id),
     created_at: document.createdAt,
     updated_at: document.updatedAt,
     deleted_at: document.deletedAt,
-    deleted_by: document.deletedBy,
+    deleted_by: document.deletedBy ? tryUserId(document.deletedBy) : null,
     properties,
   }
 }
@@ -156,7 +163,7 @@ async function executeWorkspaceCore<T>(
 }
 
 export async function applyWorkspaceCoreUpdate(
-  documentId: string,
+  documentId: DocumentId,
   update: Uint8Array,
 ): Promise<void> {
   const core = await loadCore()
@@ -166,7 +173,7 @@ export async function applyWorkspaceCoreUpdate(
 
 export async function workspaceCoreDocuments(
   filter: Record<string, string>,
-  before: string | null,
+  before: DocumentId | null,
   limit: number,
   trashed = false,
 ): Promise<Page<DocumentSummary>> {
@@ -208,7 +215,7 @@ export async function workspaceCoreDocuments(
 }
 
 export async function workspaceCoreDocument(
-  id: string,
+  id: DocumentId,
 ): Promise<DocumentSummary | null> {
   const result = await executeWorkspaceCore<{ document: LocalDocument | null }>(
     `query Document($id: String!) {
@@ -229,9 +236,9 @@ export async function workspaceCoreDocument(
 }
 
 export async function workspaceCoreRelations(
-  subjectId?: string | null,
+  subject?: SubjectId | null,
   objectType?: 'document' | 'folder' | null,
-  objectId?: string | null,
+  object?: DocumentId | FolderKey | null,
 ): Promise<AccessRelation[]> {
   const result = await executeWorkspaceCore<{ relations: LocalRelation[] }>(
     `query Relations(
@@ -251,16 +258,16 @@ export async function workspaceCoreRelations(
       }
     }`,
     {
-      subjectId: subjectId ?? null,
+      subjectId: subject ?? null,
       objectType: objectType ?? null,
-      objectId: objectId ?? null,
+      objectId: object ?? null,
     },
   )
   throwIfErrors(result)
   return (result.data?.relations ?? []).map((relation) => ({
-    subject_id: relation.subjectId,
+    subject_id: subjectId(relation.subjectId),
     object_type: relation.objectType,
-    object_id: relation.objectId,
+    object_id: accessObjectId(relation.objectId),
     relation: relation.relation,
   }))
 }

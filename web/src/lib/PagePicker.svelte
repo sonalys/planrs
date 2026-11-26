@@ -1,20 +1,21 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { fuzzyScore } from './search'
+  import type { DocumentId } from './ids'
 
   interface PageOption {
-    id: string
+    id: DocumentId
     title: string
   }
 
   interface Props {
-    value: string
+    value: DocumentId | null
     options: PageOption[]
     placeholder?: string
     ariaLabel?: string
     disabled?: boolean
     autoOpen?: boolean
-    onchange: (id: string) => void
+    onchange: (id: DocumentId) => void
   }
 
   let {
@@ -76,7 +77,7 @@
     dropUp = false
   }
 
-  function choose(id: string): void {
+  function choose(id: DocumentId): void {
     onchange(id)
     closePicker()
   }

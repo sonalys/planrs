@@ -1,3 +1,4 @@
+import type { DocumentId } from './ids'
 import type { Snapshot } from './types'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 
@@ -25,7 +26,7 @@ export interface PendingUpdate {
 }
 
 export interface PropertyPatch {
-  id: string
+  id: DocumentId
   properties: Record<string, unknown>
   queuedAt: number
 }
@@ -384,7 +385,7 @@ export function readJson<T>(key: string, fallback: T): T {
 }
 
 export function queuePropertyPatch(
-  id: string,
+  id: DocumentId,
   properties: Record<string, unknown>,
 ): void {
   const patches = readJson<PropertyPatch[]>(PROPERTY_PATCHES_KEY, [])
@@ -422,4 +423,42 @@ export function isNetworkError(error: unknown): boolean {
   return /failed to fetch|networkerror|load failed|network request failed|offline|bad gateway/i.test(
     message,
   )
+}
+
+const DATA_VERSION_KEY = 'planrs:data-version'
+const DATA_VERSION = '2026-11-26-uuid-v7'
+const LEGACY_WORKSPACE_KEYS = [
+  'documents',
+  'pageTitles',
+  'users',
+  'accessRelations',
+  'offlineAccess',
+  'offlineDocuments',
+  'pageAccess',
+  'indexId',
+  'indexTitle',
+  'indexTree',
+]
+
+/**
+ * Drop workspace data written by older, incompatible schemas. Authentication
+ * and UI preferences are preserved so the user only loses derived workspace
+ * caches, and the starter workspace is recreated from the fresh server state.
+ */
+export async function resetLegacyWorkspaceCaches(): Promise<void> {
+  if (typeof localStorage === 'undefined') return
+  if (localStorage.getItem(DATA_VERSION_KEY) === DATA_VERSION) return
+  for (const key of LEGACY_WORKSPACE_KEYS) {
+    localStorage.removeItem(`${JSON_PREFIX}${key}`)
+  }
+  localStorage.removeItem('planrs:route')
+  if (typeof indexedDB !== 'undefined') {
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase(DB_NAME)
+      request.onsuccess = () => resolve()
+      request.onerror = () => resolve()
+      request.onblocked = () => resolve()
+    })
+  }
+  localStorage.setItem(DATA_VERSION_KEY, DATA_VERSION)
 }

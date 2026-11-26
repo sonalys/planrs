@@ -9,8 +9,11 @@ volume. Its default credentials are for local development only.
 docker compose up --build
 ```
 
-The app runs database migrations at startup. `DATABASE_URL` is required when
-running the binary directly. PostgreSQL stores accounts, 30-day hashed login
+The app runs database migrations at startup. The migration history is a single
+baseline schema for the current pre-release data model; recreate the Postgres
+volume (`docker compose down -v`) instead of carrying forward an older
+development database. `DATABASE_URL` is required when running the binary
+directly. PostgreSQL stores users, 30-day hashed login
 sessions, each document's latest Yrs state, and a bounded recent update history.
 Every CRDT update is appended to the update log, but
 the full state snapshot is only materialized every 32 updates, so the hot path
@@ -22,41 +25,41 @@ append. Update rows older than 30 days are compacted hourly, keeping the newest
 deleted CRDT blocks on transaction commit (`skip_gc` is false), so each stored
 snapshot is already compacted; the hourly job only bounds the persisted update
 log.
-On a fresh database, onboarding creates a bootstrap account and logs its
+On a fresh database, onboarding creates a bootstrap user and logs its
 generated credentials once; protect the application logs.
 
 Log in with `POST /login` and JSON containing `username` and `password`. The
 returned session cookie is required for GraphQL and WebSocket routes. The
 GraphQL `me` query returns the authenticated `{id, username, role}`; login and
-account administration remain REST.
+user administration remain REST.
 
-## Accounts
+## Users
 
-Any signed-in account can list, create, rename, reset, or remove workspace
-accounts:
+Any signed-in user can list, create, rename, reset, or remove workspace
+users:
 
 ```http
-GET /accounts
-POST /accounts
+GET /users
+POST /users
 Content-Type: application/json
 
 {"username":"alice","password":"secret"}
 
-PATCH /accounts/<account-id>
+PATCH /users/<user-id>
 Content-Type: application/json
 
 {"username":"alice-renamed","password":"new-secret"}
 
-DELETE /accounts/<account-id>
+DELETE /users/<user-id>
 ```
 
-Passwords are bcrypt-hashed and never returned. Account ids are generated
-UUIDs. Removing an account deletes its sessions; document history keeps the old
-actor id so collaboration records are not lost. An account cannot remove itself,
-and the last remaining account cannot be removed.
+Passwords are bcrypt-hashed and never returned. User ids are generated UUIDv7
+values. Removing a user deletes its sessions; document history keeps the old
+actor id so collaboration records are not lost. A user cannot remove itself,
+and the last remaining user cannot be removed.
 
 The GraphQL `users` query returns the minimal `{id, username}` directory for the
-current workspace. It includes admins plus accounts with `viewer` or `editor`
+current workspace. It includes admins plus users with `viewer` or `editor`
 access to the workspace folder or one of its descendants, and is used to resolve
 `@` mentions and `user` property values without exposing roles or password data.
 
@@ -65,11 +68,11 @@ GraphQL fields:
 
 ```graphql
 query {
-  userActivity(userId: "<account-id>", limit: 20) {
+  userActivity(userId: "<user-id>", limit: 20) {
     items { document { id title } lastActivityAt activityCount }
     nextCursor
   }
-  userDocuments(userId: "<account-id>", limit: 20) {
+  userDocuments(userId: "<user-id>", limit: 20) {
     items { id title }
     nextCursor
   }
@@ -104,9 +107,9 @@ Content-Type: application/json
 
 Queries cover documents (property filters, pagination, trash), document activity
 and history, access relations, member activity/created pages, the current
-account (`me`), and the workspace user directory. Mutations cover
+user (`me`), and the workspace user directory. Mutations cover
 `setRelation`/`deleteRelation` and document creation, structural property
-updates, trash, and restore. Login and account administration remain REST for
+updates, trash, and restore. Login and user administration remain REST for
 the final migration step; the old document/access REST routes were removed.
 
 `/ws` remains the real-time transport for CRDT document updates, awareness,
@@ -142,7 +145,7 @@ Feature code does not branch on connectivity.
 
 ## Roles and relationship-based access
 
-Accounts have one of two roles:
+Users have one of two roles:
 
 - `admin` — full read/write access to every document, plus user, folder, role,
   and sharing management.
@@ -160,7 +163,7 @@ query {
 
 mutation {
   setRelation(
-    subjectId: "<account-id>"
+    subjectId: "<user-id>"
     objectType: "document"
     objectId: "<document-id>"
     relation: "viewer"
@@ -169,7 +172,7 @@ mutation {
 
 mutation {
   deleteRelation(
-    subjectId: "<account-id>"
+    subjectId: "<user-id>"
     objectType: "folder"
     objectId: "workspace/projects"
   )
@@ -193,7 +196,7 @@ mutation {
 ```
 
 `viewer` makes the page (or everything under a folder) readable without an
-account, while `editor` also allows edits. A `blocked` tuple still wins over an
+user, while `editor` also allows edits. A `blocked` tuple still wins over an
 inherited grant. Public guests see only public documents; they cannot read the
 workspace index, manage users, or change access relations. The share dialog
 exposes these choices as “Anyone with the link”. Authorization changes go
@@ -228,7 +231,7 @@ PostgreSQL and enforces them server-side.
 
 After a successful online login, the web client also stores a salted,
 device-local credential verifier generated by the WASM core. If the network is
-unavailable later, the cached account can unlock the cached workspace with the
+unavailable later, the cached user can unlock the cached workspace with the
 last verified password. The GraphQL `me` query still invalidates the cached
 session when the server is reachable, and every GraphQL call is rechecked
 against the real session cookie.
@@ -242,7 +245,7 @@ parent page; creating a checklist page requires write access to the page that
 owns the checklist. Folder creation, renaming, deletion, and index changes
 require admin.
 
-New account management endpoints require admin. A user may still update their
+New user management endpoints require admin. A user may still update their
 own username/password from Settings.
 
 ## Documents and events

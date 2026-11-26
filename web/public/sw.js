@@ -75,7 +75,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (
     url.pathname.startsWith('/ws') ||
-    url.pathname.startsWith('/accounts') ||
+    url.pathname.startsWith('/users') ||
     url.pathname === '/login'
   ) {
     return
