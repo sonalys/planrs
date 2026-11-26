@@ -82,22 +82,7 @@ pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> 
         awareness: Mutex::new(HashMap::new()),
         access: Mutex::new(HashMap::new()),
     });
-
-    let api = Router::new()
-        .route("/login", post(login))
-        .route("/users", get(list_users).post(create_user))
-        .route("/users/{user_id}", patch(update_user).delete(delete_user))
-        .route("/graphql", post(execute_graphql))
-        .route("/ws", get(websocket))
-        .fallback(|| async { StatusCode::NOT_FOUND })
-        .layer(from_fn_with_state(state.clone(), recover_session))
-        .with_state(state);
-
-    // Every API route lives under `/api`, leaving the rest of the origin for
-    // the built frontend and its static assets.
-    let router = Router::new()
-        .nest("/api", api)
-        .layer(from_fn(crate::telemetry::trace_http));
+    let router = app_with_state(state);
 
     let web_dir = web_dir.as_ref();
     let index = web_dir.join("index.html");
@@ -112,6 +97,24 @@ pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> 
         );
         router
     }
+}
+
+fn app_with_state(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/login", post(login))
+        .route("/users", get(list_users).post(create_user))
+        .route("/users/{user_id}", patch(update_user).delete(delete_user))
+        .route("/graphql", post(execute_graphql))
+        .route("/ws", get(websocket))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(from_fn_with_state(state.clone(), recover_session))
+        .with_state(state);
+
+    // Every API route lives under `/api`, leaving the rest of the origin for
+    // the built frontend and its static assets.
+    Router::new()
+        .nest("/api", api)
+        .layer(from_fn(crate::telemetry::trace_http))
 }
 
 struct AppState {
@@ -3356,6 +3359,7 @@ mod tests {
     };
     use axum::body::to_bytes;
     use futures_util::{SinkExt, StreamExt};
+    use planrs_api::ObjectId;
     use serde_json::json;
     use tokio::{
         net::TcpListener,
@@ -3469,6 +3473,245 @@ mod tests {
             awareness: Mutex::new(HashMap::new()),
             access: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Live server backed by the in-memory repositories. Keeping the state
+    /// handle lets tests publish access events and inspect persisted CRDT
+    /// state exactly as the running server would.
+    struct TestServer {
+        state: Arc<AppState>,
+        access: Arc<InMemoryAccessRepository>,
+        url: String,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl TestServer {
+        async fn start() -> Self {
+            let documents = Arc::new(InMemoryDocumentRepository::default());
+            let access = Arc::new(InMemoryAccessRepository::default());
+            let state = Arc::new(AppState {
+                dependencies: Dependencies {
+                    user_repository: Arc::new(InMemoryUserRepository::new()),
+                    document_repository: documents.clone(),
+                    session_repository: Arc::new(InMemorySessionRepository::default()),
+                    access_repository: access.clone(),
+                },
+                updates: Mutex::new(HashMap::new()),
+                awareness: Mutex::new(HashMap::new()),
+                access: Mutex::new(HashMap::new()),
+            });
+            let app = app_with_state(state.clone());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                state,
+                access,
+                url: format!("ws://{address}/api/ws"),
+                server,
+            }
+        }
+
+        async fn session(&self, username: &str, role: &str) -> (UserId, String) {
+            let user = User::builder()
+                .username(username.to_string())
+                .password(format!("{username}-password"))
+                .build()
+                .with_role(role);
+            self.state
+                .dependencies
+                .user_repository
+                .create_user(&user)
+                .await
+                .unwrap();
+            let token = format!("{username}-{}", Uuid::now_v7());
+            self.state
+                .dependencies
+                .session_repository
+                .create_session(&hash_session_token(&token), user.id)
+                .await
+                .unwrap();
+            (user.id, token)
+        }
+
+        async fn document(&self, properties: Value) -> crate::ports::repository::DocumentSummary {
+            self.state
+                .dependencies
+                .document_repository
+                .create_document(&properties)
+                .await
+                .unwrap()
+        }
+
+        async fn grant(
+            &self,
+            subject: &SubjectId,
+            object_type: &str,
+            object_id: &str,
+            relation: &str,
+        ) {
+            self.access
+                .set_relation(subject, object_type, object_id, relation)
+                .await
+                .unwrap();
+            // Mirrors the admin API: live sessions receive a new relation
+            // snapshot instead of waiting for their next authorization check.
+            publish_subject_relations(&self.state, subject)
+                .await
+                .unwrap();
+        }
+
+        async fn connect(&self, token: &str) -> ClientSocket {
+            connect_client(&self.url, token).await
+        }
+
+        async fn connect_anonymous(&self) -> ClientSocket {
+            let (socket, _) = connect_async(self.url.as_str()).await.unwrap();
+            socket
+        }
+
+        async fn snapshot_section(&self, id: DocumentId, section: &str) -> Option<Value> {
+            self.state
+                .dependencies
+                .document_repository
+                .load_document(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .document
+                .get_section(section)
+                .unwrap()
+        }
+    }
+
+    fn member_principal(user_id: UserId) -> AccessPrincipal {
+        AccessPrincipal {
+            subject_id: SubjectId::user(user_id),
+            role: Role::Member,
+        }
+    }
+
+    fn admin_principal(user_id: UserId) -> AccessPrincipal {
+        AccessPrincipal {
+            subject_id: SubjectId::user(user_id),
+            role: Role::Admin,
+        }
+    }
+
+    fn authenticated(
+        user_id: UserId,
+        username: &str,
+        role: &str,
+    ) -> Option<Extension<AuthenticatedUser>> {
+        Some(Extension(AuthenticatedUser {
+            user_id,
+            username: username.to_string(),
+            role: role.to_string(),
+        }))
+    }
+
+    async fn next_text_message(socket: &mut ClientSocket) -> Value {
+        loop {
+            match next_message(socket).await {
+                ClientMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
+                ClientMessage::Binary(_) => {}
+                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                ClientMessage::Close(_) => panic!("websocket closed before text message"),
+            }
+        }
+    }
+
+    async fn next_text_of_type(socket: &mut ClientSocket, kind: &str) -> Value {
+        loop {
+            let message = next_text_message(socket).await;
+            if message["type"] == json!(kind) {
+                return message;
+            }
+        }
+    }
+
+    async fn consume_initial_access(socket: &mut ClientSocket) -> Value {
+        let message = next_text_of_type(socket, "access_changed").await;
+        assert!(message["relations"].is_array(), "{message}");
+        message
+    }
+
+    async fn subscribe_outcome(
+        socket: &mut ClientSocket,
+        document_id: DocumentId,
+        mode: Value,
+    ) -> Value {
+        send_json(
+            socket,
+            json!({ "type": "subscribe", "document_id": document_id, "mode": mode }),
+        )
+        .await;
+        loop {
+            let message = next_text_message(socket).await;
+            if message["type"] == json!("subscribed") || message["type"] == json!("error") {
+                return message;
+            }
+        }
+    }
+
+    async fn expect_error(socket: &mut ClientSocket) -> Value {
+        next_text_of_type(socket, "error").await
+    }
+
+    async fn send_binary_frame(socket: &mut ClientSocket, document_id: DocumentId, payload: &[u8]) {
+        let mut frame = document_id.as_uuid().as_bytes().to_vec();
+        frame.extend_from_slice(payload);
+        socket
+            .send(ClientMessage::Binary(frame.into()))
+            .await
+            .unwrap();
+    }
+
+    async fn graphql_call(
+        state: &Arc<AppState>,
+        user: Option<Extension<AuthenticatedUser>>,
+        query: String,
+    ) -> Value {
+        let response = execute_graphql(
+            State(state.clone()),
+            user,
+            Json(GraphqlRequest {
+                query,
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+    }
+
+    async fn seed_page_shape(state: &AppState, document_id: DocumentId, title: &str) {
+        let actor = UserId::new();
+        for request in [
+            json!({
+                "type": "define_shape",
+                "name": "page",
+                "sections": { "title": "string" }
+            }),
+            json!({
+                "type": "set_section",
+                "operation": { "section": "title", "value": title }
+            }),
+        ]
+        .into_iter()
+        .map(|request| serde_json::from_value(request).unwrap())
+        {
+            process_ws_message(state, document_id, request, Some(actor), true)
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -4536,5 +4779,1092 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace/private",
+                "title": "Private page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+
+        let mut socket = server.connect(&bob_token).await;
+        let initial = consume_initial_access(&mut socket).await;
+        assert_eq!(initial["relations"], json!([]));
+
+        let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+        assert_eq!(denied["type"], json!("error"));
+        // Unreadable documents must look missing, not forbidden.
+        assert_eq!(denied["message"], json!("Document not found"));
+        let denied = subscribe_outcome(
+            &mut socket,
+            page.id,
+            json!({"kind": "sections", "sections": ["title"]}),
+        )
+        .await;
+        assert_eq!(denied["message"], json!("Document not found"));
+
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await;
+        let granted = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(granted["relations"][0]["relation"], json!("viewer"));
+
+        let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+        // Reads over the subscription are allowed.
+        send_json(
+            &mut socket,
+            json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+        )
+        .await;
+        let section = next_text_of_type(&mut socket, "section").await;
+        assert_eq!(section["value"], json!("Original"));
+
+        // Text and binary writes are rejected for a read-only grant.
+        send_json(
+            &mut socket,
+            json!({
+                "type": "define_shape",
+                "document_id": page.id,
+                "name": "page",
+                "sections": { "title": "string" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Hacked" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+
+        send_binary_frame(&mut socket, page.id, &[1, 2, 3]).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Original"))
+        );
+
+        // Upgrading the relation immediately unlocks writes on the same socket.
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+        let updated = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(updated["relations"][0]["relation"], json!("editor"));
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Edited" }
+            }),
+        )
+        .await;
+        let _update = receive_binary(&mut socket).await;
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Edited"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_revokes_subscription_when_access_is_removed() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Shared page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await;
+
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+        let admin = admin_principal(admin_id);
+        ServerWorkspaceBackend {
+            state: &server.state,
+            principal: &admin,
+        }
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+        })
+        .await
+        .unwrap();
+
+        let error = expect_error(&mut socket).await;
+        assert_eq!(error["document_id"], json!(page.id));
+        assert_eq!(error["message"], json!("Document not found"));
+
+        let access_changed = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(access_changed["relations"], json!([]));
+
+        let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+        assert_eq!(denied["type"], json!("error"));
+
+        send_binary_frame(&mut socket, page.id, &[4, 5, 6]).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Hacked" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Subscribe to the document before sending commands")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Original"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_revalidates_writes_when_relations_change() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Shared page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+        let admin = admin_principal(admin_id);
+        let backend = || ServerWorkspaceBackend {
+            state: &server.state,
+            principal: &admin,
+        };
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "One" }
+            }),
+        )
+        .await;
+        let _update = receive_binary(&mut socket).await;
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("One"))
+        );
+
+        // Downgrade to viewer: cached subscription state must follow.
+        backend()
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(bob_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(page.id),
+                relation: "viewer".to_string(),
+            })
+            .await
+            .unwrap();
+        let downgraded = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(downgraded["relations"][0]["relation"], json!("viewer"));
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Two" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+
+        send_binary_frame(&mut socket, page.id, &[7, 8, 9]).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("One"))
+        );
+
+        // Re-granting editor restores write access without reconnecting.
+        backend()
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(bob_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(page.id),
+                relation: "editor".to_string(),
+            })
+            .await
+            .unwrap();
+        let upgraded = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Three" }
+            }),
+        )
+        .await;
+        let _update = receive_binary(&mut socket).await;
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Three"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_revalidates_inherited_folder_access_when_relations_change() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace/team",
+                "title": "Team page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "folder",
+                "workspace/team",
+                "editor",
+            )
+            .await;
+
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+        let admin = admin_principal(admin_id);
+        let backend = || ServerWorkspaceBackend {
+            state: &server.state,
+            principal: &admin,
+        };
+
+        // Downgrading the inherited folder grant keeps read access but
+        // removes write access on the live subscription.
+        backend()
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(bob_id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder("workspace/team"),
+                relation: "viewer".to_string(),
+            })
+            .await
+            .unwrap();
+        let downgraded = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(downgraded["relations"][0]["relation"], json!("viewer"));
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Hacked" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+
+        send_json(
+            &mut socket,
+            json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+        )
+        .await;
+        let section = next_text_of_type(&mut socket, "section").await;
+        assert_eq!(section["value"], json!("Original"));
+
+        // Blocking the folder revokes the inherited subscription entirely.
+        backend()
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(bob_id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder("workspace/team"),
+                relation: "blocked".to_string(),
+            })
+            .await
+            .unwrap();
+        let error = expect_error(&mut socket).await;
+        assert_eq!(error["message"], json!("Document not found"));
+        let _access_changed = next_text_of_type(&mut socket, "access_changed").await;
+
+        let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+        assert_eq!(denied["message"], json!("Document not found"));
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Original"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_access_follows_document_folder_changes() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "folder",
+                "workspace/public",
+                "editor",
+            )
+            .await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace/secret",
+                "title": "Moving page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+        assert_eq!(denied["message"], json!("Document not found"));
+
+        let admin = admin_principal(admin_id);
+
+        // Moving the page into a writable folder makes it subscribable.
+        update_document_properties_service(
+            &server.state,
+            &admin,
+            page.id,
+            json!({ "folder": "workspace/public" }),
+        )
+        .await
+        .unwrap();
+        let subscribed = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+        assert_eq!(subscribed["type"], json!("subscribed"));
+        let _initial_update = receive_binary(&mut socket).await;
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Moved" }
+            }),
+        )
+        .await;
+        let _update = receive_binary(&mut socket).await;
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Moved"))
+        );
+
+        // Moving it back out of reach revokes the live subscription.
+        update_document_properties_service(
+            &server.state,
+            &admin,
+            page.id,
+            json!({ "folder": "workspace/secret" }),
+        )
+        .await
+        .unwrap();
+        let error = expect_error(&mut socket).await;
+        assert_eq!(error["message"], json!("Document not found"));
+
+        send_binary_frame(&mut socket, page.id, &[1, 2]).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Moved"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_public_grants_never_allow_unauthenticated_writes() {
+        let server = TestServer::start().await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace/public",
+                "title": "Public page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+        server
+            .grant(&SubjectId::public(), "folder", "workspace/public", "viewer")
+            .await;
+
+        let mut socket = server.connect_anonymous().await;
+        let initial = consume_initial_access(&mut socket).await;
+        assert_eq!(initial["relations"][0]["relation"], json!("viewer"));
+
+        let _initial_update = subscribe_stream(&mut socket, page.id).await;
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Hacked" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+
+        // Even an editor grant cannot be used without an authenticated actor.
+        server
+            .grant(&SubjectId::public(), "folder", "workspace/public", "editor")
+            .await;
+        let upgraded = next_text_of_type(&mut socket, "access_changed").await;
+        assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
+
+        send_binary_frame(&mut socket, page.id, &[3, 4]).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Authentication required")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Original"))
+        );
+    }
+
+    #[tokio::test]
+    async fn document_mutations_require_write_access_on_target_and_folder() {
+        let state = test_state();
+        let member_id = UserId::new();
+        let admin_id = UserId::new();
+        let member = member_principal(member_id);
+        let admin = admin_principal(admin_id);
+        let page = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": "workspace/private",
+                "title": "Secret"
+            }))
+            .await
+            .unwrap();
+
+        // Without any grant mutations must look like a missing document.
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &member,
+                page.id,
+                json!({ "title": "Hacked" })
+            )
+            .await,
+            Err(ServiceError::NotFound)
+        ));
+        assert!(matches!(
+            delete_document_service(&state, &member, page.id).await,
+            Err(ServiceError::NotFound)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "page", "parent": page.id.to_string() })
+            )
+            .await,
+            Err(ServiceError::NotFound)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "page", "folder": "workspace/private" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            create_document_service(&state, &member, json!({ "content_type": "page" })).await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // A viewer can read but never mutate or create inside the folder.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(member_id),
+                "folder",
+                "workspace/private",
+                "viewer",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &member,
+                page.id,
+                json!({ "title": "Hacked" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            delete_document_service(&state, &member, page.id).await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "page", "folder": "workspace/private" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "page", "parent": page.id.to_string() })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // Trashed pages stay readable for history but are read-only.
+        state
+            .dependencies
+            .document_repository
+            .delete_document(page.id, admin_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &member,
+                page.id,
+                json!({ "title": "Hacked" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            delete_document_service(&state, &member, page.id).await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            restore_document_service(&state, &member, page.id).await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // Editors can restore, update, and create children.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(member_id),
+                "folder",
+                "workspace/private",
+                "editor",
+            )
+            .await
+            .unwrap();
+        assert!(
+            restore_document_service(&state, &member, page.id)
+                .await
+                .is_ok()
+        );
+        assert!(
+            update_document_properties_service(
+                &state,
+                &member,
+                page.id,
+                json!({ "title": "Updated" })
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "page", "folder": "workspace/private" })
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "page", "parent": page.id.to_string() })
+            )
+            .await
+            .is_ok()
+        );
+
+        // Moving a writable document into an unwritable folder is rejected.
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &member,
+                page.id,
+                json!({ "folder": "workspace/other" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // Index documents stay admin-only even with folder write access.
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &member,
+                json!({ "content_type": "workspace-index", "folder": "workspace/private" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(
+            create_document_service(
+                &state,
+                &admin,
+                json!({ "content_type": "workspace-index", "folder": "workspace/private" })
+            )
+            .await
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
+        let state = test_state();
+        let member_id = UserId::new();
+        let admin_id = UserId::new();
+        let member = member_principal(member_id);
+        let admin = admin_principal(admin_id);
+        let readable = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": "workspace/readable",
+                "title": "Readable"
+            }))
+            .await
+            .unwrap();
+        let hidden = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({
+                "content_type": "page",
+                "folder": "workspace/hidden",
+                "title": "Hidden"
+            }))
+            .await
+            .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(member_id),
+                "folder",
+                "workspace/readable",
+                "viewer",
+            )
+            .await
+            .unwrap();
+
+        let member_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &member,
+        };
+        let admin_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &admin,
+        };
+        let query = || DocumentsQuery {
+            filter: DocumentFilter(BTreeMap::new()),
+            before: None,
+            limit: Some(50),
+            trashed: false,
+        };
+
+        let visible = member_backend.documents(query()).await.unwrap();
+        let visible_ids = visible
+            .items
+            .iter()
+            .map(|document| document.id)
+            .collect::<Vec<_>>();
+        assert!(visible_ids.contains(&readable.id));
+        assert!(!visible_ids.contains(&hidden.id));
+        assert!(member_backend.document(hidden.id).await.unwrap().is_none());
+        assert!(
+            member_backend
+                .document(readable.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let all = admin_backend.documents(query()).await.unwrap();
+        assert!(all.items.iter().any(|document| document.id == hidden.id));
+
+        assert!(matches!(
+            member_backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder("workspace/hidden"),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Unauthorized)
+        ));
+        assert_eq!(
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::user(member_id))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(matches!(
+            member_backend
+                .delete_relation(DeleteRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder("workspace/readable"),
+                })
+                .await,
+            Err(WorkspaceError::Unauthorized)
+        ));
+        assert!(matches!(
+            member_backend
+                .object_relations("document", &readable.id.to_string())
+                .await,
+            Err(WorkspaceError::Unauthorized)
+        ));
+
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(readable.id),
+                relation: "viewer".to_string(),
+            })
+            .await
+            .unwrap();
+        let relations = admin_backend
+            .object_relations("document", &readable.id.to_string())
+            .await
+            .unwrap();
+        assert!(
+            relations
+                .iter()
+                .any(|relation| relation.subject_id == SubjectId::user(member_id))
+        );
+
+        // Malformed relation requests are rejected before touching storage.
+        assert!(matches!(
+            admin_backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "user".to_string(),
+                    object_id: ObjectId::folder("workspace/hidden"),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+        assert!(matches!(
+            admin_backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder("workspace/hidden"),
+                    relation: "owner".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_and_relation_endpoints_require_admin_privileges() {
+        let state = test_state();
+        let admin = User::builder()
+            .username("admin".to_string())
+            .password("admin-password".to_string())
+            .build()
+            .with_role("admin");
+        let member = User::builder()
+            .username("bob".to_string())
+            .password("bob-password".to_string())
+            .build()
+            .with_role("member");
+        for user in [&admin, &member] {
+            state
+                .dependencies
+                .user_repository
+                .create_user(user)
+                .await
+                .unwrap();
+        }
+        let admin_caller = authenticated(admin.id, "admin", "admin");
+        let member_caller = authenticated(member.id, "bob", "member");
+
+        assert_eq!(
+            list_users(State(state.clone()), None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            create_user(
+                State(state.clone()),
+                None,
+                Json(CreateUserRequest {
+                    username: "eve".to_string(),
+                    password: "password".to_string(),
+                    role: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            delete_user(State(state.clone()), None, Path(member.id))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        assert_eq!(
+            list_users(State(state.clone()), member_caller.clone())
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            create_user(
+                State(state.clone()),
+                member_caller.clone(),
+                Json(CreateUserRequest {
+                    username: "eve".to_string(),
+                    password: "password".to_string(),
+                    role: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            delete_user(State(state.clone()), member_caller.clone(), Path(member.id))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            update_user(
+                State(state.clone()),
+                member_caller.clone(),
+                Path(admin.id),
+                Json(UpdateUserRequest {
+                    username: Some("root".to_string()),
+                    password: None,
+                    role: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        // Members may change their own password, but not their own role.
+        assert_eq!(
+            update_user(
+                State(state.clone()),
+                member_caller.clone(),
+                Path(member.id),
+                Json(UpdateUserRequest {
+                    username: None,
+                    password: Some("new-password".to_string()),
+                    role: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            update_user(
+                State(state.clone()),
+                member_caller.clone(),
+                Path(member.id),
+                Json(UpdateUserRequest {
+                    username: None,
+                    password: None,
+                    role: Some("admin".to_string()),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        assert_eq!(
+            list_users(State(state.clone()), admin_caller.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            create_user(
+                State(state.clone()),
+                admin_caller.clone(),
+                Json(CreateUserRequest {
+                    username: "eve".to_string(),
+                    password: "password".to_string(),
+                    role: None,
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+
+        // GraphQL relation mutations follow the same admin-only rule.
+        let denied = graphql_call(
+            &state,
+            member_caller.clone(),
+            format!(
+                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"workspace/hidden\", relation: \"viewer\") }}",
+                member.id
+            ),
+        )
+        .await;
+        assert!(denied["data"]["setRelation"].is_null());
+        assert_eq!(
+            denied["errors"][0]["message"],
+            json!("You do not have access to this data.")
+        );
+
+        let denied = graphql_call(
+            &state,
+            member_caller.clone(),
+            "{ objectRelations(objectType: \"folder\", objectId: \"workspace\") { relation } }"
+                .to_string(),
+        )
+        .await;
+        assert_eq!(
+            denied["errors"][0]["message"],
+            json!("You do not have access to this data.")
+        );
+
+        let allowed = graphql_call(
+            &state,
+            admin_caller.clone(),
+            format!(
+                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"workspace/hidden\", relation: \"viewer\") }}",
+                member.id
+            ),
+        )
+        .await;
+        assert_eq!(allowed["data"]["setRelation"], json!(true));
+        assert!(allowed["errors"].as_array().unwrap().is_empty());
+
+        let allowed = graphql_call(
+            &state,
+            admin_caller,
+            "{ objectRelations(objectType: \"folder\", objectId: \"workspace/hidden\") { relation } }"
+                .to_string(),
+        )
+        .await;
+        assert!(allowed["errors"].as_array().unwrap().is_empty());
+        assert_eq!(
+            allowed["data"]["objectRelations"][0]["relation"],
+            json!("viewer")
+        );
     }
 }
