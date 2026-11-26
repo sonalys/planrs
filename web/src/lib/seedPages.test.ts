@@ -119,8 +119,9 @@ describe('seed page rendering', () => {
     expect(editor).toHaveTextContent('Active')
     expect(editor).toHaveTextContent('🚀 Launch checklist')
     expect(editor).toHaveAttribute('contenteditable', 'false')
+    expect(editor).not.toHaveTextContent('Private notes')
 
-    const redacted = screen.getByText('Private notes')
+    const redacted = screen.getByText(REDACTED_REFERENCE)
     expect(redacted.closest('.document-reference')).toHaveClass(
       'reference-redacted',
     )

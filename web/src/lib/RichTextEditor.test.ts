@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'svelte'
 import { documentId } from './ids'
+import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 import RichTextEditor from './RichTextEditor.svelte'
 
 async function setup(
@@ -78,6 +79,38 @@ describe('RichTextEditor', () => {
     expect(latest).toContain(`data-doc-ref="${referenceId}"`)
     expect(latest).toContain('data-doc-property="title"')
     expect(latest).not.toContain('Cached title')
+  })
+
+  it('replaces cached labels for references the session cannot read', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000097')
+    const onchange = vi.fn()
+    const rendered = render(RichTextEditor, {
+      value: `<p>Private <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Secret title</span></p>`,
+      referenceValues: {
+        [`${referenceId}||title`]: REDACTED_REFERENCE,
+      },
+      readOnly: true,
+      onchange,
+    })
+    const editor = rendered.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor not found')
+
+    await waitFor(() => {
+      expect(editor).toHaveTextContent(REDACTED_REFERENCE)
+    })
+    expect(editor).not.toHaveTextContent('Secret title')
+    const referenceElement = editor.querySelector(
+      `[data-doc-ref="${referenceId}"]`,
+    )
+    expect(referenceElement).toHaveClass('reference-redacted')
+    expect(referenceElement).toHaveAttribute('title', REDACTED_REASON)
+    await waitFor(() => {
+      expect(onchange).toHaveBeenCalled()
+    })
+    expect(onchange.mock.calls.at(-1)?.[0]).toContain(REDACTED_REFERENCE)
+    expect(onchange.mock.calls.at(-1)?.[0]).not.toContain('Secret title')
   })
 
   it('keeps two sessions on the same page in sync and updates their references', async () => {

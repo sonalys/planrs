@@ -31,6 +31,11 @@
     isRichTextEmpty,
     normalizeRichText,
   } from './richText'
+  import {
+    CIRCULAR_REFERENCE,
+    REDACTED_REASON,
+    REDACTED_REFERENCE,
+  } from './references'
   import type { UserSummary } from './types'
 
   const PENCIL_ICON =
@@ -927,7 +932,6 @@
       if (
         next === undefined ||
         next === '' ||
-        next === '[Redacted]' ||
         next === node.attrs.label
       ) {
         return
@@ -963,16 +967,13 @@
       const section = element.getAttribute('data-doc-section') || ''
       const property = element.getAttribute('data-doc-property') || ''
       const redacted =
-        referenceValues[`${id}|${section}|${property}`] === '[Redacted]'
+        referenceValues[`${id}|${section}|${property}`] === REDACTED_REFERENCE
       const circular =
-        referenceValues[`${id}|${section}|${property}`] === '[CIRCULAR REF]'
+        referenceValues[`${id}|${section}|${property}`] === CIRCULAR_REFERENCE
       element.classList.toggle('reference-redacted', redacted)
       element.classList.toggle('reference-circular', circular)
       if (redacted) {
-        element.setAttribute(
-          'title',
-          'You do not have access to this document.',
-        )
+        element.setAttribute('title', REDACTED_REASON)
       } else if (circular) {
         element.setAttribute(
           'title',

@@ -1,0 +1,52 @@
+import { render, screen } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import PropertyValueDisplay from './PropertyValueDisplay.svelte'
+import { documentId } from './ids'
+import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
+
+const READABLE = documentId('0190a000-0000-7000-8000-000000000101')
+const UNREADABLE = documentId('0190a000-0000-7000-8000-000000000102')
+
+describe('PropertyValueDisplay references', () => {
+  it('renders readable document references as links', async () => {
+    const onOpenDocument = vi.fn()
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: READABLE } },
+      documents: [{ id: READABLE, title: 'Readable page' }],
+      onOpenDocument,
+    })
+
+    await userEvent.click(screen.getByRole('link', { name: 'Readable page' }))
+    expect(onOpenDocument).toHaveBeenCalledWith(READABLE)
+  })
+
+  it('redacts references to documents outside the readable set', async () => {
+    const onOpenDocument = vi.fn()
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: UNREADABLE } },
+      documents: [{ id: READABLE, title: 'Readable page' }],
+      onOpenDocument,
+    })
+
+    const redacted = screen.getByText(REDACTED_REFERENCE)
+    expect(redacted).toHaveAttribute('title', REDACTED_REASON)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    await userEvent.click(redacted)
+    expect(onOpenDocument).not.toHaveBeenCalled()
+  })
+
+  it('redacts an already-redacted reference value', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: REDACTED_REFERENCE },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText(REDACTED_REFERENCE)).toHaveAttribute(
+      'title',
+      REDACTED_REASON,
+    )
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+})

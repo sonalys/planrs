@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tryDocumentId, tryUserId } from './ids'
   import type { DocumentId, UserId } from './ids'
+  import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 
   interface DocumentOption {
     id: DocumentId
@@ -86,6 +87,10 @@
     return documents.find((document) => document.id === id)?.title ?? 'Untitled'
   }
 
+  function hasDocument(id: DocumentId): boolean {
+    return documents.some((document) => document.id === id)
+  }
+
   function isoDate(input: unknown): string {
     if (typeof input !== 'string' || input === '') return ''
     const date = new Date(`${input}T00:00:00`)
@@ -165,17 +170,25 @@
 </script>
 
 {#snippet scalar(type: PropertyType, input: unknown)}
-  {#if type === 'reference' && referenceId(input)}
-    <a
-      class="property-display-link"
-      href={`#/p/${referenceId(input)}`}
-      onclick={(event) => {
-        const id = referenceId(input)
-        if (id) openReference(event, id)
-      }}
-    >
-      {documentTitle(referenceId(input))}
-    </a>
+  {#if type === 'reference'}
+    {@const id = referenceId(input)}
+    {#if input === REDACTED_REFERENCE || (id && !hasDocument(id))}
+      <span class="property-reference-redacted" title={REDACTED_REASON}>
+        {REDACTED_REFERENCE}
+      </span>
+    {:else if id}
+      <a
+        class="property-display-link"
+        href={`#/p/${id}`}
+        onclick={(event) => {
+          openReference(event, id)
+        }}
+      >
+        {documentTitle(id)}
+      </a>
+    {:else}
+      <span class="muted">—</span>
+    {/if}
   {:else if type === 'user'}
     {#if userId(input) === ''}
       <span class="muted">—</span>

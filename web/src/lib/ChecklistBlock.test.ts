@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import ChecklistBlock from './ChecklistBlock.svelte'
 import type { ChecklistItemState } from './checklist'
 import { newDocumentId } from './ids'
+import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 
 function item(
   overrides: Partial<ChecklistItemState> = {},
@@ -180,6 +181,24 @@ describe('ChecklistBlock', () => {
     ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Add from an existing page' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders unreadable references as redacted checklist labels', () => {
+    setup({
+      items: [item({ label: REDACTED_REFERENCE })],
+      itemCanWrite: false,
+    })
+
+    const redacted = screen.getByText(REDACTED_REFERENCE)
+    expect(redacted).toHaveAttribute('title', REDACTED_REASON)
+    expect(
+      screen.getByRole('checkbox', {
+        name: `Mark ${REDACTED_REFERENCE} complete`,
+      }),
+    ).toBeDisabled()
+    expect(
+      screen.queryByRole('button', { name: 'Edit entry' }),
     ).not.toBeInTheDocument()
   })
 
