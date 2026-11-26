@@ -87,12 +87,19 @@
   } from './lib/pageModel'
   import { committedTitle } from './lib/pageTitle'
   import {
+    createDocumentAccessControl,
+    documentMeta,
+    filterReadableDocuments as filterReadableSourceDocuments,
+    type DocumentMetaJson,
+  } from './lib/documentAccess'
+  import {
     buildSidebarRows,
     filterFoldersForSearch,
     findFolderByFilterKey,
     findFolderById,
     firstFolderWithFilter,
     folderTrail,
+    resolveFolderTree,
     type ResolvedFolder,
   } from './lib/folders'
   import {
@@ -127,6 +134,7 @@
     nestedReferences,
     referenceDisplayValue,
     referenceKey,
+    referenceSection,
     referenceSections,
     referenceValueKey,
     CIRCULAR_REFERENCE,
@@ -1414,36 +1422,12 @@
     return true
   }
 
-  interface DocumentMetaJson {
-    id: string
-    content_type: string
-    folder: string | null
-    parent: string | null
-  }
-
   interface OfflineAccessSnapshot {
     userId: string
     role: string
     relations: AccessRelation[]
     documents: DocumentMetaJson[]
     savedAt: number
-  }
-
-  function documentMeta(
-    id: string,
-    properties?: Record<string, unknown>,
-  ): DocumentMetaJson {
-    return {
-      id,
-      content_type:
-        typeof properties?.content_type === 'string'
-          ? properties.content_type
-          : '',
-      folder:
-        typeof properties?.folder === 'string' ? properties.folder : null,
-      parent:
-        typeof properties?.parent === 'string' ? properties.parent : null,
-    }
   }
 
   function accessDocumentMetas(
@@ -1487,15 +1471,11 @@
     relations: AccessRelation[] = accessRelations,
     extra: DocumentMetaJson[] = [],
   ): WasmAccessControl | null {
-    try {
-      return new WasmAccessControl(
-        session?.role ?? (publicMode ? 'public' : 'member'),
-        JSON.stringify(relations),
-        JSON.stringify(accessDocumentMetas(source, extra)),
-      )
-    } catch {
-      return null
-    }
+    return createDocumentAccessControl(
+      session?.role ?? (publicMode ? 'public' : 'member'),
+      relations,
+      accessDocumentMetas(source, extra),
+    )
   }
 
   function rebuildAccessControl(): void {
@@ -1974,18 +1954,11 @@
   function filterReadableDocuments(
     source: DocumentSummary[],
   ): DocumentSummary[] {
-    if (session?.role === 'admin') return source
-    if (accessRelations.length === 0) return isGuest ? [] : source
-    const control = createAccessControl(source)
-    if (!control) return source
-    return source.filter((document) => {
-      try {
-        return control.canReadDocument(
-          JSON.stringify(documentMeta(document.id, document.properties)),
-        )
-      } catch {
-        return true
-      }
+    return filterReadableSourceDocuments(source, {
+      role: session?.role,
+      relations: accessRelations,
+      isGuest,
+      control: createAccessControl(source),
     })
   }
 
@@ -5995,9 +5968,7 @@
       return
     }
     if (referenceValueSockets.has(key)) return
-    const targetSection = reference.property
-      ? 'properties'
-      : (reference.section ?? 'title')
+    const targetSection = referenceSection(reference)
     const socket = new DocumentSocket(
       reference.id,
       { kind: 'sections', sections: [targetSection] },
@@ -7141,60 +7112,6 @@
     }, 120)
   }
 
-  function matchesFolderFilter(
-    page: DocumentSummary,
-    filter: Record<string, string>,
-  ): boolean {
-    return Object.entries(filter).every(
-      ([key, value]) => page.properties?.[key] === value,
-    )
-  }
-
-  function resolveFolderNodes(
-    nodes: IndexNode[],
-    prefix: string,
-    depth: number,
-    seen: Set<string>,
-    folderMap: Record<string, string>,
-    allPages: DocumentSummary[],
-  ): ResolvedFolder[] {
-    const folders: ResolvedFolder[] = []
-    for (let index = 0; index < nodes.length; index += 1) {
-      const node = nodes[index]
-      const id = `${prefix}${index}`
-      const pages = allPages.filter(
-        (page) =>
-          !seen.has(page.id) && matchesFolderFilter(page, node.filter),
-      )
-      for (const page of pages) {
-        seen.add(page.id)
-        folderMap[page.id] = id
-      }
-      pages.sort(
-        (left, right) =>
-          Date.parse(right.updated_at) - Date.parse(left.updated_at),
-      )
-      const children = resolveFolderNodes(
-        node.children ?? [],
-        `${id}.`,
-        depth + 1,
-        seen,
-        folderMap,
-        allPages,
-      )
-      folders.push({
-        id,
-        name: node.name,
-        icon: normalizeFolderIcon(node.icon),
-        depth,
-        filter: node.filter,
-        pages,
-        children,
-      })
-    }
-    return folders
-  }
-
   function closeSelectedPage(): void {
     destroyCollaboration()
     socket?.close()
@@ -7291,22 +7208,14 @@
     const token = ++treeResolveToken
     treeResolving = true
     treeError = ''
-    const seen = new Set<string>()
-    const folderMap: Record<string, string> = {}
     try {
       const all = await syncDocuments(refetch)
       if (token !== treeResolveToken) return
-      const folders = resolveFolderNodes(
-        indexTree.nodes,
-        '',
-        0,
-        seen,
-        folderMap,
-        all,
-      )
+      const { folders, folderMap, resolvedPageIds: resolved } =
+        resolveFolderTree(indexTree.nodes, all)
       pageTree = folders
       pageFolderMap = folderMap
-      resolvedPageIds = [...seen].filter(isDocumentId).sort()
+      resolvedPageIds = resolved
       if (token !== treeResolveToken) return
       if (!initialRouteDone) {
         initialRouteDone = true

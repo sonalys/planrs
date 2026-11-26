@@ -21,6 +21,16 @@ export function referenceValueKey(
   return `${id}|${section ?? ''}|${property ?? ''}`
 }
 
+/**
+ * The section that holds the referenced value. Page titles live outside the
+ * section list, property references share the properties section, and section
+ * references subscribe to the section id itself.
+ */
+export function referenceSection(reference: PageReference): string {
+  if (reference.property) return 'properties'
+  return reference.section ?? 'title'
+}
+
 export function referenceDisplayValue(value: unknown): string {
   if (value === undefined || value === null) return ''
   if (typeof value === 'string') return richTextToPlainText(value)

@@ -1,6 +1,32 @@
+/// <reference types="node" />
+import 'fake-indexeddb/auto'
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/svelte'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach } from 'vitest'
+
+// The wasm-bindgen loader fetches its module by URL. jsdom resolves that URL
+// against the page origin, so serve the real binary from disk instead of the
+// dev server's index.html fallback.
+const wasmBytes = readFileSync(resolve('src/wasm/planrs_bg.wasm'))
+const fetchFromNetwork = globalThis.fetch
+globalThis.fetch = (input, init) => {
+  const url =
+    input instanceof Request
+      ? input.url
+      : input instanceof URL
+        ? input.href
+        : String(input)
+  if (url.endsWith('planrs_bg.wasm')) {
+    return Promise.resolve(
+      new Response(wasmBytes, {
+        headers: { 'Content-Type': 'application/wasm' },
+      }),
+    )
+  }
+  return fetchFromNetwork(input, init)
+}
 
 // ProseMirror measures DOM ranges. jsdom does not implement layout, so provide
 // empty rects instead of throwing during editor focus and key handling.
@@ -15,6 +41,19 @@ if (!Range.prototype.getBoundingClientRect) {
 }
 if (!document.elementFromPoint) {
   document.elementFromPoint = () => null
+}
+if (typeof window.matchMedia !== 'function') {
+  window.matchMedia = (query: string) =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList
 }
 
 afterEach(() => {

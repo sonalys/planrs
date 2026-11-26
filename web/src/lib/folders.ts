@@ -1,4 +1,6 @@
-import type { DocumentId } from './ids'
+import { isDocumentId, type DocumentId } from './ids'
+import type { IndexNode } from './indexTree'
+import { normalizeFolderIcon } from './pageModel'
 import type { DocumentSummary } from './types'
 
 export interface ResolvedFolder {
@@ -55,6 +57,81 @@ export function flattenFolders(folders: ResolvedFolder[]): ResolvedFolder[] {
     result.push(...flattenFolders(folder.children))
   }
   return result
+}
+
+function matchesFolderFilter(
+  page: DocumentSummary,
+  filter: Record<string, string>,
+): boolean {
+  return Object.entries(filter).every(
+    ([key, value]) => page.properties?.[key] === value,
+  )
+}
+
+function resolveFolderNodes(
+  nodes: IndexNode[],
+  prefix: string,
+  depth: number,
+  seen: Set<string>,
+  folderMap: Record<string, string>,
+  allPages: DocumentSummary[],
+): ResolvedFolder[] {
+  const folders: ResolvedFolder[] = []
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index]
+    const id = `${prefix}${index}`
+    const pages = allPages.filter(
+      (page) => !seen.has(page.id) && matchesFolderFilter(page, node.filter),
+    )
+    for (const page of pages) {
+      seen.add(page.id)
+      folderMap[page.id] = id
+    }
+    pages.sort(
+      (left, right) =>
+        Date.parse(right.updated_at) - Date.parse(left.updated_at),
+    )
+    const children = resolveFolderNodes(
+      node.children ?? [],
+      `${id}.`,
+      depth + 1,
+      seen,
+      folderMap,
+      allPages,
+    )
+    folders.push({
+      id,
+      name: node.name,
+      icon: normalizeFolderIcon(node.icon),
+      depth,
+      filter: node.filter,
+      pages,
+      children,
+    })
+  }
+  return folders
+}
+
+/**
+ * Turn the index tree into the sidebar folder tree. Callers pass only the
+ * documents the session may read, so no page outside that set can appear.
+ */
+export function resolveFolderTree(
+  nodes: IndexNode[],
+  allPages: DocumentSummary[],
+): {
+  folders: ResolvedFolder[]
+  folderMap: Record<string, string>
+  resolvedPageIds: DocumentId[]
+} {
+  const seen = new Set<string>()
+  const folderMap: Record<string, string> = {}
+  const folders = resolveFolderNodes(nodes, '', 0, seen, folderMap, allPages)
+  return {
+    folders,
+    folderMap,
+    resolvedPageIds: [...seen].filter(isDocumentId).sort(),
+  }
 }
 
 export function filterFoldersForSearch(
