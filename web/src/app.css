@@ -1024,6 +1024,13 @@ button.folder-icon {
   background: var(--hover);
 }
 
+.page-icon:disabled,
+.page-icon:disabled:hover,
+.page-icon.static:hover {
+  background: transparent;
+  cursor: default;
+}
+
 .page-icon.static {
   cursor: default;
 }

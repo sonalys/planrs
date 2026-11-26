@@ -74,6 +74,7 @@
   import {
     normalizeFolderIcon,
     pageNameWithIcon,
+    splitPageName,
     PAGE_SECTION_LABELS,
   } from './lib/pageModel'
   import {
@@ -123,6 +124,7 @@
   } from './lib/references'
   import { positionFloatingPanel } from './lib/floatingPanel'
   import { avatarColor, COLLAB_COLORS } from './lib/avatar'
+  import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
   import { displayValue, formatTime, logTone, updateBytes } from './lib/format'
   import { moveItemByOffset, reorderItems } from './lib/reorder'
   import {
@@ -324,9 +326,6 @@
     checklist: 'array',
     scratch: 'string',
   }
-  const EMOJI_PICKER_WIDTH = 336
-  const EMOJI_PICKER_HEIGHT = 420
-  const EMOJI_PICKER_MARGIN = 8
   const SIDEBAR_DEFAULT_WIDTH = 260
   const SIDEBAR_MIN_WIDTH = 200
   const SIDEBAR_MAX_WIDTH = 520
@@ -462,14 +461,7 @@
     y: number
     target: ContextTarget
   } | null>(null)
-  type EmojiTarget =
-    | { kind: 'page'; pageId: DocumentId }
-    | { kind: 'folder'; folderId: string }
-  let emojiPicker = $state<{
-    x: number
-    y: number
-    target: EmojiTarget
-  } | null>(null)
+  const emojiDrawer = createEmojiDrawer()
   let confirmDialog = $state<ConfirmOptions | null>(null)
   let confirmBusy = $state(false)
   const pendingPageRenames = new Map<string, string>()
@@ -3454,11 +3446,16 @@
 
   function commitTitle(): void {
     if (!crdt || !initialLoaded) return
+    const value =
+      titleText.trim() === ''
+        ? pageNameWithIcon('Untitled', titleIcon)
+        : titleDraft.value
+    if (titleDraft.value !== value) titleDraft.value = value
     if (selectedId) {
-      pageTitles = { ...pageTitles, [selectedId]: titleDraft.value.trim() || '📄 Untitled' }
+      pageTitles = { ...pageTitles, [selectedId]: value.trim() }
     }
-    if (titleDraft.value === pageTitleValue) return
-    void savePageProperties({ title: titleDraft.value })
+    if (value === pageTitleValue) return
+    void savePageProperties({ title: value })
   }
 
   function scheduleTitleCommit(): void {
@@ -3478,49 +3475,56 @@
     commitTitle()
   }
 
-  function fitEmojiPicker(x: number, y: number): { x: number; y: number } {
-    const maxX = window.innerWidth - EMOJI_PICKER_WIDTH - EMOJI_PICKER_MARGIN
-    const maxY = window.innerHeight - EMOJI_PICKER_HEIGHT - EMOJI_PICKER_MARGIN
-    return {
-      x: Math.max(EMOJI_PICKER_MARGIN, Math.min(x, maxX)),
-      y: Math.max(EMOJI_PICKER_MARGIN, Math.min(y, maxY)),
+  let titleIcon = $derived(splitPageName(titleDraft.value).icon)
+  let titleText = $derived(splitPageName(titleDraft.value).title)
+
+  function titleWithIcon(text: string): string {
+    return `${titleIcon} ${text}`
+  }
+
+  function updateTitleText(text: string): void {
+    titleDraft.value = titleWithIcon(text)
+  }
+
+  function openTitleEmojiPicker(anchor: HTMLElement): void {
+    if (!selectedId || !pageCanWrite) return
+    emojiDrawer.openFor(anchor, { kind: 'page', pageId: selectedId })
+  }
+
+  function handleTitleInput(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement
+    const text = input.value
+    const data = (event as InputEvent).data
+    const caret = input.selectionStart ?? text.length
+    const before = text.slice(0, Math.max(0, caret - 1))
+    if (data === ':' && (before === '' || /\s$/.test(before))) {
+      const next = text.slice(0, caret - 1) + text.slice(caret)
+      input.value = next
+      updateTitleText(next)
+      openTitleEmojiPicker(input)
+      return
     }
-  }
-
-  function openEmojiPickerAt(
-    x: number,
-    y: number,
-    target: EmojiTarget,
-  ): void {
-    const position = fitEmojiPicker(x, y)
-    emojiPicker = { ...position, target }
-  }
-
-  function openEmojiPickerFor(
-    anchor: HTMLElement,
-    target: EmojiTarget,
-  ): void {
-    const rect = anchor.getBoundingClientRect()
-    openEmojiPickerAt(rect.left, rect.bottom + 8, target)
+    updateTitleText(text)
+    scheduleTitleCommit()
   }
 
   function openPageIconPicker(event: MouseEvent): void {
-    if (!selectedId) return
-    openEmojiPickerFor(event.currentTarget as HTMLElement, {
-      kind: 'page',
-      pageId: selectedId,
-    })
+    openTitleEmojiPicker(event.currentTarget as HTMLElement)
   }
 
   function openFolderIconPicker(event: Event, folderId: string): void {
-    openEmojiPickerFor(event.currentTarget as HTMLElement, {
+    emojiDrawer.openFor(event.currentTarget as HTMLElement, {
       kind: 'folder',
       folderId,
     })
   }
 
   async function setPageIcon(id: DocumentId, emoji: string): Promise<void> {
-    const next = pageNameWithIcon(pageTitles[id] ?? '📄 Untitled', emoji)
+    const base =
+      id === selectedId && initialLoaded
+        ? titleDraft.value
+        : (pageTitles[id] ?? '📄 Untitled')
+    const next = pageNameWithIcon(base, emoji)
     if (id === selectedId && crdt) {
       titleDraft.value = next
       pageTitles = { ...pageTitles, [id]: next }
@@ -3542,8 +3546,7 @@
   }
 
   async function chooseEmoji(emoji: string): Promise<void> {
-    const picker = emojiPicker
-    emojiPicker = null
+    const picker = emojiDrawer.take()
     if (!picker) return
     if (picker.target.kind === 'page') {
       await setPageIcon(picker.target.pageId, emoji)
@@ -10740,8 +10743,8 @@
         finishTableCellEdit()
         return
       }
-      if (emojiPicker) {
-        emojiPicker = null
+      if (emojiDrawer.open) {
+        emojiDrawer.close()
         return
       }
       if (confirmDialog) {
@@ -11503,15 +11506,26 @@
       <article class="page">
         <div class="page-title-row">
           {#if initialLoaded}
+            <button
+              type="button"
+              class="page-icon"
+              class:static={!pageCanWrite}
+              aria-label="Change page icon"
+              title="Change page icon"
+              disabled={!pageCanWrite}
+              onclick={openPageIconPicker}
+            >
+              {titleIcon}
+            </button>
             <input
               class="page-title-input"
               data-focus-key="title"
-              bind:value={titleDraft.value}
-              placeholder="📄 Untitled"
+              value={titleText}
+              placeholder="Untitled"
               aria-label="Page title"
               readonly={!pageCanWrite}
               onfocus={() => (titleEditing = true)}
-              oninput={scheduleTitleCommit}
+              oninput={handleTitleInput}
               onblur={saveTitle}
               onkeydown={(event) => {
                 if (event.key === 'Enter') {
@@ -12549,7 +12563,7 @@
             const x = menu.x
             const y = menu.y
             closeContextMenu()
-            openEmojiPickerAt(x, y, { kind: 'page', pageId })
+            emojiDrawer.openAt(x, y, { kind: 'page', pageId })
           }}
         >
           Change icon
@@ -12756,7 +12770,7 @@
             const x = menu.x
             const y = menu.y
             closeContextMenu()
-            openEmojiPickerAt(x, y, { kind: 'folder', folderId })
+            emojiDrawer.openAt(x, y, { kind: 'folder', folderId })
           }}
         >
           Change icon
@@ -12846,13 +12860,13 @@
   </div>
 {/if}
 
-{#if emojiPicker}
+{#if emojiDrawer.open}
   {#await import('./lib/EmojiPicker.svelte') then { default: EmojiPicker }}
     <EmojiPicker
-      x={emojiPicker.x}
-      y={emojiPicker.y}
+      x={emojiDrawer.open.x}
+      y={emojiDrawer.open.y}
       onpick={(emoji) => void chooseEmoji(emoji)}
-      onclose={() => (emojiPicker = null)}
+      onclose={() => emojiDrawer.close()}
     />
   {/await}
 {/if}
