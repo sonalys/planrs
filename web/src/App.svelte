@@ -8973,12 +8973,8 @@
       const updated = await api.updateUser(session.user_id, {
         username,
       })
-      session = { ...session, username: updated.username }
-      cacheJson('session', session)
-      updateLocalAuthIdentity()
-      profileUsername = updated.username
-      refreshCollaborationIdentity()
-      showNotice('Name updated.')
+      applyUserSummary(updated)
+      void refreshUserDirectory()
     } catch (error) {
       if (handleUnauthorized(error)) {
         closeSettings()
@@ -9036,6 +9032,27 @@
   function userInitial(user: UserSummary): string {
     const name = user.username.trim()
     return (name.slice(0, 1) || '?').toUpperCase()
+  }
+
+  /// Keep every cached representation of the user in sync after a rename so the
+  /// profile route, mentions, and management list update without a reload.
+  function applyUserSummary(updated: UserSummary): void {
+    managedUsers = managedUsers
+      .map((user) => (user.id === updated.id ? updated : user))
+      .sort((left, right) => left.username.localeCompare(right.username))
+    userDirectory = userDirectory.map((user) =>
+      user.id === updated.id
+        ? { id: updated.id, username: updated.username }
+        : user,
+    )
+    cacheJson('users', userDirectory)
+    if (session?.user_id === updated.id) {
+      session = { ...session, username: updated.username }
+      cacheJson('session', session)
+      updateLocalAuthIdentity()
+      profileUsername = updated.username
+      refreshCollaborationIdentity()
+    }
   }
 
   async function loadUsers(): Promise<void> {
@@ -9147,17 +9164,11 @@
         ...(edit.password !== '' ? { password: edit.password } : {}),
         ...(roleChange ? { role: edit.role } : {}),
       })
-      managedUsers = managedUsers
-        .map((user) => (user.id === updated.id ? updated : user))
-        .sort((left, right) => left.username.localeCompare(right.username))
-      if (session?.user_id === updated.id) {
-        session = { ...session, username: updated.username }
-        cacheJson('session', session)
-        updateLocalAuthIdentity()
-        if (edit.password !== '') saveLocalAuth(edit.password)
-        profileUsername = updated.username
-        refreshCollaborationIdentity()
+      applyUserSummary(updated)
+      if (session?.user_id === updated.id && edit.password !== '') {
+        saveLocalAuth(edit.password)
       }
+      void refreshUserDirectory()
       editingUser = null
       showNotice(`Updated ${updated.username}.`)
     } catch (error) {
