@@ -1968,6 +1968,17 @@ tr.property-editing td {
   outline: none;
 }
 
+/* A hard break at the end of a block has no following line box, so browsers
+   collapse it. This widget keeps the new line visible before the user types. */
+.rich-text-content .hard-break-fill {
+  pointer-events: none;
+  user-select: none;
+}
+
+.rich-text-content .hard-break-fill::after {
+  content: "\00a0";
+}
+
 .rich-text-content > :first-child {
   margin-top: 0;
 }

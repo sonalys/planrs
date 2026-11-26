@@ -18,7 +18,9 @@
   import Placeholder from '@tiptap/extension-placeholder'
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
+  import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
   import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
+  import { Decoration, DecorationSet } from '@tiptap/pm/view'
   import StarterKit from '@tiptap/starter-kit'
   import { yCursorPlugin } from '@tiptap/y-tiptap'
   import type { Awareness } from 'y-protocols/awareness'
@@ -374,6 +376,53 @@
       Color,
     ]
   }
+
+  function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
+    const decorations: Decoration[] = []
+    doc.descendants((node, position) => {
+      if (!node.isTextblock) return
+      if (node.lastChild?.type.name !== 'hardBreak') return false
+      const end = position + 1 + node.content.size
+      decorations.push(
+        Decoration.widget(
+          end,
+          () => {
+            const fill = document.createElement('span')
+            fill.className = 'hard-break-fill'
+            fill.setAttribute('aria-hidden', 'true')
+            return fill
+          },
+          { key: 'hard-break-fill', side: 1 },
+        ),
+      )
+      return false
+    })
+    return DecorationSet.create(doc, decorations)
+  }
+
+  const HardBreakFill = Extension.create({
+    name: 'hardBreakFill',
+    addProseMirrorPlugins() {
+      const key = new PluginKey<DecorationSet>('hardBreakFill')
+      return [
+        new Plugin<DecorationSet>({
+          key,
+          state: {
+            init: (_config, state) => hardBreakFillDecorations(state.doc),
+            apply: (transaction, current) =>
+              transaction.docChanged
+                ? hardBreakFillDecorations(transaction.doc)
+                : current,
+          },
+          props: {
+            decorations(state) {
+              return key.getState(state) ?? null
+            },
+          },
+        }),
+      ]
+    },
+  })
 
   function fragmentHasText(fragment: { toString(): string }): boolean {
     return (
@@ -1450,6 +1499,7 @@
           trailingNode: false,
           ...(collaboration ? { undoRedo: false } : {}),
         }),
+        HardBreakFill,
         DocumentReference,
         UserMention,
         LinkWithTitle.configure({
