@@ -1021,6 +1021,7 @@ mod wasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn note_document() -> CrdtDocument {
         let mut document = CrdtDocument::new();
@@ -1059,6 +1060,65 @@ mod tests {
         right.apply_update(&left_update).unwrap();
 
         assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+    }
+
+    #[test]
+    fn inline_reference_label_updates_reach_snapshot_and_upstream_replica() {
+        let section_id = planrs_api::PageSectionId::new().to_string();
+        let target_id = planrs_api::DocumentId::new().to_string();
+        let reference_section = |label: &str| {
+            json!({
+                "id": section_id,
+                "type": "text",
+                "value": format!(
+                    "<p>See <span data-doc-ref=\"{target_id}\" data-doc-property=\"title\" class=\"document-reference\">{label}</span></p>"
+                ),
+            })
+        };
+
+        let mut source = CrdtDocument::new();
+        source
+            .define_shape(
+                "page".into(),
+                BTreeMap::from([
+                    ("checklist".into(), SectionType::Array),
+                    ("scratch".into(), SectionType::String),
+                ]),
+            )
+            .unwrap();
+        source
+            .set_page_sections(Value::Array(vec![reference_section("Cached title")]))
+            .unwrap();
+
+        let mut upstream = CrdtDocument::new();
+        upstream.apply_update(&source.encode_state()).unwrap();
+
+        source
+            .set_page_section(&section_id, reference_section("Resolved title"))
+            .unwrap();
+
+        let snapshot = source.snapshot().unwrap();
+        assert_eq!(
+            snapshot.page_sections[0]["value"],
+            reference_section("Resolved title")["value"]
+        );
+        assert!(
+            snapshot.page_sections[0]["value"]
+                .as_str()
+                .unwrap()
+                .contains("Resolved title")
+        );
+
+        upstream.apply_update(&source.encode_state()).unwrap();
+        let upstream_snapshot = upstream.snapshot().unwrap();
+        assert_eq!(
+            upstream_snapshot.page_sections[0]["value"],
+            reference_section("Resolved title")["value"]
+        );
+        assert_eq!(
+            upstream_snapshot.page_sections[0]["value"],
+            snapshot.page_sections[0]["value"]
+        );
     }
 
     #[test]

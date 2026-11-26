@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'svelte'
+import { documentId } from './ids'
 import RichTextEditor from './RichTextEditor.svelte'
 
 async function setup(
@@ -9,7 +10,7 @@ async function setup(
 ) {
   const onchange = vi.fn()
   const onEnterAtEnd = vi.fn()
-  render(RichTextEditor, {
+  const rendered = render(RichTextEditor, {
     value: 'Hello',
     onchange,
     onEnterAtEnd,
@@ -17,7 +18,7 @@ async function setup(
   })
   const editor = await screen.findByRole('textbox', { name: 'Rich text' })
   await userEvent.click(editor)
-  return { editor, onchange, onEnterAtEnd }
+  return { ...rendered, editor, onchange, onEnterAtEnd }
 }
 
 describe('RichTextEditor', () => {
@@ -47,5 +48,35 @@ describe('RichTextEditor', () => {
     await waitFor(() => expect(onchange).toHaveBeenCalled())
     expect(onchange.mock.calls.at(-1)?.[0]).toContain('<br')
     expect(onEnterAtEnd).not.toHaveBeenCalled()
+  })
+
+  it('emits resolved inline reference labels for CRDT persistence', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000099')
+    const onchange = vi.fn()
+    const html = (label: string) =>
+      `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">${label}</span></p>`
+    const rendered = render(RichTextEditor, {
+      value: html('Cached title'),
+      referenceValues: { [`${referenceId}||title`]: 'Cached title' },
+      onchange,
+    })
+    await screen.findByRole('textbox', { name: 'Rich text' })
+
+    onchange.mockClear()
+    await rendered.rerender({
+      value: html('Cached title'),
+      referenceValues: { [`${referenceId}||title`]: 'Resolved title' },
+      onchange,
+    })
+
+
+    await waitFor(() => {
+      const latest = onchange.mock.calls.at(-1)?.[0] ?? ''
+      expect(latest).toContain('Resolved title')
+    })
+    const latest = onchange.mock.calls.at(-1)?.[0] as string
+    expect(latest).toContain(`data-doc-ref="${referenceId}"`)
+    expect(latest).toContain('data-doc-property="title"')
+    expect(latest).not.toContain('Cached title')
   })
 })

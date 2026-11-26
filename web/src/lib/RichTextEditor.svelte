@@ -93,9 +93,9 @@
     parseHTML() {
       return [{ tag: 'span[data-doc-ref]' }]
     },
-    renderHTML({ HTMLAttributes }) {
+    renderHTML({ node, HTMLAttributes }) {
       const label =
-        typeof HTMLAttributes.label === 'string' ? HTMLAttributes.label : ''
+        typeof node.attrs.label === 'string' ? node.attrs.label : ''
       const { label: _label, ...attributes } = HTMLAttributes
       return [
         'span',
