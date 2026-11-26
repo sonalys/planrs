@@ -9,7 +9,7 @@
   } from './checklist'
   import type RichTextEditor from './RichTextEditor.svelte'
   import type { AwarenessSelection } from './awareness'
-  import RemoteTextSelection from './RemoteTextSelection.svelte'
+  import { remoteSelectionRects } from './textSelection'
   import Icon from './Icon.svelte'
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
@@ -111,9 +111,10 @@
       {@const selectionKey = item.labelIsProperty
         ? `checklist:${item.targetId}`
         : null}
-      {@const rowSelections = selectionKey
-        ? (remoteSelections[selectionKey] ?? [])
-        : []}
+      {@const rowSelections =
+        selectionKey && item.label !== REDACTED_REFERENCE
+          ? (remoteSelections[selectionKey] ?? [])
+          : []}
       <div
         class="check-row"
         role="listitem"
@@ -154,6 +155,7 @@
           data-focus-key={`checklist:${item.targetId}`}
           data-selection-key={selectionKey ?? undefined}
           data-selection-private={selectionKey ? 'true' : undefined}
+          use:remoteSelectionRects={rowSelections}
         >
           {#if item.label === REDACTED_REFERENCE}
             <div class="redacted-checklist-label" title={REDACTED_REASON}>
@@ -199,15 +201,6 @@
             <div class="rich-text-loading" aria-hidden="true"></div>
           {/if}
         </div>
-        {#if rowSelections.length > 0}
-          <RemoteTextSelection
-            text=""
-            selections={rowSelections}
-            fallback="chip"
-            mode="chip"
-            chipLayout="inline"
-          />
-        {/if}
         {#if itemCanWrite(item) && canWriteSource()}
           <button
             type="button"

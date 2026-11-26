@@ -1,4 +1,8 @@
-import { MAX_SELECTION_CONTEXT, resolveTextSelection } from './awareness'
+import {
+  MAX_SELECTION_CONTEXT,
+  resolveTextSelection,
+  type AwarenessSelection,
+} from './awareness'
 
 /**
  * Keep the caret and selection in a plain text field when the value changes
@@ -111,13 +115,21 @@ export function preserveTextSelection(node: TextField) {
   }
 }
 
-const REMOTE_OVERLAY_SELECTOR =
-  '.remote-text-selections, .remote-selection-chips'
+const IGNORED_SELECTION_SELECTOR = [
+  '.remote-text-selections',
+  '.remote-selection-chips',
+  '.remote-selection-rects',
+  '.rich-text-toolbar',
+  '.tiptap-bubble-menu',
+  '.rich-text-link-panel',
+  '.rich-text-colors',
+  '.rich-text-loading',
+].join(', ')
 
 /** Clone a content element without remote selection overlays. */
 export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
   const clone = root.cloneNode(true) as HTMLElement
-  for (const overlay of clone.querySelectorAll(REMOTE_OVERLAY_SELECTOR)) {
+  for (const overlay of clone.querySelectorAll(IGNORED_SELECTION_SELECTOR)) {
     overlay.remove()
   }
   return clone
@@ -142,7 +154,7 @@ export function selectionOffsetWithin(
     return null
   }
   const fragment = range.cloneContents()
-  for (const overlay of fragment.querySelectorAll(REMOTE_OVERLAY_SELECTOR)) {
+  for (const overlay of fragment.querySelectorAll(IGNORED_SELECTION_SELECTOR)) {
     overlay.remove()
   }
   let value = fragment.textContent ?? ''
@@ -151,4 +163,155 @@ export function selectionOffsetWithin(
     value = value.slice(leading)
   }
   return value.length
+}
+
+function textNodesWithoutOverlays(root: HTMLElement): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node.parentElement?.closest(IGNORED_SELECTION_SELECTOR)) continue
+    nodes.push(node)
+  }
+  return nodes
+}
+
+function rangeForOffsets(
+  root: HTMLElement,
+  start: number,
+  end: number,
+): Range | null {
+  const nodes = textNodesWithoutOverlays(root)
+  let position = 0
+  let startNode: Text | null = null
+  let startOffset = 0
+  let endNode: Text | null = null
+  let endOffset = 0
+  for (const node of nodes) {
+    const length = node.data.length
+    if (!startNode && start <= position + length) {
+      startNode = node
+      startOffset = Math.max(0, start - position)
+    }
+    if (!endNode && end <= position + length) {
+      endNode = node
+      endOffset = Math.max(0, end - position)
+      break
+    }
+    position += length
+  }
+  if (!startNode) return null
+  if (!endNode) {
+    const last = nodes[nodes.length - 1]
+    if (!last) return null
+    endNode = last
+    endOffset = last.data.length
+  }
+  const range = document.createRange()
+  range.setStart(startNode, startOffset)
+  range.setEnd(endNode, endOffset)
+  return range
+}
+
+/**
+ * Draw remote selections over DOM-rendered text using only their offsets.
+ * This is used for reference-backed labels where sending the selected text
+ * would leak source document content to readers who only see a redaction.
+ */
+export function remoteSelectionRects(
+  node: HTMLElement,
+  initial: AwarenessSelection[],
+) {
+  let selections = initial
+  let frame = 0
+  const overlay = document.createElement('div')
+  overlay.className = 'remote-selection-rects'
+  overlay.setAttribute('aria-hidden', 'true')
+  node.appendChild(overlay)
+
+  const draw = () => {
+    overlay.replaceChildren()
+    const text = withoutRemoteOverlays(node).textContent ?? ''
+    for (const [index, selection] of selections.entries()) {
+      const range = resolveTextSelection(text, selection)
+      if (!range) continue
+      const domRange = rangeForOffsets(node, range.start, range.end)
+      if (!domRange) continue
+      let rects = [...domRange.getClientRects()]
+      if (rects.length === 0) {
+        const rect = domRange.getBoundingClientRect()
+        if (rect.width || rect.height) rects = [rect]
+      }
+      if (rects.length === 0) continue
+      const nodeRect = node.getBoundingClientRect()
+      const collapsed = range.start === range.end
+      for (const rect of rects) {
+        const block = document.createElement('div')
+        block.className = collapsed
+          ? 'remote-selection-rect caret'
+          : 'remote-selection-rect'
+        block.style.setProperty('--remote-selection-color', selection.color)
+        block.style.left = `${rect.left - nodeRect.left + node.scrollLeft}px`
+        block.style.top = `${rect.top - nodeRect.top + node.scrollTop}px`
+        block.style.width = `${collapsed ? 2 : rect.width}px`
+        block.style.height = `${rect.height}px`
+        overlay.appendChild(block)
+      }
+      const first = rects[0]
+      const label = document.createElement('span')
+      label.className = 'remote-selection-label'
+      label.textContent = selection.name
+      label.style.setProperty('--remote-selection-color', selection.color)
+      label.style.left = `${first.left - nodeRect.left + node.scrollLeft}px`
+      label.style.top = `${first.top - nodeRect.top + node.scrollTop - 18 - index * 12}px`
+      overlay.appendChild(label)
+    }
+  }
+
+  const schedule = () => {
+    if (frame) return
+    if (typeof requestAnimationFrame === 'function') {
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        draw()
+      })
+    } else {
+      frame = setTimeout(draw, 0) as unknown as number
+    }
+  }
+
+  const mutations = new MutationObserver((records) => {
+    if (records.every((record) => overlay.contains(record.target))) return
+    schedule()
+  })
+  mutations.observe(node, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+  })
+  const resize =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(schedule)
+      : null
+  resize?.observe(node)
+
+  draw()
+  return {
+    update(next: AwarenessSelection[]) {
+      selections = next
+      schedule()
+    },
+    destroy() {
+      if (frame) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(frame)
+        } else {
+          clearTimeout(frame)
+        }
+      }
+      mutations.disconnect()
+      resize?.disconnect()
+      overlay.remove()
+    },
+  }
 }

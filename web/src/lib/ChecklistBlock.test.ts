@@ -96,7 +96,7 @@ function setup(
 }
 
 describe('ChecklistBlock', () => {
-  it('shows a selection chip for linked property labels', () => {
+  it('mounts a range overlay for linked property labels', () => {
     const linked = item({ labelIsProperty: true })
     setup({
       items: [linked],
@@ -116,8 +116,9 @@ describe('ChecklistBlock', () => {
       },
     })
 
-    expect(screen.getByText('Alice')).toBeInTheDocument()
-    expect(screen.getByText('selecting')).toBeInTheDocument()
+    expect(
+      document.querySelector('.check-label-editor .remote-selection-rects'),
+    ).toBeInTheDocument()
   })
 
   it('renders items with their checked state and plain-text labels', () => {

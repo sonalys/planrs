@@ -1946,6 +1946,28 @@ tr.property-editing td {
   pointer-events: none;
 }
 
+.remote-selection-rects {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.remote-selection-rect {
+  position: absolute;
+  border-radius: 2px;
+  background: color-mix(
+    in srgb,
+    var(--remote-selection-color, var(--accent)) 32%,
+    transparent
+  );
+}
+
+.remote-selection-rect.caret {
+  border-radius: 1px;
+  background: var(--remote-selection-color, var(--accent));
+}
+
 .remote-selection-chips {
   position: absolute;
   top: 2px;
@@ -2869,6 +2891,7 @@ tr.property-editing td {
 }
 
 .check-label-editor {
+  position: relative;
   min-width: 0;
 }
 

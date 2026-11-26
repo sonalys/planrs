@@ -88,6 +88,18 @@ describe('selection text offsets', () => {
     cell.remove()
   })
 
+  it('ignores rich text editor chrome when measuring content', () => {
+    const root = document.createElement('div')
+    root.innerHTML =
+      '<p>Open the Feature tour</p>' +
+      '<div class="rich-text-toolbar">B I U</div>' +
+      '<div class="rich-text-link-panel">link</div>' +
+      '<div class="remote-selection-rects">overlay</div>'
+    expect(withoutRemoteOverlays(root).textContent).toBe(
+      'Open the Feature tour',
+    )
+  })
+
   it('ignores overlays and template whitespace in table cell offsets', () => {
     const { cell, text } = tableCell()
     expect(selectionOffsetWithin(cell, text, 0)).toBe(0)
