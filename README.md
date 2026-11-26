@@ -6,8 +6,22 @@ Docker Compose starts the app and PostgreSQL 19 with a persistent database
 volume. Its default credentials are for local development only.
 
 ```sh
-docker compose up --build
+make up-build   # build the server image and start the stack
 ```
+
+`make up` starts the stack with the already-built `planrs:local` image, and
+`make image IMAGE=<registry>/<owner>/planrs TAG=<tag>` builds another reference.
+`docker compose up --build` still works where Docker BuildKit is available.
+Run `make help` for the full target list.
+
+## Container image and CI
+
+`.gitea/workflows/ci.yml` checks Rust formatting, runs clippy and the test
+suite, type-checks and builds the web app, and builds the container through the
+same `make image` recipe. Pushes to `main` and `v*` tags publish the image to
+the Gitea container registry as `<server>/<owner>/planrs`; set the repository
+variable `REGISTRY` to override the registry host. The image serves the API and
+WebSocket endpoints; the web frontend is built and served separately.
 
 The app runs database migrations at startup. The migration history is a single
 baseline schema for the current pre-release data model; recreate the Postgres
@@ -526,7 +540,7 @@ subscription modes, reference diagnostics, event history, protocol log, stress
 checks, and a live editor for the page-index tree.
 
 ```sh
-docker compose up --build   # in one terminal
+make up-build   # in one terminal
 cd web && bun install && bun run dev
 ```
 

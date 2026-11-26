@@ -1,5 +1,6 @@
 services:
   app:
+    image: ${PLANRS_IMAGE:-planrs:local}
     build:
       context: .
     environment:

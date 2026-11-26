@@ -1,0 +1,64 @@
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+IMAGE ?= planrs
+TAG ?= local
+IMAGE_REF := $(IMAGE):$(TAG)
+COMPOSE ?= docker compose
+# Podman's Docker socket has no BuildKit worker, so use the classic builder
+# there. Override with DOCKER_BUILDKIT=1 when BuildKit is available.
+DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/null \
+	| grep -q 'Podman Engine' && echo 0 || echo 1)
+
+.PHONY: help image image-push up up-build down reset logs ps \
+	test fmt-check clippy web-install web-check web-build check verify
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
+		/^[a-zA-Z0-9_-]+:.*##/ {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+image: ## Build the server container image
+	DOCKER_BUILDKIT=$(DOCKER_BUILDKIT) docker build --tag $(IMAGE_REF) .
+
+image-push: image ## Build and push the container image
+	docker push $(IMAGE_REF)
+
+up: ## Start the compose stack with the built image
+	PLANRS_IMAGE=$(IMAGE_REF) $(COMPOSE) up -d
+
+up-build: image ## Build the image and start the stack
+	PLANRS_IMAGE=$(IMAGE_REF) $(COMPOSE) up -d
+
+down: ## Stop the compose stack
+	$(COMPOSE) down
+
+reset: ## Stop the stack and delete the Postgres volume
+	$(COMPOSE) down -v
+
+logs: ## Follow the application logs
+	$(COMPOSE) logs -f app
+
+ps: ## Show the compose stack status
+	$(COMPOSE) ps
+
+test: ## Run the Rust test suite
+	cargo test --workspace --all-targets
+
+fmt-check: ## Check Rust formatting
+	cargo fmt --all --check
+
+clippy: ## Lint Rust with warnings as errors
+	cargo clippy --workspace --all-targets -- -D warnings
+
+web-install: ## Install the web dependencies
+	cd web && bun install --frozen-lockfile
+
+web-check: ## Type-check the web application
+	cd web && bun run check
+
+web-build: ## Build the web application
+	cd web && bun run build
+
+check: fmt-check clippy test web-check ## Run the full CI check set
+
+verify: check web-build ## Run CI checks and a production web build

@@ -1,3 +1,9 @@
 .git
+.github
+.gitea
 .env
+.env.*
 target
+web
+node_modules
+README.md
