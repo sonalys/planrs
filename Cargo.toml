@@ -47,6 +47,8 @@ wasm-bindgen = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
+futures-util = "0.3.34"
+tokio-tungstenite = "0.29.0"
 
 [profile.release]
 lto = "thin"

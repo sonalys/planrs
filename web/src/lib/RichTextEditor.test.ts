@@ -79,4 +79,69 @@ describe('RichTextEditor', () => {
     expect(latest).toContain('data-doc-property="title"')
     expect(latest).not.toContain('Cached title')
   })
+
+  it('keeps two sessions on the same page in sync and updates their references', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000098')
+    const html = (label: string) =>
+      `<p>Shared page <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">${label}</span></p>`
+    const initial = html('Cached title')
+    const cachedReferences = { [`${referenceId}||title`]: 'Cached title' }
+    const onchangeA = vi.fn()
+    const onchangeB = vi.fn()
+    const sessionA = render(RichTextEditor, {
+      value: initial,
+      referenceValues: cachedReferences,
+      onchange: onchangeA,
+    })
+    const sessionB = render(RichTextEditor, {
+      value: initial,
+      referenceValues: cachedReferences,
+      onchange: onchangeB,
+    })
+    const editorA = sessionA.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    const editorB = sessionB.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editorA || !editorB) throw new Error('editors not found')
+    await waitFor(() => {
+      expect(editorA).toHaveTextContent('Cached title')
+      expect(editorB).toHaveTextContent('Cached title')
+    })
+
+    onchangeA.mockClear()
+    await userEvent.click(editorA)
+    await userEvent.keyboard('!')
+    await waitFor(() => {
+      expect(onchangeA.mock.calls.at(-1)?.[0] ?? '').toContain('!')
+    })
+    const propagated = onchangeA.mock.calls.at(-1)?.[0] as string
+    await sessionB.rerender({
+      value: propagated,
+      referenceValues: cachedReferences,
+      onchange: onchangeB,
+    })
+    await waitFor(() => {
+      expect(editorB).toHaveTextContent('!')
+    })
+
+    const resolvedReferences = {
+      [`${referenceId}||title`]: 'Resolved title',
+    }
+    await sessionA.rerender({
+      value: propagated,
+      referenceValues: resolvedReferences,
+      onchange: onchangeA,
+    })
+    await sessionB.rerender({
+      value: propagated,
+      referenceValues: resolvedReferences,
+      onchange: onchangeB,
+    })
+    await waitFor(() => {
+      expect(editorA).toHaveTextContent('Resolved title')
+      expect(editorB).toHaveTextContent('Resolved title')
+    })
+  })
 })

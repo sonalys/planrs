@@ -3350,9 +3350,112 @@ mod tests {
             InMemoryAccessRepository, InMemoryDocumentRepository, InMemorySessionRepository,
             InMemoryUserRepository,
         },
-        ports::repository::{SessionRepository, User, UserRepository},
+        ports::repository::{
+            AccessRepository, DocumentRepository, SessionRepository, User, UserRepository,
+        },
     };
     use axum::body::to_bytes;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio::{
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+    use tokio_tungstenite::{
+        MaybeTlsStream, WebSocketStream, connect_async,
+        tungstenite::{Message as ClientMessage, client::IntoClientRequest, http::header::COOKIE},
+    };
+
+    type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    async fn connect_client(url: &str, session_token: &str) -> ClientSocket {
+        let mut request = url.into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(COOKIE, format!("session={session_token}").parse().unwrap());
+        let (socket, _) = connect_async(request).await.unwrap();
+        socket
+    }
+
+    async fn send_json(socket: &mut ClientSocket, message: Value) {
+        socket
+            .send(ClientMessage::Text(message.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn next_message(socket: &mut ClientSocket) -> ClientMessage {
+        timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("websocket message timed out")
+            .expect("websocket closed")
+            .expect("websocket error")
+    }
+
+    async fn receive_binary(socket: &mut ClientSocket) -> Vec<u8> {
+        loop {
+            match next_message(socket).await {
+                ClientMessage::Binary(bytes) => return bytes.to_vec(),
+                ClientMessage::Text(text) => {
+                    let message: Value = serde_json::from_str(&text).unwrap();
+                    assert_ne!(message["type"], json!("error"), "{message}");
+                }
+                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                ClientMessage::Close(_) => panic!("websocket closed before binary update"),
+            }
+        }
+    }
+
+    async fn subscribe_stream(socket: &mut ClientSocket, document_id: DocumentId) -> Vec<u8> {
+        send_json(
+            socket,
+            json!({
+                "type": "subscribe",
+                "document_id": document_id,
+                "mode": { "kind": "stream" }
+            }),
+        )
+        .await;
+        loop {
+            match next_message(socket).await {
+                ClientMessage::Text(text) => {
+                    let message: Value = serde_json::from_str(&text).unwrap();
+                    assert_ne!(message["type"], json!("error"), "{message}");
+                    if message["type"] == json!("subscribed") {
+                        break;
+                    }
+                }
+                ClientMessage::Binary(_) => {}
+                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                ClientMessage::Close(_) => panic!("websocket closed before subscription"),
+            }
+        }
+        receive_binary(socket).await
+    }
+
+    async fn document_snapshot(
+        documents: &InMemoryDocumentRepository,
+        document_id: DocumentId,
+    ) -> crate::crdt::CrdtSnapshot {
+        documents
+            .load_document(document_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .snapshot()
+            .unwrap()
+    }
+
+    fn text_with_reference(section_id: &str, target_id: &str, label: &str) -> Value {
+        json!({
+            "id": section_id,
+            "type": "text",
+            "value": format!(
+                "<p>See <span data-doc-ref=\"{target_id}\" data-doc-property=\"title\" class=\"document-reference\">{label}</span></p>"
+            )
+        })
+    }
 
     fn test_state() -> Arc<AppState> {
         Arc::new(AppState {
@@ -4168,6 +4271,149 @@ mod tests {
             event.section_changes[0].value,
             Some(serde_json::json!("Bob"))
         );
+    }
+
+    #[tokio::test]
+    async fn two_websocket_sessions_share_inline_reference_updates() {
+        let users = Arc::new(InMemoryUserRepository::new());
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let sessions = Arc::new(InMemorySessionRepository::default());
+        let access = Arc::new(InMemoryAccessRepository::default());
+
+        let alice = User::builder()
+            .username("alice".to_string())
+            .password("alice-password".to_string())
+            .build();
+        let bob = User::builder()
+            .username("bob".to_string())
+            .password("bob-password".to_string())
+            .build();
+        for user in [&alice, &bob] {
+            users.create_user(user).await.unwrap();
+        }
+        let alice_token = "alice-session-token";
+        let bob_token = "bob-session-token";
+        for (token, user) in [(alice_token, &alice), (bob_token, &bob)] {
+            sessions
+                .create_session(&hash_session_token(token), user.id)
+                .await
+                .unwrap();
+        }
+
+        let document = documents
+            .create_document(&serde_json::json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Shared page"
+            }))
+            .await
+            .unwrap();
+        for user in [&alice, &bob] {
+            access
+                .set_relation(
+                    &SubjectId::user(user.id),
+                    "document",
+                    &document.id.to_string(),
+                    "editor",
+                )
+                .await
+                .unwrap();
+        }
+
+        let section_id = planrs_api::PageSectionId::new().to_string();
+        let reference_target = DocumentId::new().to_string();
+        let mut initial = CrdtDocument::new();
+        initial
+            .define_shape(
+                "page".into(),
+                BTreeMap::from([
+                    ("checklist".into(), SectionType::Array),
+                    ("scratch".into(), SectionType::String),
+                ]),
+            )
+            .unwrap();
+        initial
+            .set_page_sections(json!([text_with_reference(
+                &section_id,
+                &reference_target,
+                "Cached title"
+            )]))
+            .unwrap();
+        let initial_state = initial.encode_state();
+        let initial_state_vector = initial.state_vector();
+        documents
+            .append_update(document.id, alice.id, &initial_state)
+            .await
+            .unwrap();
+
+        let app = with_web_dir(
+            Dependencies {
+                user_repository: users,
+                document_repository: documents.clone(),
+                session_repository: sessions,
+                access_repository: access,
+            },
+            std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("ws://{address}/api/ws");
+
+        let mut alice_socket = connect_client(&url, alice_token).await;
+        let mut bob_socket = connect_client(&url, bob_token).await;
+        let alice_initial_update = subscribe_stream(&mut alice_socket, document.id).await;
+        let bob_initial_update = subscribe_stream(&mut bob_socket, document.id).await;
+        for bytes in [&alice_initial_update, &bob_initial_update] {
+            let mut replica = CrdtDocument::new();
+            replica.apply_update(&bytes[DOCUMENT_ID_BYTES..]).unwrap();
+            assert_eq!(
+                replica.snapshot().unwrap().page_sections[0]["value"],
+                text_with_reference(&section_id, &reference_target, "Cached title")["value"]
+            );
+        }
+
+        let mut alice_document = CrdtDocument::new();
+        alice_document.apply_update(&initial_state).unwrap();
+        alice_document
+            .set_page_section(
+                &section_id,
+                text_with_reference(&section_id, &reference_target, "Resolved title"),
+            )
+            .unwrap();
+        let update = alice_document.encode_state_since(&initial_state_vector);
+        let mut frame = document.id.as_uuid().as_bytes().to_vec();
+        frame.extend_from_slice(&update);
+        alice_socket
+            .send(ClientMessage::Binary(frame.into()))
+            .await
+            .unwrap();
+
+        let alice_update = receive_binary(&mut alice_socket).await;
+        let bob_update = receive_binary(&mut bob_socket).await;
+        assert_eq!(alice_update, bob_update);
+        assert_eq!(
+            &alice_update[..DOCUMENT_ID_BYTES],
+            document.id.as_uuid().as_bytes()
+        );
+        for update in [&alice_update, &bob_update] {
+            let mut replica = CrdtDocument::new();
+            replica.apply_update(&initial_state).unwrap();
+            replica.apply_update(&update[DOCUMENT_ID_BYTES..]).unwrap();
+            let snapshot = replica.snapshot().unwrap();
+            assert_eq!(
+                snapshot.page_sections[0]["value"],
+                text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
+            );
+        }
+
+        let upstream = document_snapshot(&documents, document.id).await;
+        assert_eq!(
+            upstream.page_sections[0]["value"],
+            text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
+        );
+
+        server.abort();
     }
 
     #[tokio::test]
