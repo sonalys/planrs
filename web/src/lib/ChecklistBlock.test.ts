@@ -173,6 +173,24 @@ describe('ChecklistBlock', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('keeps the label read-only when the target document cannot be written', async () => {
+    const { onToggle } = setup({
+      items: [item({ loaded: true })],
+      itemCanWrite: false,
+    })
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Mark Write tests complete',
+    })
+    expect(checkbox).toBeDisabled()
+    await userEvent.click(checkbox)
+    expect(onToggle).not.toHaveBeenCalled()
+
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+    expect(editor).toHaveAttribute('contenteditable', 'false')
+  })
+
   it('hides add actions when the source cannot be written', () => {
     setup({ canWriteSource: false })
 

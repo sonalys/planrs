@@ -36,6 +36,19 @@ describe('PropertyValueDisplay references', () => {
     expect(onOpenDocument).not.toHaveBeenCalled()
   })
 
+  it('redacts any value when the source document is unreadable', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'string', value: 'Secret row value' },
+      documents: [{ id: READABLE, title: 'Readable page' }],
+      redacted: true,
+      onOpenDocument: vi.fn(),
+    })
+
+    const redacted = screen.getByText(REDACTED_REFERENCE)
+    expect(redacted).toHaveAttribute('title', REDACTED_REASON)
+    expect(screen.queryByText('Secret row value')).not.toBeInTheDocument()
+  })
+
   it('redacts an already-redacted reference value', () => {
     render(PropertyValueDisplay, {
       value: { type: 'reference', value: REDACTED_REFERENCE },

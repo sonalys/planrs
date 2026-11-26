@@ -19,6 +19,8 @@
     users?: UserOption[]
     onOpenDocument: (id: DocumentId) => void
     onOpenUser?: (id: UserId) => void
+    /** Hide the value entirely, for example when its source page is unreadable. */
+    redacted?: boolean
   }
 
   let {
@@ -27,6 +29,7 @@
     users = [],
     onOpenDocument,
     onOpenUser,
+    redacted = false,
   }: Props = $props()
 
   type PropertyType =
@@ -222,7 +225,11 @@
 {/snippet}
 
 {#snippet content()}
-  {#if entry.type === 'list'}
+  {#if redacted}
+    <span class="property-reference-redacted" title={REDACTED_REASON}>
+      {REDACTED_REFERENCE}
+    </span>
+  {:else if entry.type === 'list'}
     {@const items = listValues(entry.value)}
     {#if items.length === 0}
       <span class="muted">Empty</span>

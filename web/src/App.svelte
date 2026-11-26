@@ -144,6 +144,13 @@
     type PageReference,
   } from './lib/references'
   import { positionFloatingPanel } from './lib/floatingPanel'
+  import {
+    tableCellCanWrite as linkedTableCellCanWrite,
+    tableCellConfig as linkedTableCellConfig,
+    tableCellKey,
+    tableCellRedacted as linkedTableCellRedacted,
+    tableCellSourceId as linkedTableCellSourceId,
+  } from './lib/tableCells'
   import { avatarColor, COLLAB_COLORS } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
   import { displayValue, formatTime, logTone, updateBytes } from './lib/format'
@@ -3707,11 +3714,11 @@
     item: ChecklistItemState,
     path: string,
     value: unknown,
-  ): Promise<void> {
-    if (path === '') return
+  ): Promise<boolean> {
+    if (path === '') return false
     if (!checklistItemCanWrite(item)) {
       showNotice('You have read-only access to this checklist item.')
-      return
+      return false
     }
     const isProperty = checklistEntryPathIsProperty(item, path)
     const next = isProperty
@@ -3734,7 +3741,7 @@
             patchReference(item.key, { value: next, present: true })
           }
         }
-        return
+        return true
       } catch {
         // Fall back to a one-off socket if the subscription is not writable.
       }
@@ -3750,8 +3757,10 @@
         },
         isProperty ? 'properties' : path,
       )
+      return true
     } catch (error) {
       editorError = errorText(error)
+      return false
     }
   }
 
@@ -4096,7 +4105,7 @@
       item.mapping.label,
     )
     const next = isProperty ? richTextToPlainText(value) : value
-    await updateChecklistValue(item, item.mapping.label, next)
+    if (!(await updateChecklistValue(item, item.mapping.label, next))) return
     if (isProperty && item.mapping.label === 'title') {
       const title = typeof next === 'string' ? next : ''
       pageTitles = { ...pageTitles, [item.targetId]: title }
@@ -4124,22 +4133,18 @@
     return isLocalRowId(rowRef)
   }
 
-  function tableCellKey(rowRef: TableRowKey, columnId: ColumnId): string {
-    return `${rowRef}|${columnId}`
-  }
-
   function tableCellConfig(
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): TableCellConfig | null {
-    return tableConfig.cells[tableCellKey(rowRef, column.id)] ?? null
+    return linkedTableCellConfig(tableConfig, rowRef, column)
   }
 
   function tableCellSourceId(
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): DocumentId | null {
-    return tableCellConfig(rowRef, column)?.$ref ?? null
+    return linkedTableCellSourceId(tableConfig, rowRef, column)
   }
 
   function tableCellValueFrom(
@@ -4147,7 +4152,7 @@
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): unknown {
-    const cell = config.cells[tableCellKey(rowRef, column.id)]
+    const cell = linkedTableCellConfig(config, rowRef, column)
     if (!cell) return undefined
     if (cell.path === '' || cell.path === 'title') {
       return { type: 'reference', value: { $ref: cell.$ref } }
@@ -4184,8 +4189,29 @@
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): boolean {
-    const source = tableCellSourceId(rowRef, column)
-    return source !== null && canWriteReference(source)
+    return (
+      pageCanWrite &&
+      linkedTableCellCanWrite(
+        tableConfig,
+        rowRef,
+        column,
+        canWriteReference,
+      )
+    )
+  }
+
+  function tableCellRedacted(
+    config: TableSectionConfig,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): boolean {
+    return linkedTableCellRedacted(
+      config,
+      rowRef,
+      column,
+      canReadReference,
+      tableDocRedacted,
+    )
   }
 
   function startTableCellEdit(
@@ -4270,7 +4296,7 @@
       openTableCellSetup(rowRef, column)
       return
     }
-    if (!canWriteReference(cell.$ref)) {
+    if (!tableCellCanWrite(rowRef, column)) {
       showNotice('You do not have write access to that document.')
       return
     }
@@ -4366,11 +4392,26 @@
       tableDocRedacted = redacted
     }
     for (const id of required) {
-      if (tableDocSockets.has(id)) continue
       if (!canReadReference(id, selectedId ?? undefined)) {
-        tableDocRedacted = { ...tableDocRedacted, [id]: true }
+        const existing = tableDocSockets.get(id)
+        if (existing) {
+          existing.close()
+          tableDocSockets.delete(id)
+          const values = { ...tableDocValues }
+          delete values[id]
+          tableDocValues = values
+        }
+        if (!tableDocRedacted[id]) {
+          tableDocRedacted = { ...tableDocRedacted, [id]: true }
+        }
         continue
       }
+      if (tableDocRedacted[id]) {
+        const redacted = { ...tableDocRedacted }
+        delete redacted[id]
+        tableDocRedacted = redacted
+      }
+      if (tableDocSockets.has(id)) continue
       const socket = new DocumentSocket(
         id,
         { kind: 'sections', sections: ['properties'] },
@@ -4404,6 +4445,8 @@
     const section = tableSection
     const config = tableConfig
     const view = viewTableConfig
+    accessRelations
+    accessControl
     tableDocValues
     if (!page || (!section && !view)) {
       stopTableSubscriptions()
@@ -9752,14 +9795,16 @@
   )}
   {#if config && column}
     {@const cellValue = viewTableCellValue(config, row.$ref, column)}
+    {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
     <div class="table-cell">
-      {#if cellValue === undefined}
+      {#if cellValue === undefined && !cellRedacted}
         <span class="muted">—</span>
       {:else}
         <PropertyValueDisplay
           value={cellValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
+          redacted={cellRedacted}
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />
@@ -9775,6 +9820,7 @@
   )}
   {#if column}
     {@const cellValue = tableCellValue(row.$ref, column)}
+    {@const cellRedacted = tableCellRedacted(tableConfig, row.$ref, column)}
     {@const editing =
       pageCanWrite &&
       tableCellEdit?.rowRef === row.$ref &&
@@ -9805,13 +9851,14 @@
           }
         : undefined}
     >
-      {#if cellValue === undefined}
+      {#if cellValue === undefined && !cellRedacted}
         <span class="muted">—</span>
       {:else}
         <PropertyValueDisplay
           value={cellValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
+          redacted={cellRedacted}
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />

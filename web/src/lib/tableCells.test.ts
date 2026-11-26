@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import {
+  tableCellCanWrite,
+  tableCellConfig,
+  tableCellKey,
+  tableCellRedacted,
+  tableCellSourceId,
+} from './tableCells'
+import { newColumnId, newDocumentId } from './ids'
+import type { TableColumnConfig, TableSectionConfig } from './types'
+
+function linkedTable() {
+  const column: TableColumnConfig = {
+    id: newColumnId(),
+    name: 'Owner',
+    type: 'reference',
+  }
+  const row = newDocumentId()
+  const source = newDocumentId()
+  const config: TableSectionConfig = {
+    columns: [column],
+    rows: [{ $ref: row }],
+    cells: {
+      [tableCellKey(row, column.id)]: { $ref: source, path: 'title' },
+    },
+  }
+  return { config, row, column, source }
+}
+
+describe('table cell access', () => {
+  it('resolves the linked source document for a cell', () => {
+    const { config, row, column, source } = linkedTable()
+    expect(tableCellConfig(config, row, column)).toEqual({
+      $ref: source,
+      path: 'title',
+    })
+    expect(tableCellSourceId(config, row, column)).toBe(source)
+  })
+
+  it('only allows inline edits when the source document is writable', () => {
+    const { config, row, column, source } = linkedTable()
+    expect(
+      tableCellCanWrite(config, row, column, (id) => id === source),
+    ).toBe(true)
+    expect(
+      tableCellCanWrite(config, row, column, () => false),
+    ).toBe(false)
+  })
+
+  it('redacts cells whose source document is unreadable', () => {
+    const { config, row, column, source } = linkedTable()
+    expect(
+      tableCellRedacted(config, row, column, (id) => id === source, {}),
+    ).toBe(false)
+    expect(
+      tableCellRedacted(config, row, column, () => false, {}),
+    ).toBe(true)
+    expect(
+      tableCellRedacted(config, row, column, () => true, { [source]: true }),
+    ).toBe(true)
+  })
+
+  it('does not treat cells without a linked source as writable or redacted', () => {
+    const { config, row, column } = linkedTable()
+    config.cells = {}
+    expect(tableCellSourceId(config, row, column)).toBeNull()
+    expect(tableCellCanWrite(config, row, column, () => true)).toBe(false)
+    expect(tableCellRedacted(config, row, column, () => false, {})).toBe(false)
+  })
+})
