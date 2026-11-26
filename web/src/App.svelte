@@ -46,23 +46,18 @@
   import {
     accessObjectId,
     documentId,
-    folderKey,
     isDocumentId,
-    isSectionId,
-    isTableRowKey,
-    isUuid,
+    isLocalRowId,
     isSubjectId,
     isUserId,
     newColumnId,
     newLocalRowId,
     newSectionId,
-    isLocalRowId,
     subjectId,
     tryDocumentId,
     tryFolderKey,
     trySectionId,
     tryUserId,
-    userId,
     uuidv7,
   } from './lib/ids'
   import type {
@@ -76,6 +71,60 @@
     UserId,
     Uuid,
   } from './lib/ids'
+  import {
+    normalizeFolderIcon,
+    pageNameWithIcon,
+    PAGE_SECTION_LABELS,
+  } from './lib/pageModel'
+  import {
+    buildSidebarRows,
+    filterFoldersForSearch,
+    findFolderByFilterKey,
+    findFolderById,
+    firstFolderWithFilter,
+    folderTrail,
+    type ResolvedFolder,
+  } from './lib/folders'
+  import {
+    cloneTree,
+    DEFAULT_INDEX_TREE,
+    DEFAULT_INDEX_TREE_TEXT,
+    findNodeAtPath,
+    findParentNode,
+    nextFolderKey,
+    parseIndexTree,
+    removeNodeAtPath,
+    renameResolvedFolders,
+    treeStructureKey,
+    type IndexNode,
+    type IndexTree,
+  } from './lib/indexTree'
+  import {
+    defaultTablePropertyValue,
+    nestedPropertyPaths,
+    parsePropertyValue,
+    propertyEntry,
+    propertyInputValue,
+    propertyLabel,
+    propertyValueAtPath,
+    tableColumnType,
+    INTERNAL_PROPERTY_KEYS,
+    PROPERTY_TYPES,
+    STRUCTURAL_PROPERTY_KEYS,
+    type PropertyType,
+  } from './lib/properties'
+  import {
+    nestedReferences,
+    referenceDisplayValue,
+    referenceKey,
+    referenceSections,
+    referenceValueKey,
+    type PageReference,
+  } from './lib/references'
+  import { positionFloatingPanel } from './lib/floatingPanel'
+  import { avatarColor, COLLAB_COLORS } from './lib/avatar'
+  import { displayValue, formatTime, logTone, updateBytes } from './lib/format'
+  import { moveItemByOffset, reorderItems } from './lib/reorder'
   import {
     DocumentSocket,
     parseSections,
@@ -179,15 +228,8 @@
   }
 
   type PageSectionKey = string
-  type PageSectionType = 'text' | 'heading' | 'checklist' | 'view' | 'table'
   type HeadingLevel = 1 | 2 | 3
   const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
-
-  interface PageReference {
-    id: DocumentId
-    section: string | null
-    property: string | null
-  }
 
   interface LocalAuth {
     user_id: UserId
@@ -211,43 +253,6 @@
     action: () => void | Promise<void>
   }
 
-  interface IndexNode {
-    name: string
-    icon?: string
-    filter: Record<string, string>
-    children?: IndexNode[]
-  }
-
-  interface IndexTree {
-    nodes: IndexNode[]
-  }
-
-  interface ResolvedFolder {
-    id: string
-    name: string
-    icon: string
-    depth: number
-    filter: Record<string, string>
-    pages: DocumentSummary[]
-    children: ResolvedFolder[]
-  }
-
-  type SidebarRow =
-    | { kind: 'folder'; id: string; depth: number; folder: ResolvedFolder }
-    | {
-        kind: 'page'
-        id: DocumentId
-        depth: number
-        folderId: string
-        page: DocumentSummary
-      }
-    | {
-        kind: 'new-folder'
-        id: string
-        depth: number
-        parentId: string
-      }
-
   const PAGE_CONTENT_TYPE = 'page'
   const INDEX_CONTENT_TYPE = 'workspace-index'
   const INDEX_TEMPLATE_SECTIONS: Record<string, SectionType> = {
@@ -255,98 +260,10 @@
     tree: 'string',
     scratch: 'string',
   }
-  const DEFAULT_INDEX_TREE: IndexTree = {
-    nodes: [
-      {
-        name: 'Workspace',
-        icon: '🏠',
-        filter: { folder: 'workspace' },
-        children: [
-          {
-            name: 'Projects',
-            icon: '🚀',
-            filter: { folder: 'workspace/projects' },
-            children: [],
-          },
-          {
-            name: 'Resources',
-            icon: '🌐',
-            filter: { folder: 'workspace/resources' },
-            children: [],
-          },
-        ],
-      },
-    ],
-  }
-  const DEFAULT_INDEX_TREE_TEXT = JSON.stringify(DEFAULT_INDEX_TREE, null, 2)
   const TRASH_RETENTION_DAYS = 30
   const DEV_TOOLS_ENABLED =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('devtools')
-  const PAGE_SECTION_TYPES: PageSectionType[] = [
-    'text',
-    'heading',
-    'checklist',
-    'view',
-    'table',
-  ]
-  const PROPERTY_TYPES = [
-    'string',
-    'url',
-    'reference',
-    'user',
-    'integer',
-    'float',
-    'date',
-    'list',
-    'dict',
-    'coordinates',
-  ] as const
-  type PropertyType = (typeof PROPERTY_TYPES)[number]
-  const LIST_ITEM_TYPES = [
-    'string',
-    'url',
-    'reference',
-    'user',
-    'integer',
-    'float',
-    'date',
-    'coordinates',
-  ] as const
-  type ListItemType = (typeof LIST_ITEM_TYPES)[number]
-
-  const STRUCTURAL_PROPERTY_KEYS = new Set([
-    'content_type',
-    'folder',
-    'parent',
-  ])
-  const INTERNAL_PROPERTY_KEYS = new Set([
-    ...STRUCTURAL_PROPERTY_KEYS,
-    'checklist_created',
-    'table_created',
-  ])
-  const PROPERTY_LABELS: Record<string, string> = {
-    title: 'Title',
-    content_type: 'Content type',
-    folder: 'Folder',
-    parent: 'Parent',
-    checklist_created: 'Checklist created',
-    table_created: 'Table created',
-    done: 'Done',
-  }
-
-  function propertyLabel(name: string): string {
-    const segments = name.split('.').filter((segment) => segment !== '')
-    const last = segments[segments.length - 1] ?? name
-    return PROPERTY_LABELS[name] ?? PROPERTY_LABELS[last] ?? name
-  }
-  const PAGE_SECTION_LABELS: Record<PageSectionType, string> = {
-    text: 'Text',
-    heading: 'Heading',
-    checklist: 'Checklist',
-    view: 'View',
-    table: 'Table',
-  }
   const NEW_SECTION_COMMANDS = [
     {
       command: 'text',
@@ -444,16 +361,6 @@
   let offlineLoginAvailable = $state(false)
   let loggingIn = $state(false)
 
-  const COLLAB_COLORS = [
-    '#e11d48',
-    '#7c3aed',
-    '#2563eb',
-    '#0d9488',
-    '#d97706',
-    '#db2777',
-    '#4f46e5',
-    '#0891b2',
-  ]
   let collabDoc = $state.raw<Y.Doc | null>(null)
   let collabAwareness = $state.raw<Awareness | null>(null)
   let collabUser = $state<{ id?: UserId; name: string; color: string } | null>(null)
@@ -822,7 +729,7 @@
         }
       : null,
   )
-  let pageSections = $derived(normalizePageSections(snapshot.page_sections))
+  let pageSections = $derived(snapshot.page_sections ?? [])
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
     if (
@@ -1349,6 +1256,7 @@
       searchActive
         ? filterFoldersForSearch(pageTree, searchPageMatches)
         : pageTree,
+      creatingFolderParentId,
       !searchActive,
     ),
   )
@@ -1549,7 +1457,8 @@
     cacheJson('localAuth', localAuth)
   }
 
-  async function loginOffline(): Promise<boolean> {    if (!localAuth) {
+  async function loginOffline(): Promise<boolean> {
+    if (!localAuth) {
       loginError = 'Offline sign-in is not available on this device.'
       return false
     }
@@ -2247,124 +2156,6 @@
     }
   }
 
-  function normalizeStringArray(value: unknown): string[] {
-    if (!Array.isArray(value)) return []
-    return value.map((item) =>
-      typeof item === 'string' ? item : String(item ?? ''),
-    )
-  }
-
-  function defaultPageSections(): PageSectionEntry[] {
-    return [
-      { id: newSectionId(), type: 'text', value: '' },
-      { id: newSectionId(), type: 'checklist' },
-    ]
-  }
-
-  function normalizeTableConfig(value: unknown): TableSectionConfig {
-    const config: TableSectionConfig = { columns: [], rows: [], cells: {} }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return config
-    }
-    const record = value as Record<string, unknown>
-    const columns = Array.isArray(record.columns) ? record.columns : []
-    const columnIds = new Set<string>()
-    for (const item of columns) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-      const column = item as Record<string, unknown>
-      const id = typeof column.id === 'string' ? column.id.trim() : ''
-      const name = typeof column.name === 'string' ? column.name.trim() : ''
-      if (!isUuid(id) || columnIds.has(id)) continue
-      columnIds.add(id)
-      config.columns.push({
-        id: id as ColumnId,
-        name: name || 'Untitled',
-        type:
-          typeof column.type === 'string' && column.type.trim() !== ''
-            ? column.type
-            : 'string',
-      })
-    }
-    const rows = Array.isArray(record.rows) ? record.rows : []
-    const rowIds = new Set<string>()
-    for (const item of rows) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-      const row = item as Record<string, unknown>
-      const ref = typeof row.$ref === 'string' ? row.$ref.trim() : ''
-      if (!isTableRowKey(ref) || rowIds.has(ref)) continue
-      rowIds.add(ref)
-      config.rows.push({ $ref: ref })
-    }
-    const cells =
-      record.cells && typeof record.cells === 'object' && !Array.isArray(record.cells)
-        ? (record.cells as Record<string, unknown>)
-        : {}
-    for (const [key, item] of Object.entries(cells)) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-      const cell = item as Record<string, unknown>
-      const ref = typeof cell.$ref === 'string' ? cell.$ref.trim() : ''
-      const path = typeof cell.path === 'string' ? cell.path.trim() : ''
-      if (!isDocumentId(ref)) continue
-      config.cells[key] = { $ref: ref, path }
-    }
-    return config
-  }
-
-  function normalizeViewSection(
-    value: unknown,
-  ): ViewSectionConfig | undefined {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return undefined
-    }
-    const record = value as Record<string, unknown>
-    const ref = typeof record.$ref === 'string' ? record.$ref.trim() : ''
-    const section =
-      record.section === 'checklist' || record.section === 'table'
-        ? record.section
-        : null
-    if (!isDocumentId(ref) || section === null) return undefined
-    return { $ref: ref, section }
-  }
-
-  function normalizePageSections(value: unknown): PageSectionEntry[] {
-    if (!Array.isArray(value)) return defaultPageSections()
-    const sections: PageSectionEntry[] = []
-    const seenIds = new Set<string>()
-    const seenTypes = new Set<PageSectionType>()
-    for (const item of value) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-      const record = item as Record<string, unknown>
-      const id = typeof record.id === 'string' ? record.id.trim() : ''
-      const type =
-        typeof record.type === 'string' &&
-        PAGE_SECTION_TYPES.includes(record.type as PageSectionType)
-          ? (record.type as PageSectionType)
-          : null
-      if (!isSectionId(id) || type === null || seenIds.has(id)) continue
-      if (type !== 'text' && type !== 'heading') {
-        if (seenTypes.has(type)) continue
-        seenTypes.add(type)
-      }
-      seenIds.add(id)
-      const section: PageSectionEntry = { id, type }
-      if (type === 'text' || type === 'heading') {
-        section.value = typeof record.value === 'string' ? record.value : ''
-        if (type === 'heading') {
-          section.level =
-            record.level === 1 || record.level === 3
-              ? record.level
-              : 2
-        }
-      } else if (type === 'table') {
-        section.table = normalizeTableConfig(record.table)
-      } else if (type === 'view') {
-        section.view = normalizeViewSection(record.view)
-      }
-      sections.push(section)
-    }
-    return sections
-  }
-
   function pageSectionLabel(section: PageSectionEntry | PageSectionKey): string {
     const entry =
       typeof section === 'string' ? findPageSection(section) : section
@@ -2455,39 +2246,6 @@
     focusSectionTarget(editor, direction)
   }
 
-  function normalizeBooleanArray(value: unknown, length: number): boolean[] {
-    const values = Array.isArray(value) ? value.map((item) => item === true) : []
-    while (values.length < length) values.push(false)
-    return values.slice(0, length)
-  }
-
-  function normalizeIcon(value: unknown): string {
-    if (typeof value !== 'string' || value.trim() === '') return '📄'
-    return Array.from(value.trim()).slice(0, 2).join('')
-  }
-
-  const PAGE_NAME_EMOJI =
-    /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u
-
-  function splitPageName(name: string): { icon: string; title: string } {
-    const match = name.match(PAGE_NAME_EMOJI)
-    if (!match) return { icon: '📄', title: name.trim() }
-    return {
-      icon: match[1] ?? '📄',
-      title: name.slice(match[0].length),
-    }
-  }
-
-  function pageNameWithIcon(name: string, icon: string): string {
-    const title = splitPageName(name).title.trim()
-    return `${normalizeIcon(icon)} ${title}`.trim()
-  }
-
-  function normalizeFolderIcon(value: unknown): string {
-    if (typeof value !== 'string' || value.trim() === '') return '📁'
-    return Array.from(value.trim()).slice(0, 2).join('')
-  }
-
   function pageTitle(id: DocumentId): string {
     const known = pageTitles[id]
     if (known) return known
@@ -2564,33 +2322,6 @@
         ? { ...document, updated_at: now }
         : document,
     )
-  }
-
-  function nestedPropertyPaths(
-    value: unknown,
-    prefix: string,
-    seen: Set<string>,
-  ): string[] {
-    const entry = propertyEntry(value)
-    if (
-      entry.type !== 'dict' ||
-      !entry.value ||
-      typeof entry.value !== 'object' ||
-      Array.isArray(entry.value)
-    ) {
-      return []
-    }
-    const paths: string[] = []
-    for (const [key, child] of Object.entries(
-      entry.value as Record<string, unknown>,
-    )) {
-      const path = `${prefix}.${key}`
-      if (seen.has(path)) continue
-      seen.add(path)
-      paths.push(path)
-      paths.push(...nestedPropertyPaths(child, path, seen))
-    }
-    return paths
   }
 
   function referencePropertyOptions(
@@ -2737,32 +2468,6 @@
       }))
   }
 
-  function findFolderById(
-    folders: ResolvedFolder[],
-    id: string | null,
-  ): ResolvedFolder | null {
-    if (!id) return null
-    for (const folder of folders) {
-      if (folder.id === id) return folder
-      const found = findFolderById(folder.children, id)
-      if (found) return found
-    }
-    return null
-  }
-
-  function folderTrail(
-    folders: ResolvedFolder[],
-    id: string | null,
-  ): ResolvedFolder[] {
-    if (!id) return []
-    for (const folder of folders) {
-      if (folder.id === id) return [folder]
-      const trail = folderTrail(folder.children, id)
-      if (trail.length > 0) return [folder, ...trail]
-    }
-    return []
-  }
-
   function folderDocuments(
     folder: ResolvedFolder | null,
   ): Array<{ id: DocumentId; label: string }> {
@@ -2773,76 +2478,6 @@
     }))
   }
 
-  function firstFolderWithFilter(
-    folders: ResolvedFolder[],
-  ): ResolvedFolder | null {    for (const folder of folders) {
-      if (Object.keys(folder.filter).length > 0) return folder
-      const found = firstFolderWithFilter(folder.children)
-      if (found) return found
-    }
-    return null
-  }
-
-  function flattenFolders(folders: ResolvedFolder[]): ResolvedFolder[] {
-    const result: ResolvedFolder[] = []
-    for (const folder of folders) {
-      result.push(folder)
-      result.push(...flattenFolders(folder.children))
-    }
-    return result
-  }
-
-  function filterFoldersForSearch(
-    folders: ResolvedFolder[],
-    matched: Set<string>,
-  ): ResolvedFolder[] {
-    const result: ResolvedFolder[] = []
-    for (const folder of folders) {
-      const pages = folder.pages.filter((page) => matched.has(page.id))
-      const children = filterFoldersForSearch(folder.children, matched)
-      if (pages.length > 0 || children.length > 0) {
-        result.push({ ...folder, pages, children })
-      }
-    }
-    return result
-  }
-
-  function buildSidebarRows(
-    folders: ResolvedFolder[],
-    topLevel = true,
-  ): SidebarRow[] {    const rows: SidebarRow[] = []
-    if (topLevel && creatingFolderParentId === 'root') {
-      rows.push({
-        kind: 'new-folder',
-        id: 'new-folder:root',
-        depth: 0,
-        parentId: 'root',
-      })
-    }
-    for (const folder of folders) {
-      rows.push({ kind: 'folder', id: folder.id, depth: folder.depth, folder })
-      if (creatingFolderParentId === folder.id) {
-        rows.push({
-          kind: 'new-folder',
-          id: `new-folder:${folder.id}`,
-          depth: folder.depth + 1,
-          parentId: folder.id,
-        })
-      }
-      for (const page of folder.pages) {
-        rows.push({
-          kind: 'page',
-          id: page.id,
-          depth: folder.depth + 1,
-          folderId: folder.id,
-          page,
-        })
-      }
-      rows.push(...buildSidebarRows(folder.children, false))
-    }
-    return rows
-  }
-
   function focusOnMount(node: HTMLElement): void {
     node.focus()
   }
@@ -2851,244 +2486,37 @@
     requestAnimationFrame(() => node.focus())
   }
 
-  function floatChecklistEntryPanel(node: HTMLElement): {
-    destroy(): void
-  } {
-    let frame = 0
-    node.style.visibility = 'hidden'
-    const update = () => {
-      const editor = checklistEntryEditor
-      if (!editor) return
-      const block = node.closest('.checklist-block')
-      const anchor =
-        editor.mode === 'edit' && editor.key !== null
+  function floatChecklistEntryPanel(node: HTMLElement) {
+    return positionFloatingPanel(
+      node,
+      () => {
+        const editor = checklistEntryEditor
+        if (!editor) return null
+        const block = node.closest('.checklist-block')
+        return editor.mode === 'edit' && editor.key !== null
           ? document.querySelector<HTMLElement>(
               `[data-checklist-key="${CSS.escape(editor.key)}"]`,
             )
-          : block?.querySelector<HTMLElement>('.add-row-actions')
-      if (!anchor) return
-      const anchorRect = anchor.getBoundingClientRect()
-      const margin = 10
-      const gap = 6
-      const width = Math.min(
-        anchorRect.width,
-        window.innerWidth - margin * 2,
-      )
-      const height = Math.min(
-        node.offsetHeight,
-        window.innerHeight - margin * 2,
-      )
-      let left = anchorRect.left
-      left = Math.max(
-        margin,
-        Math.min(left, window.innerWidth - width - margin),
-      )
-      let top = anchorRect.bottom + gap
-      if (top + height > window.innerHeight - margin) {
-        top = anchorRect.top - height - gap
-      }
-      top = Math.max(
-        margin,
-        Math.min(top, window.innerHeight - height - margin),
-      )
-      node.style.left = `${left}px`
-      node.style.top = `${top}px`
-      node.style.width = `${width}px`
-      node.style.visibility = ''
-    }
-    const schedule = () => {
-      if (frame !== 0) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        update()
-      })
-    }
-    const observer = new ResizeObserver(schedule)
-    observer.observe(node)
-    schedule()
-    window.addEventListener('scroll', schedule, true)
-    window.addEventListener('resize', schedule)
-    return {
-      destroy() {
-        if (frame !== 0) cancelAnimationFrame(frame)
-        observer.disconnect()
-        window.removeEventListener('scroll', schedule, true)
-        window.removeEventListener('resize', schedule)
+          : (block?.querySelector<HTMLElement>('.add-row-actions') ?? null)
       },
-    }
+      { width: 'anchor' },
+    )
   }
 
-  function floatAnchoredPanel(
-    node: HTMLElement,
-    anchorSelector: string,
-  ): {
-    update(next: string): void
-    destroy(): void
-  } {
-    let frame = 0
+  function floatAnchoredPanel(node: HTMLElement, anchorSelector: string) {
     let selector = anchorSelector
-    node.style.visibility = 'hidden'
-    const update = () => {
-      const anchor = document.querySelector<HTMLElement>(selector)
-      if (!anchor) return
-      const anchorRect = anchor.getBoundingClientRect()
-      const margin = 10
-      const gap = 6
-      const height = Math.min(
-        node.offsetHeight,
-        window.innerHeight - margin * 2,
-      )
-      const width = Math.min(
-        Math.max(node.offsetWidth, 300),
-        window.innerWidth - margin * 2,
-      )
-      let left = anchorRect.left
-      left = Math.max(
-        margin,
-        Math.min(left, window.innerWidth - width - margin),
-      )
-      let top = anchorRect.bottom + gap
-      if (top + height > window.innerHeight - margin) {
-        top = anchorRect.top - height - gap
-      }
-      top = Math.max(
-        margin,
-        Math.min(top, window.innerHeight - height - margin),
-      )
-      node.style.left = `${left}px`
-      node.style.top = `${top}px`
-      node.style.width = `${width}px`
-      node.style.visibility = ''
-    }
-    const schedule = () => {
-      if (frame !== 0) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        update()
-      })
-    }
-    const observer = new ResizeObserver(schedule)
-    observer.observe(node)
-    schedule()
-    window.addEventListener('scroll', schedule, true)
-    window.addEventListener('resize', schedule)
+    const panel = positionFloatingPanel(node, () =>
+      document.querySelector<HTMLElement>(selector),
+    )
     return {
       update(next: string) {
         selector = next
-        schedule()
+        panel.refresh()
       },
       destroy() {
-        if (frame !== 0) cancelAnimationFrame(frame)
-        observer.disconnect()
-        window.removeEventListener('scroll', schedule, true)
-        window.removeEventListener('resize', schedule)
+        panel.destroy()
       },
     }
-  }
-
-  function cloneTree(tree: IndexTree): IndexTree {
-    return JSON.parse(JSON.stringify(tree)) as IndexTree
-  }
-
-  function treeStructureKey(nodes: IndexNode[]): string {
-    return JSON.stringify(
-      nodes.map((node) => ({
-        filter: node.filter,
-        children: treeStructureKey(node.children ?? []),
-      })),
-    )
-  }
-
-  function renameResolvedFolders(
-    nodes: IndexNode[],
-    folders: ResolvedFolder[],
-  ): ResolvedFolder[] {
-    return folders.map((folder, index) => {
-      const node = nodes[index]
-      if (!node) return folder
-      return {
-        ...folder,
-        name: node.name,
-        icon: normalizeFolderIcon(node.icon),
-        children: renameResolvedFolders(node.children ?? [], folder.children),
-      }
-    })
-  }
-
-  function findParentNode(
-    nodes: IndexNode[],
-    path: string,
-  ): { parentArray: IndexNode[]; index: number; node: IndexNode } | null {
-    const parts = path.split('.').map(Number)
-    const [head, ...rest] = parts
-    if (!Number.isInteger(head) || head < 0 || head >= nodes.length) {
-      return null
-    }
-    if (rest.length === 0) {
-      return { parentArray: nodes, index: head, node: nodes[head] }
-    }
-    return findParentNode(nodes[head].children ?? [], rest.join('.'))
-  }
-
-  function findNodeAtPath(nodes: IndexNode[], path: string): IndexNode | null {
-    return findParentNode(nodes, path)?.node ?? null
-  }
-
-  function removeNodeAtPath(nodes: IndexNode[], path: string): IndexNode | null {
-    const found = findParentNode(nodes, path)
-    if (!found) return null
-    return found.parentArray.splice(found.index, 1)[0] ?? null
-  }
-
-  function collectFolderKeys(nodes: IndexNode[]): string[] {
-    const keys: string[] = []
-    for (const node of nodes) {
-      const key = node.filter.folder
-      if (typeof key === 'string' && key !== '') keys.push(key)
-      keys.push(...collectFolderKeys(node.children ?? []))
-    }
-    return keys
-  }
-
-  function slugifyFolderName(name: string): string {
-    return (
-      name
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 48) || 'folder'
-    )
-  }
-
-  function nextFolderKey(
-    parentFilter: Record<string, string>,
-    name: string,
-    tree: IndexTree,
-  ): string {
-    const parentKey =
-      typeof parentFilter.folder === 'string' ? parentFilter.folder.trim() : ''
-    const base = parentKey
-      ? `${parentKey}/${slugifyFolderName(name)}`
-      : slugifyFolderName(name)
-    const used = new Set(collectFolderKeys(tree.nodes))
-    let key = base
-    let suffix = 2
-    while (used.has(key)) {
-      key = `${base}-${suffix}`
-      suffix += 1
-    }
-    return key
-  }
-
-  function findFolderByFilterKey(
-    folders: ResolvedFolder[],
-    key: string,
-  ): ResolvedFolder | null {
-    for (const folder of flattenFolders(folders)) {
-      if (folder.filter.folder === key) return folder
-    }
-    return null
   }
 
   function folderRouteKey(folder: ResolvedFolder | null): FolderKey | null {
@@ -3543,14 +2971,10 @@
     const id = session?.user_id ?? 'public'
     const username =
       session?.username?.trim() || (publicMode ? 'Guest' : '')
-    let hash = 0
-    for (let index = 0; index < id.length; index += 1) {
-      hash = (hash * 31 + id.charCodeAt(index)) >>> 0
-    }
     return {
       ...(session?.user_id ? { id: session.user_id } : {}),
       name: username || `User ${id.slice(0, 6)}`,
-      color: COLLAB_COLORS[hash % COLLAB_COLORS.length]!,
+      color: avatarColor(id),
     }
   }
 
@@ -4850,25 +4274,6 @@
     }
   }
 
-  function tableColumnType(value: string): PropertyType {
-    return (PROPERTY_TYPES as readonly string[]).includes(value)
-      ? (value as PropertyType)
-      : 'string'
-  }
-
-  function defaultTablePropertyValue(type: string): unknown {
-    const value = tableColumnType(type)
-    if (value === 'list') return { type: value, item_type: 'string', value: [] }
-    if (value === 'dict') return { type: value, value: {} }
-    if (value === 'integer' || value === 'float') {
-      return { type: value, value: 0 }
-    }
-    if (value === 'reference' || value === 'user' || value === 'coordinates') {
-      return { type: value, value: null }
-    }
-    return { type: value, value: '' }
-  }
-
   function tableRowLabel(ref: TableRowKey): string {
     if (isDocumentId(ref) && tableDocRedacted[ref]) return REDACTED_REFERENCE
     const values = isDocumentId(ref) ? (tableDocValues[ref] ?? {}) : {}
@@ -4900,19 +4305,7 @@
     return tableCellConfig(rowRef, column)?.$ref ?? null
   }
 
-  function tableCellValue(
-    rowRef: TableRowKey,
-    column: TableColumnConfig,
-  ): unknown {
-    const cell = tableCellConfig(rowRef, column)
-    if (!cell) return undefined
-    if (cell.path === '' || cell.path === 'title') {
-      return { type: 'reference', value: { $ref: cell.$ref } }
-    }
-    return propertyValueAtPath(tableDocValues[cell.$ref] ?? {}, cell.path)
-  }
-
-  function viewTableCellValue(
+  function tableCellValueFrom(
     config: TableSectionConfig,
     rowRef: TableRowKey,
     column: TableColumnConfig,
@@ -4923,6 +4316,21 @@
       return { type: 'reference', value: { $ref: cell.$ref } }
     }
     return propertyValueAtPath(tableDocValues[cell.$ref] ?? {}, cell.path)
+  }
+
+  function tableCellValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): unknown {
+    return tableCellValueFrom(tableConfig, rowRef, column)
+  }
+
+  function viewTableCellValue(
+    config: TableSectionConfig,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): unknown {
+    return tableCellValueFrom(config, rowRef, column)
   }
 
   function tableCellEditorValue(
@@ -5186,7 +4594,7 @@
     if (!document) return
     try {
       const snapshot = parseSnapshot(document)
-      const sections = normalizePageSections(snapshot.page_sections)
+      const sections = snapshot.page_sections ?? []
       const table = sections.find(
         (section) => section.type === 'table' && section.table,
       )
@@ -5273,7 +4681,7 @@
       const initial = await socket.waitForInitial(15_000)
       const document = new WasmCrdtDocument()
       document.loadSnapshot(initial)
-      return normalizePageSections(parseSnapshot(document).page_sections)
+      return parseSnapshot(document).page_sections ?? []
     } finally {
       socket.close()
     }
@@ -5574,13 +4982,12 @@
     offset: number,
   ): Promise<void> {
     if (!requirePageWrite()) return
-    const columns = [...tableConfig.columns]
-    const index = columns.findIndex((column) => column.id === columnId)
-    const target = index + offset
-    if (index < 0 || target < 0 || target >= columns.length) return
-    const [moved] = columns.splice(index, 1)
-    if (!moved) return
-    columns.splice(target, 0, moved)
+    const columns = moveItemByOffset(
+      tableConfig.columns,
+      tableConfig.columns.findIndex((column) => column.id === columnId),
+      offset,
+    )
+    if (!columns) return
     await saveTableConfig({ ...tableConfig, columns })
     await tick()
     document
@@ -5644,16 +5051,13 @@
     targetId: ColumnId,
     after: boolean,
   ): void {
-    const columns = [...tableConfig.columns]
-    const sourceIndex = columns.findIndex((column) => column.id === sourceId)
-    const targetIndex = columns.findIndex((column) => column.id === targetId)
-    if (sourceIndex < 0 || targetIndex < 0) return
-    let insertIndex = after ? targetIndex + 1 : targetIndex
-    if (sourceIndex < insertIndex) insertIndex -= 1
-    if (insertIndex === sourceIndex) return
-    const [moved] = columns.splice(sourceIndex, 1)
-    if (!moved) return
-    columns.splice(insertIndex, 0, moved)
+    const columns = reorderItems(
+      tableConfig.columns,
+      tableConfig.columns.findIndex((column) => column.id === sourceId),
+      tableConfig.columns.findIndex((column) => column.id === targetId),
+      after,
+    )
+    if (!columns) return
     void saveTableConfig({ ...tableConfig, columns })
   }
 
@@ -5672,13 +5076,12 @@
     offset: number,
   ): Promise<void> {
     if (!requirePageWrite()) return
-    const rows = [...tableConfig.rows]
-    const index = rows.findIndex((row) => row.$ref === rowRef)
-    const target = index + offset
-    if (index < 0 || target < 0 || target >= rows.length) return
-    const [moved] = rows.splice(index, 1)
-    if (!moved) return
-    rows.splice(target, 0, moved)
+    const rows = moveItemByOffset(
+      tableConfig.rows,
+      tableConfig.rows.findIndex((row) => row.$ref === rowRef),
+      offset,
+    )
+    if (!rows) return
     await saveTableConfig({ ...tableConfig, rows })
     await tick()
     document
@@ -5735,16 +5138,13 @@
     targetRef: TableRowKey,
     after: boolean,
   ): void {
-    const rows = [...tableConfig.rows]
-    const sourceIndex = rows.findIndex((row) => row.$ref === sourceRef)
-    const targetIndex = rows.findIndex((row) => row.$ref === targetRef)
-    if (sourceIndex < 0 || targetIndex < 0) return
-    let insertIndex = after ? targetIndex + 1 : targetIndex
-    if (sourceIndex < insertIndex) insertIndex -= 1
-    if (insertIndex === sourceIndex) return
-    const [moved] = rows.splice(sourceIndex, 1)
-    if (!moved) return
-    rows.splice(insertIndex, 0, moved)
+    const rows = reorderItems(
+      tableConfig.rows,
+      tableConfig.rows.findIndex((row) => row.$ref === sourceRef),
+      tableConfig.rows.findIndex((row) => row.$ref === targetRef),
+      after,
+    )
+    if (!rows) return
     void saveTableConfig({ ...tableConfig, rows })
   }
 
@@ -6061,47 +5461,27 @@
       return
     }
     if (checklistSourceId) {
-      const sourceIndex = linkedChecklistAnnotations.findIndex(
-        (annotation) => `linked:${annotation.$ref}` === sourceKey,
+      const items = reorderItems(
+        linkedChecklistAnnotations,
+        linkedChecklistAnnotations.findIndex(
+          (annotation) => `linked:${annotation.$ref}` === sourceKey,
+        ),
+        linkedChecklistAnnotations.findIndex(
+          (annotation) => `linked:${annotation.$ref}` === targetKey,
+        ),
+        after,
       )
-      const targetIndex = linkedChecklistAnnotations.findIndex(
-        (annotation) => `linked:${annotation.$ref}` === targetKey,
-      )
-      if (
-        sourceIndex < 0 ||
-        targetIndex < 0 ||
-        sourceIndex === targetIndex
-      ) {
-        return
-      }
-      const items = [...linkedChecklistAnnotations]
-      const [moved] = items.splice(sourceIndex, 1)
-      if (!moved) return
-      let insertIndex = after ? targetIndex + 1 : targetIndex
-      if (sourceIndex < insertIndex) insertIndex -= 1
-      items.splice(insertIndex, 0, moved)
+      if (!items) return
       void updateLinkedChecklistArray(items)
       return
     }
-    const sourceIndex = checklistRefs.findIndex(
-      (item) => item.key === sourceKey,
+    const items = reorderItems(
+      checklistRefs.map((item) => item.annotation),
+      checklistRefs.findIndex((item) => item.key === sourceKey),
+      checklistRefs.findIndex((item) => item.key === targetKey),
+      after,
     )
-    const targetIndex = checklistRefs.findIndex(
-      (item) => item.key === targetKey,
-    )
-    if (
-      sourceIndex < 0 ||
-      targetIndex < 0 ||
-      sourceIndex === targetIndex
-    ) {
-      return
-    }
-    const items = checklistRefs.map((item) => item.annotation)
-    const [moved] = items.splice(sourceIndex, 1)
-    if (!moved) return
-    let insertIndex = after ? targetIndex + 1 : targetIndex
-    if (sourceIndex < insertIndex) insertIndex -= 1
-    items.splice(insertIndex, 0, moved)
+    if (!items) return
     applySectionValues([['checklist', items]])
   }
 
@@ -6150,13 +5530,13 @@
     offset: number,
   ): Promise<void> {
     const index = checklistRefs.findIndex((item) => item.key === key)
-    const target = index + offset
-    if (index < 0 || target < 0 || target >= checklistRefs.length) return
-    const targetId = checklistRefs[index].annotation.$ref
-    const items = checklistRefs.map((item) => item.annotation)
-    const [moved] = items.splice(index, 1)
-    if (!moved) return
-    items.splice(target, 0, moved)
+    const targetId = checklistRefs[index]?.annotation.$ref
+    const items = moveItemByOffset(
+      checklistRefs.map((item) => item.annotation),
+      index,
+      offset,
+    )
+    if (!items || targetId === undefined) return
     applySectionValues([['checklist', items]])
     await tick()
     const handle = document.querySelector<HTMLElement>(
@@ -6368,82 +5748,6 @@
     editingProperty = null
   }
 
-  function referenceIdOf(value: unknown): string {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
-    const entry = propertyEntry(value)
-    const reference = entry.value as { $ref?: unknown } | null
-    const id = reference?.$ref
-    return typeof id === 'string' ? id : ''
-  }
-
-  function propertyEntry(value: unknown): {
-    type: PropertyType
-    value: unknown
-    itemType: ListItemType
-  } {
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const record = value as Record<string, unknown>
-      if (
-        typeof record.type === 'string' &&
-        (PROPERTY_TYPES as readonly string[]).includes(record.type)
-      ) {
-        const itemType =
-          typeof record.item_type === 'string' &&
-          (LIST_ITEM_TYPES as readonly string[]).includes(record.item_type)
-            ? (record.item_type as ListItemType)
-            : 'string'
-        return {
-          type: record.type as PropertyType,
-          value: record.value,
-          itemType,
-        }
-      }
-    }
-    return { type: 'string', value, itemType: 'string' }
-  }
-
-  function propertyInputValue(value: unknown): string {
-    const entry = propertyEntry(value)
-    if (entry.type === 'reference') {
-      const reference = entry.value as { $ref?: unknown } | null
-      return typeof reference?.$ref === 'string' ? reference.$ref : ''
-    }
-    if (entry.type === 'user') {
-      const user = entry.value as { $user?: unknown } | null
-      return typeof user?.$user === 'string' ? user.$user : ''
-    }
-    if (entry.type === 'coordinates') {
-      const point = entry.value as { lat?: unknown; lng?: unknown } | null
-      return typeof point?.lat === 'number' && typeof point?.lng === 'number'
-        ? `${point.lat}, ${point.lng}`
-        : ''
-    }
-    if (entry.type === 'list' || entry.type === 'dict') {
-      return entry.value === undefined ? '' : JSON.stringify(entry.value)
-    }
-    if (entry.value === undefined || entry.value === null) return ''
-    return typeof entry.value === 'string'
-      ? entry.value
-      : String(entry.value)
-  }
-
-  function propertyValueAtPath(
-    properties: Record<string, unknown>,
-    path: string,
-  ): unknown {
-    const segments = path.split('.').filter((segment) => segment !== '')
-    if (segments.length === 0) return undefined
-    let current: unknown = properties
-    for (const segment of segments) {
-      const value = propertyEntry(current).value
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return undefined
-      }
-      current = (value as Record<string, unknown>)[segment]
-    }
-    return current
-  }
-
   function propertyPathLabel(
     properties: Record<string, unknown>,
     path: string,
@@ -6480,85 +5784,6 @@
     return typeof entry.value === 'string'
       ? entry.value
       : String(entry.value)
-  }
-
-  function parsePropertyValue(type: PropertyType, raw: string): unknown {
-    const text = raw.trim()
-    if (type === 'string') return raw
-    if (type === 'url') {
-      if (text === '') return ''
-      let url: URL
-      try {
-        url = new URL(text)
-      } catch {
-        throw new Error('Enter a valid URL')
-      }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error('URL must start with http:// or https://')
-      }
-      return url.toString()
-    }
-    if (type === 'reference') {
-      if (text === '') return null
-      return { $ref: text }
-    }
-    if (type === 'user') {
-      if (text === '') return null
-      return { $user: text }
-    }
-    if (type === 'date') {
-      if (text === '') return ''
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-        throw new Error('Enter a date as YYYY-MM-DD')
-      }
-      const parsed = new Date(`${text}T00:00:00Z`)
-      if (Number.isNaN(parsed.getTime())) {
-        throw new Error('Enter a valid date')
-      }
-      return text
-    }
-    if (type === 'list') {
-      if (text === '') return []
-      const parsed = JSON.parse(text) as unknown
-      if (!Array.isArray(parsed)) throw new Error('Enter a JSON list')
-      return parsed
-    }
-    if (type === 'dict') {
-      if (text === '') return {}
-      const parsed = JSON.parse(text) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Enter a JSON object')
-      }
-      return parsed
-    }
-    if (type === 'coordinates') {
-      if (text === '') return null
-      const [lat, lng, ...rest] = text.split(',').map((part) => part.trim())
-      if (rest.length > 0 || lat === undefined || lng === undefined) {
-        throw new Error('Enter coordinates as "lat, lng"')
-      }
-      const latitude = Number(lat)
-      const longitude = Number(lng)
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error('Enter numeric coordinates')
-      }
-      if (latitude < -90 || latitude > 90) {
-        throw new Error('Latitude must be between -90 and 90')
-      }
-      if (longitude < -180 || longitude > 180) {
-        throw new Error('Longitude must be between -180 and 180')
-      }
-      return { lat: latitude, lng: longitude }
-    }
-    if (text === '') return null
-    const number = Number(text)
-    if (!Number.isFinite(number)) {
-      throw new Error('Enter a number')
-    }
-    if (type === 'integer' && !Number.isInteger(number)) {
-      throw new Error('Enter a whole number')
-    }
-    return number
   }
 
   function propertyValueFor(name: string, type: PropertyType): unknown {
@@ -6876,42 +6101,6 @@
       event.preventDefault()
       void commitNewSection()
     }
-  }
-
-  function referenceValueKey(
-    id: string,
-    section: string | null,
-    property: string | null = null,
-  ): string {
-    return `${id}|${section ?? ''}|${property ?? ''}`
-  }
-
-  function referenceDisplayValue(value: unknown): string {
-    if (value === undefined || value === null) return ''
-    if (typeof value === 'string') return richTextToPlainText(value)
-    if (typeof value === 'object') return JSON.stringify(value)
-    return String(value)
-  }
-
-  function nestedReferences(value: unknown): PageReference[] {
-    if (typeof value !== 'string' || !value.includes('data-doc-ref')) {
-      return []
-    }
-    const container = document.createElement('div')
-    container.innerHTML = value
-    const references: PageReference[] = []
-    const seen = new Set<string>()
-    for (const element of container.querySelectorAll('[data-doc-ref]')) {
-      const id = element.getAttribute('data-doc-ref') ?? ''
-      if (!isDocumentId(id)) continue
-      const section = element.getAttribute('data-doc-section') || null
-      const property = element.getAttribute('data-doc-property') || null
-      const key = referenceValueKey(id, section, property)
-      if (seen.has(key)) continue
-      seen.add(key)
-      references.push({ id, section, property })
-    }
-    return references
   }
 
   function stopReferenceValueSubscriptions(): void {
@@ -7590,29 +6779,6 @@
     void connectDocument(selectedId, kind)
   }
 
-  function referenceSections(value: ReferenceAnnotation): string[] {
-    const properties = value.properties
-    if (properties && !Array.isArray(properties)) {
-      const paths = Object.values(properties).filter(
-        (path) => path.trim() !== '',
-      )
-      return [...new Set(['properties', ...paths])]
-    }
-    if (value.sections && value.sections.length > 0) return [...value.sections]
-    if (value.section) return [value.section]
-    return []
-  }
-
-  function referenceKey(
-    sourceSection: string,
-    sourceIndex: number | null,
-    value: ReferenceAnnotation,
-  ): string {
-    return `${sourceSection}|${sourceIndex ?? ''}|${value.$ref}|${JSON.stringify(
-      referenceSections(value),
-    )}|${value.property ?? ''}`
-  }
-
   function stopReferenceResolvers(bumpEpoch = false): void {
     if (bumpEpoch) referenceEpoch += 1
     for (const resolver of resolvers.values()) resolver.close()
@@ -7899,65 +7065,6 @@
       documentsSyncPromise = null
     })
     return documentsSyncPromise
-  }
-
-  function parseIndexNode(value: unknown, path: string): IndexNode {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error(`${path} must be an object`)
-    }
-    const node = value as Record<string, unknown>
-    const name = typeof node.name === 'string' ? node.name.trim() : ''
-    if (name === '') throw new Error(`${path}.name must not be empty`)
-    const rawFilter = node.filter
-    if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) {
-      throw new Error(`${path}.filter must be an object`)
-    }
-    const filter: Record<string, string> = {}
-    for (const [key, filterValue] of Object.entries(rawFilter)) {
-      if (key.trim() === '') throw new Error(`${path}.filter has an empty name`)
-      if (key === 'content_type') {
-        throw new Error(`${path}.filter may not set content_type; pages are queried as content_type=page`)
-      }
-      if (['limit', 'before', 'trash'].includes(key)) {
-        throw new Error(`${path}.filter.${key} uses a reserved query parameter`)
-      }
-      if (typeof filterValue !== 'string') {
-        throw new Error(`${path}.filter.${key} must be a string`)
-      }
-      filter[key] = filterValue
-    }
-    if (Object.keys(filter).length === 0) {
-      throw new Error(`${path}.filter must have at least one property`)
-    }
-    let children: IndexNode[] = []
-    if (node.children !== undefined) {
-      if (!Array.isArray(node.children)) {
-        throw new Error(`${path}.children must be an array`)
-      }
-      children = node.children.map((child, index) =>
-        parseIndexNode(child, `${path}.children[${index}]`),
-      )
-    }
-    const icon = normalizeFolderIcon(node.icon)
-    return { name, icon, filter, children }
-  }
-
-  function parseIndexTree(raw: string): IndexTree {
-    const value = JSON.parse(raw) as unknown
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('Index tree must be a JSON object')
-    }
-    const nodesValue = (value as Record<string, unknown>).nodes
-    if (!Array.isArray(nodesValue)) {
-      throw new Error('Index tree must have a nodes array')
-    }
-    const nodes = nodesValue.map((node, index) =>
-      parseIndexNode(node, `nodes[${index}]`),
-    )
-    if (nodes.length === 0) {
-      throw new Error('Index tree must have at least one folder')
-    }
-    return { nodes }
   }
 
   async function ensureIndexDocument(): Promise<{
@@ -9046,14 +8153,6 @@
     } finally {
       savingPassword = false
     }
-  }
-
-  function userAvatarColor(id: string): string {
-    let hash = 0
-    for (let index = 0; index < id.length; index += 1) {
-      hash = (hash * 31 + id.charCodeAt(index)) >>> 0
-    }
-    return COLLAB_COLORS[hash % COLLAB_COLORS.length] ?? 'var(--accent)'
   }
 
   function userInitial(user: UserSummary): string {
@@ -10469,35 +9568,6 @@
     } finally {
       largeRunning = false
     }
-  }
-
-  function formatTime(value: string): string {
-    const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
-  }
-
-  function updateBytes(base64: string): number {
-    if (base64.length === 0) return 0
-    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
-    return Math.floor((base64.length * 3) / 4) - padding
-  }
-
-  function displayValue(value: unknown): string {
-    if (value === undefined) return '—'
-    const text =
-      typeof value === 'string' ? value : JSON.stringify(value, null, 2)
-    if (text.length <= 2000) return text
-    return `${text.slice(0, 2000)}… (${text.length.toLocaleString()} chars)`
-  }
-
-  function logTone(direction: LogEntry['direction']): string {
-    return direction === 'out'
-      ? 'out'
-      : direction === 'in'
-        ? 'in'
-        : direction === 'error'
-          ? 'error'
-          : 'info'
   }
 
   function handleBrowserOnline(): void {
@@ -12293,7 +11363,7 @@
         <UserProfile
           userId={profileUserId}
           username={userLabel(profileUserId)}
-          color={userAvatarColor(profileUserId)}
+          color={avatarColor(profileUserId)}
           workspace={workspace}
           onOpenDocument={(id) => void openDocumentReference(id)}
         />
@@ -13881,7 +12951,7 @@
         <section class="settings-profile">
           <span
             class="settings-avatar"
-            style={`--avatar-color: ${userAvatarColor(session.user_id)}`}
+            style={`--avatar-color: ${avatarColor(session.user_id)}`}
             aria-hidden="true"
           >
             {displayUsername().slice(0, 1).toUpperCase()}
@@ -14106,7 +13176,7 @@
                   <div class="user-main">
                     <span
                       class="user-avatar"
-                      style={`--avatar-color: ${userAvatarColor(user.id)}`}
+                      style={`--avatar-color: ${avatarColor(user.id)}`}
                       aria-hidden="true"
                     >
                       {userInitial(user)}

@@ -1,0 +1,244 @@
+export const PROPERTY_TYPES = [
+  'string',
+  'url',
+  'reference',
+  'user',
+  'integer',
+  'float',
+  'date',
+  'list',
+  'dict',
+  'coordinates',
+] as const
+export type PropertyType = (typeof PROPERTY_TYPES)[number]
+
+export const LIST_ITEM_TYPES = [
+  'string',
+  'url',
+  'reference',
+  'user',
+  'integer',
+  'float',
+  'date',
+  'coordinates',
+] as const
+export type ListItemType = (typeof LIST_ITEM_TYPES)[number]
+
+export const STRUCTURAL_PROPERTY_KEYS = new Set([
+  'content_type',
+  'folder',
+  'parent',
+])
+
+export const INTERNAL_PROPERTY_KEYS = new Set([
+  ...STRUCTURAL_PROPERTY_KEYS,
+  'checklist_created',
+  'table_created',
+])
+
+export const PROPERTY_LABELS: Record<string, string> = {
+  title: 'Title',
+  content_type: 'Content type',
+  folder: 'Folder',
+  parent: 'Parent',
+  checklist_created: 'Checklist created',
+  table_created: 'Table created',
+  done: 'Done',
+}
+
+export function propertyLabel(name: string): string {
+  const segments = name.split('.').filter((segment) => segment !== '')
+  const last = segments[segments.length - 1] ?? name
+  return PROPERTY_LABELS[name] ?? PROPERTY_LABELS[last] ?? name
+}
+
+export function propertyEntry(value: unknown): {
+  type: PropertyType
+  value: unknown
+  itemType: ListItemType
+} {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>
+    if (
+      typeof record.type === 'string' &&
+      (PROPERTY_TYPES as readonly string[]).includes(record.type)
+    ) {
+      const itemType =
+        typeof record.item_type === 'string' &&
+        (LIST_ITEM_TYPES as readonly string[]).includes(record.item_type)
+          ? (record.item_type as ListItemType)
+          : 'string'
+      return {
+        type: record.type as PropertyType,
+        value: record.value,
+        itemType,
+      }
+    }
+  }
+  return { type: 'string', value, itemType: 'string' }
+}
+
+export function propertyInputValue(value: unknown): string {
+  const entry = propertyEntry(value)
+  if (entry.type === 'reference') {
+    const reference = entry.value as { $ref?: unknown } | null
+    return typeof reference?.$ref === 'string' ? reference.$ref : ''
+  }
+  if (entry.type === 'user') {
+    const user = entry.value as { $user?: unknown } | null
+    return typeof user?.$user === 'string' ? user.$user : ''
+  }
+  if (entry.type === 'coordinates') {
+    const point = entry.value as { lat?: unknown; lng?: unknown } | null
+    return typeof point?.lat === 'number' && typeof point?.lng === 'number'
+      ? `${point.lat}, ${point.lng}`
+      : ''
+  }
+  if (entry.type === 'list' || entry.type === 'dict') {
+    return entry.value === undefined ? '' : JSON.stringify(entry.value)
+  }
+  if (entry.value === undefined || entry.value === null) return ''
+  return typeof entry.value === 'string' ? entry.value : String(entry.value)
+}
+
+export function propertyValueAtPath(
+  properties: Record<string, unknown>,
+  path: string,
+): unknown {
+  const segments = path.split('.').filter((segment) => segment !== '')
+  if (segments.length === 0) return undefined
+  let current: unknown = properties
+  for (const segment of segments) {
+    const value = propertyEntry(current).value
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return undefined
+    }
+    current = (value as Record<string, unknown>)[segment]
+  }
+  return current
+}
+
+export function parsePropertyValue(type: PropertyType, raw: string): unknown {
+  const text = raw.trim()
+  if (type === 'string') return raw
+  if (type === 'url') {
+    if (text === '') return ''
+    let url: URL
+    try {
+      url = new URL(text)
+    } catch {
+      throw new Error('Enter a valid URL')
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new Error('URL must start with http:// or https://')
+    }
+    return url.toString()
+  }
+  if (type === 'reference') {
+    if (text === '') return null
+    return { $ref: text }
+  }
+  if (type === 'user') {
+    if (text === '') return null
+    return { $user: text }
+  }
+  if (type === 'date') {
+    if (text === '') return ''
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+      throw new Error('Enter a date as YYYY-MM-DD')
+    }
+    const parsed = new Date(`${text}T00:00:00Z`)
+    if (Number.isNaN(parsed.getTime())) {
+      throw new Error('Enter a valid date')
+    }
+    return text
+  }
+  if (type === 'list') {
+    if (text === '') return []
+    const parsed = JSON.parse(text) as unknown
+    if (!Array.isArray(parsed)) throw new Error('Enter a JSON list')
+    return parsed
+  }
+  if (type === 'dict') {
+    if (text === '') return {}
+    const parsed = JSON.parse(text) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Enter a JSON object')
+    }
+    return parsed
+  }
+  if (type === 'coordinates') {
+    if (text === '') return null
+    const [lat, lng, ...rest] = text.split(',').map((part) => part.trim())
+    if (rest.length > 0 || lat === undefined || lng === undefined) {
+      throw new Error('Enter coordinates as "lat, lng"')
+    }
+    const latitude = Number(lat)
+    const longitude = Number(lng)
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      throw new Error('Enter numeric coordinates')
+    }
+    if (latitude < -90 || latitude > 90) {
+      throw new Error('Latitude must be between -90 and 90')
+    }
+    if (longitude < -180 || longitude > 180) {
+      throw new Error('Longitude must be between -180 and 180')
+    }
+    return { lat: latitude, lng: longitude }
+  }
+  if (text === '') return null
+  const number = Number(text)
+  if (!Number.isFinite(number)) {
+    throw new Error('Enter a number')
+  }
+  if (type === 'integer' && !Number.isInteger(number)) {
+    throw new Error('Enter a whole number')
+  }
+  return number
+}
+
+export function nestedPropertyPaths(
+  value: unknown,
+  prefix: string,
+  seen: Set<string>,
+): string[] {
+  const entry = propertyEntry(value)
+  if (
+    entry.type !== 'dict' ||
+    !entry.value ||
+    typeof entry.value !== 'object' ||
+    Array.isArray(entry.value)
+  ) {
+    return []
+  }
+  const paths: string[] = []
+  for (const [key, child] of Object.entries(
+    entry.value as Record<string, unknown>,
+  )) {
+    const path = `${prefix}.${key}`
+    if (seen.has(path)) continue
+    seen.add(path)
+    paths.push(path)
+    paths.push(...nestedPropertyPaths(child, path, seen))
+  }
+  return paths
+}
+
+export function tableColumnType(value: string): PropertyType {
+  return (PROPERTY_TYPES as readonly string[]).includes(value)
+    ? (value as PropertyType)
+    : 'string'
+}
+
+export function defaultTablePropertyValue(type: string): unknown {
+  const value = tableColumnType(type)
+  if (value === 'list') return { type: value, item_type: 'string', value: [] }
+  if (value === 'dict') return { type: value, value: {} }
+  if (value === 'integer' || value === 'float') {
+    return { type: value, value: 0 }
+  }
+  if (value === 'reference' || value === 'user' || value === 'coordinates') {
+    return { type: value, value: null }
+  }
+  return { type: value, value: '' }
+}

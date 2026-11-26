@@ -1,0 +1,139 @@
+import type { DocumentId } from './ids'
+import type { DocumentSummary } from './types'
+
+export interface ResolvedFolder {
+  id: string
+  name: string
+  icon: string
+  depth: number
+  filter: Record<string, string>
+  pages: DocumentSummary[]
+  children: ResolvedFolder[]
+}
+
+export function findFolderById(
+  folders: ResolvedFolder[],
+  id: string | null,
+): ResolvedFolder | null {
+  if (!id) return null
+  for (const folder of folders) {
+    if (folder.id === id) return folder
+    const found = findFolderById(folder.children, id)
+    if (found) return found
+  }
+  return null
+}
+
+export function folderTrail(
+  folders: ResolvedFolder[],
+  id: string | null,
+): ResolvedFolder[] {
+  if (!id) return []
+  for (const folder of folders) {
+    if (folder.id === id) return [folder]
+    const trail = folderTrail(folder.children, id)
+    if (trail.length > 0) return [folder, ...trail]
+  }
+  return []
+}
+
+export function firstFolderWithFilter(
+  folders: ResolvedFolder[],
+): ResolvedFolder | null {
+  for (const folder of folders) {
+    if (Object.keys(folder.filter).length > 0) return folder
+    const found = firstFolderWithFilter(folder.children)
+    if (found) return found
+  }
+  return null
+}
+
+export function flattenFolders(folders: ResolvedFolder[]): ResolvedFolder[] {
+  const result: ResolvedFolder[] = []
+  for (const folder of folders) {
+    result.push(folder)
+    result.push(...flattenFolders(folder.children))
+  }
+  return result
+}
+
+export function filterFoldersForSearch(
+  folders: ResolvedFolder[],
+  matched: Set<string>,
+): ResolvedFolder[] {
+  const result: ResolvedFolder[] = []
+  for (const folder of folders) {
+    const pages = folder.pages.filter((page) => matched.has(page.id))
+    const children = filterFoldersForSearch(folder.children, matched)
+    if (pages.length > 0 || children.length > 0) {
+      result.push({ ...folder, pages, children })
+    }
+  }
+  return result
+}
+
+export function findFolderByFilterKey(
+  folders: ResolvedFolder[],
+  key: string,
+): ResolvedFolder | null {
+  for (const folder of flattenFolders(folders)) {
+    if (folder.filter.folder === key) return folder
+  }
+  return null
+}
+
+export type SidebarRow =
+  | { kind: 'folder'; id: string; depth: number; folder: ResolvedFolder }
+  | {
+      kind: 'page'
+      id: DocumentId
+      depth: number
+      folderId: string
+      page: DocumentSummary
+    }
+  | {
+      kind: 'new-folder'
+      id: string
+      depth: number
+      parentId: string
+    }
+
+export function buildSidebarRows(
+  folders: ResolvedFolder[],
+  creatingFolderParentId: string | null,
+  topLevel = true,
+): SidebarRow[] {
+  const rows: SidebarRow[] = []
+  if (topLevel && creatingFolderParentId === 'root') {
+    rows.push({
+      kind: 'new-folder',
+      id: 'new-folder:root',
+      depth: 0,
+      parentId: 'root',
+    })
+  }
+  for (const folder of folders) {
+    rows.push({ kind: 'folder', id: folder.id, depth: folder.depth, folder })
+    if (creatingFolderParentId === folder.id) {
+      rows.push({
+        kind: 'new-folder',
+        id: `new-folder:${folder.id}`,
+        depth: folder.depth + 1,
+        parentId: folder.id,
+      })
+    }
+    for (const page of folder.pages) {
+      rows.push({
+        kind: 'page',
+        id: page.id,
+        depth: folder.depth + 1,
+        folderId: folder.id,
+        page,
+      })
+    }
+    rows.push(
+      ...buildSidebarRows(folder.children, creatingFolderParentId, false),
+    )
+  }
+  return rows
+}

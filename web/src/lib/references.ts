@@ -1,0 +1,66 @@
+import { isDocumentId, type DocumentId } from './ids'
+import { richTextToPlainText } from './richText'
+import type { ReferenceAnnotation } from './types'
+
+export interface PageReference {
+  id: DocumentId
+  section: string | null
+  property: string | null
+}
+
+export function referenceValueKey(
+  id: string,
+  section: string | null,
+  property: string | null = null,
+): string {
+  return `${id}|${section ?? ''}|${property ?? ''}`
+}
+
+export function referenceDisplayValue(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'string') return richTextToPlainText(value)
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+export function nestedReferences(value: unknown): PageReference[] {
+  if (typeof value !== 'string' || !value.includes('data-doc-ref')) {
+    return []
+  }
+  const container = document.createElement('div')
+  container.innerHTML = value
+  const references: PageReference[] = []
+  const seen = new Set<string>()
+  for (const element of container.querySelectorAll('[data-doc-ref]')) {
+    const id = element.getAttribute('data-doc-ref') ?? ''
+    if (!isDocumentId(id)) continue
+    const section = element.getAttribute('data-doc-section') || null
+    const property = element.getAttribute('data-doc-property') || null
+    const key = referenceValueKey(id, section, property)
+    if (seen.has(key)) continue
+    seen.add(key)
+    references.push({ id, section, property })
+  }
+  return references
+}
+
+export function referenceSections(value: ReferenceAnnotation): string[] {
+  const properties = value.properties
+  if (properties && !Array.isArray(properties)) {
+    const paths = Object.values(properties).filter((path) => path.trim() !== '')
+    return [...new Set(['properties', ...paths])]
+  }
+  if (value.sections && value.sections.length > 0) return [...value.sections]
+  if (value.section) return [value.section]
+  return []
+}
+
+export function referenceKey(
+  sourceSection: string,
+  sourceIndex: number | null,
+  value: ReferenceAnnotation,
+): string {
+  return `${sourceSection}|${sourceIndex ?? ''}|${value.$ref}|${JSON.stringify(
+    referenceSections(value),
+  )}|${value.property ?? ''}`
+}
