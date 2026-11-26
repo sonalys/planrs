@@ -33,6 +33,7 @@ impl Onboarding {
         }
     }
 
+    #[tracing::instrument(name = "onboarding", skip(self))]
     pub async fn run(&self) -> Result<bool, String> {
         match self.onboarding_repository.is_onboarding_complete().await {
             Ok(true) => {

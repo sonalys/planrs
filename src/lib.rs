@@ -9,5 +9,7 @@ pub mod crdt;
 pub mod ports;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod seed;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod telemetry;
 #[cfg(any(target_arch = "wasm32", test))]
 pub mod workspace_core;

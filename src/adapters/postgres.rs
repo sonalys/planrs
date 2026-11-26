@@ -69,6 +69,7 @@ pub struct PostgresRepository {
 }
 
 impl PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn connect(database_url: &str) -> Result<Self, sqlx::Error> {
         for attempt in 1..=30 {
             match PgPoolOptions::new()
@@ -92,6 +93,7 @@ impl PostgresRepository {
         unreachable!()
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
         MIGRATOR.run(&self.pool).await
     }
@@ -99,6 +101,7 @@ impl PostgresRepository {
 
 #[async_trait::async_trait]
 impl UserRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn create_user(&self, user: &User) -> Result<(), String> {
         sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)")
             .bind(user.id.as_uuid())
@@ -122,6 +125,7 @@ impl UserRepository for PostgresRepository {
             })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
         let user =
             sqlx::query("SELECT id, username, password_hash, role FROM users WHERE username = $1")
@@ -134,6 +138,7 @@ impl UserRepository for PostgresRepository {
         Ok(user)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String> {
         let user = sqlx::query("SELECT id, username, password_hash, role FROM users WHERE id = $1")
             .bind(id.as_uuid())
@@ -145,6 +150,7 @@ impl UserRepository for PostgresRepository {
         Ok(user)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_users(&self) -> Result<Vec<UserSummary>, String> {
         let users = sqlx::query("SELECT id, username, role FROM users ORDER BY username ASC")
             .fetch_all(&self.pool)
@@ -156,6 +162,7 @@ impl UserRepository for PostgresRepository {
         Ok(users)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn update_user(&self, user: &User) -> Result<(), String> {
         sqlx::query("UPDATE users SET username = $2, password_hash = $3, role = $4 WHERE id = $1")
             .bind(user.id.as_uuid())
@@ -179,6 +186,7 @@ impl UserRepository for PostgresRepository {
             })
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_user(&self, id: UserId) -> Result<bool, String> {
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(id.as_uuid())
@@ -191,6 +199,7 @@ impl UserRepository for PostgresRepository {
 
 #[async_trait::async_trait]
 impl AccessRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_object_relations(
         &self,
         object_type: &str,
@@ -212,6 +221,7 @@ impl AccessRepository for PostgresRepository {
         Ok(relations)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_subject_relations(
         &self,
         subject_id: &SubjectId,
@@ -231,6 +241,7 @@ impl AccessRepository for PostgresRepository {
         Ok(relations)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
@@ -260,6 +271,7 @@ impl AccessRepository for PostgresRepository {
             .collect()
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn set_relation(
         &self,
         subject_id: &SubjectId,
@@ -283,6 +295,7 @@ impl AccessRepository for PostgresRepository {
         .map_err(|error| format!("Failed to set access relation: {error}"))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
@@ -305,6 +318,7 @@ impl AccessRepository for PostgresRepository {
 
 #[async_trait::async_trait]
 impl OnboardingRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
             .fetch_one(&self.pool)
@@ -315,6 +329,7 @@ impl OnboardingRepository for PostgresRepository {
 
 #[async_trait::async_trait]
 impl SessionRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String> {
         sqlx::query(
             "INSERT INTO sessions (token_hash, user_id, expires_at) \
@@ -328,6 +343,7 @@ impl SessionRepository for PostgresRepository {
         .map_err(|error| format!("Failed to create session: {error}"))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String> {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()",
@@ -342,6 +358,7 @@ impl SessionRepository for PostgresRepository {
 
 #[async_trait::async_trait]
 impl DocumentRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
         let id = DocumentId::new();
         let snapshot = CrdtDocument::new().encode_state();
@@ -360,6 +377,7 @@ impl DocumentRepository for PostgresRepository {
         document_summary_from_row(&row)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_documents(
         &self,
         before: Option<DocumentId>,
@@ -399,6 +417,7 @@ impl DocumentRepository for PostgresRepository {
             .collect::<Result<Vec<_>, String>>()?)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn load_document(&self, id: DocumentId) -> Result<Option<LoadedDocument>, String> {
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, state_current \
@@ -453,6 +472,7 @@ impl DocumentRepository for PostgresRepository {
         }))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_document_summary(
         &self,
         id: DocumentId,
@@ -468,6 +488,7 @@ impl DocumentRepository for PostgresRepository {
         row.map(|row| document_summary_from_row(&row)).transpose()
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn append_update(
         &self,
         id: DocumentId,
@@ -686,6 +707,7 @@ impl DocumentRepository for PostgresRepository {
         }))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_updates(
         &self,
         id: DocumentId,
@@ -728,6 +750,7 @@ impl DocumentRepository for PostgresRepository {
         ))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_document_activity(
         &self,
         id: DocumentId,
@@ -755,6 +778,7 @@ impl DocumentRepository for PostgresRepository {
         }))
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_user_activity(
         &self,
         actor_id: UserId,
@@ -801,6 +825,7 @@ impl DocumentRepository for PostgresRepository {
             .collect::<Result<Vec<_>, String>>()?)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_documents_created_by(
         &self,
         actor_id: UserId,
@@ -836,6 +861,7 @@ impl DocumentRepository for PostgresRepository {
             .collect::<Result<Vec<_>, String>>()?)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn update_document_properties(
         &self,
         id: DocumentId,
@@ -855,6 +881,7 @@ impl DocumentRepository for PostgresRepository {
         row.map(|row| document_summary_from_row(&row)).transpose()
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String> {
         let result = sqlx::query(
             "UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
@@ -868,6 +895,7 @@ impl DocumentRepository for PostgresRepository {
         Ok(result.rows_affected() > 0)
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String> {
         let row = sqlx::query(
             "UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
@@ -882,6 +910,7 @@ impl DocumentRepository for PostgresRepository {
         row.map(|row| document_summary_from_row(&row)).transpose()
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn compact_document_updates(
         &self,
         before: DateTime<Utc>,
@@ -913,6 +942,7 @@ impl DocumentRepository for PostgresRepository {
         Ok(result.rows_affected())
     }
 
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String> {
         let result =
             sqlx::query("DELETE FROM documents WHERE deleted_at IS NOT NULL AND deleted_at < $1")

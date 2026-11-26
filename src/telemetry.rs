@@ -1,0 +1,362 @@
+//! OpenTelemetry wiring for the server.
+//!
+//! The subscriber always creates OpenTelemetry spans so trace and span ids are
+//! available to local logs. OTLP export is enabled when an exporter endpoint is
+//! configured through the standard OpenTelemetry environment variables.
+
+use std::{
+    env,
+    error::Error,
+    fmt,
+    time::{Duration, Instant, SystemTime},
+};
+
+use axum::{
+    extract::{MatchedPath, Request},
+    http::{HeaderMap, header::USER_AGENT},
+    middleware::Next,
+    response::Response,
+};
+use opentelemetry::{
+    Context, KeyValue, global,
+    propagation::Extractor,
+    trace::{Span, SpanKind, Status, TraceContextExt, Tracer, TracerProvider as _},
+};
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_otlp::{LogExporter, SpanExporter};
+use opentelemetry_sdk::{
+    Resource,
+    logs::SdkLoggerProvider,
+    propagation::TraceContextPropagator,
+    trace::{SdkTracer, SdkTracerProvider},
+};
+use tracing::{
+    Instrument, Subscriber, field,
+    field::{Field, Visit},
+    info_span,
+};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing_subscriber::{
+    EnvFilter,
+    fmt::{FmtContext, FormatEvent, FormatFields, format::Writer},
+    layer::{Context as LayerContext, Layer, SubscriberExt},
+    registry::LookupSpan,
+    util::SubscriberInitExt,
+};
+
+const DEFAULT_FILTER: &str = "info,sqlx::query=debug";
+const DEFAULT_SERVICE_NAME: &str = "planrs";
+
+/// Keeps the SDK providers alive for the process lifetime and flushes them on
+/// shutdown.
+pub struct TelemetryGuard {
+    tracer_provider: Option<SdkTracerProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
+}
+
+impl Drop for TelemetryGuard {
+    fn drop(&mut self) {
+        if let Some(provider) = self.tracer_provider.take() {
+            let _ = provider.shutdown();
+        }
+        if let Some(provider) = self.logger_provider.take() {
+            let _ = provider.shutdown();
+        }
+    }
+}
+
+pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+    if env::var("OTEL_SDK_DISABLED").is_ok_and(|value| value.eq_ignore_ascii_case("true")) {
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer().event_format(TraceContextFormat::default()))
+            .try_init()?;
+        return Ok(TelemetryGuard {
+            tracer_provider: None,
+            logger_provider: None,
+        });
+    }
+    let general_endpoint = env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT");
+    let trace_endpoint = env::var_os("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
+    let log_endpoint = env::var_os("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT");
+    let export_traces = general_endpoint.is_some() || trace_endpoint.is_some();
+    let export_logs = general_endpoint.is_some() || log_endpoint.is_some();
+    let service_name =
+        env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| DEFAULT_SERVICE_NAME.to_string());
+    let resource = Resource::builder().with_service_name(service_name).build();
+
+    let mut tracer_builder = SdkTracerProvider::builder().with_resource(resource.clone());
+    let mut logger_builder = SdkLoggerProvider::builder().with_resource(resource);
+    if export_traces {
+        let exporter = SpanExporter::builder().with_tonic().build()?;
+        tracer_builder = tracer_builder.with_batch_exporter(exporter);
+    }
+    if export_logs {
+        let exporter = LogExporter::builder().with_tonic().build()?;
+        logger_builder = logger_builder.with_batch_exporter(exporter);
+    }
+
+    let tracer_provider = tracer_builder.build();
+    let logger_provider = logger_builder.build();
+    global::set_tracer_provider(tracer_provider.clone());
+    global::set_text_map_propagator(TraceContextPropagator::new());
+
+    let tracer = tracer_provider.tracer("planrs");
+    let query_spans = SqlxQuerySpans::new(tracer.clone());
+    let telemetry = tracing_opentelemetry::layer().with_tracer(tracer);
+    let fmt_layer = tracing_subscriber::fmt::layer().event_format(TraceContextFormat::default());
+
+    if export_logs {
+        let logs = OpenTelemetryTracingBridge::new(&logger_provider);
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(telemetry)
+            .with(query_spans)
+            .with(fmt_layer)
+            .with(logs)
+            .try_init()?;
+    } else {
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(telemetry)
+            .with(query_spans)
+            .with(fmt_layer)
+            .try_init()?;
+    }
+
+    Ok(TelemetryGuard {
+        tracer_provider: Some(tracer_provider),
+        logger_provider: export_logs.then_some(logger_provider),
+    })
+}
+
+/// Turns SQLx's per-query tracing events into short client spans with the real
+/// execution duration. SQLx emits the event after the query finishes, so the
+/// span start time is derived from the reported elapsed time.
+#[derive(Clone)]
+struct SqlxQuerySpans {
+    tracer: SdkTracer,
+}
+
+impl SqlxQuerySpans {
+    fn new(tracer: SdkTracer) -> Self {
+        Self { tracer }
+    }
+}
+
+impl<S> Layer<S> for SqlxQuerySpans
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: LayerContext<'_, S>) {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+
+        let mut visitor = SqlxEventVisitor::default();
+        event.record(&mut visitor);
+        let elapsed = Duration::from_secs_f64(visitor.elapsed_secs.max(0.0));
+        let end = SystemTime::now();
+        let start = end.checked_sub(elapsed).unwrap_or(end);
+
+        let mut attributes = vec![
+            KeyValue::new("db.system.name", "postgresql"),
+            KeyValue::new("db.query.summary", visitor.summary),
+        ];
+        if !visitor.statement.is_empty() {
+            attributes.push(KeyValue::new("db.statement", visitor.statement));
+        }
+        if visitor.rows_returned > 0 {
+            attributes.push(KeyValue::new(
+                "db.response.returned_rows",
+                visitor.rows_returned as i64,
+            ));
+        }
+        if visitor.rows_affected > 0 {
+            attributes.push(KeyValue::new(
+                "db.rows_affected",
+                visitor.rows_affected as i64,
+            ));
+        }
+
+        let builder = self
+            .tracer
+            .span_builder("db.query")
+            .with_kind(SpanKind::Client)
+            .with_start_time(start)
+            .with_attributes(attributes);
+        let mut span = self.tracer.build_with_context(builder, &Context::current());
+        span.end_with_timestamp(end);
+    }
+}
+
+#[derive(Default)]
+struct SqlxEventVisitor {
+    summary: String,
+    statement: String,
+    elapsed_secs: f64,
+    rows_returned: u64,
+    rows_affected: u64,
+}
+
+impl SqlxEventVisitor {
+    fn debug_value(value: &dyn fmt::Debug) -> String {
+        let value = format!("{value:?}");
+        value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .unwrap_or(&value)
+            .to_string()
+    }
+}
+
+impl Visit for SqlxEventVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "summary" if self.summary.is_empty() => self.summary = value.to_string(),
+            "db.statement" if self.statement.is_empty() => self.statement = value.to_string(),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        match field.name() {
+            "summary" if self.summary.is_empty() => self.summary = Self::debug_value(value),
+            "db.statement" if self.statement.is_empty() => {
+                self.statement = Self::debug_value(value);
+            }
+            _ => {}
+        }
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        if field.name() == "elapsed_secs" {
+            self.elapsed_secs = value;
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        match field.name() {
+            "rows_returned" => self.rows_returned = value,
+            "rows_affected" => self.rows_affected = value,
+            _ => {}
+        }
+    }
+}
+
+/// Axum middleware that starts the server span, joins an incoming W3C
+/// `traceparent`, and records the HTTP semantic-convention attributes.
+pub async fn trace_http(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let query = request.uri().query().unwrap_or("").to_string();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str().to_string())
+        .unwrap_or_else(|| path.clone());
+    let user_agent = request
+        .headers()
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let parent = global::get_text_map_propagator(|propagator| {
+        propagator.extract(&HeaderExtractor(request.headers()))
+    });
+
+    let span = info_span!(
+        "http.server.request",
+        "otel.kind" = "server",
+        "http.request.method" = %method,
+        "url.path" = %path,
+        "url.query" = %query,
+        "http.route" = %route,
+        "user_agent.original" = %user_agent,
+        "http.response.status_code" = field::Empty,
+        "http.server.request.duration" = field::Empty,
+        "error.type" = field::Empty,
+    );
+    let _ = span.set_parent(parent);
+
+    let started = Instant::now();
+    let response = next.run(request).instrument(span.clone()).await;
+    let elapsed = started.elapsed();
+    let status = response.status();
+
+    span.record("http.response.status_code", status.as_u16());
+    span.record("http.server.request.duration", elapsed.as_secs_f64());
+    if status.is_client_error() || status.is_server_error() {
+        span.record("error.type", status.as_str());
+    }
+    if status.is_server_error() {
+        span.set_status(Status::error("HTTP server error"));
+    }
+
+    response
+}
+
+struct HeaderExtractor<'a>(&'a HeaderMap);
+
+impl Extractor for HeaderExtractor<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(|value| value.to_str().ok())
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.0.keys().map(|name| name.as_str()).collect()
+    }
+}
+
+/// Prefixes every formatted event with the active OpenTelemetry trace and span
+/// ids so plain-text logs can be correlated with exported traces.
+struct TraceContextFormat {
+    inner: tracing_subscriber::fmt::format::Format,
+}
+
+impl Default for TraceContextFormat {
+    fn default() -> Self {
+        Self {
+            inner: tracing_subscriber::fmt::format(),
+        }
+    }
+}
+
+impl<S, N> FormatEvent<S, N> for TraceContextFormat
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> fmt::Result {
+        let context = tracing::Span::current().context();
+        let otel_span = context.span();
+        let span_context = otel_span.span_context();
+        if span_context.is_valid() {
+            write!(
+                &mut writer,
+                "trace_id={} span_id={} ",
+                span_context.trace_id(),
+                span_context.span_id()
+            )?;
+        }
+        self.inner.format_event(ctx, writer, event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_filter_enables_sql_query_timing() {
+        let filter = EnvFilter::new(DEFAULT_FILTER);
+        assert!(filter.to_string().contains("sqlx::query=debug"));
+    }
+}

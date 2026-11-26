@@ -12,8 +12,7 @@ use planrs::{
 use std::{env, sync::Arc, time::Duration};
 
 use chrono::{Duration as ChronoDuration, Utc};
-use tracing::{error, info};
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing::{Instrument, error, info};
 
 const TRASH_RETENTION_DAYS: i64 = 30;
 const UPDATE_RETENTION_DAYS: i64 = 30;
@@ -21,11 +20,7 @@ const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let log_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::registry()
-        .with(log_filter)
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    let _telemetry = planrs::telemetry::init()?;
 
     info!("Starting application");
 
@@ -43,21 +38,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
         loop {
             interval.tick().await;
-            let before = Utc::now() - ChronoDuration::days(TRASH_RETENTION_DAYS);
-            match maintenance_repository.purge_trashed_before(before).await {
-                Ok(0) => {}
-                Ok(count) => info!(count, "Purged documents from the trash"),
-                Err(error) => error!(%error, "Failed to purge documents from the trash"),
+            let tick = tracing::info_span!("maintenance.tick");
+            async {
+                let before = Utc::now() - ChronoDuration::days(TRASH_RETENTION_DAYS);
+                match maintenance_repository.purge_trashed_before(before).await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "Purged documents from the trash"),
+                    Err(error) => error!(%error, "Failed to purge documents from the trash"),
+                }
+                let compact_before = Utc::now() - ChronoDuration::days(UPDATE_RETENTION_DAYS);
+                match maintenance_repository
+                    .compact_document_updates(compact_before, KEPT_UPDATES_PER_DOCUMENT)
+                    .await
+                {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "Compacted historical CRDT updates"),
+                    Err(error) => error!(%error, "Failed to compact CRDT updates"),
+                }
             }
-            let compact_before = Utc::now() - ChronoDuration::days(UPDATE_RETENTION_DAYS);
-            match maintenance_repository
-                .compact_document_updates(compact_before, KEPT_UPDATES_PER_DOCUMENT)
-                .await
-            {
-                Ok(0) => {}
-                Ok(count) => info!(count, "Compacted historical CRDT updates"),
-                Err(error) => error!(%error, "Failed to compact CRDT updates"),
-            }
+            .instrument(tick)
+            .await;
         }
     });
 

@@ -5,6 +5,11 @@ services:
       context: .
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-planrs}:${POSTGRES_PASSWORD:-planrs_dev}@postgres:5432/${POSTGRES_DB:-planrs}
+      # Uncomment to export OpenTelemetry traces and logs through Grafana Alloy.
+      # The app must share a Docker network with Alloy, and Alloy must expose
+      # an OTLP/gRPC receiver on 4317.
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+      # OTEL_SERVICE_NAME: planrs
     ports:
       - "${APP_PORT:-3000}:3000"
     depends_on:

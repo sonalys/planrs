@@ -52,6 +52,40 @@ On a fresh database, onboarding creates a bootstrap user, seeds the demo
 workspace on the server, and logs the generated credentials once; protect the
 application logs.
 
+## Observability
+
+The server initializes OpenTelemetry on startup. Every HTTP request becomes a
+server span, incoming W3C `traceparent` headers continue an upstream trace, and
+onboarding and maintenance jobs run in named spans. Console logs are prefixed
+with the active `trace_id` and `span_id`, so any log line emitted while handling
+a request, a job, or a document update can be correlated with its trace.
+
+SQLx queries produce `db.query` client spans with the actual execution duration,
+query summary, statement, and row counts. The same query events also include
+`elapsed` and `elapsed_secs` in the logs, and the default log filter enables them
+with `sqlx::query=debug`. Slow statements are also logged at warn level after the
+SQLx default threshold. Override the filter with `RUST_LOG`.
+
+Repository, access-check, GraphQL, HTTP handler, onboarding, seeding, maintenance,
+and WebSocket functions are instrumented as nested spans, so traces show the
+server work below each request rather than only the outer HTTP span.
+
+OTLP export uses gRPC and is enabled when an endpoint is configured through the
+standard OpenTelemetry variables:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+OTEL_SERVICE_NAME=planrs
+# Optional signal-specific endpoints:
+# OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://otel-collector:4317
+# OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://otel-collector:4317
+```
+
+Trace and log export are enabled independently by the general or signal-specific
+endpoint. Set `OTEL_SDK_DISABLED=true` to skip OpenTelemetry setup entirely.
+Without an endpoint the process still generates local trace and span ids for
+logging but does not try to reach a collector.
+
 Log in with `POST /api/login` and JSON containing `username` and `password`. The
 returned session cookie is required for GraphQL and WebSocket routes. The
 GraphQL `me` query returns the authenticated `{id, username, role}`; login and

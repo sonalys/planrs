@@ -49,6 +49,11 @@ struct PageSpec<'a> {
 }
 
 /// Creates the demo workspace after the bootstrap admin exists.
+#[tracing::instrument(
+    name = "seed.starter_workspace",
+    skip(documents, access),
+    fields(actor_id = %actor_id, username = %username)
+)]
 pub async fn create_starter_workspace(
     documents: &dyn DocumentRepository,
     access: &dyn AccessRepository,

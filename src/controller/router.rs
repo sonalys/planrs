@@ -15,7 +15,7 @@ use axum::{
         HeaderValue, StatusCode,
         header::{COOKIE, SET_COOKIE},
     },
-    middleware::{Next, from_fn_with_state},
+    middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -94,7 +94,9 @@ pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> 
 
     // Every API route lives under `/api`, leaving the rest of the origin for
     // the built frontend and its static assets.
-    let router = Router::new().nest("/api", api);
+    let router = Router::new()
+        .nest("/api", api)
+        .layer(from_fn(crate::telemetry::trace_http));
 
     let web_dir = web_dir.as_ref();
     let index = web_dir.join("index.html");
@@ -322,6 +324,7 @@ struct UpdateUserRequest {
     role: Option<String>,
 }
 
+#[tracing::instrument(name = "http.list_users", skip_all)]
 async fn list_users(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
@@ -341,6 +344,7 @@ async fn list_users(
     }
 }
 
+#[tracing::instrument(name = "http.create_user", skip_all)]
 async fn create_user(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
@@ -399,6 +403,7 @@ async fn create_user(
     }
 }
 
+#[tracing::instrument(name = "http.update_user", skip_all)]
 async fn update_user(
     State(state): State<Arc<AppState>>,
     current: Option<Extension<AuthenticatedUser>>,
@@ -503,6 +508,7 @@ async fn update_user(
     }
 }
 
+#[tracing::instrument(name = "http.delete_user", skip_all)]
 async fn delete_user(
     State(state): State<Arc<AppState>>,
     current: Option<Extension<AuthenticatedUser>>,
@@ -565,6 +571,11 @@ fn folder_access(
 /// Builds an [`AccessControl`] plus the exact document/ancestor metadata it was
 /// evaluated with. WebSocket subscriptions keep that metadata so relation
 /// changes can be re-evaluated in memory without new queries.
+#[tracing::instrument(
+    name = "access.document_context",
+    skip_all,
+    fields(document_id = %document.id)
+)]
 async fn document_access_context(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -616,6 +627,7 @@ async fn document_access_context(
     Ok((control, documents))
 }
 
+#[tracing::instrument(name = "access.document_control", skip_all)]
 async fn document_access_control(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -624,6 +636,7 @@ async fn document_access_control(
     Ok(document_access_context(state, principal, document).await?.0)
 }
 
+#[tracing::instrument(name = "access.document", skip_all)]
 async fn document_access(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -656,6 +669,11 @@ fn effective_access(access: AccessLevel, deleted: bool) -> AccessLevel {
     }
 }
 
+#[tracing::instrument(
+    name = "access.document_by_id",
+    skip_all,
+    fields(document_id = %document_id)
+)]
 async fn document_access_by_id(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -722,6 +740,7 @@ fn service_backend(error: String) -> ServiceError {
     ServiceError::Backend
 }
 
+#[tracing::instrument(name = "workspace.create_document", skip_all)]
 async fn create_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -775,6 +794,11 @@ async fn create_document_service(
         .map_err(service_backend)
 }
 
+#[tracing::instrument(
+    name = "workspace.update_document",
+    skip_all,
+    fields(document_id = %document_id)
+)]
 async fn update_document_properties_service(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -826,6 +850,11 @@ async fn update_document_properties_service(
     Ok(document)
 }
 
+#[tracing::instrument(
+    name = "workspace.delete_document",
+    skip_all,
+    fields(document_id = %document_id)
+)]
 async fn delete_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -859,6 +888,11 @@ async fn delete_document_service(
     }
 }
 
+#[tracing::instrument(
+    name = "workspace.restore_document",
+    skip_all,
+    fields(document_id = %document_id)
+)]
 async fn restore_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -900,6 +934,7 @@ async fn restore_document_service(
 
 /// Filters documents the principal is allowed to read. Admin users bypass
 /// the relation graph.
+#[tracing::instrument(name = "access.filter_documents", skip_all)]
 async fn filter_readable_documents(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -1703,6 +1738,7 @@ struct GraphqlRequest {
     operation_name: Option<String>,
 }
 
+#[tracing::instrument(name = "graphql.request", skip_all)]
 async fn execute_graphql(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
@@ -1810,6 +1846,7 @@ enum HubEvent {
     },
 }
 
+#[tracing::instrument(name = "http.websocket_upgrade", skip_all)]
 async fn websocket(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
@@ -1823,6 +1860,11 @@ async fn websocket(
         .into_response()
 }
 
+#[tracing::instrument(
+    name = "websocket.session",
+    skip(socket, state, principal),
+    fields(actor_id = ?actor_id)
+)]
 async fn websocket_session(
     mut socket: WebSocket,
     state: Arc<AppState>,
@@ -3069,6 +3111,7 @@ struct LoginRequest {
     password: String,
 }
 
+#[tracing::instrument(name = "http.login", skip_all)]
 async fn login(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<LoginRequest>,
