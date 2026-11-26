@@ -24,7 +24,10 @@
   import PropertyValueEditor from './lib/PropertyValueEditor.svelte'
   import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
   import FieldDropdown from './lib/FieldDropdown.svelte'
+  import InlineForm from './lib/InlineForm.svelte'
+  import PopupForm from './lib/PopupForm.svelte'
   import PagePicker from './lib/PagePicker.svelte'
+  import { createDraft, sameRecord } from './lib/draft.svelte'
   import Breadcrumb from './lib/Breadcrumb.svelte'
   import PresenceAvatars from './lib/PresenceAvatars.svelte'
   import PageToc from './lib/PageToc.svelte'
@@ -501,7 +504,7 @@
   let indexTree = $state<IndexTree>(
     readJson<IndexTree>('indexTree', { nodes: [] }),
   )
-  let indexTreeDraft = $state('')
+  let indexTreeDraft = createDraft('')
   let indexDocument = $state.raw<WasmCrdtDocument | null>(null)
   let indexSocket: DocumentSocket | null = null
   let indexSnapshot: Snapshot | null = null
@@ -540,11 +543,8 @@
   let suppressFocusClearUntil = 0
   let flushingProperties = false
   let creatingFolderParentId = $state<string | null>(null)
-  let newFolderName = $state('')
   let renamingFolderId = $state<string | null>(null)
-  let renameDraft = $state('')
   let renamingPageId = $state<DocumentId | null>(null)
-  let pageRenameDraft = $state('')
   let selectedPageIds = $state<DocumentId[]>([])
   let selectionAnchorId = $state<DocumentId | null>(null)
   let selectedFolderIds = $state<string[]>([])
@@ -628,22 +628,11 @@
     label: string
   } | null>(null)
   let shareRelations = $state<Record<string, string>>({})
-  let shareDraft = $state<Record<string, string>>({})
+  let shareDraft = createDraft<Record<string, string>>({}, sameRecord)
   let shareSaving = $state(false)
   let shareError = $state('')
   let shareNotice = $state('')
-  let shareDirty = $derived.by(() => {
-    const subjects = new Set([
-      ...Object.keys(shareRelations),
-      ...Object.keys(shareDraft),
-    ])
-    for (const subject of subjects) {
-      if ((shareRelations[subject] ?? '') !== (shareDraft[subject] ?? '')) {
-        return true
-      }
-    }
-    return false
-  })
+  let shareDirty = $derived(shareDraft.dirty)
 
   let connectionStatus = $state<SocketStatus | 'idle'>('idle')
   let connectionDetail = $state('')
@@ -665,7 +654,7 @@
   let rawSnapshot = $state('')
   let showRawSnapshot = $state(false)
 
-  let titleDraft = $state('')
+  let titleDraft = createDraft('')
   let titleEditing = $state(false)
   let checklistDragKey = $state<string | null>(null)
   let checklistDrop = $state<{
@@ -675,17 +664,17 @@
   let pageSectionDrag = $state<PageSectionKey | null>(null)
   let pageSectionDrop = $state<{ index: number } | null>(null)
   let newSectionAfterKey = $state<PageSectionKey | null>(null)
-  let newSectionDraft = $state('')
+  let newSectionDraft = createDraft('')
   let newSectionMenuIndex = $state(0)
   let richTextReferences = $state<Record<string, PageReference[]>>({})
   let referenceValues = $state<Record<string, string>>({})
   const referenceValueSockets = new Map<string, DocumentSocket>()
   const referenceRawValues = new Map<string, unknown>()
   const referenceDependencies = new Map<string, string[]>()
-  let sectionDrafts = $state<Record<string, string>>({})
-  let headingDrafts = $state<Record<string, string>>({})
+  let sectionDrafts = createDraft<Record<string, string>>({}, sameRecord)
+  let headingDrafts = createDraft<Record<string, string>>({}, sameRecord)
   const sectionSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  let propertyDrafts = $state<Record<string, string>>({})
+  let propertyDrafts = createDraft<Record<string, string>>({}, sameRecord)
   let editingProperty = $state<string | null>(null)
   let newPropertyName = $state('')
   let newPropertyValue = $state('')
@@ -697,7 +686,7 @@
     { name: 'title', type: 'string' },
   ])
   let selectedSection = $state('')
-  let valueDraft = $state('')
+  let valueDraft = createDraft('')
   let rawJson = $state(false)
   let refTarget = $state('')
   let refSection = $state('')
@@ -2997,14 +2986,6 @@
     }
   }
 
-  function shouldAbortRename(event: FocusEvent): boolean {
-    const next = event.relatedTarget as HTMLElement | null
-    return (
-      !next ||
-      (!next.closest('.folder-edit-row') && !next.closest('.block-title-edit'))
-    )
-  }
-
   function cloneTree(tree: IndexTree): IndexTree {
     return JSON.parse(JSON.stringify(tree)) as IndexTree
   }
@@ -3788,9 +3769,9 @@
     }
     for (const timer of sectionSaveTimers.values()) clearTimeout(timer)
     sectionSaveTimers.clear()
-    sectionDrafts = {}
-    headingDrafts = {}
-    propertyDrafts = {}
+    sectionDrafts.value = {}
+    headingDrafts.value = {}
+    propertyDrafts.value = {}
     editingProperty = null
     newPropertyName = ''
     newPropertyValue = ''
@@ -3815,7 +3796,7 @@
     editorNotice = ''
     rawSnapshot = ''
     showRawSnapshot = false
-    titleDraft = ''
+    titleDraft.value = ''
     titleEditing = false
     if (selectedId !== id) focusedSectionKey = null
     selectedId = id
@@ -3904,7 +3885,7 @@
         : typeof selectedDocument?.properties.title === 'string'
           ? selectedDocument.properties.title
           : ''
-    if (!titleEditing) titleDraft = nextTitle
+    if (!titleEditing) titleDraft.value = nextTitle
 
     if (selectedId) {
       const sidebarTitle = nextTitle.trim() || '📄 Untitled'
@@ -3915,7 +3896,7 @@
 
     if (!snapshot.shape) {
       selectedSection = ''
-      valueDraft = ''
+      valueDraft.value = ''
       rawJson = false
       return
     }
@@ -3952,13 +3933,13 @@
     refTarget = ''
     refSection = ''
     if (!snapshot.shape || !selectedSection) {
-      valueDraft = ''
+      valueDraft.value = ''
       return
     }
     const type = snapshot.shape.sections[selectedSection]
     const value = snapshot.sections[selectedSection]
     if (value === undefined) {
-      valueDraft =
+      valueDraft.value =
         type === 'number'
           ? '0'
           : type === 'boolean'
@@ -3971,15 +3952,15 @@
     if (type === 'reference' && isReferenceAnnotation(value)) {
       refTarget = value.$ref
       refSection = value.section ?? ''
-      valueDraft = JSON.stringify(value)
+      valueDraft.value = JSON.stringify(value)
       rawJson = value.sections !== undefined
       return
     }
     if (typeof value === 'string') {
-      valueDraft = value
+      valueDraft.value = value
       return
     }
-    valueDraft = JSON.stringify(value, null, 2)
+    valueDraft.value = JSON.stringify(value, null, 2)
     rawJson = true
   }
 
@@ -3989,14 +3970,14 @@
   }
 
   function buildValueJson(type: SectionType): string {
-    if (rawJson) return valueDraft
+    if (rawJson) return valueDraft.value
     switch (type) {
       case 'string':
       case 'date':
       case 'datetime_tz':
-        return JSON.stringify(valueDraft)
+        return JSON.stringify(valueDraft.value)
       case 'number': {
-        const text = valueDraft.trim()
+        const text = valueDraft.value.trim()
         const number = Number(text)
         if (text === '' || !Number.isFinite(number)) {
           throw new Error('Enter a finite number')
@@ -4004,9 +3985,9 @@
         return JSON.stringify(number)
       }
       case 'boolean':
-        return valueDraft === 'true' ? 'true' : 'false'
+        return valueDraft.value === 'true' ? 'true' : 'false'
       case 'array':
-        return JSON.stringify(JSON.parse(valueDraft))
+        return JSON.stringify(JSON.parse(valueDraft.value))
       case 'reference': {
         const target = tryDocumentId(refTarget.trim())
         if (!target) {
@@ -4017,7 +3998,7 @@
         return JSON.stringify(annotation)
       }
       default:
-        return JSON.stringify(JSON.parse(valueDraft))
+        return JSON.stringify(JSON.parse(valueDraft.value))
     }
   }
 
@@ -4050,10 +4031,10 @@
   function commitTitle(): void {
     if (!crdt || !initialLoaded) return
     if (selectedId) {
-      pageTitles = { ...pageTitles, [selectedId]: titleDraft.trim() || '📄 Untitled' }
+      pageTitles = { ...pageTitles, [selectedId]: titleDraft.value.trim() || '📄 Untitled' }
     }
-    if (titleDraft === pageTitleValue) return
-    void savePageProperties({ title: titleDraft })
+    if (titleDraft.value === pageTitleValue) return
+    void savePageProperties({ title: titleDraft.value })
   }
 
   function scheduleTitleCommit(): void {
@@ -4117,7 +4098,7 @@
   async function setPageIcon(id: DocumentId, emoji: string): Promise<void> {
     const next = pageNameWithIcon(pageTitles[id] ?? '📄 Untitled', emoji)
     if (id === selectedId && crdt) {
-      titleDraft = next
+      titleDraft.value = next
       pageTitles = { ...pageTitles, [id]: next }
       await savePageProperties({ title: next })
       return
@@ -4637,6 +4618,24 @@
 
   function closeChecklistEntryEditor(): void {
     checklistEntryEditor = null
+  }
+
+  function checklistEntryEditorUnpublished(
+    editor: NonNullable<typeof checklistEntryEditor>,
+  ): boolean {
+    if (editor.mode === 'new') {
+      return editor.targetId !== null || editor.label !== '' || editor.done !== ''
+    }
+    const item =
+      editor.index !== null
+        ? checklistItems[editor.index]
+        : checklistItems.find((entry) => entry.key === editor.key)
+    if (!item) return true
+    return (
+      item.targetId !== editor.targetId ||
+      item.mapping.label !== editor.label ||
+      item.mapping.done !== editor.done
+    )
   }
 
   async function loadChecklistEntryTarget(
@@ -5481,6 +5480,22 @@
     tableColumnEditor = null
   }
 
+  function tableColumnEditorUnpublished(
+    editor: NonNullable<typeof tableColumnEditor>,
+  ): boolean {
+    if (editor.mode === 'new') {
+      return editor.name !== '' || editor.type !== 'string'
+    }
+    const column = tableConfig.columns.find(
+      (entry) => entry.id === editor.columnId,
+    )
+    return (
+      !column ||
+      column.name !== editor.name.trim() ||
+      tableColumnType(column.type) !== editor.type
+    )
+  }
+
   async function saveTableColumn(): Promise<void> {
     const editor = tableColumnEditor
     if (!editor) return
@@ -5778,6 +5793,22 @@
 
   function closeTableCellSetup(): void {
     tableCellSetup = null
+  }
+
+  function tableCellSetupUnpublished(
+    setup: NonNullable<typeof tableCellSetup>,
+  ): boolean {
+    const column = tableConfig.columns.find(
+      (entry) => entry.id === setup.columnId,
+    )
+    if (!column) return false
+    const existing = tableCellConfig(setup.rowRef, column)
+    const initialDocId =
+      existing?.$ref ?? (isLocalTableRow(setup.rowRef) ? null : setup.rowRef)
+    return (
+      (setup.docId ?? '') !== (initialDocId ?? '') ||
+      setup.path !== (existing?.path ?? '')
+    )
   }
 
   async function loadTableCellFields(docId: DocumentId | null): Promise<void> {
@@ -6532,7 +6563,7 @@
 
   function propertyValueFor(name: string, type: PropertyType): unknown {
     const raw =
-      propertyDrafts[name] ?? propertyInputValue(pageProperties[name])
+      propertyDrafts.value[name] ?? propertyInputValue(pageProperties[name])
     if (name === 'title') return raw
     if (type === 'list') {
       return { type, item_type: 'string', value: [] }
@@ -6552,16 +6583,16 @@
       const value = propertyValueFor(name, entry.type)
       const saved = await savePageProperties({ [name]: value })
       if (!saved) return
-      const drafts = { ...propertyDrafts }
+      const drafts = { ...propertyDrafts.value }
       delete drafts[name]
-      propertyDrafts = drafts
+      propertyDrafts.value = drafts
     } catch (error) {
       showNotice(errorText(error))
     }
   }
 
   function schedulePropertyValue(name: string, value: string): void {
-    propertyDrafts = { ...propertyDrafts, [name]: value }
+    propertyDrafts.value = { ...propertyDrafts.value, [name]: value }
   }
 
   async function changePropertyType(
@@ -6573,9 +6604,9 @@
     try {
       const value = propertyValueFor(name, type)
       if (!(await savePageProperties({ [name]: value }))) return
-      const drafts = { ...propertyDrafts }
+      const drafts = { ...propertyDrafts.value }
       delete drafts[name]
-      propertyDrafts = drafts
+      propertyDrafts.value = drafts
     } catch (error) {
       const current = propertyEntry(pageProperties[name])
       ;(event.currentTarget as HTMLSelectElement).value = current.type
@@ -6631,9 +6662,9 @@
       action: async () => {
         const next = { ...pageProperties }
         delete next[name]
-        const drafts = { ...propertyDrafts }
+        const drafts = { ...propertyDrafts.value }
         delete drafts[name]
-        propertyDrafts = drafts
+        propertyDrafts.value = drafts
         await writePageProperties(next)
       },
     })
@@ -6697,18 +6728,18 @@
   function startNewSectionAfter(afterKey: PageSectionKey): void {
     if (!requirePageWrite()) return
     newSectionAfterKey = afterKey
-    newSectionDraft = ''
+    newSectionDraft.value = ''
     newSectionMenuIndex = 0
   }
 
   function cancelNewSection(): void {
     newSectionAfterKey = null
-    newSectionDraft = ''
+    newSectionDraft.value = ''
     newSectionMenuIndex = 0
   }
 
   function availableNewSectionCommands() {
-    const draft = newSectionDraft.trim()
+    const draft = newSectionDraft.value.trim()
     if (!draft.startsWith('/')) return []
     const query = draft.slice(1).trim().toLowerCase()
     const hasTable = pageSections.some((section) => section.type === 'table')
@@ -6810,7 +6841,7 @@
   async function commitNewSection(): Promise<void> {
     const afterKey = newSectionAfterKey
     if (!afterKey) return
-    const draft = newSectionDraft.trim()
+    const draft = newSectionDraft.value.trim()
     if (draft === '' || draft.startsWith('/')) {
       cancelNewSection()
       return
@@ -6826,7 +6857,7 @@
       return
     }
     const commands = availableNewSectionCommands()
-    if (newSectionDraft.trim().startsWith('/')) {
+    if (newSectionDraft.value.trim().startsWith('/')) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         if (commands.length === 0) return
@@ -7211,6 +7242,15 @@
     if (saved) viewSourceEditor = null
   }
 
+  function viewSourceEditorUnpublished(
+    editor: NonNullable<typeof viewSourceEditor>,
+  ): boolean {
+    return (
+      (editor.docId ?? '') !== (viewSourceId ?? '') ||
+      editor.section !== viewSourceKind
+    )
+  }
+
   async function addSectionAfter(
     afterKey: PageSectionKey,
     value = '',
@@ -7249,7 +7289,7 @@
   }
 
   function scheduleSectionSave(id: string, html: string): void {
-    sectionDrafts = { ...sectionDrafts, [id]: html }
+    sectionDrafts.value = { ...sectionDrafts.value, [id]: html }
     const timer = sectionSaveTimers.get(id)
     if (timer) clearTimeout(timer)
     sectionSaveTimers.set(
@@ -7278,15 +7318,15 @@
     if (!section || section.type !== 'heading') return
     if ((section.value ?? '') === value) return
     const saved = await savePageSection({ ...section, value })
-    if (saved && headingDrafts[id] === value) {
-      const next = { ...headingDrafts }
+    if (saved && headingDrafts.value[id] === value) {
+      const next = { ...headingDrafts.value }
       delete next[id]
-      headingDrafts = next
+      headingDrafts.value = next
     }
   }
 
   function scheduleHeadingSave(id: string, value: string): void {
-    headingDrafts = { ...headingDrafts, [id]: value }
+    headingDrafts.value = { ...headingDrafts.value, [id]: value }
     const timer = sectionSaveTimers.get(id)
     if (timer) clearTimeout(timer)
     sectionSaveTimers.set(
@@ -7321,12 +7361,12 @@
       clearTimeout(timer)
       sectionSaveTimers.delete(section.id)
     }
-    const drafts = { ...sectionDrafts }
+    const drafts = { ...sectionDrafts.value }
     delete drafts[section.id]
-    sectionDrafts = drafts
-    const headingDraftsNext = { ...headingDrafts }
+    sectionDrafts.value = drafts
+    const headingDraftsNext = { ...headingDrafts.value }
     delete headingDraftsNext[section.id]
-    headingDrafts = headingDraftsNext
+    headingDrafts.value = headingDraftsNext
     removeRichTextReferences(section.id)
     if (section.type === 'checklist' || section.type === 'view') {
       for (const item of checklistItems) {
@@ -8058,7 +8098,7 @@
       if (cachedTree && cachedTree.nodes.length > 0) {
         indexTitle = readJson<string>('indexTitle', 'planrs')
         indexTree = cachedTree
-        indexTreeDraft = JSON.stringify(cachedTree, null, 2)
+        indexTreeDraft.value = JSON.stringify(cachedTree, null, 2)
         indexReady = true
         treeError = ''
         indexError = ''
@@ -8089,7 +8129,7 @@
     if (raw.trim() === '') {
       indexReady = false
       indexTree = { nodes: [] }
-      indexTreeDraft = ''
+      indexTreeDraft.value = ''
       lastIndexStructure = ''
       treeError = 'The page index has no tree.'
       return false
@@ -8100,7 +8140,7 @@
       const changed = structure !== lastIndexStructure
       lastIndexStructure = structure
       indexTree = tree
-      indexTreeDraft = JSON.stringify(tree, null, 2)
+      indexTreeDraft.value = JSON.stringify(tree, null, 2)
       treeError = ''
       indexReady = true
       if (!changed && pageTree.length > 0) {
@@ -8190,11 +8230,11 @@
     pageActivity = null
     pageCanWrite = true
     snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
-    titleDraft = ''
+    titleDraft.value = ''
     watchedSections = {}
-    sectionDrafts = {}
-    headingDrafts = {}
-    propertyDrafts = {}
+    sectionDrafts.value = {}
+    headingDrafts.value = {}
+    propertyDrafts.value = {}
     editingProperty = null
     newPropertyName = ''
     newPropertyValue = ''
@@ -8346,7 +8386,7 @@
 
   function saveIndexTree(): void {
     try {
-      const tree = parseIndexTree(indexTreeDraft)
+      const tree = parseIndexTree(indexTreeDraft.value)
       void saveTree(tree).then((ok) => {
         if (ok) showNotice('Page index saved.')
       })
@@ -8357,23 +8397,21 @@
 
   function startCreateFolder(parentId: string): void {
     creatingFolderParentId = parentId
-    newFolderName = ''
     renamingFolderId = null
-    renameDraft = ''
     renamingPageId = null
-    pageRenameDraft = ''
     contextMenu = null
   }
 
   function cancelFolderEdit(): void {
     creatingFolderParentId = null
-    newFolderName = ''
     renamingFolderId = null
-    renameDraft = ''
   }
 
-  async function createFolder(parentId: string): Promise<void> {
-    const name = newFolderName.trim()
+  async function createFolder(
+    parentId: string,
+    draftName: string,
+  ): Promise<void> {
+    const name = draftName.trim()
     if (name === '') return
     const tree = cloneTree(indexTree)
     let parentNode: IndexNode | null = null
@@ -8397,7 +8435,6 @@
       newPath = String(tree.nodes.length - 1)
     }
     creatingFolderParentId = null
-    newFolderName = ''
     const saved = await saveTree(tree)
     if (!saved) return
     selectedFolderId = newPath
@@ -8407,17 +8444,14 @@
 
   function startFolderRename(folder: ResolvedFolder): void {
     renamingFolderId = folder.id
-    renameDraft = folder.name
     creatingFolderParentId = null
-    newFolderName = ''
     renamingPageId = null
-    pageRenameDraft = ''
     contextMenu = null
   }
 
-  async function saveFolderRename(): Promise<void> {
+  async function saveFolderRename(draftName: string): Promise<void> {
     if (!renamingFolderId) return
-    const name = renameDraft.trim()
+    const name = draftName.trim()
     if (name === '') return
     const tree = cloneTree(indexTree)
     const node = findNodeAtPath(tree.nodes, renamingFolderId)
@@ -8430,27 +8464,20 @@
 
   function startPageRename(id: DocumentId): void {
     renamingPageId = id
-    const current = pageTitles[id]
-    pageRenameDraft = current ?? ''
     renamingFolderId = null
-    renameDraft = ''
     creatingFolderParentId = null
-    newFolderName = ''
     contextMenu = null
   }
 
   function cancelPageRename(): void {
     renamingPageId = null
-    pageRenameDraft = ''
   }
 
-  async function savePageRename(): Promise<void> {
+  async function savePageRename(draftTitle: string): Promise<void> {
     if (!renamingPageId) return
     const id = renamingPageId
-    const title = pageRenameDraft
     renamingPageId = null
-    pageRenameDraft = ''
-    await renamePage(id, title)
+    await renamePage(id, draftTitle)
   }
 
   async function renamePage(id: DocumentId, title: string): Promise<void> {
@@ -8458,7 +8485,7 @@
     const previous = pageTitles[id] ?? '📄 Untitled'
     const optimistic = title.trim() || '📄 Untitled'
     pageTitles = { ...pageTitles, [id]: optimistic }
-    if (id === selectedId && !titleEditing) titleDraft = title
+    if (id === selectedId && !titleEditing) titleDraft.value = title
     pendingPageRenames.set(id, previous)
     try {
       await withDocumentSocket(
@@ -9254,7 +9281,7 @@
       ? ''
       : 'Offline — showing cached sharing state.'
     shareRelations = {}
-    shareDraft = {}
+    shareDraft.publish({})
     if (networkOnline) await loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
@@ -9267,7 +9294,7 @@
         map[relation.subject_id] = relation.relation
       }
       shareRelations = map
-      shareDraft = { ...map }
+      shareDraft.publish({ ...map })
     } catch (error) {
       if (handleUnauthorized(error)) {
         closeShare()
@@ -9280,17 +9307,17 @@
   function closeShare(): void {
     shareTarget = null
     shareRelations = {}
-    shareDraft = {}
+    shareDraft.publish({})
     shareSaving = false
     shareError = ''
     shareNotice = ''
   }
 
   function setShareDraft(subject: string, relation: string): void {
-    const next = { ...shareDraft }
+    const next = { ...shareDraft.value }
     if (relation === '') delete next[subject]
     else next[subject] = relation
-    shareDraft = next
+    shareDraft.value = next
     shareError = ''
   }
 
@@ -9299,11 +9326,11 @@
     if (!target || shareSaving) return
     const subjects = new Set([
       ...Object.keys(shareRelations),
-      ...Object.keys(shareDraft),
+      ...Object.keys(shareDraft.value),
     ])
     const changes = [...subjects].filter(
       (subject) =>
-        (shareRelations[subject] ?? '') !== (shareDraft[subject] ?? ''),
+        (shareRelations[subject] ?? '') !== (shareDraft.value[subject] ?? ''),
     )
     if (changes.length === 0) {
       closeShare()
@@ -9315,7 +9342,7 @@
       for (const subject of changes) {
         const subjectValue = subject === '*' ? '*' : tryUserId(subject)
         if (!subjectValue) continue
-        const relation = shareDraft[subject] ?? ''
+        const relation = shareDraft.value[subject] ?? ''
         if (relation === '') {
           await workspace.deleteRelation(subjectValue, target.kind, target.id)
           const applied = { ...shareRelations }
@@ -9921,7 +9948,7 @@
               : ''
           pageTitles = { ...pageTitles, [id]: title || '📄 Untitled' }
           pendingPageRenames.delete(id)
-          if (id === selectedId && !titleEditing) titleDraft = title
+          if (id === selectedId && !titleEditing) titleDraft.value = title
         },
         onStatus(status) {
           if (status !== 'closed' && status !== 'error') return
@@ -10268,7 +10295,7 @@
         },
       ],
     }
-    indexTreeDraft = ''
+    indexTreeDraft.value = ''
     await resolvePageTree(true)
   }
 
@@ -10682,13 +10709,14 @@
 
 {#snippet checklistEntryEditorPanel()}
   {#if checklistEntryEditor}
-    <div
-      class="check-entry-mapping floating"
-      role="group"
-      aria-label={checklistEntryEditor.mode === 'edit'
+    <PopupForm
+      class="check-entry-mapping"
+      ariaLabel={checklistEntryEditor.mode === 'edit'
         ? 'Checklist entry properties'
         : 'New checklist entry'}
-      use:floatChecklistEntryPanel
+      position={(node) => floatChecklistEntryPanel(node)}
+      unpublished={checklistEntryEditorUnpublished(checklistEntryEditor)}
+      onclose={closeChecklistEntryEditor}
     >
       <PagePicker
         value={checklistEntryEditor.targetId}
@@ -10790,7 +10818,7 @@
           </button>
         {/if}
       </div>
-    </div>
+    </PopupForm>
   {/if}
 {/snippet}
 
@@ -11037,25 +11065,15 @@
 
 {#snippet tableColumnEditorPanel()}
   {#if tableColumnEditor}
-    <div
-      class="table-column-editor floating"
-      role="group"
-      aria-label={tableColumnEditor.mode === 'edit'
+    <PopupForm
+      class="table-column-editor"
+      ariaLabel={tableColumnEditor.mode === 'edit'
         ? 'Edit table column'
         : 'New table column'}
-      use:floatAnchoredPanel={tableColumnEditor.anchor}
-      onfocusout={(event) => {
-        const next = event.relatedTarget as Node | null
-        if (next && event.currentTarget.contains(next)) return
-        if (
-          next instanceof HTMLElement &&
-          tableColumnEditor &&
-          next.matches(tableColumnEditor.anchor)
-        ) {
-          return
-        }
-        closeTableColumnEditor()
-      }}
+      position={(node) => floatAnchoredPanel(node, tableColumnEditor!.anchor)}
+      keepFocus={[tableColumnEditor!.anchor]}
+      unpublished={tableColumnEditorUnpublished(tableColumnEditor)}
+      onclose={closeTableColumnEditor}
     >
       <label class="checklist-page-field">
         <span>Column name</span>
@@ -11113,35 +11131,24 @@
           {tableColumnEditor.mode === 'edit' ? 'Save' : 'Add column'}
         </button>
       </div>
-    </div>
+    </PopupForm>
   {/if}
 {/snippet}
 
 {#snippet tableCellSetupPanel()}
   {#if tableCellSetup}
-    <div
-      class="table-cell-setup floating"
-      role="group"
-      aria-label="Link a table cell value"
-      tabindex="-1"
-      use:floatAnchoredPanel={tableCellSetup.anchor}
-      use:focusOnMountAfterLayout
-      onfocusout={(event) => {
-        const next = event.relatedTarget as Node | null
-        if (next && event.currentTarget.contains(next)) return
-        if (next instanceof HTMLElement) {
-          const setup = tableCellSetup
-          if (setup) {
-            const key = tableCellKey(setup.rowRef, setup.columnId)
-            if (
-              next.closest(`[data-table-cell="${CSS.escape(key)}"]`)
-            ) {
-              return
-            }
-          }
-        }
-        closeTableCellSetup()
-      }}
+    <PopupForm
+      class="table-cell-setup"
+      ariaLabel="Link a table cell value"
+      position={(node) => floatAnchoredPanel(node, tableCellSetup!.anchor)}
+      keepFocus={[
+        `[data-table-cell="${CSS.escape(
+          tableCellKey(tableCellSetup!.rowRef, tableCellSetup!.columnId),
+        )}"]`,
+      ]}
+      unpublished={tableCellSetupUnpublished(tableCellSetup)}
+      focusPanel
+      onclose={closeTableCellSetup}
     >
       <PagePicker
         value={tableCellSetup.docId}
@@ -11247,17 +11254,19 @@
           {tableCellSetup.path === '' ? 'Link reference' : 'Link property'}
         </button>
       </div>
-    </div>
+    </PopupForm>
   {/if}
 {/snippet}
 
 {#snippet viewSourceEditorPanel()}
   {#if viewSourceEditor}
-    <div
-      class="table-cell-setup floating"
-      role="group"
-      aria-label="Link view source"
-      use:floatAnchoredPanel={viewSourceEditor.anchor}
+    <PopupForm
+      class="table-cell-setup"
+      ariaLabel="Link view source"
+      position={(node) => floatAnchoredPanel(node, viewSourceEditor!.anchor)}
+      keepFocus={[viewSourceEditor!.anchor]}
+      unpublished={viewSourceEditorUnpublished(viewSourceEditor)}
+      onclose={() => (viewSourceEditor = null)}
     >
       <label class="checklist-page-field">
         <span>Source document</span>
@@ -11339,17 +11348,17 @@
           Link
         </button>
       </div>
-    </div>
+    </PopupForm>
   {/if}
 {/snippet}
 
 {#snippet tableRowSearchPanel()}
   {#if tableRowSearch}
-    <div
-      class="table-row-link floating"
-      role="group"
-      aria-label="Link a row"
-      use:floatAnchoredPanel={'[data-table-link-row]'}
+    <PopupForm
+      class="table-row-link"
+      ariaLabel="Link a row"
+      position={(node) => floatAnchoredPanel(node, '[data-table-link-row]')}
+      onclose={closeTableRowSearch}
     >
       <input
         class="table-row-link-input"
@@ -11359,10 +11368,7 @@
         autocomplete="off"
         use:focusOnMount
         onkeydown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            closeTableRowSearch()
-          } else if (event.key === 'Enter') {
+          if (event.key === 'Enter') {
             const option = tableRowLinkOptions[0]
             if (!option) return
             event.preventDefault()
@@ -11387,7 +11393,7 @@
           {/each}
         {/if}
       </div>
-    </div>
+    </PopupForm>
   {/if}
 {/snippet}
 
@@ -11813,45 +11819,16 @@
           {#each sidebarRows as row (row.id)}
             {#if row.kind === 'folder'}
               {#if renamingFolderId === row.folder.id}
-                <div
-                  class="folder-edit-row"
+                <InlineForm
+                  initialValue={row.folder.name}
+                  ariaLabel="Folder name"
+                  icon={row.folder.icon}
+                  confirmLabel="Save rename"
+                  cancelLabel="Cancel rename"
                   style={`padding-left: ${8 + row.depth * 14}px`}
-                >
-                  <span class="page-list-icon">{row.folder.icon}</span>
-                  <input
-                    class="inline-input"
-                    bind:value={renameDraft}
-                    use:focusOnMount
-                    aria-label="Folder name"
-                    oncontextmenu={(event) => event.stopPropagation()}
-                    onblur={(event) => {
-                      if (shouldAbortRename(event)) cancelFolderEdit()
-                    }}
-                    onkeydown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault()
-                        void saveFolderRename()
-                      } else if (event.key === 'Escape') {
-                        event.preventDefault()
-                        cancelFolderEdit()
-                      }
-                    }}
-                  />
-                  <button
-                    class="tree-action confirm"
-                    title="Save rename"
-                    onclick={() => void saveFolderRename()}
-                  >
-                    ✓
-                  </button>
-                  <button
-                    class="tree-action"
-                    title="Cancel rename"
-                    onclick={cancelFolderEdit}
-                  >
-                    ×
-                  </button>
-                </div>
+                  onsubmit={(name) => void saveFolderRename(name)}
+                  oncancel={cancelFolderEdit}
+                />
               {:else}
                 <div
                   class="folder-row"
@@ -11910,86 +11887,28 @@
                 </div>
               {/if}
             {:else if row.kind === 'new-folder'}
-              <div
-                class="folder-edit-row"
+              <InlineForm
+                initialValue=""
+                ariaLabel="New folder name"
+                placeholder="Folder name"
+                icon="📁"
+                confirmLabel="Create folder"
+                cancelLabel="Cancel"
                 style={`padding-left: ${8 + row.depth * 14}px`}
-              >
-                <span class="page-list-icon">📁</span>
-                <input
-                  class="inline-input"
-                  bind:value={newFolderName}
-                  use:focusOnMount
-                  placeholder="Folder name"
-                  aria-label="New folder name"
-                  oncontextmenu={(event) => event.stopPropagation()}
-                  onblur={(event) => {
-                    if (shouldAbortRename(event)) cancelFolderEdit()
-                  }}
-                  onkeydown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      void createFolder(row.parentId)
-                    } else if (event.key === 'Escape') {
-                      event.preventDefault()
-                      cancelFolderEdit()
-                    }
-                  }}
-                />
-                <button
-                  class="tree-action confirm"
-                  title="Create folder"
-                  onclick={() => void createFolder(row.parentId)}
-                >
-                  ✓
-                </button>
-                <button
-                  class="tree-action"
-                  title="Cancel"
-                  onclick={cancelFolderEdit}
-                >
-                  ×
-                </button>
-              </div>
+                onsubmit={(name) => void createFolder(row.parentId, name)}
+                oncancel={cancelFolderEdit}
+              />
             {:else}
               {#if renamingPageId === row.page.id}
-                <div
-                  class="folder-edit-row"
+                <InlineForm
+                  initialValue={pageTitle(row.page.id)}
+                  ariaLabel="Page title"
+                  confirmLabel="Save title"
+                  cancelLabel="Cancel rename"
                   style={`padding-left: ${8 + row.depth * 14}px`}
-                >
-                  <input
-                    class="inline-input"
-                    bind:value={pageRenameDraft}
-                    use:focusOnMount
-                    aria-label="Page title"
-                    oncontextmenu={(event) => event.stopPropagation()}
-                    onblur={(event) => {
-                      if (shouldAbortRename(event)) cancelPageRename()
-                    }}
-                    onkeydown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault()
-                        void savePageRename()
-                      } else if (event.key === 'Escape') {
-                        event.preventDefault()
-                        cancelPageRename()
-                      }
-                    }}
-                  />
-                  <button
-                    class="tree-action confirm"
-                    title="Save title"
-                    onclick={() => void savePageRename()}
-                  >
-                    ✓
-                  </button>
-                  <button
-                    class="tree-action"
-                    title="Cancel rename"
-                    onclick={cancelPageRename}
-                  >
-                    ×
-                  </button>
-                </div>
+                  onsubmit={(title) => void savePageRename(title)}
+                  oncancel={cancelPageRename}
+                />
               {:else}
                 <button
                   class="page-list-item"
@@ -12517,7 +12436,7 @@
             <input
               class="page-title-input"
               data-focus-key="title"
-              bind:value={titleDraft}
+              bind:value={titleDraft.value}
               placeholder="📄 Untitled"
               aria-label="Page title"
               readonly={!pageCanWrite}
@@ -13252,7 +13171,7 @@
                         class:level-3={headingLevel === 3}
                         data-focus-key={section.id}
                         data-heading-level={headingLevel}
-                        value={headingDrafts[section.id] ?? section.value ?? ''}
+                        value={headingDrafts.value[section.id] ?? section.value ?? ''}
                         placeholder="Heading"
                         aria-label={`Heading ${headingLevel}`}
                         readonly={!pageCanWrite}
@@ -13371,7 +13290,7 @@
                       <div class="rich-text-loading" aria-hidden="true"></div>
                     {:then { default: RichTextEditor }}
                       <RichTextEditor
-                        value={sectionDrafts[section.id] ?? section.value ?? ''}
+                        value={sectionDrafts.value[section.id] ?? section.value ?? ''}
                         collaboration={collaborationFor(section.id)}
                         readOnly={!pageCanWrite}
                         placeholder="Type something…"
@@ -13396,9 +13315,9 @@
                         }}
                         onchange={(html) => {
                           if (collabDoc) {
-                            if (sectionDrafts[section.id] === html) return
-                            sectionDrafts = {
-                              ...sectionDrafts,
+                            if (sectionDrafts.value[section.id] === html) return
+                            sectionDrafts.value = {
+                              ...sectionDrafts.value,
                               [section.id]: html,
                             }
                           } else {
@@ -13417,7 +13336,7 @@
                 <div class="block new-block-draft">
                   <input
                     class="new-block-input"
-                    bind:value={newSectionDraft}
+                    bind:value={newSectionDraft.value}
                     use:focusOnMount
                     placeholder="Type / for commands, or start writing…"
                     aria-label="New section"
@@ -13425,7 +13344,7 @@
                     onblur={() => void commitNewSection()}
                     onkeydown={handleNewSectionKeydown}
                   />
-                  {#if newSectionDraft.trim().startsWith('/')}
+                  {#if newSectionDraft.value.trim().startsWith('/')}
                     <div
                       class="new-block-menu"
                       role="listbox"
@@ -14328,7 +14247,7 @@
           </div>
           <select
             aria-label="Public access"
-            value={shareDraft['*'] ?? ''}
+            value={shareDraft.value['*'] ?? ''}
             disabled={shareSaving}
             onchange={(event) =>
               setShareDraft('*', event.currentTarget.value)}
@@ -14355,7 +14274,7 @@
             </div>
             <select
               aria-label={`Access for ${user.username}`}
-              value={shareDraft[user.id] ?? ''}
+              value={shareDraft.value[user.id] ?? ''}
               disabled={shareSaving}
               onchange={(event) =>
                 setShareDraft(user.id, event.currentTarget.value)}
@@ -14481,7 +14400,7 @@ bun run dev</pre>
         <label>
           Tree JSON
           <textarea
-            bind:value={indexTreeDraft}
+            bind:value={indexTreeDraft.value}
             rows="10"
             spellcheck="false"
             placeholder={'{"nodes":[{"name":"Workspace","filter":{"folder":"workspace"}}]}'}
@@ -14598,7 +14517,7 @@ bun run dev</pre>
               <label>
                 Value JSON
                 <textarea
-                  bind:value={valueDraft}
+                  bind:value={valueDraft.value}
                   rows="4"
                   spellcheck="false"
                   placeholder={'null, {"nested": true}, "2026-02-30"'}
@@ -14606,16 +14525,16 @@ bun run dev</pre>
               </label>
               <div class="row wrap">
                 <span class="muted small">Invalid-value samples:</span>
-                <button class="secondary small" onclick={() => (valueDraft = 'null')}>null</button>
-                <button class="secondary small" onclick={() => (valueDraft = '{"nested":true}')}>
+                <button class="secondary small" onclick={() => (valueDraft.value = 'null')}>null</button>
+                <button class="secondary small" onclick={() => (valueDraft.value = '{"nested":true}')}>
                   embedded object
                 </button>
-                <button class="secondary small" onclick={() => (valueDraft = '"2026-02-30"')}>
+                <button class="secondary small" onclick={() => (valueDraft.value = '"2026-02-30"')}>
                   invalid date
                 </button>
                 <button
                   class="secondary small"
-                  onclick={() => (valueDraft = '"2026-11-24T21:00:00"')}
+                  onclick={() => (valueDraft.value = '"2026-11-24T21:00:00"')}
                 >
                   datetime without TZ
                 </button>
@@ -14638,7 +14557,7 @@ bun run dev</pre>
             {:else if snapshot.shape.sections[selectedSection] === 'boolean'}
               <label>
                 Value
-                <select bind:value={valueDraft}>
+                <select bind:value={valueDraft.value}>
                   <option value="true">true</option>
                   <option value="false">false</option>
                 </select>
@@ -14647,7 +14566,7 @@ bun run dev</pre>
               <label>
                 Value JSON array
                 <textarea
-                  bind:value={valueDraft}
+                  bind:value={valueDraft.value}
                   rows="3"
                   spellcheck="false"
                   placeholder={'["one", 2, {"$ref":"<document-uuid>","section":"title"}]'}
@@ -14656,22 +14575,22 @@ bun run dev</pre>
             {:else if snapshot.shape.sections[selectedSection] === 'number'}
               <label>
                 Value
-                <input type="number" step="any" bind:value={valueDraft} />
+                <input type="number" step="any" bind:value={valueDraft.value} />
               </label>
             {:else if snapshot.shape.sections[selectedSection] === 'date'}
               <label>
                 Value
-                <input type="date" bind:value={valueDraft} />
+                <input type="date" bind:value={valueDraft.value} />
               </label>
             {:else if snapshot.shape.sections[selectedSection] === 'datetime_tz'}
               <label>
                 Value (RFC 3339 with timezone)
-                <input bind:value={valueDraft} placeholder="2026-11-24T21:00:00+01:00" />
+                <input bind:value={valueDraft.value} placeholder="2026-11-24T21:00:00+01:00" />
               </label>
             {:else}
               <label>
                 Value
-                <input bind:value={valueDraft} />
+                <input bind:value={valueDraft.value} />
               </label>
             {/if}
 
