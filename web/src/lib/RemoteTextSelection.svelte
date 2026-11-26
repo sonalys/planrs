@@ -55,22 +55,7 @@
         class="remote-text-selection"
         style={`--remote-selection-color: ${layer.selection.color}; --remote-selection-index: ${index}`}
       >
-        {#if layer.start > 0}{text.slice(0, layer.start)}{/if}
-        {#if layer.end > layer.start}
-          <span class="remote-selection-highlight">
-            {text.slice(layer.start, layer.end)}
-            <span class="remote-selection-label">
-              {layer.selection.name}
-            </span>
-          </span>
-        {:else}
-          <span class="remote-selection-caret">
-            <span class="remote-selection-label">
-              {layer.selection.name}
-            </span>
-          </span>
-        {/if}
-        {#if layer.end < text.length}{text.slice(layer.end)}{/if}
+        {#if layer.start > 0}{text.slice(0, layer.start)}{/if}{#if layer.end > layer.start}<span class="remote-selection-highlight">{text.slice(layer.start, layer.end)}<span class="remote-selection-label">{layer.selection.name}</span></span>{:else}<span class="remote-selection-caret"><span class="remote-selection-label">{layer.selection.name}</span></span>{/if}{#if layer.end < text.length}{text.slice(layer.end)}{/if}
       </div>
     {/each}
   </div>

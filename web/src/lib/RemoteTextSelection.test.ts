@@ -38,6 +38,26 @@ describe('RemoteTextSelection', () => {
     expect(container.querySelector('.remote-selection-caret')).toBeNull()
   })
 
+  it('does not add template whitespace around the mirrored text', () => {
+    const { container } = render(RemoteTextSelection, {
+      text: 'Tracked releases',
+      selections: [
+        selection({ anchor: 8, head: 16, text: 'releases' }),
+      ],
+    })
+
+    const highlight = container.querySelector('.remote-selection-highlight')
+    if (!(highlight instanceof HTMLElement)) {
+      throw new Error('highlight missing')
+    }
+    let previous: Node | null = highlight.previousSibling
+    while (previous && previous.nodeType !== Node.TEXT_NODE) {
+      previous = previous.previousSibling
+    }
+    expect(previous?.textContent).toBe('Tracked ')
+    expect(highlight.firstChild?.textContent).toBe('releases')
+  })
+
   it('renders a caret for an empty selection', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello',

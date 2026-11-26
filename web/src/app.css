@@ -4472,6 +4472,10 @@ button:disabled {
   cursor: default;
 }
 
+.modal-backdrop:hover:not(:disabled) {
+  filter: none;
+}
+
 .share-dialog {
   position: fixed;
   top: 50%;
