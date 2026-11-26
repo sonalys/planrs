@@ -80,8 +80,48 @@ describe('PageToc', () => {
       }),
     )
 
+    const headingInput = document.querySelectorAll<HTMLInputElement>(
+      '.page .heading-input',
+    )[1]
+    if (!headingInput) throw new Error('second heading input missing')
+    const headingFocus = vi.spyOn(headingInput, 'focus')
+
     await userEvent.click(items[1])
     expect(onopen).toHaveBeenCalledWith('section-details')
+    // Jumping from the contents must not put the heading into edit focus.
+    expect(headingFocus).not.toHaveBeenCalled()
+  })
+
+  it('lists read-only headings rendered as text', async () => {
+    const main = document.createElement('div')
+    main.className = 'main'
+    const page = document.createElement('div')
+    page.className = 'page'
+    const block = document.createElement('div')
+    block.className = 'page-block heading-block'
+    block.dataset.pageSection = 'section-readonly'
+    const heading = document.createElement('div')
+    heading.className = 'heading-input read-only'
+    heading.dataset.headingLevel = '2'
+    heading.textContent = 'Read only heading'
+    block.appendChild(heading)
+    page.appendChild(block)
+    document.body.append(main, page)
+
+    const onopen = vi.fn()
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000304',
+      onopen,
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    const item = await screen.findByRole('button', {
+      name: 'Read only heading',
+    })
+    await userEvent.click(item)
+    expect(onopen).toHaveBeenCalledWith('section-readonly')
   })
 
   it('rescans when a heading is renamed', async () => {

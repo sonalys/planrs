@@ -30,6 +30,7 @@
   import Icon from './lib/Icon.svelte'
   import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
   import ShareOptions from './lib/ShareOptions.svelte'
+  import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
   import ChecklistBlock from './lib/ChecklistBlock.svelte'
   import TableBlock from './lib/TableBlock.svelte'
   import ViewTableBlock from './lib/ViewTableBlock.svelte'
@@ -81,6 +82,10 @@
   } from './lib/pageModel'
   import { committedTitle } from './lib/pageTitle'
   import { sameValue } from './lib/equality'
+  import {
+    collectAwarenessPresence,
+    type AwarenessPresence,
+  } from './lib/awareness'
   import {
     createDocumentAccessControl,
     documentMeta,
@@ -146,7 +151,7 @@
     tableCellRedacted as linkedTableCellRedacted,
     tableCellValueUnchanged,
   } from './lib/tableCells'
-  import { avatarColor, COLLAB_COLORS } from './lib/avatar'
+  import { avatarColor } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
   import { displayValue, formatTime, logTone, updateBytes } from './lib/format'
   import { moveItemByOffset, reorderItems } from './lib/reorder'
@@ -377,9 +382,9 @@
   let collabUpdateBuffer: Uint8Array[] = []
   let collabUpdateTimer: ReturnType<typeof setTimeout> | null = null
   const COLLAB_SEND_DELAY = 40
-  let awarenessUsers = $state<
-    Array<{ clientId: number; id?: UserId; name: string; color: string }>
-  >([])
+  let awarenessUsers = $state<AwarenessPresence[]>([])
+  let focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
+  let collabFocusKey: string | null = null
   let pageActivity = $state<DocumentActivity | null>(null)
 
   let documents = $state<DocumentSummary[]>(
@@ -1336,11 +1341,11 @@
     void copyLinkHash(hash, 'Section link copied.')
   }
 
-  function openPageFocus(focusKey: string): void {
+  function openPageFocus(focusKey: string, focusEditor = true): void {
     if (!selectedId || focusKey === '') return
     pushRoute(selectedId, selectedFolderId, focusKey)
     focusedSectionKey = focusKey
-    restoreFocusKey(focusKey)
+    restoreFocusKey(focusKey, 0, focusEditor)
   }
 
   function handleUnauthorized(error: unknown): boolean {
@@ -2482,7 +2487,11 @@
       `[data-focus-key="${CSS.escape(key)}"]`,
     )
     if (!wrapper) return null
-    return wrapper.querySelector<HTMLElement>('.rich-text-content') ?? wrapper
+    return (
+      wrapper.querySelector<HTMLElement>(
+        '.rich-text-content, .heading-input',
+      ) ?? wrapper
+    )
   }
 
   const flashTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
@@ -2516,7 +2525,11 @@
     host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
   }
 
-  function restoreFocusKey(key: string | null, attempt = 0): void {
+  function restoreFocusKey(
+    key: string | null,
+    attempt = 0,
+    focusEditor = true,
+  ): void {
     if (!key || focusedSectionKey !== key) return
     if (key.startsWith('toc:')) {
       const [, sectionId = '', indexValue = '0'] = key.split(':')
@@ -2548,7 +2561,7 @@
     }
     scrollToTarget(element)
     flashTarget(element.closest<HTMLElement>('[data-focus-key]') ?? element)
-    if (document.activeElement === element) return
+    if (!focusEditor || document.activeElement === element) return
     element.focus()
     suppressFocusClearUntil = Date.now() + 250
     if (element instanceof HTMLInputElement) {
@@ -2564,9 +2577,21 @@
     }
   }
 
+  function publishCollabFocus(key: string | null): void {
+    if (collabFocusKey === key) return
+    collabFocusKey = key
+    collabAwareness?.setLocalStateField(
+      'focus',
+      key ? { key } : null,
+    )
+  }
+
   function handleSectionFocusIn(event: FocusEvent): void {
     const key = focusKeyFromTarget(event.target)
-    if (key !== null) focusedSectionKey = key
+    if (key !== null) {
+      focusedSectionKey = key
+      publishCollabFocus(key)
+    }
   }
 
   function handleSectionFocusOut(event: FocusEvent): void {
@@ -2575,6 +2600,7 @@
       if (Date.now() < suppressFocusClearUntil) return
       if (!keepsSectionFocus(document.activeElement)) {
         focusedSectionKey = null
+        publishCollabFocus(null)
       }
     }, 0)
   }
@@ -2870,37 +2896,12 @@
   }
 
   function refreshAwarenessUsers(awareness: Awareness): void {
-    const seen = new Set<string>()
-    const users: Array<{
-      clientId: number
-      id?: UserId
-      name: string
-      color: string
-    }> = []
-    for (const [clientId, state] of awareness.getStates()) {
-      if (clientId === awareness.clientID) continue
-      const user = state.user as
-        | { id?: unknown; name?: unknown; color?: unknown }
-        | undefined
-      const name =
-        typeof user?.name === 'string' ? user.name.trim() : ''
-      if (name === '') continue
-      const key = name.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      users.push({
-        clientId,
-        ...(tryUserId(user?.id) ? { id: tryUserId(user?.id)! } : {}),
-        name,
-        color:
-          typeof user?.color === 'string'
-            ? user.color
-            : COLLAB_COLORS[0]!,
-      })
-    }
-    awarenessUsers = users
-      .sort((left, right) => left.name.localeCompare(right.name))
-      .slice(0, 8)
+    const presence = collectAwarenessPresence(
+      awareness.getStates(),
+      awareness.clientID,
+    )
+    awarenessUsers = presence.users
+    focusedSections = presence.focused
   }
 
   function activityName(person: ActivityPerson | null | undefined): string {
@@ -2908,6 +2909,28 @@
     if (person.id === '*') return 'Guest'
     return person.username?.trim() || `User ${person.id.slice(0, 6)}`
   }
+
+  $effect(() => {
+    const focusMap = focusedSections
+    pageSections
+    for (const element of document.querySelectorAll<HTMLElement>(
+      '[data-focus-key]',
+    )) {
+      const key = element.dataset.focusKey ?? ''
+      const users = focusMap[key] ?? []
+      if (users.length === 0) {
+        element.classList.remove('section-remote-focus')
+        element.removeAttribute('data-section-focus-label')
+        element.style.removeProperty('--section-focus-color')
+        continue
+      }
+      element.classList.add('section-remote-focus')
+      element.dataset.sectionFocusLabel = users
+        .map((entry) => entry.name)
+        .join(', ')
+      element.style.setProperty('--section-focus-color', users[0]!.color)
+    }
+  })
 
   function refreshCollaborationIdentity(): void {
     if (!collabAwareness) return
@@ -2971,7 +2994,9 @@
     collabAwareness = null
     collabDoc = null
     collabUser = null
+    collabFocusKey = null
     awarenessUsers = []
+    focusedSections = {}
   }
 
   if (typeof window !== 'undefined') {
@@ -3018,6 +3043,11 @@
     const awareness = new Awareness(doc)
     const user = collaborationIdentity()
     awareness.setLocalStateField('user', user)
+    const activeFocus = focusKeyFromTarget(document.activeElement)
+    if (activeFocus !== null) {
+      collabFocusKey = activeFocus
+      awareness.setLocalStateField('focus', { key: activeFocus })
+    }
     collabUser = user
     collabDoc = doc
     collabAwareness = awareness
@@ -8563,6 +8593,26 @@
     openContextMenu(event, { kind: 'folder', folderId })
   }
 
+  function pageMenuVisible(pageId: DocumentId, folderId: string): boolean {
+    const folder = findFolderById(pageTree, folderId)
+    return pageMenuAvailable({
+      current: selectedId === pageId,
+      writable: isAdmin || canWriteReference(pageId),
+      canCreatePage:
+        !!folder &&
+        canWriteFolderKey(folder.filter.folder) &&
+        !creatingPage,
+    })
+  }
+
+  function folderMenuVisible(folder: ResolvedFolder): boolean {
+    return folderMenuAvailable({
+      admin: isAdmin,
+      canCreatePage:
+        canWriteFolderKey(folder.filter.folder) && !creatingPage,
+    })
+  }
+
   function openPageContextMenu(
     event: MouseEvent,
     pageId: DocumentId,
@@ -10534,6 +10584,10 @@
                 <div
                   class="folder-row"
                   class:drop-target={dropTargetId === row.folder.id}
+                  class:selected-folder={row.folder.id === selectedFolderId}
+                  class:checked={selectedFolderIds.includes(row.folder.id)}
+                  class:dragging={dragging?.kind === 'folders' &&
+                    dragging.ids.includes(row.folder.id)}
                   role="group"
                   aria-label={`Folder ${row.folder.name}`}
                   ondragover={(event) =>
@@ -10544,10 +10598,6 @@
                 >
                   <div
                     class="page-list-item folder-main"
-                    class:selected-folder={row.folder.id === selectedFolderId}
-                    class:checked={selectedFolderIds.includes(row.folder.id)}
-                    class:dragging={dragging?.kind === 'folders' &&
-                      dragging.ids.includes(row.folder.id)}
                     style={`padding-left: ${8 + row.depth * 14}px`}
                     role="button"
                     tabindex="0"
@@ -10594,12 +10644,14 @@
                       <span class="selection-check" aria-hidden="true">✓</span>
                     {/if}
                   </div>
-                  <SidebarMenuButton
-                    label={`Folder menu for ${row.folder.name}`}
-                    title="Folder menu"
-                    onopen={(event) =>
-                      openFolderContextMenu(event, row.folder.id)}
-                  />
+                  {#if folderMenuVisible(row.folder)}
+                    <SidebarMenuButton
+                      label={`Folder menu for ${row.folder.name}`}
+                      title="Folder menu"
+                      onopen={(event) =>
+                        openFolderContextMenu(event, row.folder.id)}
+                    />
+                  {/if}
                 </div>
               {/if}
             {:else if row.kind === 'new-folder'}
@@ -10626,13 +10678,15 @@
                   oncancel={cancelPageRename}
                 />
               {:else}
-                <div class="page-row">
+                <div
+                  class="page-row"
+                  class:selected={row.page.id === selectedId}
+                  class:checked={selectedPageIds.includes(row.page.id)}
+                  class:dragging={dragging?.kind === 'pages' &&
+                    dragging.ids.includes(row.page.id)}
+                >
                   <button
                     class="page-list-item"
-                    class:selected={row.page.id === selectedId}
-                    class:checked={selectedPageIds.includes(row.page.id)}
-                    class:dragging={dragging?.kind === 'pages' &&
-                      dragging.ids.includes(row.page.id)}
                     style={`padding-left: ${8 + row.depth * 14}px`}
                     draggable={isAdmin ||
                       (!!session && canWriteReference(row.page.id))}
@@ -10653,12 +10707,14 @@
                       <span class="selection-check" aria-hidden="true">✓</span>
                     {/if}
                   </button>
-                  <SidebarMenuButton
-                    label={`Page menu for ${pageTitle(row.page.id)}`}
-                    title="Page menu"
-                    onopen={(event) =>
-                      openPageContextMenu(event, row.page.id, row.folderId)}
-                  />
+                  {#if pageMenuVisible(row.page.id, row.folderId)}
+                    <SidebarMenuButton
+                      label={`Page menu for ${pageTitle(row.page.id)}`}
+                      title="Page menu"
+                      onopen={(event) =>
+                        openPageContextMenu(event, row.page.id, row.folderId)}
+                    />
+                  {/if}
                 </div>
               {/if}
             {/if}
@@ -11612,68 +11668,79 @@
                 >
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content">
-                    <div class="heading-editor">
-                      <input
-                        class="heading-input"
-                        class:level-1={headingLevel === 1}
-                        class:level-2={headingLevel === 2}
-                        class:level-3={headingLevel === 3}
-                        data-focus-key={section.id}
-                        data-heading-level={headingLevel}
-                        value={headingDrafts.value[section.id] ?? section.value ?? ''}
-                        placeholder="Heading"
-                        aria-label={`Heading ${headingLevel}`}
-                        readonly={!pageCanWrite}
-                        oninput={(event) =>
-                          scheduleHeadingSave(
-                            section.id,
-                            event.currentTarget.value,
-                          )}
-                        onblur={(event) =>
-                          saveHeadingSection(
-                            section.id,
-                            event.currentTarget.value,
-                          )}
-                        onkeydown={(event) => {
-                          if (event.key === 'Escape') {
-                            event.preventDefault()
-                            event.currentTarget.blur()
-                            return
-                          }
-                          if (
-                            (event.key === 'ArrowUp' ||
-                              event.key === 'ArrowDown') &&
-                            !event.shiftKey &&
-                            !event.ctrlKey &&
-                            !event.metaKey &&
-                            !event.altKey &&
-                            event.currentTarget.selectionStart ===
-                              event.currentTarget.selectionEnd
-                          ) {
-                            const moved = focusAdjacentPageSection(
+                    <div class="heading-editor" data-focus-key={section.id}>
+                      {#if pageCanWrite}
+                        <input
+                          class="heading-input"
+                          class:level-1={headingLevel === 1}
+                          class:level-2={headingLevel === 2}
+                          class:level-3={headingLevel === 3}
+                          data-heading-level={headingLevel}
+                          value={headingDrafts.value[section.id] ?? section.value ?? ''}
+                          placeholder="Heading"
+                          aria-label={`Heading ${headingLevel}`}
+                          oninput={(event) =>
+                            scheduleHeadingSave(
                               section.id,
-                              event.key === 'ArrowUp' ? -1 : 1,
-                            )
-                            if (moved) {
+                              event.currentTarget.value,
+                            )}
+                          onblur={(event) =>
+                            saveHeadingSection(
+                              section.id,
+                              event.currentTarget.value,
+                            )}
+                          onkeydown={(event) => {
+                            if (event.key === 'Escape') {
                               event.preventDefault()
+                              event.currentTarget.blur()
                               return
                             }
-                          }
-                          if (
-                            event.key !== 'Enter' ||
-                            event.shiftKey ||
-                            event.ctrlKey ||
-                            event.metaKey ||
-                            event.altKey ||
-                            !pageCanWrite
-                          ) {
-                            return
-                          }
-                          event.preventDefault()
-                          event.currentTarget.blur()
-                          void addSectionAfter(section.id)
-                        }}
-                      />
+                            if (
+                              (event.key === 'ArrowUp' ||
+                                event.key === 'ArrowDown') &&
+                              !event.shiftKey &&
+                              !event.ctrlKey &&
+                              !event.metaKey &&
+                              !event.altKey &&
+                              event.currentTarget.selectionStart ===
+                                event.currentTarget.selectionEnd
+                            ) {
+                              const moved = focusAdjacentPageSection(
+                                section.id,
+                                event.key === 'ArrowUp' ? -1 : 1,
+                              )
+                              if (moved) {
+                                event.preventDefault()
+                                return
+                              }
+                            }
+                            if (
+                              event.key !== 'Enter' ||
+                              event.shiftKey ||
+                              event.ctrlKey ||
+                              event.metaKey ||
+                              event.altKey ||
+                              !pageCanWrite
+                            ) {
+                              return
+                            }
+                            event.preventDefault()
+                            event.currentTarget.blur()
+                            void addSectionAfter(section.id)
+                          }}
+                        />
+                      {:else}
+                        <div
+                          class="heading-input read-only"
+                          class:level-1={headingLevel === 1}
+                          class:level-2={headingLevel === 2}
+                          class:level-3={headingLevel === 3}
+                          data-heading-level={headingLevel}
+                          aria-label={`Heading ${headingLevel}`}
+                        >
+                          {section.value ?? ''}
+                        </div>
+                      {/if}
                       {#if pageCanWrite}
                         <div class="heading-level-menu">
                           <button
@@ -11855,7 +11922,7 @@
           tocOpen = state.open
           tocAvailable = state.available
         }}
-        onopen={openPageFocus}
+        onopen={(focusKey) => openPageFocus(focusKey, false)}
       />
       </div>
       {/key}

@@ -367,6 +367,29 @@ pre {
   min-width: 0;
 }
 
+.page-row:hover,
+.page-row:focus-within,
+.page-row.checked:not(.selected) {
+  background: var(--hover);
+}
+
+.page-row.selected {
+  background: var(--accent-soft);
+}
+
+.page-row.selected > .page-list-item {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.page-row.checked {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.page-row.dragging {
+  opacity: 0.4;
+}
+
 .page-list-item {
   display: flex;
   align-items: center;
@@ -390,20 +413,6 @@ pre {
 .page-list-item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-
-.page-list-item.selected {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.page-list-item.checked {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.page-list-item.checked:not(.selected) {
-  background: var(--hover);
 }
 
 .selection-check {
@@ -484,13 +493,19 @@ button.folder-icon {
   cursor: pointer;
 }
 
-.folder-row:hover .folder-main,
-.folder-row:focus-within .folder-main {
+.folder-row:hover,
+.folder-row:focus-within,
+.folder-row.selected-folder,
+.folder-row.checked:not(.selected-folder) {
   background: var(--hover);
 }
 
-.page-list-item.selected-folder {
-  background: var(--hover);
+.folder-row.checked {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.folder-row.dragging {
+  opacity: 0.4;
 }
 
 .tree-action {
@@ -526,10 +541,6 @@ button.folder-icon {
 .folder-row.drop-target {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.page-list-item.dragging {
-  opacity: 0.4;
 }
 
 .folder-edit-row {
@@ -1537,6 +1548,12 @@ tr.property-editing td {
   outline: none;
 }
 
+.heading-input.read-only {
+  cursor: default;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .heading-input.level-1 {
   font-size: 30px;
 }
@@ -1804,6 +1821,41 @@ tr.property-editing td {
 
 .collaboration-selection {
   border-radius: 2px;
+}
+
+/* Section-level presence for editors that are not ProseMirror documents
+   (headings, table cells, checklists, and views). */
+[data-focus-key].section-remote-focus {
+  position: relative;
+}
+
+[data-focus-key].section-remote-focus::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--section-focus-color, var(--accent));
+  pointer-events: none;
+}
+
+[data-focus-key].section-remote-focus::after {
+  content: attr(data-section-focus-label);
+  position: absolute;
+  top: -1.35em;
+  left: -3px;
+  z-index: 4;
+  padding: 1px 4px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--section-focus-color, var(--accent));
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .rich-text-toolbar {

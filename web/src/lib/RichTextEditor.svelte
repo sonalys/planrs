@@ -1874,7 +1874,13 @@
   })
 
   $effect(() => {
-    if (ready && editor) editor.setEditable(!readOnly)
+    if (!ready || !editor) return
+    editor.setEditable(!readOnly)
+    // A read-only ProseMirror view is contenteditable=false and therefore not
+    // focusable by default. Focus is what lets the awareness cursor plugin
+    // publish the local selection, so keep read-only editors in the tab order.
+    if (readOnly) editor.view.dom.setAttribute('tabindex', '0')
+    else editor.view.dom.removeAttribute('tabindex')
   })
 
   $effect(() => {

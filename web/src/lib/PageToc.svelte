@@ -48,10 +48,16 @@
       return
     }
     const next: TocHeading[] = []
-    for (const element of page.querySelectorAll<HTMLInputElement>(
+    for (const element of page.querySelectorAll<HTMLElement>(
       '.page-block.heading-block .heading-input',
     )) {
-      const text = element.value.replace(/\s+/g, ' ').trim()
+      const text = (
+        element instanceof HTMLInputElement
+          ? element.value
+          : (element.textContent ?? '')
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
       if (text === '') continue
       const sectionId =
         element.closest<HTMLElement>('[data-page-section]')?.dataset

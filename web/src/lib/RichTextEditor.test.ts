@@ -81,6 +81,22 @@ describe('RichTextEditor', () => {
     expect(latest).not.toContain('Cached title')
   })
 
+  it('keeps read-only editors focusable for shared selection awareness', async () => {
+    const rendered = render(RichTextEditor, {
+      value: 'Read only text',
+      readOnly: true,
+      onchange: vi.fn(),
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => {
+      expect(editor).toHaveAttribute('contenteditable', 'false')
+      expect(editor).toHaveAttribute('tabindex', '0')
+    })
+    expect(rendered.container.querySelector('.rich-text-section')).toHaveClass(
+      'read-only',
+    )
+  })
+
   it('replaces cached labels for references the session cannot read', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000097')
     const onchange = vi.fn()
