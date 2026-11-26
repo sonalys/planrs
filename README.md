@@ -20,8 +20,17 @@ Run `make help` for the full target list.
 suite, type-checks and builds the web app, and builds the container through the
 same `make image` recipe. Pushes to `main` and `v*` tags publish the image to
 the Gitea container registry as `<server>/<owner>/planrs`; set the repository
-variable `REGISTRY` to override the registry host. The image serves the API and
-WebSocket endpoints; the web frontend is built and served separately.
+variable `REGISTRY` to override the registry host. The image serves the built web
+frontend, the GraphQL API, the REST login/user routes, and the WebSocket
+transport from one origin, so a deployment is reachable on a single host and
+port (`http://localhost:3000` by default).
+
+The frontend is bundled from `web/dist`. `PLANRS_WEB_DIR` overrides that
+directory at runtime, and `PLANRS_ADDR` overrides the listen address
+(`0.0.0.0:3000` by default). Session cookies are `Secure` by default; set
+`PLANRS_COOKIE_SECURE=false` only when intentionally serving plain HTTP to a
+trusted network. When no built frontend is present the process only serves the
+`/api` routes.
 
 The app runs database migrations at startup. The migration history is a single
 baseline schema for the current pre-release data model; recreate the Postgres
@@ -42,7 +51,7 @@ log.
 On a fresh database, onboarding creates a bootstrap user and logs its
 generated credentials once; protect the application logs.
 
-Log in with `POST /login` and JSON containing `username` and `password`. The
+Log in with `POST /api/login` and JSON containing `username` and `password`. The
 returned session cookie is required for GraphQL and WebSocket routes. The
 GraphQL `me` query returns the authenticated `{id, username, role}`; login and
 user administration remain REST.
@@ -53,18 +62,18 @@ Any signed-in user can list, create, rename, reset, or remove workspace
 users:
 
 ```http
-GET /users
-POST /users
+GET /api/users
+POST /api/users
 Content-Type: application/json
 
 {"username":"alice","password":"secret"}
 
-PATCH /users/<user-id>
+PATCH /api/users/<user-id>
 Content-Type: application/json
 
 {"username":"alice-renamed","password":"new-secret"}
 
-DELETE /users/<user-id>
+DELETE /api/users/<user-id>
 ```
 
 Passwords are bcrypt-hashed and never returned. User ids are generated UUIDv7
@@ -110,10 +119,10 @@ changing a member's activity totals.
 
 ### GraphQL API
 
-The public workspace API is `POST /graphql`, executed by Juniper 0.18:
+The public workspace API is `POST /api/graphql`, executed by Juniper 0.18:
 
 ```http
-POST /graphql
+POST /api/graphql
 Content-Type: application/json
 
 {"query":"query { documents(filterJson: \"{\\\"content_type\\\":\\\"page\\\"}\") { items { id title } } }"}
@@ -126,7 +135,7 @@ user (`me`), and the workspace user directory. Mutations cover
 updates, trash, and restore. Login and user administration remain REST for
 the final migration step; the old document/access REST routes were removed.
 
-`/ws` remains the real-time transport for CRDT document updates, awareness,
+`/api/ws` remains the real-time transport for CRDT document updates, awareness,
 document events, and access snapshots. The socket does not carry general API
 queries or mutations.
 
@@ -153,7 +162,7 @@ changes trigger a targeted `DocumentChanged` revalidation for subscribers.
 The browser sends CRDT updates and GraphQL queries into the core and persists
 one bincode snapshot (SQL projection + CRDT states + access state) in
 IndexedDB. The local adapter uses this core for offline document/relation
-queries; the remote adapter uses the same GraphQL shape at `POST /graphql`.
+queries; the remote adapter uses the same GraphQL shape at `POST /api/graphql`.
 If the core cannot initialize, the TypeScript cache path remains as a fallback.
 Feature code does not branch on connectivity.
 
@@ -372,7 +381,7 @@ Page sizes are clamped to 1–100. Update events are retained for recent history
 rows older than 30 days are compacted while keeping the newest 100 per document.
 Document reads use the latest stored state rather than replaying the event log.
 
-Open one authenticated WebSocket at `ws://127.0.0.1:3000/ws`. A single
+Open one authenticated WebSocket at `ws://127.0.0.1:3000/api/ws`. A single
 connection can subscribe to many documents, so a page, its metadata, checklist
 items, and reference labels share one socket. Subscribe with:
 
@@ -539,14 +548,18 @@ The **Dev tools** drawer keeps the lower-level console: section inspector,
 subscription modes, reference diagnostics, event history, protocol log, stress
 checks, and a live editor for the page-index tree.
 
+The container image serves the built workspace from the API origin, so
+`make up-build` alone is enough: open <http://localhost:3000>. For frontend
+development with hot reload, run Vite alongside the backend:
+
 ```sh
 make up-build   # in one terminal
-cd web && bun install && bun run dev
+cd web && bun install && bun run dev   # in another
 ```
 
-Open <http://localhost:5173>. See [`web/README.md`](web/README.md) for the page
-index format, property filters, trash behavior, WASM rebuild commands, and
-checks.
+Open <http://localhost:5173>; Vite proxies `/api` (including `/api/ws`) to the
+backend. See [`web/README.md`](web/README.md) for the page index format, property
+filters, trash behavior, WASM rebuild commands, and checks.
 
 The database retains recent event history and compacts older rows, so storage
 does not grow without bound. Event browsing is paginated, and current-state

@@ -34,11 +34,10 @@ export default defineConfig({
     host: 'localhost',
     port: 5173,
     proxy: {
-      '/login': 'http://127.0.0.1:3000',
-      '/users': 'http://127.0.0.1:3000',
-      '/graphql': 'http://127.0.0.1:3000',
-      '/ws': {
-        target: 'ws://127.0.0.1:3000',
+      // The whole API lives under /api; the websocket upgrade endpoint is
+      // included so the browser keeps a single origin in development too.
+      '/api': {
+        target: 'http://127.0.0.1:3000',
         ws: true,
       },
     },

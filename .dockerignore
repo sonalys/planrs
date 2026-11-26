@@ -4,6 +4,6 @@
 .env
 .env.*
 target
-web
-node_modules
+**/node_modules
+web/dist
 README.md

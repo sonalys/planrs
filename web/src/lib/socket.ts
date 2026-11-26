@@ -589,7 +589,7 @@ class DocumentHub {
     }
     this.connecting = true
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-    const url = `${protocol}://${location.host}/ws`
+    const url = `${protocol}://${location.host}/api/ws`
     let ws: WebSocket
     try {
       ws = new WebSocket(url)

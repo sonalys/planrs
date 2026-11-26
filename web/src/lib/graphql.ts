@@ -18,7 +18,7 @@ export async function graphqlRequest<T>(
   variables: Record<string, unknown> = {},
   operationName?: string,
 ): Promise<T> {
-  const response = await fetch('/graphql', {
+  const response = await fetch('/api/graphql', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },

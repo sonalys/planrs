@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    path::{Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -25,6 +26,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta, Role},
@@ -57,6 +59,22 @@ pub struct Dependencies {
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
+    with_web_dir(dependencies, default_web_dir())
+}
+
+/// Directory containing the built web frontend. Defaults to `web/dist` so
+/// `cargo run` works from the repository root; the container image points this
+/// at the bundled frontend with `PLANRS_WEB_DIR`.
+fn default_web_dir() -> PathBuf {
+    std::env::var_os("PLANRS_WEB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("web/dist"))
+}
+
+/// Builds the API router and, when [`web_dir`] contains a built frontend,
+/// serves it from the same origin. Static files are deliberately outside the
+/// session middleware: assets do not need a database lookup.
+pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> Router {
     let state = Arc::new(AppState {
         dependencies,
         updates: Mutex::new(HashMap::new()),
@@ -64,14 +82,33 @@ pub fn router(dependencies: Dependencies) -> Router {
         access: Mutex::new(HashMap::new()),
     });
 
-    Router::new()
+    let api = Router::new()
         .route("/login", post(login))
         .route("/users", get(list_users).post(create_user))
         .route("/users/{user_id}", patch(update_user).delete(delete_user))
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))
+        .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(from_fn_with_state(state.clone(), recover_session))
-        .with_state(state)
+        .with_state(state);
+
+    // Every API route lives under `/api`, leaving the rest of the origin for
+    // the built frontend and its static assets.
+    let router = Router::new().nest("/api", api);
+
+    let web_dir = web_dir.as_ref();
+    let index = web_dir.join("index.html");
+    if index.is_file() {
+        // The frontend uses hash routes, so `index.html` only has to answer
+        // `/` and the SPA fallback for missing paths.
+        router.fallback_service(ServeDir::new(web_dir).fallback(ServeFile::new(index)))
+    } else {
+        tracing::info!(
+            path = %web_dir.display(),
+            "Web frontend not bundled; serving API and WebSocket endpoints only"
+        );
+        router
+    }
 }
 
 struct AppState {
@@ -3012,6 +3049,20 @@ fn hash_session_token(session_id: &str) -> String {
     format!("{:x}", Sha256::digest(session_id.as_bytes()))
 }
 
+/// Browsers drop `Secure` cookies sent over plain HTTP unless the host is
+/// localhost. A deployment that intentionally serves HTTP on a trusted LAN can
+/// opt out with `PLANRS_COOKIE_SECURE=false`.
+fn session_cookie_secure() -> bool {
+    std::env::var("PLANRS_COOKIE_SECURE")
+        .map(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(true)
+}
+
 #[derive(serde::Deserialize)]
 struct LoginRequest {
     username: String,
@@ -3060,8 +3111,13 @@ async fn login(
             )
         })?;
 
+    let secure = if session_cookie_secure() {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie =
-        format!("session={session_id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure");
+        format!("session={session_id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}");
     let mut response = "Login successful".into_response();
     response.headers_mut().insert(
         SET_COOKIE,
@@ -3969,5 +4025,60 @@ mod tests {
         frame.extend_from_slice(&((WS_CHUNK_SIZE + 1) as u64).to_be_bytes());
         frame.push(1);
         assert!(assembler.push(&frame).is_err());
+    }
+
+    #[tokio::test]
+    async fn serves_built_frontend_beside_the_api() {
+        let dir = std::env::temp_dir().join(format!("planrs-web-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<!doctype html><title>planrs</title>",
+        )
+        .unwrap();
+        std::fs::write(dir.join("assets/app.js"), "console.log('planrs')").unwrap();
+
+        let app = with_web_dir(
+            Dependencies {
+                user_repository: Arc::new(InMemoryUserRepository::new()),
+                document_repository: Arc::new(InMemoryDocumentRepository::default()),
+                session_repository: Arc::new(InMemorySessionRepository::default()),
+                access_repository: Arc::new(InMemoryAccessRepository::default()),
+            },
+            &dir,
+        );
+
+        let request = |uri: &str| {
+            axum::http::Request::builder()
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+
+        let response = tower::ServiceExt::oneshot(app.clone(), request("/"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("<title>planrs</title>"));
+
+        let response = tower::ServiceExt::oneshot(app.clone(), request("/assets/app.js"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .is_some_and(|value| value.to_str().unwrap().contains("javascript"))
+        );
+
+        // Unknown API paths stay 404 instead of returning the SPA shell.
+        let response = tower::ServiceExt::oneshot(app, request("/api/missing"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

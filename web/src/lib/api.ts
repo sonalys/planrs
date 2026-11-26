@@ -32,7 +32,7 @@ async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
 
 /**
  * Remaining REST surface: login and user administration. All workspace
- * data, document mutations, activity, history, and relations use `/graphql`.
+ * data, document mutations, activity, history, and relations use `/api/graphql`.
  */
 function parseUserSummary(value: Omit<UserSummary, 'id'> & { id: string }): UserSummary {
   return { ...value, id: userId(value.id) }
@@ -40,7 +40,7 @@ function parseUserSummary(value: Omit<UserSummary, 'id'> & { id: string }): User
 
 export const api = {
   async login(username: string, password: string): Promise<string> {
-    const response = await fetch('/login', {
+    const response = await fetch('/api/login', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -55,7 +55,7 @@ export const api = {
 
   async listUsers(): Promise<UserSummary[]> {
     const users = await jsonRequest<Array<Omit<UserSummary, 'id'> & { id: string }>>(
-      '/users',
+      '/api/users',
     )
     return users.map(parseUserSummary)
   },
@@ -66,7 +66,7 @@ export const api = {
     role: string = 'member',
   ): Promise<UserSummary> {
     const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
-      '/users',
+      '/api/users',
       {
         method: 'POST',
         body: JSON.stringify({ username, password, role }),
@@ -80,7 +80,7 @@ export const api = {
     updates: { username?: string; password?: string; role?: string },
   ): Promise<UserSummary> {
     const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
-      `/users/${encodeURIComponent(id)}`,
+      `/api/users/${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
         body: JSON.stringify(updates),
@@ -90,7 +90,7 @@ export const api = {
   },
 
   async deleteUser(id: import('./ids').UserId): Promise<void> {
-    const response = await fetch(`/users/${encodeURIComponent(id)}`, {
+    const response = await fetch(`/api/users/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       credentials: 'include',
     })

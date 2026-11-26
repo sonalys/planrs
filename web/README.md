@@ -446,7 +446,7 @@ fanned out to other subscriptions in the tab and to other open tabs, so an
 offline rename updates reference labels in other open pages immediately.
 Awareness is re-sent and re-requested on reconnect.
 
-The client opens a single physical WebSocket at `/ws` and multiplexes every
+The client opens a single physical WebSocket at `/api/ws` and multiplexes every
 document subscription over it: the open page, workspace index, checklist item
 documents, and reference labels. Subscriptions are refcounted per document and
 mode; the hub keeps a small Yjs replica so a new subscriber can be served
@@ -589,7 +589,7 @@ The app is local-first:
   without a server.
 - Workspace reads go through `WorkspaceClient` in
   `web/src/lib/workspaceSocket.ts`. The remote adapter posts GraphQL queries
-  and mutations to `POST /graphql`; the local adapter executes the same schema
+  and mutations to `POST /api/graphql`; the local adapter executes the same schema
   in the unified WASM `WorkspaceCore`. UI code does not branch on
   online/offline.
 - The unified core composes Yrs CRDT documents, the GlueSQL portable SQL
@@ -627,13 +627,18 @@ and checklist entries, editing titles and text sections, and folder tree changes
 
 ## Run it
 
-Start the backend from the repository root:
+The container image builds the frontend and serves it from the API process, so
+the workspace and the `/api` routes share one origin:
 
 ```sh
-docker compose up --build
+make up-build
 ```
 
-Then start Vite:
+Open <http://localhost:3000> and log in with the bootstrap user printed in the
+server log.
+
+For frontend development, start the backend with `docker compose up --build` and
+then start Vite:
 
 ```sh
 cd web
@@ -641,10 +646,10 @@ bun install
 bun run dev
 ```
 
-Open <http://localhost:5173>. The Vite proxy forwards `/login`, `/users`,
-`/graphql`, and `/ws` to `127.0.0.1:3000`, so the session cookie stays on one
-origin and no CORS configuration is needed. The backend sets a `Secure` cookie,
-which browsers accept on `localhost`.
+Open <http://localhost:5173>. The Vite proxy forwards `/api` to
+`127.0.0.1:3000`, including the `/api/ws` upgrade, so the session cookie stays on
+one origin and no CORS configuration is needed. The backend sets a `Secure`
+cookie, which browsers accept on `localhost`.
 
 `public/sw.js` is registered on load. Online requests stay network-first so
 development is never stale; after assets have been fetched once they are
@@ -729,7 +734,7 @@ reserved CRDT `properties` map instead. `deleteDocument` soft-deletes into the
 trash; `restoreDocument` restores it.
 
 The workspace read path, document activity/history, document mutations, relation
-mutations, `me`, and the user directory are served by `POST /graphql`. Login and
+mutations, `me`, and the user directory are served by `POST /api/graphql`. Login and
 user administration remain REST; the legacy REST document/access routes were
 removed.
 

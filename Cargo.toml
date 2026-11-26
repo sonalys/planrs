@@ -35,9 +35,13 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.18.1", features = ["v7", "serde"] }
 base64 = "0.22.1"
+tower-http = { version = "0.6", features = ["fs"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }
 
 [profile.release]
 lto = "thin"

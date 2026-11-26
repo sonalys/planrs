@@ -47,7 +47,7 @@ import type {
  * Transport-neutral workspace operations.
  *
  * Feature code talks to this interface. A `RemoteWorkspaceSocket` executes the
- * same operations against `/graphql`, while `LocalWorkspaceSocket` answers from
+ * same operations against `/api/graphql`, while `LocalWorkspaceSocket` answers from
  * IndexedDB/cached state through the unified WASM core.
  */
 

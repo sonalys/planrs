@@ -73,11 +73,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
-  if (
-    url.pathname.startsWith('/ws') ||
-    url.pathname.startsWith('/users') ||
-    url.pathname === '/login'
-  ) {
+  if (url.pathname.startsWith('/api/')) {
     return
   }
 
