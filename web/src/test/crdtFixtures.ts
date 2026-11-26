@@ -3,7 +3,7 @@ import { initWasm, WasmCrdtDocument } from '../lib/wasm'
 
 const INDEX_SHAPE = { title: 'string', tree: 'string', scratch: 'string' }
 
-export function indexTree(name: string): IndexTree {
+function indexTree(name: string): IndexTree {
   return {
     nodes: [
       {

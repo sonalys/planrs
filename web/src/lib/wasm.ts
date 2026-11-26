@@ -2,7 +2,6 @@ import init, {
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
-  authModel,
   localCredentialVerifier,
   verifyLocalCredential,
 } from '../wasm/planrs.js'
@@ -22,7 +21,6 @@ export {
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
-  authModel,
   localCredentialVerifier,
   verifyLocalCredential,
 }

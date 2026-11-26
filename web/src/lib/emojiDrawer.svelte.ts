@@ -4,11 +4,11 @@ const PICKER_WIDTH = 336
 const PICKER_HEIGHT = 420
 const PICKER_MARGIN = 8
 
-export type EmojiTarget =
+type EmojiTarget =
   | { kind: 'page'; pageId: DocumentId }
   | { kind: 'folder'; folderId: string }
 
-export interface EmojiDrawerState {
+interface EmojiDrawerState {
   x: number
   y: number
   target: EmojiTarget

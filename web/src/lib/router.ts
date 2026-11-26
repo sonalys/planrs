@@ -29,14 +29,14 @@ function safeDecode(value: string): string {
   }
 }
 
-export function encodeFolderKey(key: FolderKey): string {
+function encodeFolderKey(key: FolderKey): string {
   return key
     .split('/')
     .map((segment) => encodeURIComponent(segment))
     .join('/')
 }
 
-export function decodeFolderKey(value: string): FolderKey | null {
+function decodeFolderKey(value: string): FolderKey | null {
   return tryFolderKey(
     value
       .split('/')

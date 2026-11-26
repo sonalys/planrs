@@ -8,7 +8,7 @@ export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   table: 'Table',
 }
 
-export function normalizeIcon(value: unknown): string {
+function normalizeIcon(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') return '📄'
   return Array.from(value.trim()).slice(0, 2).join('')
 }

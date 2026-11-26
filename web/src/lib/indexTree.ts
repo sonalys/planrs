@@ -12,7 +12,7 @@ export interface IndexTree {
   nodes: IndexNode[]
 }
 
-export const DEFAULT_INDEX_TREE: IndexTree = {
+const DEFAULT_INDEX_TREE: IndexTree = {
   nodes: [
     {
       name: 'Workspace',
@@ -102,7 +102,7 @@ export function removeNodeAtPath(
   return found.parentArray.splice(found.index, 1)[0] ?? null
 }
 
-export function collectFolderKeys(nodes: IndexNode[]): string[] {
+function collectFolderKeys(nodes: IndexNode[]): string[] {
   const keys: string[] = []
   for (const node of nodes) {
     const key = node.filter.folder
@@ -112,7 +112,7 @@ export function collectFolderKeys(nodes: IndexNode[]): string[] {
   return keys
 }
 
-export function slugifyFolderName(name: string): string {
+function slugifyFolderName(name: string): string {
   return (
     name
       .toLowerCase()
@@ -143,7 +143,7 @@ export function nextFolderKey(
   return key
 }
 
-export function parseIndexNode(value: unknown, path: string): IndexNode {
+function parseIndexNode(value: unknown, path: string): IndexNode {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${path} must be an object`)
   }

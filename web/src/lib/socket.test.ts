@@ -168,7 +168,7 @@ describe('document sockets', () => {
   it('receives reference label values from the subscribed section', async () => {
     const target = documentId('0190a000-0000-7000-8000-000000000204')
     const values: Array<{ section: string; value: unknown }> = []
-    const socket = open(
+    open(
       new DocumentSocket(
         target,
         { kind: 'sections', sections: ['title'] },
@@ -222,7 +222,7 @@ describe('document sockets', () => {
     const rename = await indexStateWithFolder('Projects', 'Programs')
     const initialStates: Uint8Array[] = []
     const updates: Uint8Array[] = []
-    const socket = open(
+    open(
       new DocumentSocket(
         indexId,
         { kind: 'stream' },

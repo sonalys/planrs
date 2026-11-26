@@ -40,6 +40,11 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Check unused dependencies
+        run: |
+          cargo install cargo-machete --locked
+          cargo machete
+
       - name: Test
         run: cargo test --workspace --all-targets
 
@@ -64,6 +69,10 @@ jobs:
       - name: Check
         working-directory: web
         run: bun run check
+
+      - name: Check dead code
+        working-directory: web
+        run: bun run lint:dead
 
       - name: Test
         working-directory: web

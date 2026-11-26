@@ -202,7 +202,7 @@ async function flushState(id: string): Promise<void> {
 }
 
 /** Flush every buffered document state, for page hide/unload. */
-export async function flushCachedStates(): Promise<void> {
+async function flushCachedStates(): Promise<void> {
   await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
 }
 
@@ -240,11 +240,6 @@ export function newUpdateKey(): string {
 
 export function readCachedState(id: string): Promise<Uint8Array | null> {
   return withLock(id, () => loadState(id))
-}
-
-/** Whether a document state is available for offline opening. */
-export async function hasCachedState(id: string): Promise<boolean> {
-  return (await readCachedState(id)) !== null
 }
 
 const WORKSPACE_CORE_KEY = 'snapshot'

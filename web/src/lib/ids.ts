@@ -38,15 +38,9 @@ export type SubjectId = UserId | '*'
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const LOCAL_ROW_PATTERN = /^local-row:([0-9a-f-]{36})$/i
-const UUID_VERSION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-([0-9a-f])[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export function isUuid(value: unknown): value is Uuid {
+function isUuid(value: unknown): value is Uuid {
   return typeof value === 'string' && UUID_PATTERN.test(value)
-}
-
-export function isUuidV7(value: unknown): value is Uuid {
-  if (!isUuid(value)) return false
-  return UUID_VERSION_PATTERN.exec(value)?.[1]?.toLowerCase() === '7'
 }
 
 export function isUserId(value: unknown): value is UserId {
@@ -57,15 +51,11 @@ export function isDocumentId(value: unknown): value is DocumentId {
   return isUuid(value)
 }
 
-export function isSectionId(value: unknown): value is SectionId {
+function isSectionId(value: unknown): value is SectionId {
   return isUuid(value)
 }
 
-export function isColumnId(value: unknown): value is ColumnId {
-  return isUuid(value)
-}
-
-export function isFolderKey(value: unknown): value is FolderKey {
+function isFolderKey(value: unknown): value is FolderKey {
   return typeof value === 'string' && value.trim() !== ''
 }
 
@@ -73,14 +63,6 @@ export function isLocalRowId(value: unknown): value is LocalRowId {
   if (typeof value !== 'string') return false
   const match = LOCAL_ROW_PATTERN.exec(value)
   return !!match && isUuid(match[1])
-}
-
-export function isTableRowKey(value: unknown): value is TableRowKey {
-  return isDocumentId(value) || isLocalRowId(value)
-}
-
-export function isSubjectId(value: unknown): value is SubjectId {
-  return value === '*' || isUserId(value)
 }
 
 function required<T extends Uuid>(value: string, label: string): T {
@@ -98,23 +80,10 @@ export function documentId(value: string): DocumentId {
   return required<DocumentId>(value, 'document id')
 }
 
-export function sectionId(value: string): SectionId {
-  return required<SectionId>(value, 'section id')
-}
-
-export function columnId(value: string): ColumnId {
-  return required<ColumnId>(value, 'column id')
-}
-
 export function folderKey(value: string): FolderKey {
   const trimmed = value.trim()
   if (trimmed === '') throw new Error('Invalid folder key')
   return trimmed as FolderKey
-}
-
-export function tableRowKey(value: string): TableRowKey {
-  if (isDocumentId(value) || isLocalRowId(value)) return value
-  throw new Error(`Invalid table row key: ${value}`)
 }
 
 export function tryUserId(value: unknown): UserId | null {
@@ -131,10 +100,6 @@ export function trySectionId(value: unknown): SectionId | null {
 
 export function tryFolderKey(value: unknown): FolderKey | null {
   return isFolderKey(value) ? value : null
-}
-
-export function tryTableRowKey(value: unknown): TableRowKey | null {
-  return isTableRowKey(value) ? value : null
 }
 
 /**
@@ -161,10 +126,6 @@ export function uuidv7(): Uuid {
     value += bytes[index].toString(16).padStart(2, '0')
   }
   return value as Uuid
-}
-
-export function newUserId(): UserId {
-  return uuidv7() as UserId
 }
 
 export function newDocumentId(): DocumentId {

@@ -4,11 +4,11 @@ import type { UserDirectoryEntry, WhoAmI } from './types'
 
 /** Thin client for the single server GraphQL endpoint. The WS remains the
  * real-time transport; everything transactional goes through here. */
-export interface GraphqlError {
+interface GraphqlError {
   message: string
 }
 
-export interface GraphqlResponse<T> {
+interface GraphqlResponse<T> {
   data?: T
   errors?: GraphqlError[]
 }

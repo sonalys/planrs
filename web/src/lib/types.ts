@@ -17,7 +17,7 @@ export type SimpleSectionType =
   | 'date'
   | 'datetime_tz'
 
-export interface ViewSectionDefinition {
+interface ViewSectionDefinition {
   name: string
   type: SimpleSectionType
   target: string
@@ -31,7 +31,7 @@ export interface ViewSectionType {
 
 export type SectionType = SimpleSectionType | ViewSectionType
 
-export function isViewSectionType(
+function isViewSectionType(
   type: SectionType | null | undefined,
 ): type is ViewSectionType {
   return !!type && typeof type === 'object' && type.type === 'view'
@@ -43,12 +43,6 @@ export function isChecklistView(
   return isViewSectionType(type) && type.content_type === 'checklist'
 }
 
-export function viewReferenceSections(type: ViewSectionType): string[] {
-  return [
-    ...new Set(Object.values(type.sections).map((section) => section.target)),
-  ]
-}
-
 export function sectionTypeLabel(type: SectionType): string {
   if (!isViewSectionType(type)) return type
   const sections = Object.entries(type.sections)
@@ -58,27 +52,6 @@ export function sectionTypeLabel(type: SectionType): string {
     )
     .join(', ')
   return `view (${type.content_type}${sections ? `, ${sections}` : ''})`
-}
-
-export function sectionTypeKey(type: SectionType): string {
-  return isViewSectionType(type) ? 'view' : type
-}
-
-export function sectionTypeFromKey(key: string): SectionType {
-  if (key === 'view') {
-    return {
-      type: 'view',
-      content_type: 'checklist',
-      sections: {
-        label: { name: 'Label', type: 'string', target: 'label' },
-        done: { name: 'Done', type: 'boolean', target: 'done' },
-      },
-    }
-  }
-  if ((SIMPLE_SECTION_TYPES as string[]).includes(key)) {
-    return key as SimpleSectionType
-  }
-  return 'string'
 }
 
 export interface DocumentSummary {
@@ -146,7 +119,7 @@ export interface AccessRelation {
   relation: 'viewer' | 'editor' | 'blocked'
 }
 
-export interface Shape {
+interface Shape {
   name: string
   sections: Record<string, SectionType>
 }
@@ -172,12 +145,12 @@ export interface TableSectionConfig {
   cells: Record<string, TableCellConfig>
 }
 
-export interface ViewSectionConfig {
+interface ViewSectionConfig {
   $ref: DocumentId
   section: 'checklist' | 'table'
 }
 
-export type HeadingLevel = 1 | 2 | 3
+type HeadingLevel = 1 | 2 | 3
 
 export interface PageSectionEntry {
   id: SectionId

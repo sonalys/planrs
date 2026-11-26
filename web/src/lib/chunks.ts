@@ -1,7 +1,6 @@
 export const CHUNK_SIZE = 256 * 1024
-export const CHUNK_HEADER_SIZE = 40
-export const MAX_UPDATE_SIZE = 256 * 1024 * 1024
-export const CHUNK_MAGIC_TEXT = 'YRSCHNK1'
+const CHUNK_HEADER_SIZE = 40
+const MAX_UPDATE_SIZE = 256 * 1024 * 1024
 
 const MAGIC = new Uint8Array([
   0x59, 0x52, 0x53, 0x43, 0x48, 0x4e, 0x4b, 0x31,

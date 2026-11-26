@@ -9,7 +9,6 @@ import { cacheJson, isNetworkError, readJson } from './offline'
 import { subscribeAccess as subscribeAccessTransport } from './socket'
 import {
   applyRelationMutation,
-  cacheObjectRelations,
   enqueueMutation,
   mergeQueuedMutations,
   pendingMutationCount,
@@ -24,8 +23,6 @@ import {
   documentId,
   isDocumentId,
   subjectId,
-  tryFolderKey,
-  tryUserId,
   userId,
 } from './ids'
 import type {
@@ -55,7 +52,7 @@ export interface DocumentFilter {
   [key: string]: string | undefined
 }
 
-export class OfflineUnavailableError extends Error {
+class OfflineUnavailableError extends Error {
   readonly kind = 'offline'
 
   constructor(message = 'This data is not available offline.') {

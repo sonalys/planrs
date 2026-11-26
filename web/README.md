@@ -758,6 +758,8 @@ version in `Cargo.lock` (currently 0.2.130).
 ## Checks
 
 ```sh
-bun run check
+bun run check       # svelte-check + tsc, including unused locals/parameters
+bun run lint:dead   # Knip: unused files, exports, types, and dependencies
+bun run test
 bun run build
 ```

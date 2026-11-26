@@ -12,7 +12,7 @@ export const PROPERTY_TYPES = [
 ] as const
 export type PropertyType = (typeof PROPERTY_TYPES)[number]
 
-export const LIST_ITEM_TYPES = [
+const LIST_ITEM_TYPES = [
   'string',
   'url',
   'reference',
@@ -36,7 +36,7 @@ export const INTERNAL_PROPERTY_KEYS = new Set([
   'table_created',
 ])
 
-export const PROPERTY_LABELS: Record<string, string> = {
+const PROPERTY_LABELS: Record<string, string> = {
   title: 'Title',
   content_type: 'Content type',
   folder: 'Folder',

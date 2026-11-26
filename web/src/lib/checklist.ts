@@ -27,7 +27,7 @@ export interface ChecklistDraft {
   creating: boolean
 }
 
-export interface ChecklistEntryField {
+interface ChecklistEntryField {
   path: string
   label: string
   type: string

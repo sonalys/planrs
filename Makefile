@@ -11,7 +11,7 @@ DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/nul
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	test fmt-check clippy web-install web-check web-test web-build check verify
+	test fmt-check clippy machete web-install web-check web-deadcode web-test web-build check verify
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -50,11 +50,21 @@ fmt-check: ## Check Rust formatting
 clippy: ## Lint Rust with warnings as errors
 	cargo clippy --workspace --all-targets -- -D warnings
 
+machete: ## Check for unused Rust dependencies
+	@command -v cargo-machete >/dev/null 2>&1 || { \
+		echo "cargo-machete is required: cargo install cargo-machete --locked"; \
+		exit 1; \
+	}
+	cargo machete
+
 web-install: ## Install the web dependencies
 	cd web && bun install --frozen-lockfile
 
 web-check: ## Type-check the web application
 	cd web && bun run check
+
+web-deadcode: ## Detect unused web files, exports, and dependencies
+	cd web && bun run lint:dead
 
 web-test: ## Run the web test suite
 	cd web && bun run test
@@ -62,6 +72,6 @@ web-test: ## Run the web test suite
 web-build: ## Build the web application
 	cd web && bun run build
 
-check: fmt-check clippy test web-check web-test ## Run the full CI check set
+check: fmt-check clippy machete test web-check web-deadcode web-test ## Run the full CI check set
 
 verify: check web-build ## Run CI checks and a production web build

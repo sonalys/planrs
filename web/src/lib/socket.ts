@@ -67,19 +67,19 @@ export interface SubscribedMessage {
   sections?: string[]
 }
 
-export interface UpdateAckMessage {
+interface UpdateAckMessage {
   type: 'update_ack'
   document_id: string
   id: number
 }
 
-export interface AwarenessMessage {
+interface AwarenessMessage {
   type: 'awareness'
   document_id: string
   update: string
 }
 
-export interface AwarenessRequestMessage {
+interface AwarenessRequestMessage {
   type: 'awareness_request'
   document_id: string
 }
@@ -89,18 +89,18 @@ export interface AwarenessRequestMessage {
  * whenever an admin changes a grant; it keeps the local WASM auth model in
  * sync without polling.
  */
-export interface AccessChangedMessage {
+interface AccessChangedMessage {
   type: 'access_changed'
   relations: AccessRelation[]
 }
 
-export interface ErrorMessage {
+interface ErrorMessage {
   type: 'error'
   document_id?: string
   message: string
 }
 
-export type ServerMessage =
+type ServerMessage =
   | DocumentEventMessage
   | SectionEventMessage
   | SectionMessage
@@ -289,7 +289,6 @@ class DocumentHub {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
   private connecting = false
-  private offline = false
   private readonly onlineHandler = () => this.reconnectNow()
   private readonly accessHandlers = new Set<
     (relations: AccessRelation[]) => void
@@ -606,7 +605,6 @@ class DocumentHub {
       if (this.ws !== ws) return
       this.connecting = false
       this.reconnectDelay = RECONNECT_BASE_MS
-      this.offline = false
       this.forEachSocket((socket) => {
         socket.hubPreparingResync()
         socket.hubStatus('open')
@@ -639,7 +637,6 @@ class DocumentHub {
   }
 
   private markOffline(): void {
-    this.offline = true
     this.forEachSocket((socket) => socket.hubOffline())
   }
 

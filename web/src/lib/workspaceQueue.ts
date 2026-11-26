@@ -76,10 +76,6 @@ export function removeMutation(id: string): void {
   )
 }
 
-export function clearMutations(): void {
-  cacheJson(QUEUE_KEY, [])
-}
-
 export function applyRelationMutation(
   relations: AccessRelation[],
   mutation: RelationMutation,
@@ -126,7 +122,7 @@ export function readObjectRelationsCache(
   )
 }
 
-export function cacheObjectRelations(
+function cacheObjectRelations(
   objectType: string,
   objectId: DocumentId | FolderKey,
   relations: AccessRelation[],

@@ -39,7 +39,6 @@
   import UserProfile from './lib/UserProfile.svelte'
   import {
     createTable,
-    FlexRender,
     renderSnippet,
     tableFeatures,
     type CellContext,
@@ -53,16 +52,12 @@
     replaceManagedUser,
   } from './lib/users'
   import {
-    accessObjectId,
     documentId,
     isDocumentId,
     isLocalRowId,
-    isSubjectId,
-    isUserId,
     newColumnId,
     newLocalRowId,
     newSectionId,
-    subjectId,
     tryDocumentId,
     tryFolderKey,
     trySectionId,
@@ -75,13 +70,10 @@
     FolderKey,
     LocalRowId,
     SectionId,
-    SubjectId,
     TableRowKey,
     UserId,
-    Uuid,
   } from './lib/ids'
   import {
-    normalizeFolderIcon,
     pageNameWithIcon,
     PAGE_SECTION_LABELS,
   } from './lib/pageModel'
@@ -104,7 +96,6 @@
   } from './lib/folders'
   import {
     cloneTree,
-    DEFAULT_INDEX_TREE,
     DEFAULT_INDEX_TREE_TEXT,
     findNodeAtPath,
     findParentNode,
@@ -149,7 +140,6 @@
     tableCellConfig as linkedTableCellConfig,
     tableCellKey,
     tableCellRedacted as linkedTableCellRedacted,
-    tableCellSourceId as linkedTableCellSourceId,
   } from './lib/tableCells'
   import { avatarColor, COLLAB_COLORS } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
@@ -202,7 +192,6 @@
     type TableRowConfig,
     type TableCellConfig,
     type TableSectionConfig,
-    type ViewSectionConfig,
   } from './lib/types'
   import {
     WasmAccessControl,
@@ -2378,10 +2367,6 @@
     node.focus()
   }
 
-  function focusOnMountAfterLayout(node: HTMLElement): void {
-    requestAnimationFrame(() => node.focus())
-  }
-
   function floatChecklistEntryPanel(node: HTMLElement) {
     return positionFloatingPanel(
       node,
@@ -4140,13 +4125,6 @@
     return linkedTableCellConfig(tableConfig, rowRef, column)
   }
 
-  function tableCellSourceId(
-    rowRef: TableRowKey,
-    column: TableColumnConfig,
-  ): DocumentId | null {
-    return linkedTableCellSourceId(tableConfig, rowRef, column)
-  }
-
   function tableCellValueFrom(
     config: TableSectionConfig,
     rowRef: TableRowKey,
@@ -5688,24 +5666,6 @@
     return { type, value: parsePropertyValue(type, raw) }
   }
 
-  async function savePropertyValue(name: string): Promise<void> {
-    try {
-      const entry = propertyEntry(pageProperties[name])
-      const value = propertyValueFor(name, entry.type)
-      const saved = await savePageProperties({ [name]: value })
-      if (!saved) return
-      const drafts = { ...propertyDrafts.value }
-      delete drafts[name]
-      propertyDrafts.value = drafts
-    } catch (error) {
-      showNotice(errorText(error))
-    }
-  }
-
-  function schedulePropertyValue(name: string, value: string): void {
-    propertyDrafts.value = { ...propertyDrafts.value, [name]: value }
-  }
-
   async function changePropertyType(
     name: string,
     type: PropertyType,
@@ -5825,14 +5785,6 @@
   function movePageSectionTo(id: string, index: number): Promise<boolean> {
     return applyPageSectionUpdate((document) =>
       document.movePageSection(id, index),
-    )
-  }
-
-  function initializePageSections(
-    sections: PageSectionEntry[],
-  ): Promise<boolean> {
-    return applyPageSectionUpdate((document) =>
-      document.setPageSections(JSON.stringify(sections)),
     )
   }
 
@@ -9151,15 +9103,6 @@
       [page.id]: name || '📄 Untitled',
     }
     return page
-  }
-
-  async function setPageUserProperties(
-    id: DocumentId,
-    properties: Record<string, unknown>,
-  ): Promise<void> {
-    await withPageSocket(id, (document, pageSocket) => {
-      writeTemplateProperties(document, pageSocket, properties)
-    })
   }
 
   async function newPage(targetFolder?: ResolvedFolder): Promise<void> {

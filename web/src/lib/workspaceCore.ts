@@ -73,7 +73,7 @@ function schedulePersist(core: WorkspaceCore): void {
   }, 250)
 }
 
-export interface WorkspaceCoreResult<T> {
+interface WorkspaceCoreResult<T> {
   data?: T
   errors?: Array<{ message: string }>
 }

@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json"
+    "check": "svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
+    "lint:dead": "knip --no-progress"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
@@ -22,6 +23,7 @@
     "@typescript/native": "npm:typescript@7",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "^31.0.1",
+    "knip": "6.48.0",
     "svelte": "^5.59.1",
     "svelte-check": "^4.7.8",
     "typescript": "~6",
@@ -30,10 +32,12 @@
   },
   "dependencies": {
     "@tanstack/svelte-table": "9.3.2",
+    "@tanstack/table-core": "9.3.1",
     "@tiptap/core": "^3.35.0",
     "@tiptap/extension-bubble-menu": "^3.35.0",
     "@tiptap/extension-collaboration": "^3.35.0",
     "@tiptap/extension-color": "^3.35.0",
+    "@tiptap/extension-link": "^3.35.0",
     "@tiptap/extension-placeholder": "^3.35.0",
     "@tiptap/extension-text-style": "^3.35.0",
     "@tiptap/html": "^3.35.0",
