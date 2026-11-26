@@ -3328,10 +3328,6 @@
         if (status === 'open') {
           networkOnline = true
           void flushQueuedProperties()
-          if (collabAwareness) {
-            sendLocalAwareness(token)
-            socket?.requestAwareness()
-          }
         }
       },
       onLog(entry: LogEntry) {
@@ -3371,6 +3367,12 @@
       },
       onSubscribed() {
         if (token !== connectToken) return
+        // The server has now registered the subscription, so document-scoped
+        // commands and awareness are safe to send.
+        if (collabAwareness) {
+          sendLocalAwareness(token)
+          socket?.requestAwareness()
+        }
       },
       onAwareness(update: Uint8Array) {
         if (token !== connectToken || !collabAwareness) return
@@ -7064,9 +7066,12 @@
       canWrite: () => false,
       onStatus(status) {
         if (epoch !== referenceEpoch) return
-        if (status === 'open') patchReference(key, { status: 'live' })
-        else if (status === 'error') patchReference(key, { status: 'error' })
+        if (status === 'error') patchReference(key, { status: 'error' })
         else if (status === 'closed') patchReference(key, { status: 'closed' })
+      },
+      onSubscribed() {
+        if (epoch !== referenceEpoch) return
+        patchReference(key, { status: 'live' })
       },
       onInitial(bytes) {
         if (epoch !== referenceEpoch || sections.length > 0 || state.property) {

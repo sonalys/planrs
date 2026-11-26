@@ -415,8 +415,10 @@ awareness messages for the document; it does not persist them. Awareness
 updates are discarded when a client disconnects or times out.
 
 If the socket is offline, text edits still go through the normal Yjs update
-queue and are replayed when the connection returns. Awareness is re-sent and
-re-requested on reconnect.
+queue and are replayed when the connection returns. Local updates are also
+fanned out to other subscriptions in the tab and to other open tabs, so an
+offline rename updates reference labels in other open pages immediately.
+Awareness is re-sent and re-requested on reconnect.
 
 The client opens a single physical WebSocket at `/ws` and multiplexes every
 document subscription over it: the open page, workspace index, checklist item

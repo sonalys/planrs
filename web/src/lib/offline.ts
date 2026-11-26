@@ -299,11 +299,12 @@ export function cacheDocumentInitial(
 export function cacheDocumentUpdate(
   id: string,
   update: Uint8Array,
-): Promise<void> {
+): Promise<Uint8Array> {
   return withLock(id, async () => {
     const base = await loadState(id)
     const state = await mergedState(base, [update])
     publishState(id, state)
+    return state
   })
 }
 
@@ -311,7 +312,7 @@ export function cacheLocalUpdate(
   id: string,
   key: string,
   update: Uint8Array,
-): Promise<void> {
+): Promise<Uint8Array> {
   return withLock(id, async () => {
     const base = await loadState(id)
     const state = await mergedState(base, [update])
@@ -325,6 +326,7 @@ export function cacheLocalUpdate(
     // The pending record is the durable copy of an unsynced edit, so write it
     // eagerly while the merged snapshot is coalesced.
     await putRecord(PENDING, pending)
+    return state
   })
 }
 

@@ -282,6 +282,7 @@ class DocumentHub {
     string,
     Map<string, { present: boolean; value: unknown }>
   >()
+  private readonly localSectionEpoch = new Map<string, number>()
   private readonly acks = new Map<string, AckEntry[]>()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
@@ -291,6 +292,29 @@ class DocumentHub {
   private readonly accessHandlers = new Set<
     (relations: AccessRelation[]) => void
   >()
+  private readonly localUpdates: BroadcastChannel | null =
+    typeof BroadcastChannel === 'undefined'
+      ? null
+      : new BroadcastChannel('planrs-local-updates')
+
+  constructor() {
+    if (this.localUpdates) {
+      this.localUpdates.onmessage = (event) => {
+        const data = event.data as
+          | { documentId?: unknown; update?: unknown }
+          | null
+        if (!data || typeof data.documentId !== 'string') return
+        const update =
+          data.update instanceof Uint8Array
+            ? data.update
+            : data.update instanceof ArrayBuffer
+              ? new Uint8Array(data.update)
+              : null
+        if (!update) return
+        void this.applyPeerUpdate(data.documentId, update)
+      }
+    }
+  }
 
   /**
    * Register a connection-level access subscription. The server pushes a full
@@ -352,6 +376,7 @@ class DocumentHub {
           this.replica.has(documentId)
         ) {
           this.replay(group, socket)
+          socket.hubAdoptSubscription()
         } else {
           this.sendSubscribe(group)
         }
@@ -359,7 +384,10 @@ class DocumentHub {
     }
     // Serve late joiners from the in-memory replica/cache instead of forcing
     // another round trip.
-    if (!isNew) this.replay(group, socket)
+    if (!isNew) {
+      this.replay(group, socket)
+      if (group.serverSubscribed) socket.hubAdoptSubscription()
+    }
   }
 
   unsubscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
@@ -417,6 +445,113 @@ class DocumentHub {
       this.markOffline()
       return false
     }
+  }
+
+  /**
+   * Fan a local update out to the other logical sockets in this tab when no
+   * server echo will arrive. Stream subscribers receive the incremental Yrs
+   * update directly; section subscribers receive freshly projected section
+   * values so cross-document references update immediately. The update is also
+   * sent to other tabs so offline edits converge across windows.
+   */
+  broadcastLocalUpdate(
+    source: DocumentSocket,
+    documentId: string,
+    update: Uint8Array,
+    state: Uint8Array,
+  ): void {
+    this.fanOutUpdate(documentId, update, state, source)
+    this.localUpdates?.postMessage({ documentId, update })
+  }
+
+  private async applyPeerUpdate(
+    documentId: string,
+    update: Uint8Array,
+  ): Promise<void> {
+    let state: Uint8Array
+    try {
+      state = await cacheDocumentUpdate(documentId, update)
+    } catch {
+      return
+    }
+    this.fanOutUpdate(documentId, update, state, null)
+  }
+
+  private fanOutUpdate(
+    documentId: string,
+    update: Uint8Array,
+    state: Uint8Array,
+    source: DocumentSocket | null,
+  ): void {
+    const replica = this.replica.get(documentId)
+    if (replica) {
+      Y.applyUpdate(replica, update, 'hub')
+    } else {
+      const document = new Y.Doc()
+      Y.applyUpdate(document, state, 'hub')
+      this.replica.set(documentId, document)
+    }
+    void applyWorkspaceCoreUpdate(documentId, update)
+
+    for (const group of this.groups.values()) {
+      if (group.documentId !== documentId) continue
+      if (group.mode.kind === 'sections') continue
+      for (const socket of group.sockets) {
+        if (socket === source || !socket.hasInitialState()) continue
+        socket.hubBinary(documentId, update)
+      }
+    }
+
+    const epoch = (this.localSectionEpoch.get(documentId) ?? 0) + 1
+    this.localSectionEpoch.set(documentId, epoch)
+    void this.emitLocalSections(documentId, state, source, epoch)
+  }
+
+  private async emitLocalSections(
+    documentId: string,
+    state: Uint8Array,
+    source: DocumentSocket | null,
+    epoch: number,
+  ): Promise<void> {
+    const groups = [...this.groups.values()].filter(
+      (group) =>
+        group.documentId === documentId &&
+        group.mode.kind === 'sections' &&
+        group.sockets.size > 0,
+    )
+    if (groups.length === 0) return
+
+    let snapshot
+    try {
+      snapshot = await snapshotFromState(state)
+    } catch {
+      return
+    }
+    if (this.localSectionEpoch.get(documentId) !== epoch) return
+
+    const values =
+      this.sectionValues.get(documentId) ??
+      new Map<string, { present: boolean; value: unknown }>()
+    for (const group of groups) {
+      if (group.mode.kind !== 'sections') continue
+      for (const section of group.mode.sections) {
+        const entry = snapshotSection(snapshot, section)
+        values.set(section, entry)
+        const message: SectionEventMessage = {
+          type: 'section_event',
+          document_id: documentId,
+          id: 0,
+          section,
+          present: entry.present,
+          value: entry.value,
+        }
+        for (const socket of group.sockets) {
+          if (socket === source) continue
+          socket.hubSectionEvent(message)
+        }
+      }
+    }
+    this.sectionValues.set(documentId, values)
   }
 
   sendAwareness(documentId: string, update: Uint8Array): void {
@@ -850,16 +985,21 @@ export class DocumentSocket {
   }
 
   send(message: Record<string, unknown>): void {
+    if (!this.subscribed) {
+      throw new Error('Subscription is not ready')
+    }
     hub.sendCommand(this.documentId, message)
     this.log('out', 'command sent')
   }
 
   sendAwareness(update: Uint8Array): void {
+    if (!this.subscribed) return
     hub.sendAwareness(this.documentId, update)
     this.log('out', `awareness ${update.length} B`)
   }
 
   requestAwareness(): void {
+    if (!this.subscribed) return
     hub.requestAwareness(this.documentId)
     this.log('out', 'awareness_request')
   }
@@ -874,17 +1014,31 @@ export class DocumentSocket {
       return
     }
     const key = newUpdateKey()
-    void cacheLocalUpdate(this.documentId, key, update).catch((error) => {
-      this.log(
-        'error',
-        `could not cache local update: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
-    })
+    const cached = cacheLocalUpdate(this.documentId, key, update).catch(
+      (error) => {
+        this.log(
+          'error',
+          `could not cache local update: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return null
+      },
+    )
     if (!hub.sendUpdate(this, this.documentId, update, key)) {
       this.handlers.onStatus?.('offline')
+      // No server echo will arrive, so fan the update out to the tab's other
+      // local subscribers (for example a reference label watching this
+      // document) once the merged state is available.
+      void cached.then((state) => {
+        if (state) hub.broadcastLocalUpdate(this, this.documentId, update, state)
+      })
     }
+  }
+
+  /** Whether this socket can consume incremental local updates. */
+  hasInitialState(): boolean {
+    return this.initialBytes !== null && !this.awaitingResync
   }
 
   waitForInitial(timeoutMs = 20_000): Promise<Uint8Array> {
@@ -1008,8 +1162,30 @@ export class DocumentSocket {
     }
   }
 
+  /**
+   * Mark a socket as ready when it joined an already-active subscription and
+   * therefore will not receive its own `subscribed` acknowledgement.
+   */
+  hubAdoptSubscription(): void {
+    if (this.closedByUser || this.subscribed) return
+    this.subscribed = true
+    this.clearGrace()
+    this.handlers.onSubscribed?.(
+      this.mode.kind === 'sections' ? 'sections' : this.mode.kind,
+    )
+    if (this.mode.kind === 'sections' && !this.initialBytes) {
+      for (const waiter of this.initialWaiters.splice(0)) {
+        clearTimeout(waiter.timer)
+        waiter.resolve(new Uint8Array())
+      }
+    }
+  }
+
   hubPreparingResync(): void {
     if (this.closedByUser) return
+    // A reopened socket must wait for the new `subscribed` acknowledgement
+    // before issuing document-scoped commands or awareness messages.
+    this.subscribed = false
     if (this.initialBytes) this.awaitingResync = true
   }
 
@@ -1143,6 +1319,9 @@ export class DocumentSocket {
     this.initialBytes = state
     if (!this.subscribed) {
       this.subscribed = true
+      this.handlers.onSubscribed?.(
+        this.mode.kind === 'sections' ? 'sections' : this.mode.kind,
+      )
     }
     if (resync) {
       this.handlers.onUpdate?.(state, null)
