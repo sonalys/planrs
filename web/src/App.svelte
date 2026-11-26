@@ -5,7 +5,6 @@
   import { CHUNK_SIZE } from './lib/chunks'
   import {
     cacheJson,
-    hasCachedState,
     isNetworkError,
     queuePropertyPatch,
     readCachedSnapshot,
@@ -479,8 +478,6 @@
   let offlineStatus = $state<
     Record<DocumentId, 'idle' | 'caching' | 'cached' | 'error'>
   >({})
-  let offlineBusy = $state(false)
-  let offlineSearch = $state('')
   let offlineAccessMetas = $state<DocumentMetaJson[]>(
     readJson<{ documents?: DocumentMetaJson[] }>('offlineAccess', {})
       .documents ?? [],
@@ -596,7 +593,7 @@
   let documentSearchQuery = $state('')
 
   let settingsOpen = $state(false)
-  let settingsTab = $state<'user' | 'users' | 'offline'>('user')
+  let settingsTab = $state<'user' | 'users'>('user')
   let managedUsers = $state<UserSummary[]>([])
   let userDirectory = $state<UserDirectoryEntry[]>(
     readJson<UserDirectoryEntry[]>('users', []),
@@ -732,25 +729,6 @@
   let documentsById = $derived(
     new Map(documents.map((document) => [document.id, document])),
   )
-  let offlineCandidates = $derived(
-    [...documents]
-      .filter(
-        (document) =>
-          document.deleted_at == null &&
-          (resolvedPageIds.length === 0 ||
-            resolvedPageIds.includes(document.id)),
-      )
-      .sort((left, right) => pageTitle(left.id).localeCompare(pageTitle(right.id))),
-  )
-  let offlineFilteredCandidates = $derived(
-    offlineSearch.trim() === ''
-      ? offlineCandidates
-      : offlineCandidates.filter((document) =>
-          pageTitle(document.id)
-            .toLowerCase()
-            .includes(offlineSearch.trim().toLowerCase()),
-        ),
-  )
   let selectedDocument = $derived(
     (selectedId ? documentsById.get(selectedId) : undefined) ??
       (selectedId ? (documentMetadata[selectedId] ?? null) : null),
@@ -761,6 +739,23 @@
         ? (documentDeletedAt[selectedId] ?? null)
         : (selectedDocument?.deleted_at ?? null)
       : null,
+  )
+  let selectedOffline = $derived(
+    selectedId ? offlineDocumentIds.includes(selectedId) : false,
+  )
+  let selectedOfflineStatus = $derived(
+    selectedId ? (offlineStatus[selectedId] ?? 'idle') : 'idle',
+  )
+  let selectedOfflineLabel = $derived(
+    !selectedOffline
+      ? networkOnline
+        ? 'Save page for offline use'
+        : 'Reconnect to save this page offline'
+      : selectedOfflineStatus === 'caching'
+        ? 'Saving page for offline use…'
+        : selectedOfflineStatus === 'error'
+          ? 'Offline copy failed. Click to remove.'
+          : 'Available offline. Click to remove.',
   )
   let propertiesOpen = $state(readJson<boolean>('propertiesOpen', true))
   let pageProperties = $derived.by(() => {
@@ -1899,13 +1894,14 @@
     }
   }
 
-  async function refreshOfflineStatus(): Promise<void> {
-    const next = { ...offlineStatus }
-    for (const id of offlineDocumentIds) {
-      if (next[id] === 'caching') continue
-      next[id] = (await hasCachedState(id)) ? 'cached' : 'idle'
+  function toggleSelectedOffline(): void {
+    const id = selectedId
+    if (!id) return
+    if (!selectedOffline && !networkOnline) {
+      showNotice('Reconnect to save this page for offline use.')
+      return
     }
-    offlineStatus = next
+    toggleOfflineDocument(id)
   }
 
   function collectReferenceIds(
@@ -1941,40 +1937,35 @@
     ids: DocumentId[] = offlineDocumentIds,
   ): Promise<void> {
     if (!networkOnline || ids.length === 0) return
-    offlineBusy = true
     const queue = [...ids]
     const seen = new Set<DocumentId>()
-    try {
-      while (queue.length > 0 && seen.size < 250) {
-        const id = queue.shift()!
-        if (seen.has(id)) continue
-        seen.add(id)
-        offlineStatus = { ...offlineStatus, [id]: 'caching' }
-        const socket = new DocumentSocket(id, { kind: 'stream' }, {
-          onError: () => {
-            offlineStatus = { ...offlineStatus, [id]: 'error' }
-          },
-        })
-        try {
-          socket.connect()
-          await socket.waitForInitial(20_000)
-          offlineStatus = { ...offlineStatus, [id]: 'cached' }
-          const snapshot = await readCachedSnapshot(id)
-          if (snapshot) {
-            for (const ref of collectReferenceIds(snapshot)) {
-              if (!seen.has(ref) && !queue.includes(ref)) queue.push(ref)
-            }
-          }
-        } catch {
+    while (queue.length > 0 && seen.size < 250) {
+      const id = queue.shift()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      offlineStatus = { ...offlineStatus, [id]: 'caching' }
+      const socket = new DocumentSocket(id, { kind: 'stream' }, {
+        onError: () => {
           offlineStatus = { ...offlineStatus, [id]: 'error' }
-        } finally {
-          socket.close()
+        },
+      })
+      try {
+        socket.connect()
+        await socket.waitForInitial(20_000)
+        offlineStatus = { ...offlineStatus, [id]: 'cached' }
+        const snapshot = await readCachedSnapshot(id)
+        if (snapshot) {
+          for (const ref of collectReferenceIds(snapshot)) {
+            if (!seen.has(ref) && !queue.includes(ref)) queue.push(ref)
+          }
         }
+      } catch {
+        offlineStatus = { ...offlineStatus, [id]: 'error' }
+      } finally {
+        socket.close()
       }
-      persistOfflineAccess()
-    } finally {
-      offlineBusy = false
     }
+    persistOfflineAccess()
   }
 
   function documentSummary(documentId: DocumentId): DocumentSummary | null {
@@ -8924,9 +8915,7 @@
     await loadTrash()
   }
 
-  function openSettings(
-    tab: 'user' | 'users' | 'offline' = 'user',
-  ): void {
+  function openSettings(tab: 'user' | 'users' = 'user'): void {
     if (!session) return
     mobileSidebarOpen = false
     trashOpen = false
@@ -8939,10 +8928,8 @@
     profilePasswordConfirm = ''
     if (settingsTab === 'user') {
       profileUsername = session?.username ?? ''
-    } else if (settingsTab === 'users') {
-      void loadUsers()
     } else {
-      void refreshOfflineStatus()
+      void loadUsers()
     }
   }
 
@@ -11535,6 +11522,28 @@
   </svg>
 {/snippet}
 
+{#snippet offlineIcon(saved: boolean)}
+  <svg
+    viewBox="0 0 24 24"
+    width="16"
+    height="16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M4.4 15.3A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.4 8.3" />
+    {#if saved}
+      <path d="m8 17 3 3 5-6" />
+    {:else}
+      <path d="M12 13v8" />
+      <path d="m8 17 4 4 4-4" />
+    {/if}
+  </svg>
+{/snippet}
+
 {#snippet clipIcon()}
   <svg
     viewBox="0 0 24 24"
@@ -12289,6 +12298,20 @@
           >
             {@render copyIcon()}
           </button>
+          {#if !selectedDeletedAt}
+            <button
+              class="icon-button borderless offline-toggle"
+              class:active={selectedOffline}
+              class:error={selectedOffline && selectedOfflineStatus === 'error'}
+              disabled={selectedOfflineStatus === 'caching'}
+              title={selectedOfflineLabel}
+              aria-label={selectedOfflineLabel}
+              aria-pressed={selectedOffline}
+              onclick={toggleSelectedOffline}
+            >
+              {@render offlineIcon(selectedOffline)}
+            </button>
+          {/if}
           {#if session && pageCanWrite}
           <button
             class="icon-button danger"
@@ -13995,18 +14018,6 @@
       >
         User
       </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={settingsTab === 'offline'}
-        class:active={settingsTab === 'offline'}
-        onclick={() => {
-          settingsTab = 'offline'
-          void refreshOfflineStatus()
-        }}
-      >
-        Offline
-      </button>
       {#if isAdmin}
         <button
           type="button"
@@ -14170,77 +14181,6 @@
             <p class="muted small">
               Remove users and change roles from the Members tab. Removing an
               user keeps document history.
-            </p>
-          {/if}
-        </section>
-      {:else if settingsTab === 'offline'}
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Offline documents</h3>
-              <p class="muted small">
-                Choose pages to keep on this device. Relations, page metadata,
-                and reference targets are saved so access is evaluated by the
-                same WASM model while offline.
-              </p>
-            </div>
-            <button
-              class="secondary small"
-              disabled={offlineBusy || !networkOnline}
-              onclick={() => void prefetchOfflineDocuments()}
-            >
-              {offlineBusy ? 'Downloading…' : 'Download selected'}
-            </button>
-          </div>
-          <div class="settings-row">
-            <span>Selected</span>
-            <span>
-              {offlineDocumentIds.length}
-              {offlineDocumentIds.length === 1 ? 'page' : 'pages'}
-            </span>
-          </div>
-          <input
-            class="offline-search"
-            bind:value={offlineSearch}
-            placeholder="Search pages"
-            aria-label="Search pages for offline use"
-          />
-          {#if offlineFilteredCandidates.length === 0}
-            <p class="muted small">No pages match.</p>
-          {:else}
-            <ul class="offline-list">
-              {#each offlineFilteredCandidates as document (document.id)}
-                {@const status = offlineStatus[document.id] ?? 'idle'}
-                <li class="offline-row">
-                  <label class="offline-check">
-                    <input
-                      type="checkbox"
-                      checked={offlineDocumentIds.includes(document.id)}
-                      onchange={() => toggleOfflineDocument(document.id)}
-                    />
-                    <span class="offline-title">{pageTitle(document.id)}</span>
-                  </label>
-                  <span
-                    class="offline-state"
-                    class:cached={status === 'cached'}
-                    class:error={status === 'error'}
-                  >
-                    {status === 'cached'
-                      ? 'Saved'
-                      : status === 'caching'
-                        ? 'Saving…'
-                        : status === 'error'
-                          ? 'Unavailable'
-                          : 'Not saved'}
-                  </span>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          {#if !networkOnline}
-            <p class="muted small">
-              Reconnect to download newly selected pages. The existing offline
-              set remains available.
             </p>
           {/if}
         </section>

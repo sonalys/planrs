@@ -936,6 +936,41 @@ button.folder-icon {
   color: var(--bad);
 }
 
+.icon-button.offline-toggle.active {
+  background: transparent;
+  color: var(--good);
+}
+
+.icon-button.offline-toggle.active:hover {
+  background: var(--hover);
+  color: var(--good);
+}
+
+.icon-button.offline-toggle.error {
+  color: var(--bad);
+}
+
+.icon-button.offline-toggle:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.icon-button.offline-toggle:disabled svg {
+  animation: offline-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes offline-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-button.offline-toggle:disabled svg {
+    animation: none;
+  }
+}
+
 /* Page */
 
 .page {
@@ -4796,63 +4831,6 @@ button:disabled {
 
 .settings-status.online {
   color: var(--good);
-}
-
-.offline-search {
-  width: 100%;
-  margin: 10px 0 8px;
-}
-
-.offline-list {
-  display: flex;
-  flex-direction: column;
-  max-height: 340px;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-}
-
-.offline-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 5px 2px;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
-}
-
-.offline-row:first-child {
-  border-top: 0;
-}
-
-.offline-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  cursor: pointer;
-}
-
-.offline-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.offline-state {
-  flex: none;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.offline-state.cached {
-  color: var(--good);
-}
-
-.offline-state.error {
-  color: var(--bad);
 }
 
 .settings-section-head {
