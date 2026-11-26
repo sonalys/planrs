@@ -4,12 +4,12 @@
   interface Props {
     x: number
     y: number
-    title: string
+    title?: string
     onclose: () => void
     children: Snippet
   }
 
-  let { x, y, title, onclose, children }: Props = $props()
+  let { x, y, title = '', onclose, children }: Props = $props()
 </script>
 
 <button
@@ -22,13 +22,13 @@
   class="context-menu"
   style={`left: ${x}px; top: ${y}px`}
   role="menu"
-  aria-label={title}
+  aria-label={title || 'Item actions'}
   tabindex="-1"
   oncontextmenu={(event) => {
     event.preventDefault()
     event.stopPropagation()
   }}
 >
-  <div class="context-menu-title">{title}</div>
+  {#if title}<div class="context-menu-title">{title}</div>{/if}
   {@render children()}
 </div>

@@ -28,6 +28,10 @@ export default defineConfig({
           executablePath: chromiumPath,
           args: ['--no-sandbox'],
         },
+        contextOptions: {
+          hasTouch: true,
+          isMobile: true,
+        },
       }),
       instances: [{ browser: 'chromium' }],
       // Touch/mobile layout: the sidebar menu button and menu z-index rules

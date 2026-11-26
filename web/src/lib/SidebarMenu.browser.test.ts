@@ -33,7 +33,7 @@ describe('touch sidebar row menu', () => {
     expect(onopen).toHaveBeenCalledOnce()
     expect(onrowclick).not.toHaveBeenCalled()
 
-    const menu = await screen.findByRole('menu', { name: 'Roadmap' })
+    const menu = await screen.findByRole('menu', { name: 'Item actions' })
     const options = screen.getAllByRole('menuitem')
     expect(options.map((option) => option.textContent?.trim())).toEqual([
       'Change icon',
@@ -41,6 +41,7 @@ describe('touch sidebar row menu', () => {
       'Move to trash',
     ])
     expect(menu).toContainElement(options[0] ?? null)
+    expect(menu.querySelector('.context-menu-title')).toBeNull()
 
     // A background backdrop must sit under the menu, not over it. Without
     // layout-aware hit testing a normal unit test would still pass because it
@@ -69,6 +70,6 @@ describe('touch sidebar row menu', () => {
 
     expect(topElementAt(option)?.closest('[role="menuitem"]')).toBe(option)
     expect(topElementAt(option)).not.toBe(backdrop)
-    expect(screen.getByRole('menu', { name: 'Roadmap' })).toBeVisible()
+    expect(screen.getByRole('menu', { name: 'Item actions' })).toBeVisible()
   })
 })

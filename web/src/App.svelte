@@ -30,6 +30,7 @@
   import Icon from './lib/Icon.svelte'
   import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
+  import SectionActionsMenu from './lib/SectionActionsMenu.svelte'
   import ShareDialog from './lib/ShareDialog.svelte'
   import RemoteTextSelection from './lib/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
@@ -7743,12 +7744,11 @@
   }
 
   function contextMenuTitle(target: ContextTarget): string {
-    if (target.kind === 'page') return pageTitle(target.pageId)
+    // A single page or folder is already identified by the row that opened the
+    // menu, so repeating its name as a menu heading is just noise.
+    if (target.kind === 'page' || target.kind === 'folder') return ''
     if (target.kind === 'pages') {
       return `${target.pageIds.length} pages selected`
-    }
-    if (target.kind === 'folder') {
-      return findFolderById(pageTree, target.folderId)?.name ?? 'Folder'
     }
     if (target.kind === 'folders') {
       return `${target.folderIds.length} folders selected`
@@ -10490,70 +10490,20 @@
   showViewLink = false,
 )}
   {@const focusKey = pageSectionFocusKey(key)}
-  <div class="page-block-actions">
-    <button
-      type="button"
-      class="page-block-actions-trigger"
-      title="Section actions"
-      aria-label="Section actions"
-      aria-haspopup="menu"
-    >
-      <svg
-        viewBox="0 0 12 20"
-        width="12"
-        height="20"
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <circle cx="6" cy="3.5" r="1.2" />
-        <circle cx="6" cy="10" r="1.2" />
-        <circle cx="6" cy="16.5" r="1.2" />
-      </svg>
-    </button>
-    <div class="page-block-actions-menu" role="menu" aria-label="Section actions">
-      {#if showViewLink && pageCanWrite}
-        <button
-          type="button"
-          class="page-block-link"
-          role="menuitem"
-          data-view-link={key}
-          title="Change linked source"
-          aria-label="Change linked source"
-          onclick={() => {
-            const id = trySectionId(key)
-            if (id) openViewSourceEditor(id)
-          }}
-        >
-          {@render clipIcon()}
-        </button>
-      {/if}
-      {#if focusKey}
-        <button
-          type="button"
-          class="page-block-copy"
-          role="menuitem"
-          title="Copy link to this section"
-          aria-label="Copy link to this section"
-          onmousedown={(event) => event.preventDefault()}
-          onclick={() => copySectionLink(focusKey)}
-        >
-          {@render copyIcon()}
-        </button>
-      {/if}
-      {#if pageCanWrite}
-        <button
-          type="button"
-          class="page-block-remove"
-          role="menuitem"
-          title="Delete section"
-          aria-label="Delete section"
-          onclick={() => confirmRemoveSection(key)}
-        >
-          {@render trashIcon()}
-        </button>
-      {/if}
-    </div>
-  </div>
+  <SectionActionsMenu
+    focusKey={focusKey ?? ''}
+    viewLinkKey={key}
+    {showViewLink}
+    canWrite={pageCanWrite}
+    onViewLink={() => {
+      const id = trySectionId(key)
+      if (id) openViewSourceEditor(id)
+    }}
+    onCopyLink={() => {
+      if (focusKey) copySectionLink(focusKey)
+    }}
+    onRemove={() => confirmRemoveSection(key)}
+  />
 {/snippet}
 
 {#snippet pageSectionRail(key: PageSectionKey)}

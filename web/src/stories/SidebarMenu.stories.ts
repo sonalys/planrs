@@ -27,7 +27,7 @@ export const OpensAndSelectsAnOption: Story = {
     await expect(args.onopen).toHaveBeenCalledOnce()
     await expect(args.onrowclick).not.toHaveBeenCalled()
 
-    const menu = screen.getByRole('menu', { name: 'Roadmap' })
+    const menu = screen.getByRole('menu', { name: 'Item actions' })
     const options = within(menu).getAllByRole('menuitem')
     await expect(options.map((option) => option.textContent?.trim())).toEqual([
       'Change icon',
@@ -51,7 +51,9 @@ export const BackdropClosesTheMenu: Story = {
     await userEvent.click(
       canvas.getByRole('button', { name: 'Page menu for Roadmap' }),
     )
-    await expect(screen.getByRole('menu', { name: 'Roadmap' })).toBeInTheDocument()
+    await expect(
+      screen.getByRole('menu', { name: 'Item actions' }),
+    ).toBeInTheDocument()
 
     await userEvent.click(
       screen.getByRole('button', { name: 'Close context menu' }),

@@ -321,13 +321,14 @@ contents are untouched. Adding a section writes its map entry and inserts its id
 at the requested index. Removing it deletes both.
 
 A **Contents** tab on the top-right lists the page’s heading sections. It is
-fixed to the viewport edge below the topbar, so it stays visible while
-scrolling, and its list scrolls internally. On desktop it opens as a flat,
-full-height drawer that shrinks the page column; below the sidebar breakpoint it
-becomes an overlay with a backdrop and closes after choosing an entry. The
-open/closed preference is shared across documents. ToC entries update the page
-URL with a section focus, and arriving from a section or ToC link briefly
-highlights the targeted block.
+docked to the main column below the topbar, so it stays visible while scrolling
+and skips the scrollbar, and its list scrolls internally. Opening it pulls the
+vertical tab left and reveals a flat, full-height panel to its right instead of
+leaving the tab at the viewport edge. On desktop the panel shrinks the page
+column; below the sidebar breakpoint it becomes an overlay with a backdrop and
+closes after choosing an entry. The open/closed preference is shared across
+documents. ToC entries update the page URL with a section focus, and arriving
+from a section or ToC link briefly highlights the targeted block.
 
 Hovering a page section reveals a `+` button at the end of its left-side drag
 lane. It opens a local draft below that section. Typing plain text and pressing
@@ -340,10 +341,12 @@ page until the draft is committed, so cancelling the draft creates nothing.
 
 Text sections are generic id/value entries in the `page_sections` map. Each
 section ID is stable and sections are addressed by that ID directly. Sections
-can be reordered or removed the same way. Section actions live in a compact menu
-in the right gutter that expands on hover; deleting a built-in section removes
-it from the order after confirmation, while an empty text or heading section
-deletes immediately.
+can be reordered or removed the same way. Section actions live behind a 3-dot
+button in the right gutter; the button is always visible on touch and narrow
+layouts, and opening it reveals a menu that stays put until an action is chosen,
+the button is tapped again, or the user clicks elsewhere. Deleting a built-in
+section removes it from the order after confirmation, while an empty text or
+heading section deletes immediately.
 
 Headings are their own `heading` page sections with plain-text values and an
 H1/H2/H3 level. They are edited with a single-line field, not the rich-text

@@ -24,6 +24,7 @@
   let headings = $state.raw<TocHeading[]>([])
   let open = $state(readJson<boolean>('tocOpen', false))
   let activeIndex = $state(-1)
+  let scrollbarWidth = $state(0)
 
   function setOpen(value: boolean): void {
     open = value
@@ -40,7 +41,17 @@
   let scanTimer: ReturnType<typeof setTimeout> | null = null
   let frame = 0
 
+  function measureScrollbar(): void {
+    const host = document.querySelector<HTMLElement>('.main')
+    if (!host) return
+    // Fixed positioning is relative to the viewport, so dock the contents
+    // rail to the main column's content edge instead of covering its scrollbar.
+    const next = Math.max(0, host.offsetWidth - host.clientWidth)
+    if (next !== scrollbarWidth) scrollbarWidth = next
+  }
+
   function scan(): void {
+    measureScrollbar()
     const page = document.querySelector<HTMLElement>('.page')
     if (!page) {
       headings = []
@@ -189,11 +200,19 @@
   $effect(() => {
     const host = document.querySelector<HTMLElement>('.main')
     const onScroll = () => updateActive()
+    const onResize = () => measureScrollbar()
+    measureScrollbar()
     host?.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', onScroll)
+    window.addEventListener('resize', onResize)
+    const resize =
+      typeof ResizeObserver === 'function' && host
+        ? new ResizeObserver(() => measureScrollbar())
+        : null
+    if (host) resize?.observe(host)
     return () => {
       host?.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', onScroll)
+      window.removeEventListener('resize', onResize)
+      resize?.disconnect()
     }
   })
 </script>
@@ -215,7 +234,36 @@
       onclick={() => setOpen(false)}
     ></button>
   {/if}
-  <div class="page-toc" class:open>
+  <div
+    class="page-toc"
+    class:open
+    style={`--toc-scrollbar: ${scrollbarWidth}px`}
+  >
+    <button
+      type="button"
+      class="page-toc-tab"
+      aria-expanded={open}
+      aria-controls="page-toc-panel"
+      aria-label={open ? 'Collapse contents' : 'Open contents'}
+      title={open ? 'Collapse contents' : 'Open contents'}
+      onclick={() => setOpen(!open)}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M8 6h13M8 12h13M8 18h13" />
+        <path d="M3 6h.01M3 12h.01M3 18h.01" />
+      </svg>
+      <span class="page-toc-tab-label">Contents</span>
+    </button>
     {#if open}
       <aside class="page-toc-panel" id="page-toc-panel" aria-label="Table of contents">
         <header class="page-toc-header">
@@ -258,43 +306,26 @@
         </nav>
       </aside>
     {/if}
-    <button
-      type="button"
-      class="page-toc-tab"
-      aria-expanded={open}
-      aria-controls="page-toc-panel"
-      aria-label={open ? 'Collapse contents' : 'Open contents'}
-      title={open ? 'Collapse contents' : 'Open contents'}
-      onclick={() => setOpen(!open)}
-    >
-      <svg
-        viewBox="0 0 24 24"
-        width="15"
-        height="15"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M8 6h13M8 12h13M8 18h13" />
-        <path d="M3 6h.01M3 12h.01M3 18h.01" />
-      </svg>
-      <span class="page-toc-tab-label">Contents</span>
-    </button>
   </div>
 {/if}
 
 <style>
   .page-toc {
+    --toc-panel-width: min(260px, calc(100vw - 48px));
     position: fixed;
     top: 44px;
-    right: var(--toc-edge, 16px);
+    right: var(--toc-scrollbar, 0px);
     z-index: 32;
     display: flex;
     align-items: flex-start;
+    width: 28px;
     height: calc(100vh - 44px);
+    overflow: hidden;
+    transition: width 160ms ease;
+  }
+
+  .page-toc.open {
+    width: calc(28px + var(--toc-panel-width));
   }
 
   .page-toc-backdrop {
@@ -302,6 +333,7 @@
   }
 
   .page-toc-tab {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -335,9 +367,10 @@
 
   .page-toc-panel {
     display: flex;
+    flex: 0 0 var(--toc-panel-width);
     flex-direction: column;
     align-self: stretch;
-    width: min(260px, calc(100vw - 48px));
+    width: var(--toc-panel-width);
     height: calc(100vh - 44px);
     max-height: none;
     padding: 14px 12px;
@@ -346,17 +379,15 @@
     border-radius: 0;
     background: var(--page);
     box-shadow: none;
-    animation: page-toc-slide 160ms ease-out;
+    animation: page-toc-fade 160ms ease-out;
   }
 
-  @keyframes page-toc-slide {
+  @keyframes page-toc-fade {
     from {
       opacity: 0;
-      transform: translateX(14px);
     }
     to {
       opacity: 1;
-      transform: none;
     }
   }
 
@@ -439,8 +470,8 @@
       z-index: 40;
     }
 
-    .page-toc-panel {
-      width: min(300px, 85vw);
+    .page-toc {
+      --toc-panel-width: min(300px, 85vw);
     }
 
     .page-toc-backdrop {

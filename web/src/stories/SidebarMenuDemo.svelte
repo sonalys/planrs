@@ -64,12 +64,7 @@
 </div>
 
 {#if menu}
-  <ContextMenu
-    x={menu.x}
-    y={menu.y}
-    title={title}
-    onclose={() => (menu = null)}
-  >
+  <ContextMenu x={menu.x} y={menu.y} onclose={() => (menu = null)}>
     {#each items as item (item.label)}
       <button
         type="button"

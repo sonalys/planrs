@@ -155,6 +155,43 @@ describe('PageToc', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('docks to the scrollbar and pulls the tab with the panel', async () => {
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    const main = document.querySelector<HTMLElement>('.main')
+    if (!main) throw new Error('main missing')
+    Object.defineProperty(main, 'offsetWidth', {
+      configurable: true,
+      value: 1000,
+    })
+    Object.defineProperty(main, 'clientWidth', {
+      configurable: true,
+      value: 985,
+    })
+
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000305',
+      onopen: vi.fn(),
+    })
+
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    await waitFor(() => {
+      expect(
+        document.querySelector<HTMLElement>('.page-toc')?.style.getPropertyValue(
+          '--toc-scrollbar',
+        ),
+      ).toBe('15px')
+    })
+
+    await userEvent.click(tab)
+    const panel = document.querySelector('.page-toc-panel')
+    const collapse = screen.getByRole('button', { name: 'Collapse contents' })
+    if (!panel) throw new Error('panel missing')
+    // The tab is the left handle: expanding moves it left, with the panel
+    // revealed to its right instead of leaving the tab at the viewport edge.
+    expect(collapse.nextElementSibling).toBe(panel)
+    expect(panel.previousElementSibling).toBe(collapse)
+  })
+
   it('stays hidden when the document has no headings', async () => {
     buildPage([{ text: '   ', level: 2, section: 'section-empty' }])
     render(PageToc, {
