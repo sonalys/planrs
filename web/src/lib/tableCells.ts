@@ -1,3 +1,4 @@
+import { sameValue } from './equality'
 import type { ColumnId, DocumentId, TableRowKey } from './ids'
 import type {
   TableCellConfig,
@@ -26,6 +27,39 @@ export function tableCellSourceId(
   column: TableColumnConfig,
 ): DocumentId | null {
   return tableCellConfig(config, rowRef, column)?.$ref ?? null
+}
+
+/**
+ * Resolve the value an inline table-cell edit should store. Typed property
+ * objects are written whole, plain scalar properties keep the editor's scalar,
+ * and title columns always store a plain string.
+ */
+export function tableCellNextValue(
+  path: string,
+  existing: unknown,
+  value: unknown,
+  scalar: unknown,
+): unknown {
+  const existingIsTyped =
+    !!existing &&
+    typeof existing === 'object' &&
+    !Array.isArray(existing) &&
+    'type' in existing
+  if (path === 'title') {
+    return typeof scalar === 'string' ? scalar : String(scalar ?? '')
+  }
+  if (existing !== undefined && !existingIsTyped) return scalar
+  return value
+}
+
+/** Whether committing this inline edit would rewrite the existing cell value. */
+export function tableCellValueUnchanged(
+  path: string,
+  existing: unknown,
+  value: unknown,
+  scalar: unknown,
+): boolean {
+  return sameValue(existing, tableCellNextValue(path, existing, value, scalar))
 }
 
 /** A linked cell may only be edited when its source document is writable. */

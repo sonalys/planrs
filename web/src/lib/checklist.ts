@@ -1,3 +1,4 @@
+import { sameValue } from './equality'
 import type { DocumentId } from './ids'
 import { propertyValueAtPath } from './properties'
 import type { ReferenceAnnotation } from './types'
@@ -106,6 +107,15 @@ export function checklistEntryPathIsProperty(
   path: string,
 ): boolean {
   return checklistValueIsProperty(item.values, path)
+}
+
+/** Whether an inline checklist edit would rewrite the value it already has. */
+export function checklistValueMatches(
+  item: ChecklistItemState,
+  path: string,
+  value: unknown,
+): boolean {
+  return sameValue(checklistEntryValue(item.values, path), value)
 }
 
 export function checklistPropertyValue(

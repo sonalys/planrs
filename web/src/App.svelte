@@ -78,6 +78,7 @@
     PAGE_SECTION_LABELS,
   } from './lib/pageModel'
   import { committedTitle } from './lib/pageTitle'
+  import { sameValue } from './lib/equality'
   import {
     createDocumentAccessControl,
     documentMeta,
@@ -139,7 +140,9 @@
     tableCellCanWrite as linkedTableCellCanWrite,
     tableCellConfig as linkedTableCellConfig,
     tableCellKey,
+    tableCellNextValue,
     tableCellRedacted as linkedTableCellRedacted,
+    tableCellValueUnchanged,
   } from './lib/tableCells'
   import { avatarColor, COLLAB_COLORS } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
@@ -151,6 +154,7 @@
     checklistEntryValue,
     checklistPropertyValue,
     checklistValueIsProperty,
+    checklistValueMatches,
     withChecklistEntryMapping,
     type ChecklistDraft,
     type ChecklistEntryEditor,
@@ -3318,6 +3322,7 @@
     try {
       let changed = false
       for (const [section, value] of entries) {
+        if (sameValue(snapshot.sections[section], value)) continue
         const update = crdt.setSection(section, JSON.stringify(value))
         if (update.length > 0) {
           socket.sendUpdate(update)
@@ -3394,6 +3399,7 @@
         ? titleDraft.value
         : (pageTitles[id] ?? '📄 Untitled')
     const next = pageNameWithIcon(base, emoji)
+    if (next === base) return
     if (id === selectedId && crdt) {
       titleDraft.value = next
       pageTitles = { ...pageTitles, [id]: next }
@@ -3709,6 +3715,7 @@
     const next = isProperty
       ? checklistPropertyValue(item, path, value)
       : value
+    if (checklistValueMatches(item, path, next)) return true
     const resolver = isProperty ? undefined : resolvers.get(item.key)
     if (resolver && item.status === 'live') {
       try {
@@ -4279,20 +4286,9 @@
       return
     }
     const existing = tableDocValues[cell.$ref]?.[cell.path]
-    const existingIsTyped =
-      !!existing &&
-      typeof existing === 'object' &&
-      !Array.isArray(existing) &&
-      'type' in existing
     const scalar = propertyEntry(value).value
-    const next =
-      cell.path === 'title'
-        ? typeof scalar === 'string'
-          ? scalar
-          : String(scalar ?? '')
-        : existing !== undefined && !existingIsTyped
-          ? scalar
-          : value
+    if (tableCellValueUnchanged(cell.path, existing, value, scalar)) return
+    const next = tableCellNextValue(cell.path, existing, value, scalar)
     try {
       await withDocumentSocket(
         cell.$ref,
@@ -5521,7 +5517,7 @@
       const current = parseSnapshot(crdt).properties
       const updates: Uint8Array[] = []
       for (const [key, value] of Object.entries(next)) {
-        if (JSON.stringify(current[key]) === JSON.stringify(value)) continue
+        if (sameValue(current[key], value)) continue
         updates.push(crdt.setProperty(key, JSON.stringify(value)))
       }
       for (const key of Object.keys(current)) {
@@ -5764,6 +5760,10 @@
   }
 
   function savePageSection(section: PageSectionEntry): Promise<boolean> {
+    const current = findPageSection(section.id)
+    if (current && sameValue(current, section)) {
+      return Promise.resolve(true)
+    }
     return applyPageSectionUpdate((document) =>
       document.setPageSection(section.id, JSON.stringify(section)),
     )
@@ -7251,6 +7251,7 @@
     try {
       const text = JSON.stringify(tree, null, 2)
       const validated = parseIndexTree(text)
+      if (sameValue(validated, indexTree)) return true
       const update = indexDocument.setSection(
         'tree',
         JSON.stringify(JSON.stringify(validated, null, 2)),
@@ -7337,7 +7338,7 @@
     const tree = cloneTree(indexTree)
     const node = findNodeAtPath(tree.nodes, renamingFolderId)
     renamingFolderId = null
-    if (!node) return
+    if (!node || node.name === name) return
     node.name = name
     const saved = await saveTree(tree)
     if (saved) showNotice(`Folder renamed to "${name}".`)
@@ -7363,6 +7364,9 @@
 
   async function renamePage(id: DocumentId, title: string): Promise<void> {
     if (!requireLocalWrite(id)) return
+    const stored = documents.find((document) => document.id === id)
+      ?.properties.title
+    if (typeof stored === 'string' && stored === title) return
     const previous = pageTitles[id] ?? '📄 Untitled'
     const optimistic = title.trim() || '📄 Untitled'
     pageTitles = { ...pageTitles, [id]: optimistic }

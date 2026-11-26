@@ -3,8 +3,10 @@ import {
   tableCellCanWrite,
   tableCellConfig,
   tableCellKey,
+  tableCellNextValue,
   tableCellRedacted,
   tableCellSourceId,
+  tableCellValueUnchanged,
 } from './tableCells'
 import { newColumnId, newDocumentId } from './ids'
 import type { TableColumnConfig, TableSectionConfig } from './types'
@@ -58,6 +60,41 @@ describe('table cell access', () => {
     expect(
       tableCellRedacted(config, row, column, () => true, { [source]: true }),
     ).toBe(true)
+  })
+
+  it('detects inline cell edits that keep the same value', () => {
+    // Title columns store a plain string.
+    expect(tableCellValueUnchanged('title', 'Roadmap', null, 'Roadmap')).toBe(
+      true,
+    )
+    expect(tableCellValueUnchanged('title', 'Roadmap', null, 'Other')).toBe(
+      false,
+    )
+
+    // Typed property objects are stored whole.
+    const typed = { type: 'string', value: 'Owner' }
+    expect(tableCellValueUnchanged('owner', typed, typed, 'Owner')).toBe(true)
+    expect(
+      tableCellValueUnchanged(
+        'owner',
+        typed,
+        { type: 'string', value: 'Owner' },
+        'Owner',
+      ),
+    ).toBe(true)
+    expect(
+      tableCellValueUnchanged(
+        'owner',
+        typed,
+        { type: 'string', value: 'Other' },
+        'Other',
+      ),
+    ).toBe(false)
+
+    // Plain scalar properties use the editor scalar.
+    expect(tableCellValueUnchanged('status', 'Open', null, 'Open')).toBe(true)
+    expect(tableCellValueUnchanged('status', 'Open', null, 'Done')).toBe(false)
+    expect(tableCellNextValue('title', undefined, null, 'New')).toBe('New')
   })
 
   it('does not treat cells without a linked source as writable or redacted', () => {
