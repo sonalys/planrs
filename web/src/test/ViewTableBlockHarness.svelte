@@ -1,0 +1,37 @@
+<script lang="ts">
+  import {
+    createTable,
+    tableFeatures,
+    type ColumnDef,
+  } from '@tanstack/svelte-table'
+  import ViewTableBlock from '../lib/ViewTableBlock.svelte'
+  import type { TableRowConfig, TableSectionConfig } from '../lib/types'
+
+  interface Props {
+    config: TableSectionConfig
+    status: 'idle' | 'loading' | 'ready' | 'error'
+    error: string
+  }
+
+  let { config, status, error }: Props = $props()
+
+  const features = tableFeatures({})
+  const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>(
+    config.columns.map((column) => ({
+      id: column.id,
+      header: () => column.name,
+      cell: (context) => `Cell ${context.row.index + 1}`,
+    })),
+  )
+  const table = createTable({
+    features,
+    get columns() {
+      return columns
+    },
+    get data() {
+      return config.rows
+    },
+  })
+</script>
+
+<ViewTableBlock {table} {config} {status} {error} />

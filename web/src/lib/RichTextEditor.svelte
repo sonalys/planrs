@@ -26,7 +26,11 @@
   import type { Awareness } from 'y-protocols/awareness'
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
   import type { Doc } from 'yjs'
-  import { isRichTextEmpty, normalizeRichText } from './richText'
+  import {
+    isPlainEnter,
+    isRichTextEmpty,
+    normalizeRichText,
+  } from './richText'
   import type { UserSummary } from './types'
 
   const PENCIL_ICON =
@@ -1673,11 +1677,7 @@
             }
           }
           if (
-            event.key === 'Enter' &&
-            !event.shiftKey &&
-            !event.ctrlKey &&
-            !event.metaKey &&
-            !event.altKey &&
+            isPlainEnter(event) &&
             !singleLine &&
             onEnterAtEnd &&
             view.state.selection.empty

@@ -1,0 +1,71 @@
+import { fireEvent, render, screen } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
+import { describe, expect, it, vi } from 'vitest'
+import PopupForm from './PopupForm.svelte'
+
+function setup(options: { keepFocus?: string[] } = {}) {
+  const onclose = vi.fn()
+  const destroy = vi.fn()
+  const position = vi.fn(() => ({ destroy }))
+  const children = createRawSnippet(() => ({
+    render: () => '<input aria-label="Field" />',
+  }))
+  const result = render(PopupForm, {
+    ariaLabel: 'Popup form',
+    position,
+    onclose,
+    keepFocus: options.keepFocus,
+    children,
+  })
+  const panel = screen.getByRole('group', { name: 'Popup form' })
+  return { ...result, panel, position, destroy, onclose }
+}
+
+describe('PopupForm', () => {
+  it('positions itself and cleans up on destroy', () => {
+    const { position, destroy, unmount } = setup()
+
+    expect(position).toHaveBeenCalledOnce()
+
+    unmount()
+    expect(destroy).toHaveBeenCalledOnce()
+  })
+
+  it('closes on Escape', async () => {
+    const { panel, onclose } = setup()
+
+    await fireEvent.keyDown(panel, { key: 'Escape' })
+
+    expect(onclose).toHaveBeenCalledOnce()
+  })
+
+  it('closes when focus leaves the panel', async () => {
+    const { panel, onclose } = setup()
+
+    await fireEvent.focusOut(panel, { relatedTarget: document.body })
+
+    expect(onclose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the panel open for focus inside it', async () => {
+    const { panel, onclose } = setup()
+    const input = screen.getByRole('textbox', { name: 'Field' })
+
+    await fireEvent.focusOut(panel, { relatedTarget: input })
+
+    expect(onclose).not.toHaveBeenCalled()
+  })
+
+  it('keeps the panel open for configured keep-focus targets', async () => {
+    const { panel, onclose } = setup({ keepFocus: ['.picker'] })
+    const picker = document.createElement('div')
+    picker.className = 'picker'
+    const option = document.createElement('button')
+    picker.append(option)
+
+    await fireEvent.focusOut(panel, { relatedTarget: picker })
+    await fireEvent.focusOut(panel, { relatedTarget: option })
+
+    expect(onclose).not.toHaveBeenCalled()
+  })
+})

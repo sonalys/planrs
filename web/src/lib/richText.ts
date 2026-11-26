@@ -30,3 +30,23 @@ export function richTextToPlainText(value: string): string {
   container.innerHTML = value
   return (container.textContent ?? '').trim()
 }
+
+/**
+ * Enter without Shift/Ctrl/Meta/Alt is a submit/advance key. Shift+Enter must
+ * keep falling through to the editor so it inserts a hard break instead of
+ * submitting.
+ */
+export function isPlainEnter(
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'
+  >,
+): boolean {
+  return (
+    event.key === 'Enter' &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey
+  )
+}

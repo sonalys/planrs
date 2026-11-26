@@ -49,6 +49,10 @@
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
   import { fuzzyScore } from './lib/search'
   import {
+    replaceDirectoryUser,
+    replaceManagedUser,
+  } from './lib/users'
+  import {
     accessObjectId,
     documentId,
     isDocumentId,
@@ -8013,14 +8017,8 @@
   /// Keep every cached representation of the user in sync after a rename so the
   /// profile route, mentions, and management list update without a reload.
   function applyUserSummary(updated: UserSummary): void {
-    managedUsers = managedUsers
-      .map((user) => (user.id === updated.id ? updated : user))
-      .sort((left, right) => left.username.localeCompare(right.username))
-    userDirectory = userDirectory.map((user) =>
-      user.id === updated.id
-        ? { id: updated.id, username: updated.username }
-        : user,
-    )
+    managedUsers = replaceManagedUser(managedUsers, updated)
+    userDirectory = replaceDirectoryUser(userDirectory, updated)
     cacheJson('users', userDirectory)
     if (session?.user_id === updated.id) {
       session = { ...session, username: updated.username }
