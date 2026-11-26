@@ -268,3 +268,24 @@ export function isReferenceAnnotation(value: unknown): value is ReferenceAnnotat
   }
   return false
 }
+
+export interface PageTemplateOptions {
+  title: string
+  icon: string
+  intro: string
+  introHeading?: string
+  introHeadingLevel?: HeadingLevel
+  checklist: Array<{ label: string; done: boolean }>
+  extraText?: Array<{
+    value: string
+    heading?: string
+    level?: HeadingLevel
+  }>
+  table?: TableSectionConfig
+  tableHeading?: string
+  tableHeadingLevel?: HeadingLevel
+  linkedChecklist?: { id: DocumentId; section: string }
+  includeChecklist?: boolean
+  properties?: Record<string, string>
+  userProperties?: Record<string, unknown>
+}
