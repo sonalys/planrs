@@ -120,7 +120,7 @@ impl AccessRepository for InMemoryAccessRepository {
         subject_id: &str,
     ) -> Result<Vec<AccessRelation>, String> {
         let relations = self.relations.lock().await;
-        Ok(relations
+        let mut results = relations
             .iter()
             .filter(|((subject, _, _), _)| subject == subject_id)
             .map(
@@ -131,7 +131,11 @@ impl AccessRepository for InMemoryAccessRepository {
                     relation: relation.clone(),
                 },
             )
-            .collect())
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| {
+            (&left.object_type, &left.object_id).cmp(&(&right.object_type, &right.object_id))
+        });
+        Ok(results)
     }
 
     async fn list_workspace_member_ids(
@@ -262,7 +266,11 @@ pub struct InMemoryDocumentRepository {
 impl InMemoryDocumentRepository {
     fn is_workspace_page(&self, document: &MemoryDocument) -> bool {
         document.deleted_at.is_none()
-            && document.properties.get("content_type").and_then(Value::as_str) == Some("page")
+            && document
+                .properties
+                .get("content_type")
+                .and_then(Value::as_str)
+                == Some("page")
             && document
                 .properties
                 .get("folder")

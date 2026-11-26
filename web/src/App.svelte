@@ -1,11 +1,14 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { ApiError, api } from './lib/api'
+  import { graphqlMe, graphqlUsers } from './lib/graphql'
   import { CHUNK_SIZE } from './lib/chunks'
   import {
     cacheJson,
+    hasCachedState,
     isNetworkError,
     queuePropertyPatch,
+    readCachedSnapshot,
     readCachedState,
     readJson,
     readPropertyPatches,
@@ -41,12 +44,15 @@
   import {
     DocumentSocket,
     parseSections,
+    reconnectAccess,
     type DocumentEventMessage,
     type SectionEventMessage,
     type LogEntry,
     type SocketStatus,
     type SubscriptionMode,
   } from './lib/socket'
+  import { WorkspaceClient } from './lib/workspaceSocket'
+  import { mergeQueuedMutations } from './lib/workspaceQueue'
   import {
     SECTION_TYPES,
     sectionTypeLabel,
@@ -390,6 +396,8 @@
     readJson<AccessRelation[]>('accessRelations', []),
   )
   let accessControl = $state.raw<WasmAccessControl | null>(null)
+  let accessRelationsFetchedAt = 0
+  let accessRelationsFetchedFor = ''
   let offlineLoginAvailable = $state(false)
   let loggingIn = $state(false)
 
@@ -423,6 +431,18 @@
   let pageAccessCache = $state<
     Record<string, { read: boolean; write: boolean }>
   >(readJson('pageAccess', {}))
+  let offlineDocumentIds = $state<string[]>(
+    readJson<string[]>('offlineDocuments', []),
+  )
+  let offlineStatus = $state<
+    Record<string, 'idle' | 'caching' | 'cached' | 'error'>
+  >({})
+  let offlineBusy = $state(false)
+  let offlineSearch = $state('')
+  let offlineAccessMetas = $state<DocumentMetaJson[]>(
+    readJson<{ documents?: DocumentMetaJson[] }>('offlineAccess', {})
+      .documents ?? [],
+  )
   let documentMetadata = $state<Record<string, DocumentSummary>>({})
   let documentDeletedAt = $state<Record<string, string | null>>({})
 
@@ -458,6 +478,17 @@
   let networkOnline = $state(
     typeof navigator === 'undefined' || navigator.onLine,
   )
+  // Feature code uses this socket; it never branches on connectivity itself.
+  const workspace = new WorkspaceClient({
+    isOnline: () => networkOnline,
+    onOffline: () => {
+      networkOnline = false
+    },
+    onMutationRejected: (error) => {
+      showNotice(`Access change rejected: ${errorText(error)}`)
+      void refreshAccessRelations(true)
+    },
+  })
   const cachedRouteHash = readCachedRoute()
   const parsedHashRoute = location.hash ? parseRoute(location.hash) : null
   let pendingRoute =
@@ -521,7 +552,7 @@
   let documentSearchQuery = $state('')
 
   let settingsOpen = $state(false)
-  let settingsTab = $state<'account' | 'users'>('account')
+  let settingsTab = $state<'account' | 'users' | 'offline'>('account')
   let accountUsers = $state<AccountSummary[]>([])
   let userDirectory = $state<UserSummary[]>(readJson<UserSummary[]>('users', []))
   let settingsUsers = $derived(
@@ -560,6 +591,7 @@
   let shareRelations = $state<Record<string, string>>({})
   let shareSaving = $state<string | null>(null)
   let shareError = $state('')
+  let shareNotice = $state('')
 
   let connectionStatus = $state<SocketStatus | 'idle'>('idle')
   let connectionDetail = $state('')
@@ -652,6 +684,25 @@
   )
   let documentsById = $derived(
     new Map(documents.map((document) => [document.id, document])),
+  )
+  let offlineCandidates = $derived(
+    [...documents]
+      .filter(
+        (document) =>
+          document.deleted_at == null &&
+          (resolvedPageIds.length === 0 ||
+            resolvedPageIds.includes(document.id)),
+      )
+      .sort((left, right) => pageTitle(left.id).localeCompare(pageTitle(right.id))),
+  )
+  let offlineFilteredCandidates = $derived(
+    offlineSearch.trim() === ''
+      ? offlineCandidates
+      : offlineCandidates.filter((document) =>
+          pageTitle(document.id)
+            .toLowerCase()
+            .includes(offlineSearch.trim().toLowerCase()),
+        ),
   )
   let selectedDocument = $derived(
     (selectedId ? documentsById.get(selectedId) : undefined) ??
@@ -1471,6 +1522,7 @@
     loginError = ''
     cacheJson('session', session)
     refreshCollaborationIdentity()
+    applyOfflineAccessContext()
     rebuildAccessControl()
     await loadWorkspace()
     return true
@@ -1481,6 +1533,14 @@
     content_type: string
     folder: string | null
     parent: string | null
+  }
+
+  interface OfflineAccessSnapshot {
+    accountId: string
+    role: string
+    relations: AccessRelation[]
+    documents: DocumentMetaJson[]
+    savedAt: number
   }
 
   function documentMeta(
@@ -1531,6 +1591,12 @@
         }),
       )
     }
+    // Metadata captured when the offline set was saved, including ancestors
+    // that may no longer be in the live page list. Never overwrite fresher
+    // live metadata.
+    for (const meta of offlineAccessMetas) {
+      if (!metas.has(meta.id)) metas.set(meta.id, meta)
+    }
     for (const meta of extra) metas.set(meta.id, meta)
     return [...metas.values()]
   }
@@ -1568,28 +1634,7 @@
     if (!route || (!route.pageId && !route.folderKey)) return false
     if (typeof navigator !== 'undefined' && !navigator.onLine) return false
     try {
-      let allowed = false
-      if (route.pageId) {
-        const access = await api.getDocumentAccess(route.pageId)
-        allowed = access.read
-      }
-      const relations = await api.getMyAccessRelations()
-      if (
-        !allowed &&
-        route.folderKey &&
-        !route.folderKey.startsWith('node~')
-      ) {
-        const control = new WasmAccessControl(
-          'public',
-          JSON.stringify(relations),
-          '[]',
-        )
-        allowed = control.canReadFolder(route.folderKey)
-      }
-      if (!allowed) {
-        loginError = LINK_UNAVAILABLE
-        return false
-      }
+      const relations = await workspace.relations()
       accessRelations = relations
       publicMode = true
       networkOnline = true
@@ -1597,6 +1642,26 @@
       refreshCollaborationIdentity()
       rebuildAccessControl()
       await loadPublicWorkspace()
+      // The public page list is already filtered by the server; the final
+      // allow/deny decision is the same WASM model used offline.
+      let allowed = true
+      if (route.pageId) {
+        allowed = canReadReference(route.pageId)
+      } else if (
+        route.folderKey &&
+        !route.folderKey.startsWith('node~')
+      ) {
+        const control = createAccessControl()
+        allowed = control?.canReadFolder(route.folderKey) ?? false
+      }
+      if (!allowed) {
+        publicMode = false
+        accessRelations = []
+        loginError = LINK_UNAVAILABLE
+        rebuildAccessControl()
+        return false
+      }
+      reconnectAccess()
       return true
     } catch {
       publicMode = false
@@ -1607,20 +1672,248 @@
     }
   }
 
-  async function refreshAccessRelations(): Promise<void> {
+  async function refreshAccessRelations(force = false): Promise<void> {
     if (!networkOnline || (!session && !publicMode)) {
       if (!session && !publicMode) accessRelations = []
       rebuildAccessControl()
       return
     }
+    // Boot validates a cached session and then refreshes access a moment
+    // later. The second request almost always returns the same relations, so
+    // collapse rapid duplicates for the same identity (online/storage events
+    // and identity changes still force through).
+    const subject = session?.account_id ?? (publicMode ? '*' : '')
+    if (
+      !force &&
+      subject === accessRelationsFetchedFor &&
+      Date.now() - accessRelationsFetchedAt < 750
+    ) {
+      rebuildAccessControl()
+      return
+    }
     try {
-      accessRelations = await api.getMyAccessRelations()
-      cacheJson('accessRelations', accessRelations)
+      applyAccessRelations(await workspace.relations())
+      return
     } catch (error) {
       if (handleUnauthorized(error)) return
       if (isNetworkError(error)) networkOnline = false
     }
     rebuildAccessControl()
+  }
+
+  /**
+   * Authoritative relation snapshot from the WebSocket (initial connect and
+   * every admin grant change). This is the only ongoing source of truth for
+   * the WASM auth model; there is no polling.
+   */
+  function applyAccessRelations(relations: AccessRelation[]): void {
+    const subject = session?.account_id ?? (publicMode ? '*' : '')
+    const nextRelations = mergeQueuedMutations(relations)
+    const changed =
+      JSON.stringify(accessRelations) !== JSON.stringify(nextRelations)
+    accessRelations = nextRelations
+    accessRelationsFetchedAt = Date.now()
+    accessRelationsFetchedFor = subject
+    cacheJson('accessRelations', nextRelations)
+    persistOfflineAccess(nextRelations)
+    rebuildAccessControl()
+    // A grant may add pages that were filtered out of the current list, and a
+    // revoke removes them. Refetch once per real change, never on connect.
+    if (changed && networkOnline) void resolvePageTree(true)
+    // A reconnect may deliver a fresh snapshot before queued edits flush.
+    if (networkOnline && workspace.pendingMutations() > 0) {
+      void workspace.flushMutations()
+    }
+  }
+
+  function accessMetaFor(id: string): DocumentMetaJson | null {
+    const summary = documentSummary(id)
+    if (summary) return documentMeta(summary.id, summary.properties)
+    return offlineAccessMetas.find((meta) => meta.id === id) ?? null
+  }
+
+  function addAncestorIds(id: string, keep: Set<string>): void {
+    let current = accessMetaFor(id)
+    let depth = 0
+    while (current && depth < 16) {
+      const parent = current.parent
+      if (!parent || keep.has(parent)) break
+      keep.add(parent)
+      current = accessMetaFor(parent)
+      depth += 1
+    }
+  }
+
+  /**
+   * Persist the exact authorization context used for offline reads: the
+   * authoritative relation list plus the document/ancestor metadata needed by
+   * the WASM model. Selecting documents narrows this snapshot; with no
+   * selection we keep every page that has already been cached.
+   */
+  function persistOfflineAccess(
+    relations: AccessRelation[] = accessRelations,
+  ): void {
+    const subject = session?.account_id ?? (publicMode ? '*' : '')
+    const keep = new Set<string>(offlineDocumentIds)
+    if (keep.size === 0) {
+      for (const document of documents) keep.add(document.id)
+    } else {
+      for (const id of [...keep]) addAncestorIds(id, keep)
+    }
+    const metas: DocumentMetaJson[] = []
+    for (const id of keep) {
+      const meta = accessMetaFor(id)
+      if (meta) metas.push(meta)
+    }
+    const snapshot: OfflineAccessSnapshot = {
+      accountId: subject,
+      role: session?.role ?? (publicMode ? 'public' : 'member'),
+      relations,
+      documents: metas,
+      savedAt: Date.now(),
+    }
+    cacheJson('offlineAccess', snapshot)
+    offlineAccessMetas = metas
+  }
+
+  /** Load the saved offline authorization snapshot after a reload. */
+  function applyOfflineAccessContext(): void {
+    const snapshot = readJson<OfflineAccessSnapshot | null>(
+      'offlineAccess',
+      null,
+    )
+    if (!snapshot) return
+    const subject = session?.account_id ?? (publicMode ? '*' : '')
+    if (snapshot.accountId !== subject) return
+    accessRelations = snapshot.relations
+    accessRelationsFetchedAt = Date.now()
+    accessRelationsFetchedFor = subject
+    offlineAccessMetas = snapshot.documents
+    rebuildAccessControl()
+  }
+
+  function addCachedAncestors(
+    id: string,
+    keep: Set<string>,
+    cached: DocumentSummary[],
+  ): void {
+    let current =
+      cached.find((document) => document.id === id) ?? documentSummary(id)
+    let depth = 0
+    while (current && depth < 16) {
+      const parent =
+        typeof current.properties.parent === 'string'
+          ? current.properties.parent
+          : ''
+      if (!parent || keep.has(parent)) break
+      keep.add(parent)
+      current =
+        cached.find((document) => document.id === parent) ??
+        documentSummary(parent)
+      depth += 1
+    }
+  }
+
+  /**
+   * When an offline set exists, only selected pages (and the ancestors needed
+   * to resolve inheritance) are exposed while disconnected.
+   */
+  function offlineFilteredDocuments(
+    cached: DocumentSummary[],
+  ): DocumentSummary[] {
+    if (offlineDocumentIds.length === 0) return cached
+    const keep = new Set<string>(offlineDocumentIds)
+    for (const id of [...keep]) addCachedAncestors(id, keep, cached)
+    return cached.filter((document) => keep.has(document.id))
+  }
+
+  function toggleOfflineDocument(id: string): void {
+    const next = offlineDocumentIds.includes(id)
+      ? offlineDocumentIds.filter((item) => item !== id)
+      : [...offlineDocumentIds, id]
+    offlineDocumentIds = next
+    cacheJson('offlineDocuments', next)
+    persistOfflineAccess()
+    if (next.includes(id) && networkOnline) {
+      void prefetchOfflineDocuments([id])
+    }
+  }
+
+  async function refreshOfflineStatus(): Promise<void> {
+    const next = { ...offlineStatus }
+    for (const id of offlineDocumentIds) {
+      if (next[id] === 'caching') continue
+      next[id] = (await hasCachedState(id)) ? 'cached' : 'idle'
+    }
+    offlineStatus = next
+  }
+
+  function collectReferenceIds(
+    value: unknown,
+    out: Set<string> = new Set(),
+  ): Set<string> {
+    if (Array.isArray(value)) {
+      for (const item of value) collectReferenceIds(item, out)
+      return out
+    }
+    if (!value || typeof value !== 'object') return out
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (
+        (key === '$ref' || key === 'targetId') &&
+        typeof item === 'string' &&
+        item.trim() !== ''
+      ) {
+        out.add(item.trim())
+      } else {
+        collectReferenceIds(item, out)
+      }
+    }
+    return out
+  }
+
+  /**
+   * Download the selected pages (and their direct references) into
+   * IndexedDB. Sequential on purpose: a burst of full-state downloads would
+   * compete with the editor's own socket.
+   */
+  async function prefetchOfflineDocuments(
+    ids: string[] = offlineDocumentIds,
+  ): Promise<void> {
+    if (!networkOnline || ids.length === 0) return
+    offlineBusy = true
+    const queue = [...ids]
+    const seen = new Set<string>()
+    try {
+      while (queue.length > 0 && seen.size < 250) {
+        const id = queue.shift()!
+        if (seen.has(id)) continue
+        seen.add(id)
+        offlineStatus = { ...offlineStatus, [id]: 'caching' }
+        const socket = new DocumentSocket(id, { kind: 'stream' }, {
+          onError: () => {
+            offlineStatus = { ...offlineStatus, [id]: 'error' }
+          },
+        })
+        try {
+          socket.connect()
+          await socket.waitForInitial(20_000)
+          offlineStatus = { ...offlineStatus, [id]: 'cached' }
+          const snapshot = await readCachedSnapshot(id)
+          if (snapshot) {
+            for (const ref of collectReferenceIds(snapshot)) {
+              if (!seen.has(ref) && !queue.includes(ref)) queue.push(ref)
+            }
+          }
+        } catch {
+          offlineStatus = { ...offlineStatus, [id]: 'error' }
+        } finally {
+          socket.close()
+        }
+      }
+      persistOfflineAccess()
+    } finally {
+      offlineBusy = false
+    }
   }
 
   function documentSummary(documentId: string): DocumentSummary | null {
@@ -2116,7 +2409,8 @@
     let summary = documentSummary(id)
     if (!summary) {
       try {
-        summary = await api.getDocument(id)
+        summary = await workspace.getDocument(id)
+        if (!summary) return ''
         documentMetadata = {
           ...documentMetadata,
           [summary.id]: summary,
@@ -2225,8 +2519,8 @@
   }> {
     let summary = documentSummary(id)
     try {
-      summary = await api.getDocument(id)
-      documentMetadata = { ...documentMetadata, [id]: summary }
+      summary = (await workspace.getDocument(id)) ?? summary
+      if (summary) documentMetadata = { ...documentMetadata, [id]: summary }
     } catch {
       // Fall back to the cached summary.
     }
@@ -2851,20 +3145,13 @@
         loginError = LINK_UNAVAILABLE
         return false
       }
-      if (route.pageId) {
-        try {
-          const access = await api.getDocumentAccess(route.pageId)
-          if (!access.read) {
-            leavePublicMode()
-            loginError = LINK_UNAVAILABLE
-            return false
-          }
-        } catch {
-          leavePublicMode()
-          loginError = LINK_UNAVAILABLE
-          return false
-        }
-      } else if (
+      if (route.pageId && !canReadReference(route.pageId)) {
+        leavePublicMode()
+        loginError = LINK_UNAVAILABLE
+        return false
+      }
+      if (
+        !route.pageId &&
         route.folderKey &&
         !route.folderKey.startsWith('node~')
       ) {
@@ -2918,7 +3205,8 @@
       }
       if (!cached && networkOnline) {
         try {
-          const summary = await api.getDocument(route.pageId)
+          const summary = await workspace.getDocument(route.pageId)
+          if (!summary) throw new Error('Page not found')
           documentMetadata = {
             ...documentMetadata,
             [summary.id]: summary,
@@ -3394,27 +3682,20 @@
       if (token !== connectToken) return
       const nextDocument = new WasmCrdtDocument()
       nextDocument.loadSnapshot(initial)
-      let writeAccess = pageCanWrite
-      try {
-        const access = await api.getDocumentAccess(id)
-        if (token !== connectToken) return
-        documentDeletedAt = {
-          ...documentDeletedAt,
-          [id]: access.deleted_at,
-        }
-        writeAccess = access.write && access.deleted_at === null
-        pageAccessCache = {
-          ...pageAccessCache,
-          [id]: { read: access.read, write: writeAccess },
-        }
-        cacheJson('pageAccess', pageAccessCache)
-      } catch (error) {
-        if (handleUnauthorized(error)) return
-        // Offline or a transient failure: resolve from the WASM auth core
-        // using cached roles, relations, and document metadata. The API still
-        // enforces permissions when updates sync.
-        writeAccess = cachedWriteAccess(id)
+      // Reads/writes are decided by the same WASM model online and offline.
+      // The server still enforces every subscription and update.
+      const summary = documentSummary(id)
+      const deletedAt = summary?.deleted_at ?? documentDeletedAt[id] ?? null
+      if (summary) {
+        documentDeletedAt = { ...documentDeletedAt, [id]: summary.deleted_at }
       }
+      const readAccess = canReadReference(id)
+      const writeAccess = !deletedAt && canWriteReference(id)
+      pageAccessCache = {
+        ...pageAccessCache,
+        [id]: { read: readAccess, write: writeAccess },
+      }
+      cacheJson('pageAccess', pageAccessCache)
       if (token !== connectToken) return
       crdt = nextDocument
       pageCanWrite = writeAccess
@@ -3714,7 +3995,7 @@
     done: boolean,
     parentId?: string,
   ): Promise<ReferenceAnnotation> {
-    const document = await api.createDocument({
+    const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
     })
@@ -4745,7 +5026,7 @@
   async function createTableRowDocument(
     parentId?: string,
   ): Promise<string> {
-    const document = await api.createDocument({
+    const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
     })
@@ -4843,7 +5124,7 @@
       ownedTablePages.has(row.$ref) || properties.table_created === true
     if (!ownsPage) return
     try {
-      await api.deleteDocument(row.$ref)
+      await workspace.deleteDocument(row.$ref)
       ownedTablePages.delete(row.$ref)
       documents = documents.filter((document) => document.id !== row.$ref)
       const titles = { ...pageTitles }
@@ -5201,7 +5482,7 @@
       properties?.content_type === 'checklist'
     if (!ownsPage) return
     try {
-      await api.deleteDocument(item.targetId)
+      await workspace.deleteDocument(item.targetId)
       ownedChecklistPages.delete(item.targetId)
       documents = documents.filter(
         (document) => document.id !== item.targetId,
@@ -5375,7 +5656,7 @@
       return documents.find((document) => document.id === id) ?? null
     }
     try {
-      const updated = await api.updateDocumentProperties(id, properties)
+      const updated = await workspace.updateDocumentProperties(id, properties)
       documents = documents.map((document) =>
         document.id === id ? updated : document,
       )
@@ -5404,7 +5685,7 @@
     try {
       for (const patch of patches) {
         try {
-          const updated = await api.updateDocumentProperties(
+          const updated = await workspace.updateDocumentProperties(
             patch.id,
             patch.properties,
           )
@@ -6893,7 +7174,7 @@
     const pages: DocumentSummary[] = []
     let cursor: string | null = null
     for (let page = 0; page < 20; page += 1) {
-      const result = await api.listDocuments(cursor, 100, properties)
+      const result = await workspace.listDocuments(properties, cursor, 100)
       pages.push(...result.items)
       if (!result.next_cursor) break
       cursor = result.next_cursor
@@ -6906,9 +7187,12 @@
       const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
       documents = all
       documentsSyncedAt = Date.now()
-      cacheJson('documents', all)
+      // A local fallback may have returned only the offline subset; never
+      // overwrite the full cache with it.
+      if (networkOnline) cacheJson('documents', all)
       if (networkOnline) syncPageTitles(all)
       rebuildAccessControl()
+      if (offlineDocumentIds.length > 0) persistOfflineAccess()
       return all
     } catch (error) {
       if (!isNetworkError(error)) throw error
@@ -6916,7 +7200,10 @@
       if (cached.length === 0) {
         throw new Error('The workspace has not been cached for offline use yet.')
       }
-      documents = filterReadableDocuments(cached)
+      // Restore the saved authorization snapshot first so filtering uses the
+      // relations and metadata captured for the offline set.
+      applyOfflineAccessContext()
+      documents = filterReadableDocuments(offlineFilteredDocuments(cached))
       documentsSyncedAt = Date.now()
       rebuildAccessControl()
       return documents
@@ -7039,10 +7326,26 @@
       return { id: primary.id, created: false, pageCount: 0 }
     }
 
+    // The local core seeds from cached page metadata, not the index document,
+    // so an offline list never returns the index. Reuse the cached id instead
+    // of trying to create a new index without a connection.
+    const cachedIndex = readJson<string | null>('indexId', null)
+    if (cachedIndex && !networkOnline) {
+      pageTitles = {
+        ...pageTitles,
+        [cachedIndex]: readJson<string>('indexTitle', 'planrs'),
+      }
+      return {
+        id: cachedIndex,
+        created: false,
+        pageCount: readJson<DocumentSummary[]>('documents', []).length,
+      }
+    }
+
     const pages = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
     let index: DocumentSummary
     try {
-      index = await api.createDocument({ content_type: INDEX_CONTENT_TYPE })
+      index = await workspace.createDocument({ content_type: INDEX_CONTENT_TYPE })
     } catch (error) {
       // A concurrent tab may have created the single workspace index first.
       const retry = await fetchAllPages({ content_type: INDEX_CONTENT_TYPE })
@@ -7297,7 +7600,7 @@
       const deleted: string[] = []
       for (const page of orphans) {
         try {
-          await api.deleteDocument(page.id)
+          await workspace.deleteDocument(page.id)
           deleted.push(page.id)
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 404)) {
@@ -7946,10 +8249,10 @@
     trashLoading = true
     trashError = ''
     try {
-      const page = await api.listDocuments(
+      const page = await workspace.listDocuments(
+        { content_type: PAGE_CONTENT_TYPE },
         null,
         100,
-        { content_type: PAGE_CONTENT_TYPE },
         true,
       )
       trashDocuments = page.items
@@ -7987,7 +8290,9 @@
     await loadTrash()
   }
 
-  function openSettings(tab: 'account' | 'users' = 'account'): void {
+  function openSettings(
+    tab: 'account' | 'users' | 'offline' = 'account',
+  ): void {
     if (!session) return
     mobileSidebarOpen = false
     trashOpen = false
@@ -8000,8 +8305,10 @@
     profilePasswordConfirm = ''
     if (settingsTab === 'account') {
       profileUsername = session?.username ?? ''
-    } else {
+    } else if (settingsTab === 'users') {
       void loadUsers()
+    } else {
+      void refreshOfflineStatus()
     }
   }
 
@@ -8111,10 +8418,11 @@
     try {
       accountUsers = await api.listAccounts()
       if (!accountUsers.some((user) => user.id === session?.account_id)) {
-        await api.whoami().then((fresh) => {
+        const fresh = await graphqlMe()
+        if (fresh) {
           session = fresh
           cacheJson('session', fresh)
-        })
+        }
       }
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -8299,20 +8607,16 @@
     label: string
   }): Promise<void> {
     if (!isAdmin) return
-    if (
-      !networkOnline ||
-      (typeof navigator !== 'undefined' && !navigator.onLine)
-    ) {
-      showNotice('Sharing changes require a connection.')
-      return
-    }
     shareTarget = target
     shareError = ''
+    shareNotice = networkOnline
+      ? ''
+      : 'Offline — showing cached sharing state.'
     shareRelations = {}
-    await loadUsers()
+    if (networkOnline) await loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
-      const relations = await api.listAccessRelations(
+      const relations = await workspace.objectRelations(
         target.kind,
         target.id,
       )
@@ -8326,9 +8630,7 @@
         closeShare()
         return
       }
-      shareError = isNetworkError(error)
-        ? 'Sharing needs a connection.'
-        : errorText(error)
+      shareError = errorText(error)
     }
   }
 
@@ -8337,6 +8639,23 @@
     shareRelations = {}
     shareSaving = null
     shareError = ''
+    shareNotice = ''
+  }
+
+  async function refreshShareRelations(target: {
+    kind: 'document' | 'folder'
+    id: string
+  }): Promise<void> {
+    try {
+      const relations = await workspace.objectRelations(target.kind, target.id)
+      const map: Record<string, string> = {}
+      for (const relation of relations) {
+        map[relation.subject_id] = relation.relation
+      }
+      shareRelations = map
+    } catch {
+      // Keep the optimistic map if the authoritative read also fails.
+    }
   }
 
   async function updateShareRelation(
@@ -8345,18 +8664,12 @@
   ): Promise<void> {
     const target = shareTarget
     if (!target) return
-    if (
-      !networkOnline ||
-      (typeof navigator !== 'undefined' && !navigator.onLine)
-    ) {
-      shareError = 'Sharing changes require a connection.'
-      return
-    }
     shareSaving = user.id
     shareError = ''
+    shareNotice = ''
     try {
       if (relation === '') {
-        await api.deleteAccessRelation(target.kind, target.id, user.id)
+        await workspace.deleteRelation(user.id, target.kind, target.id)
         const next = { ...shareRelations }
         delete next[user.id]
         shareRelations = next
@@ -8365,13 +8678,16 @@
         relation === 'editor' ||
         relation === 'blocked'
       ) {
-        await api.setAccessRelation(
+        await workspace.setRelation(
+          user.id,
           target.kind,
           target.id,
-          user.id,
           relation,
         )
         shareRelations = { ...shareRelations, [user.id]: relation }
+      }
+      if (workspace.pendingMutations() > 0) {
+        shareNotice = 'Saved on this device; syncing when online.'
       }
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -8379,6 +8695,7 @@
         return
       }
       shareError = errorText(error)
+      await refreshShareRelations(target)
     } finally {
       shareSaving = null
       void refreshUserDirectory()
@@ -8388,18 +8705,12 @@
   async function updatePublicShareRelation(relation: string): Promise<void> {
     const target = shareTarget
     if (!target) return
-    if (
-      !networkOnline ||
-      (typeof navigator !== 'undefined' && !navigator.onLine)
-    ) {
-      shareError = 'Sharing changes require a connection.'
-      return
-    }
     shareSaving = '*'
     shareError = ''
+    shareNotice = ''
     try {
       if (relation === '') {
-        await api.deleteAccessRelation(target.kind, target.id, '*')
+        await workspace.deleteRelation('*', target.kind, target.id)
         const next = { ...shareRelations }
         delete next['*']
         shareRelations = next
@@ -8408,13 +8719,11 @@
         relation === 'editor' ||
         relation === 'blocked'
       ) {
-        await api.setAccessRelation(
-          target.kind,
-          target.id,
-          '*',
-          relation,
-        )
+        await workspace.setRelation('*', target.kind, target.id, relation)
         shareRelations = { ...shareRelations, '*': relation }
+      }
+      if (workspace.pendingMutations() > 0) {
+        shareNotice = 'Saved on this device; syncing when online.'
       }
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -8422,6 +8731,7 @@
         return
       }
       shareError = errorText(error)
+      await refreshShareRelations(target)
     } finally {
       shareSaving = null
     }
@@ -8442,7 +8752,7 @@
   async function restoreTrashedPage(id: string): Promise<void> {
     if (!requireOnline('Restoring a page')) return
     try {
-      const restored = await api.restoreDocument(id)
+      const restored = await workspace.restoreDocument(id)
       documentMetadata = { ...documentMetadata, [id]: restored }
       documentDeletedAt = {
         ...documentDeletedAt,
@@ -8470,7 +8780,7 @@
     try {
       for (const id of unique) {
         try {
-          await api.deleteDocument(id)
+          await workspace.deleteDocument(id)
           deleted.push(id)
           documentDeletedAt = {
             ...documentDeletedAt,
@@ -8790,7 +9100,7 @@
       copyTitle = sourceTitle
       titleDelta = null
     }
-    const copy = await api.createDocument({
+    const copy = await workspace.createDocument({
       ...source.properties,
       ...(propertiesOverride ?? {}),
     })
@@ -8804,7 +9114,7 @@
       pageTitles = { ...pageTitles, [copy.id]: copyTitle || '📄 Untitled' }
     } catch (error) {
       try {
-        await api.deleteDocument(copy.id)
+        await workspace.deleteDocument(copy.id)
       } catch {
         // Best-effort cleanup of the failed copy.
       }
@@ -9044,7 +9354,7 @@
 
   async function loadPageActivity(id: string): Promise<void> {
     try {
-      const activity = await api.getDocumentActivity(id)
+      const activity = await workspace.documentActivity(id)
       if (selectedId === id) pageActivity = activity
     } catch (error) {
       if (selectedId === id) pageActivity = null
@@ -9066,7 +9376,7 @@
     historyLoading = true
     historyError = ''
     try {
-      const page = await api.listEvents(id, cursor, 10)
+      const page = await workspace.documentEvents(id, cursor, 10)
       if (request !== historyRequest || selectedId !== id) return
       history = append ? [...history, ...page.items] : page.items
       historyCursor = page.next_cursor
@@ -9197,7 +9507,7 @@
   async function createTemplatePage(
     options: PageTemplateOptions,
   ): Promise<DocumentSummary> {
-    const page = await api.createDocument({
+    const page = await workspace.createDocument({
       ...(options.properties ?? {}),
       content_type: PAGE_CONTENT_TYPE,
     })
@@ -9546,12 +9856,12 @@
         try {
           const folderKey = resourcesFolder.filter.folder
           if (folderKey) {
-            await api.setAccessRelation('folder', folderKey, '*', 'viewer')
+            await workspace.setRelation('*', 'folder', folderKey, 'viewer')
           }
-          await api.setAccessRelation(
+          await workspace.setRelation(
+            '*',
             'document',
             privateNotes.id,
-            '*',
             'blocked',
           )
         } catch (error) {
@@ -9592,7 +9902,7 @@
 
   async function refreshUserDirectory(): Promise<void> {
     try {
-      const users = await api.listUsers()
+      const users = await graphqlUsers()
       userDirectory = users
       cacheJson('users', users)
     } catch {
@@ -9637,14 +9947,17 @@
     }
     try {
       await api.login(loginUsername, loginPassword)
-      session = await api.whoami()
+      const fresh = await graphqlMe()
+      if (!fresh) throw new ApiError(401, 'Invalid username or password')
+      session = fresh
       networkOnline = true
       publicMode = false
+      reconnectAccess()
       cacheJson('session', session)
       saveLocalAuth(loginPassword)
       updateLocalAuthIdentity()
       refreshCollaborationIdentity()
-      await refreshAccessRelations()
+      await refreshAccessRelations(true)
       await flushQueuedProperties()
       await loadWorkspace()
     } catch (error) {
@@ -9794,7 +10107,7 @@
   function handleBrowserOnline(): void {
     networkOnline = true
     void (async () => {
-      await refreshAccessRelations()
+      await refreshAccessRelations(true)
       await flushQueuedProperties()
       await resolvePageTree(true)
     })()
@@ -9802,6 +10115,9 @@
 
   function handleBrowserOffline(): void {
     networkOnline = false
+    // Honor the user's offline set as soon as the connection drops.
+    documents = filterReadableDocuments(offlineFilteredDocuments(documents))
+    rebuildAccessControl()
   }
 
   onMount(() => {
@@ -9821,7 +10137,7 @@
         if (next) {
           updateLocalAuthIdentity()
           refreshCollaborationIdentity()
-          void refreshAccessRelations()
+          void refreshAccessRelations(true)
         } else {
           closeSettings()
         }
@@ -9836,6 +10152,9 @@
     window.addEventListener('storage', storageListener)
     document.addEventListener('focusin', focusInListener)
     document.addEventListener('focusout', focusOutListener)
+    // Keep the WASM authorization model subscribed to authoritative relation
+    // snapshots even when no document is open.
+    const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
 
     void (async () => {
       try {
@@ -9843,6 +10162,8 @@
       } catch (error) {
         bootError = `WASM failed to load: ${errorText(error)}`
       }
+      // An access snapshot may have arrived while WASM was loading.
+      rebuildAccessControl()
 
       // Offline-first boot: when a previous session is cached, render the
       // local workspace immediately and validate the session in the
@@ -9852,6 +10173,7 @@
       if (cachedSession) {
         session = cachedSession
         updateLocalAuthIdentity()
+        applyOfflineAccessContext()
         await refreshAccessRelations()
         rebuildAccessControl()
         try {
@@ -9860,7 +10182,8 @@
           booting = false
         }
         try {
-          const fresh = await api.whoami()
+          const fresh = await graphqlMe()
+          if (!fresh) throw new ApiError(401, 'Session expired')
           networkOnline = true
           session = fresh
           cacheJson('session', fresh)
@@ -9880,7 +10203,9 @@
       }
 
       try {
-        session = await api.whoami()
+        const fresh = await graphqlMe()
+        if (!fresh) throw new ApiError(401, 'Unauthorized')
+        session = fresh
         networkOnline = true
         cacheJson('session', session)
         updateLocalAuthIdentity()
@@ -9916,6 +10241,7 @@
       window.removeEventListener('storage', storageListener)
       document.removeEventListener('focusin', focusInListener)
       document.removeEventListener('focusout', focusOutListener)
+      unsubscribeAccess()
       if (historyTimer) clearTimeout(historyTimer)
       if (noticeTimer) clearTimeout(noticeTimer)
       if (titleSaveTimer) clearTimeout(titleSaveTimer)
@@ -11550,6 +11876,7 @@
           userId={profileUserId}
           username={userLabel(profileUserId)}
           color={accountAvatarColor(profileUserId)}
+          workspace={workspace}
           onOpenDocument={(id) => void openDocumentReference(id)}
         />
       {/key}
@@ -12969,6 +13296,18 @@
       >
         Account
       </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={settingsTab === 'offline'}
+        class:active={settingsTab === 'offline'}
+        onclick={() => {
+          settingsTab = 'offline'
+          void refreshOfflineStatus()
+        }}
+      >
+        Offline
+      </button>
       {#if isAdmin}
         <button
           type="button"
@@ -13132,6 +13471,77 @@
             <p class="muted small">
               Remove accounts and change roles from the Members tab. Removing an
               account keeps document history.
+            </p>
+          {/if}
+        </section>
+      {:else if settingsTab === 'offline'}
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Offline documents</h3>
+              <p class="muted small">
+                Choose pages to keep on this device. Relations, page metadata,
+                and reference targets are saved so access is evaluated by the
+                same WASM model while offline.
+              </p>
+            </div>
+            <button
+              class="secondary small"
+              disabled={offlineBusy || !networkOnline}
+              onclick={() => void prefetchOfflineDocuments()}
+            >
+              {offlineBusy ? 'Downloading…' : 'Download selected'}
+            </button>
+          </div>
+          <div class="settings-row">
+            <span>Selected</span>
+            <span>
+              {offlineDocumentIds.length}
+              {offlineDocumentIds.length === 1 ? 'page' : 'pages'}
+            </span>
+          </div>
+          <input
+            class="offline-search"
+            bind:value={offlineSearch}
+            placeholder="Search pages"
+            aria-label="Search pages for offline use"
+          />
+          {#if offlineFilteredCandidates.length === 0}
+            <p class="muted small">No pages match.</p>
+          {:else}
+            <ul class="offline-list">
+              {#each offlineFilteredCandidates as document (document.id)}
+                {@const status = offlineStatus[document.id] ?? 'idle'}
+                <li class="offline-row">
+                  <label class="offline-check">
+                    <input
+                      type="checkbox"
+                      checked={offlineDocumentIds.includes(document.id)}
+                      onchange={() => toggleOfflineDocument(document.id)}
+                    />
+                    <span class="offline-title">{pageTitle(document.id)}</span>
+                  </label>
+                  <span
+                    class="offline-state"
+                    class:cached={status === 'cached'}
+                    class:error={status === 'error'}
+                  >
+                    {status === 'cached'
+                      ? 'Saved'
+                      : status === 'caching'
+                        ? 'Saving…'
+                        : status === 'error'
+                          ? 'Unavailable'
+                          : 'Not saved'}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if !networkOnline}
+            <p class="muted small">
+              Reconnect to download newly selected pages. The existing offline
+              set remains available.
             </p>
           {/if}
         </section>
@@ -13340,6 +13750,9 @@
     </div>
     {#if shareError}
       <p class="error">{shareError}</p>
+    {/if}
+    {#if shareNotice}
+      <p class="muted small">{shareNotice}</p>
     {/if}
     {#if usersLoading}
       <p class="muted">Loading users…</p>

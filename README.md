@@ -26,8 +26,9 @@ On a fresh database, onboarding creates a bootstrap account and logs its
 generated credentials once; protect the application logs.
 
 Log in with `POST /login` and JSON containing `username` and `password`. The
-returned session cookie is required for document and WebSocket routes.
-`GET /whoami` returns the authenticated `{account_id, username}`.
+returned session cookie is required for GraphQL and WebSocket routes. The
+GraphQL `me` query returns the authenticated `{id, username, role}`; login and
+account administration remain REST.
 
 ## Accounts
 
@@ -54,29 +55,90 @@ sessions; document history keeps the old actor id so collaboration records are
 not lost. An account cannot remove itself, and the last remaining account
 cannot be removed.
 
-`GET /users` returns the minimal `{id, username}` directory for the current
-workspace. It includes admins plus accounts with `viewer` or `editor` access to
-the workspace folder or one of its descendants, and is used to resolve `@`
-mentions and `user` property values without exposing roles or password data.
+The GraphQL `users` query returns the minimal `{id, username}` directory for the
+current workspace. It includes admins plus accounts with `viewer` or `editor`
+access to the workspace folder or one of its descendants, and is used to resolve
+`@` mentions and `user` property values without exposing roles or password data.
 
 Each member name opens a profile view backed by two independent, paginated
-endpoints:
+GraphQL fields:
 
-```http
-GET /users/<account-id>/activity?limit=20&before=<event-id>
-GET /users/<account-id>/documents?limit=20&before=<created-at>|<document-uuid>
+```graphql
+query {
+  userActivity(userId: "<account-id>", limit: 20) {
+    items { document { id title } lastActivityAt activityCount }
+    nextCursor
+  }
+  userDocuments(userId: "<account-id>", limit: 20) {
+    items { id title }
+    nextCursor
+  }
+}
 ```
 
-Activity groups the member's CRDT updates by document, returning the newest
-touch, the number of updates, and the document summary. Created documents are
-ordered by `created_at` (newest first). Both lists only include workspace-indexed
-pages — documents with `content_type: "page"` and a `folder` property — so table
-rows and checklist child documents do not appear. Results are filtered through
-the caller's access relations, so a profile never reveals a page the caller
-cannot read. `documents.author_id` records the actor of the first update,
-maintained on append and backfilled by migration, and indexes cover
-`(actor_id, created_at, id)` plus `(actor_id, id)` on the update log so neither
-endpoint replays document history.
+Activity is served from `user_document_activity`, one row per member and
+document maintained in the same transaction as `append_update`. Each row keeps
+the newest event, its timestamp, and the update count, so the profile query is
+an index scan ordered by `last_event_id` instead of an aggregation over the
+member's whole update log. Created documents are ordered by `created_at`
+(newest first). Both lists only include workspace-indexed pages — documents
+with `content_type: "page"` and a `folder` property — so table rows and
+checklist child documents do not appear. Results are filtered through the
+caller's access relations, so a profile never reveals a page the caller cannot
+read. `documents.author_id` records the actor of the first update, and indexes
+cover `(author_id, created_at, id)` plus
+`user_document_activity (actor_id, last_event_id DESC)`; neither endpoint
+replays document history. Compaction can prune old update rows without
+changing a member's activity totals.
+
+### GraphQL API
+
+The public workspace API is `POST /graphql`, executed by Juniper 0.18:
+
+```http
+POST /graphql
+Content-Type: application/json
+
+{"query":"query { documents(filterJson: \"{\\\"content_type\\\":\\\"page\\\"}\") { items { id title } } }"}
+```
+
+Queries cover documents (property filters, pagination, trash), document activity
+and history, access relations, member activity/created pages, the current
+account (`me`), and the workspace user directory. Mutations cover
+`setRelation`/`deleteRelation` and document creation, structural property
+updates, trash, and restore. Login and account administration remain REST for
+the final migration step; the old document/access REST routes were removed.
+
+`/ws` remains the real-time transport for CRDT document updates, awareness,
+document events, and access snapshots. The socket does not carry general API
+queries or mutations.
+
+`setRelation` and `deleteRelation` are applied optimistically and kept in a
+last-writer-wins outbox while offline, then replayed through GraphQL on
+reconnect. The server validates admin rights and relation values before
+projecting them into `access_relations`; rejected edits are dropped and the
+authoritative relation snapshot is restored.
+
+Access relation changes are pushed over the WebSocket as `access_changed`
+snapshots. The server re-evaluates open subscriptions in memory from those
+snapshots and no longer polls every five seconds. Document folder/parent/trash
+changes trigger a targeted `DocumentChanged` revalidation for subscribers.
+
+### Unified WASM workspace core
+
+`src/workspace_core.rs` composes one WebAssembly core with:
+
+- **Yrs** CRDT document state.
+- **GlueSQL 0.21** (`MemoryStorage`) for the portable SQL projection.
+- The shared **ReBAC** access model.
+- **Juniper 0.18** for the local GraphQL schema.
+
+The browser sends CRDT updates and GraphQL queries into the core and persists
+one bincode snapshot (SQL projection + CRDT states + access state) in
+IndexedDB. The local adapter uses this core for offline document/relation
+queries; the remote adapter uses the same GraphQL shape at `POST /graphql`.
+If the core cannot initialize, the TypeScript cache path remains as a fallback.
+Feature code does not branch on connectivity.
 
 ## Roles and relationship-based access
 
@@ -89,16 +151,29 @@ Accounts have one of two roles:
 Access relations are stored as `(subject, relation, object)` tuples where the
 object is a `document` (UUID) or `folder` (folder filter key):
 
-```http
-GET /access/document/<document-id>
-GET /access/folder/<folder-key>
+```graphql
+query {
+  objectRelations(objectType: "document", objectId: "<document-id>") {
+    subjectId relation
+  }
+}
 
-PUT /access/document/<document-id>/<account-id>
-Content-Type: application/json
+mutation {
+  setRelation(
+    subjectId: "<account-id>"
+    objectType: "document"
+    objectId: "<document-id>"
+    relation: "viewer"
+  )
+}
 
-{"relation":"viewer"}
-
-DELETE /access/folder/<folder-key>/<account-id>
+mutation {
+  deleteRelation(
+    subjectId: "<account-id>"
+    objectType: "folder"
+    objectId: "workspace/projects"
+  )
+}
 ```
 
 Relations are `viewer` (read), `editor` (read + write), and `blocked` (deny).
@@ -106,20 +181,24 @@ Admins can manage relations for every object.
 
 Public link access uses the wildcard subject `*`:
 
-```http
-PUT /access/document/<document-id>/*
-Content-Type: application/json
-
-{"relation":"editor"}
+```graphql
+mutation {
+  setRelation(
+    subjectId: "*"
+    objectType: "document"
+    objectId: "<document-id>"
+    relation: "editor"
+  )
+}
 ```
 
 `viewer` makes the page (or everything under a folder) readable without an
 account, while `editor` also allows edits. A `blocked` tuple still wins over an
 inherited grant. Public guests see only public documents; they cannot read the
 workspace index, manage users, or change access relations. The share dialog
-exposes these choices as “Anyone with the link”. Authorization changes are
-plain REST writes: they are never stored in CRDT documents and therefore
-require a connection.
+exposes these choices as “Anyone with the link”. Authorization changes go
+through GraphQL mutations: they are never stored in CRDT documents and
+therefore require a connection.
 
 The shared engine in `crates/planrs-auth` implements a relationship-based
 access model: direct grants plus computed `can_read`/`can_write`, inheritance
@@ -139,26 +218,26 @@ Resolution rules:
 6. The workspace index document is readable by every authenticated user but
    writable only by admins.
 
-`GET /access/me` returns the caller's own tuples; anonymous callers receive the
-public (`*`) tuples. The web client caches this plus its roles and visible
-document metadata in IndexedDB / localStorage, then loads them into the WASM
-`WasmAccessControl`. Offline list filtering and read-only gating therefore use
-the exact same resolution engine. The API remains authoritative: every REST and
-WebSocket operation reloads tuples from PostgreSQL and enforces them
-server-side.
+The GraphQL `relations` query returns the caller's own tuples; anonymous
+callers receive the public (`*`) tuples. The web client caches this plus its
+roles and visible document metadata in IndexedDB / localStorage, then loads
+them into the WASM `WasmAccessControl`. Offline list filtering and read-only
+gating therefore use the exact same resolution engine. The API remains
+authoritative: every GraphQL and WebSocket operation reloads tuples from
+PostgreSQL and enforces them server-side.
 
 After a successful online login, the web client also stores a salted,
 device-local credential verifier generated by the WASM core. If the network is
 unavailable later, the cached account can unlock the cached workspace with the
-last verified password. `GET /whoami` still invalidates the cached session when
-the server is reachable, and every API call is rechecked against the real
-session cookie.
+last verified password. The GraphQL `me` query still invalidates the cached
+session when the server is reachable, and every GraphQL call is rechecked
+against the real session cookie.
 
 Document list responses are filtered to readable documents. Property updates,
 trash/restore, document events, and WebSocket subscriptions enforce the same
-rules. A WebSocket re-checks write access every two seconds and revalidates all
-active document subscriptions every five seconds, so revoked readers/writers
-are dropped promptly. Creating a page requires write access to its folder or
+rules. A WebSocket re-checks write access at most every two seconds and revalidates
+active subscriptions when access relations change, so revoked readers/writers
+are dropped promptly without polling every subscription. Creating a page requires write access to its folder or
 parent page; creating a checklist page requires write access to the page that
 owns the checklist. Folder creation, renaming, deletion, and index changes
 require admin.
@@ -175,25 +254,41 @@ Documents carry a JSONB `properties` object for queryable metadata such as a
 content type. Create a document with properties, or with no body for empty
 properties:
 
-```http
-POST /documents
-Content-Type: application/json
-
-{"properties":{"content_type":"page","title":"Welcome"}}
+```graphql
+mutation {
+  createDocument(
+    propertiesJson: "{\"content_type\":\"page\",\"title\":\"Welcome\"}"
+  ) {
+    id
+    properties
+  }
+}
 ```
 
-The response contains the document UUID and its `properties`. Browse documents
-and their update history with cursor pagination. Query parameters other than
-`limit` and `before` are matched against string properties, so the frontend can
+The response contains the document UUID and its `properties`. Documents, their
+activity, and update history are queried through GraphQL with cursor
+pagination. `filterJson` matches string document properties, so the frontend can
 list only pages without opening each document:
 
-```http
-GET /documents?limit=50
-GET /documents?content_type=page&limit=50
-GET /documents?limit=50&before=<document-uuid>
-GET /documents/<document-uuid>/events?limit=50
-GET /documents/<document-uuid>/events?limit=50&before=<event-id>
-GET /documents/<document-uuid>/activity
+```graphql
+query {
+  documents(filterJson: "{\"content_type\":\"page\"}", limit: 50) {
+    items { id title properties }
+    nextCursor
+  }
+  document(id: "<document-uuid>") { id properties }
+  documentEvents(id: "<document-uuid>", limit: 50) {
+    items { id actorId createdAt updateBase64 }
+    nextCursor
+  }
+  documentActivity(id: "<document-uuid>") {
+    author { id username }
+    authorAt
+    lastEditor { id username }
+    lastEditorAt
+    deletedAt
+  }
+}
 ```
 
 The activity response resolves the author and latest editor from the CRDT update
@@ -220,24 +315,30 @@ front-end interpretations. Outgoing rich-text references are computed at
 runtime from the document content and are not persisted as a page property.
 
 Structural metadata (`content_type`, `folder`, `parent`) is deliberately not
-part of that CRDT map. It stays REST-only so folder moves and permission checks
-remain server-authoritative. Use the property endpoint to change it:
+part of that CRDT map. It stays outside the CRDT so folder moves and permission
+checks remain server-authoritative. Change it with the GraphQL
+`updateDocumentProperties` mutation:
 
-```http
-PATCH /documents/<document-uuid>/properties
-Content-Type: application/json
-
-{"properties":{"folder":"workspace/projects"}}
+```graphql
+mutation {
+  updateDocumentProperties(
+    id: "<document-uuid>"
+    propertiesJson: "{\"folder\":\"workspace/projects\"}"
+  ) {
+    id
+    properties
+  }
+}
 ```
 
 Delete is a soft delete. Trashed documents disappear from ordinary lists and
 reject new updates, but they remain visible in the trash until purged:
 
-```http
-DELETE /documents/<document-uuid>
-GET /documents/<document-uuid>
-GET /documents?trash=true&content_type=page&limit=50
-POST /documents/<document-uuid>/restore
+```graphql
+mutation { deleteDocument(id: "<document-uuid>") }
+query { document(id: "<document-uuid>") { id deletedAt properties } }
+query { documents(filterJson: "{\"content_type\":\"page\"}", trashed: true) { items { id } } }
+mutation { restoreDocument(id: "<document-uuid>") { id deletedAt } }
 ```
 
 Trashed documents can still be fetched and read, so a stale link can show what
@@ -287,8 +388,9 @@ Document commands carry the document id:
 ```
 
 A write requires a stream/document subscription for that document and a current
-write grant. Write access is rechecked at most every two seconds, and every
-subscription is revalidated every five seconds; revoked subscriptions are
+write grant. Write access is rechecked at most every two seconds, and
+subscriptions are revalidated when access relations change; revoked
+subscriptions are
 removed and the client receives an `error` scoped to the document. After a
 binary update is persisted, the sending socket receives
 `{"type":"update_ack","document_id":...,"id":<event-id>}`. Clients use the

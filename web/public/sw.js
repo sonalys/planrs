@@ -1,4 +1,4 @@
-const CACHE_NAME = 'planrs-shell-v1'
+const CACHE_NAME = 'planrs-shell-v2'
 const SHELL = ['/', '/index.html', '/favicon.svg', '/icons.svg']
 const ASSET_MANIFEST = '/sw-assets.json'
 
@@ -75,10 +75,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (
     url.pathname.startsWith('/ws') ||
-    url.pathname.startsWith('/documents') ||
     url.pathname.startsWith('/accounts') ||
-    url.pathname.startsWith('/access') ||
-    url.pathname === '/whoami' ||
     url.pathname === '/login'
   ) {
     return

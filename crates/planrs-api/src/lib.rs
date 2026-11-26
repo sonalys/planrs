@@ -1,0 +1,128 @@
+//! Shared workspace data types and backend adapter contract.
+//!
+//! The server's Postgres adapter and the browser's local WASM core use the same
+//! document/relation/profile DTOs. The `WorkspaceBackend` trait is implemented
+//! by the server; GraphQL resolvers are the public transport.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub const CONTRACT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccessRelation {
+    pub subject_id: String,
+    pub object_type: String,
+    pub object_id: String,
+    pub relation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DocumentSummary {
+    pub id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
+    pub deleted_by: Option<String>,
+    pub properties: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserActivityEntry {
+    pub document: DocumentSummary,
+    pub last_activity_at: String,
+    pub activity_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_cursor: Option<String>,
+}
+
+/// Property filters are equality matches; `content_type` and `folder` are the
+/// common cases, but the shape stays open.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DocumentFilter(pub BTreeMap<String, String>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DocumentsQuery {
+    pub filter: DocumentFilter,
+    pub before: Option<String>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub trashed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserPageQuery {
+    pub user_id: String,
+    pub before: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetRelationInput {
+    pub subject_id: String,
+    pub object_type: String,
+    pub object_id: String,
+    pub relation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeleteRelationInput {
+    pub subject_id: String,
+    pub object_type: String,
+    pub object_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkspaceError {
+    Offline,
+    Unauthorized,
+    NotFound,
+    Invalid { message: String },
+    Backend { message: String },
+}
+
+impl WorkspaceError {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Offline => "This data is not available offline.".to_string(),
+            Self::Unauthorized => "You do not have access to this data.".to_string(),
+            Self::NotFound => "Not found.".to_string(),
+            Self::Invalid { message } | Self::Backend { message } => message.clone(),
+        }
+    }
+}
+
+/// Adapter contract. Implemented by `PostgresBackend` (server) and by the
+/// browser's local backend (WASM + IndexedDB). Both must preserve authorization
+/// semantics; the server remains the enforcement point for mutations.
+#[async_trait::async_trait]
+pub trait WorkspaceBackend: Send + Sync {
+    async fn documents(
+        &self,
+        query: DocumentsQuery,
+    ) -> Result<Page<DocumentSummary>, WorkspaceError>;
+    async fn document(&self, id: &str) -> Result<Option<DocumentSummary>, WorkspaceError>;
+    async fn relations(&self) -> Result<Vec<AccessRelation>, WorkspaceError>;
+    async fn object_relations(
+        &self,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Vec<AccessRelation>, WorkspaceError>;
+    async fn user_activity(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<Page<UserActivityEntry>, WorkspaceError>;
+    async fn user_documents(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<Page<DocumentSummary>, WorkspaceError>;
+    async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError>;
+    async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError>;
+}

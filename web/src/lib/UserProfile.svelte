@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api } from './api'
   import type { DocumentSummary, UserActivityEntry } from './types'
+  import type { WorkspaceSocket } from './workspaceSocket'
 
   interface Props {
     userId: string
     username: string
     color?: string
+    workspace: WorkspaceSocket
     onOpenDocument: (id: string) => void
   }
 
@@ -14,6 +15,7 @@
     userId,
     username,
     color = 'var(--accent)',
+    workspace,
     onOpenDocument,
   }: Props = $props()
 
@@ -76,7 +78,7 @@
     else loadingActivity = true
     activityError = ''
     try {
-      const page = await api.getUserActivity(userId, cursor)
+      const page = await workspace.userActivity(userId, cursor, 20)
       if (destroyed) return
       activity = append ? [...activity, ...page.items] : page.items
       activityCursor = page.next_cursor
@@ -95,7 +97,7 @@
     else loadingCreated = true
     createdError = ''
     try {
-      const page = await api.getUserDocuments(userId, cursor)
+      const page = await workspace.userDocuments(userId, cursor, 20)
       if (destroyed) return
       created = append ? [...created, ...page.items] : page.items
       createdCursor = page.next_cursor

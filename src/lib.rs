@@ -1,8 +1,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod adapters;
 pub use planrs_auth as auth;
+pub use planrs_local_graphql as local_graphql;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod controller;
 pub mod crdt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ports;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod workspace_core;

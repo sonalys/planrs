@@ -42,6 +42,22 @@ export class WasmCrdtDocument {
     snapshot(): string;
 }
 
+export class WorkspaceCore {
+    free(): void;
+    [Symbol.dispose](): void;
+    applyUpdate(document_id: string, update: Uint8Array | number[]): boolean;
+    canReadFolder(key: string): boolean;
+    canRead(document_id: string): boolean;
+    canWriteFolder(key: string): boolean;
+    canWrite(document_id: string): boolean;
+    documentState(document_id: string): Uint8Array;
+    execute(query: string, variables_json: string): string;
+    importWorkspace(documents_json: string, relations_json: string, role: string, offline_set_json: string): void;
+    constructor();
+    restore(snapshot: Uint8Array | number[]): boolean;
+    snapshot(): Uint8Array;
+}
+
 export function authModel(): string;
 
 /**
@@ -59,6 +75,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
+    readonly __wbg_workspacecore_free: (a: number, b: number) => void;
     readonly authModel: (a: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -89,6 +106,17 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
+    readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly workspacecore_canRead: (a: number, b: number, c: number) => number;
+    readonly workspacecore_canReadFolder: (a: number, b: number, c: number) => number;
+    readonly workspacecore_canWrite: (a: number, b: number, c: number) => number;
+    readonly workspacecore_canWriteFolder: (a: number, b: number, c: number) => number;
+    readonly workspacecore_documentState: (a: number, b: number, c: number, d: number) => void;
+    readonly workspacecore_execute: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly workspacecore_importWorkspace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly workspacecore_new: () => number;
+    readonly workspacecore_restore: (a: number, b: number, c: number) => number;
+    readonly workspacecore_snapshot: (a: number, b: number) => void;
     readonly __wbindgen_export: (a: number) => void;
     readonly __wbindgen_export2: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;

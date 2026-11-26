@@ -10,9 +10,10 @@ import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
  * converge with the server instead of being discarded.
  */
 const DB_NAME = 'planrs-offline'
-const DB_VERSION = 1
+const DB_VERSION = 3
 const DOCUMENTS = 'documents'
 const PENDING = 'pending'
+const WORKSPACE_CORE = 'workspaceCore'
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const JSON_PREFIX = 'planrs:offline:'
 
@@ -55,6 +56,12 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(PENDING)) {
         const store = db.createObjectStore(PENDING, { keyPath: 'key' })
         store.createIndex('document', 'id', { unique: false })
+      }
+      if (!db.objectStoreNames.contains(WORKSPACE_CORE)) {
+        db.createObjectStore(WORKSPACE_CORE, { keyPath: 'id' })
+      }
+      if (db.objectStoreNames.contains('localGraphql')) {
+        db.deleteObjectStore('localGraphql')
       }
     }
     request.onsuccess = () => resolve(request.result)
@@ -232,6 +239,36 @@ export function newUpdateKey(): string {
 
 export function readCachedState(id: string): Promise<Uint8Array | null> {
   return withLock(id, () => loadState(id))
+}
+
+/** Whether a document state is available for offline opening. */
+export async function hasCachedState(id: string): Promise<boolean> {
+  return (await readCachedState(id)) !== null
+}
+
+const WORKSPACE_CORE_KEY = 'snapshot'
+
+/**
+ * Binary snapshot of the unified WASM workspace core
+ * (CRDT documents + SQL projection + access model). Bincode-encoded, so the
+ * value is an opaque byte array.
+ */
+export async function readWorkspaceCoreSnapshot(): Promise<Uint8Array | null> {
+  const record = await readRecord<{ id: string; snapshot: Uint8Array }>(
+    WORKSPACE_CORE,
+    WORKSPACE_CORE_KEY,
+  )
+  return record?.snapshot ?? null
+}
+
+export function writeWorkspaceCoreSnapshot(
+  snapshot: Uint8Array,
+): Promise<void> {
+  return putRecord(WORKSPACE_CORE, {
+    id: WORKSPACE_CORE_KEY,
+    snapshot,
+    updatedAt: Date.now(),
+  })
 }
 
 export interface CachedInitial {

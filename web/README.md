@@ -34,9 +34,12 @@ and evaluates every folder filter against each page’s properties, so the tree
 costs one page query rather than one query per folder. These filters are
 equivalent to server-side property queries, which the API also supports:
 
-```http
-GET /documents?folder=workspace&content_type=page
-GET /documents?folder=workspace/projects&content_type=page
+```graphql
+query {
+  documents(
+    filterJson: "{\"folder\":\"workspace\",\"content_type\":\"page\"}"
+  ) { items { id } }
+}
 ```
 
 A page appears under every folder whose filter it matches. The sidebar
@@ -156,10 +159,15 @@ resolving folder documents to render names.
 
 Deleting is a soft delete:
 
-```http
-DELETE /documents/<page-uuid>
-GET /documents?trash=true&content_type=page&limit=50
-POST /documents/<page-uuid>/restore
+```graphql
+mutation { deleteDocument(id: "<page-uuid>") }
+query {
+  documents(
+    filterJson: "{\"content_type\":\"page\"}"
+    trashed: true
+  ) { items { id title deletedAt } }
+}
+mutation { restoreDocument(id: "<page-uuid>") { id deletedAt } }
 ```
 
 Trashed pages disappear from the tree and reject new updates. The **Trash**
@@ -212,8 +220,8 @@ through a Yjs `XmlFragment` keyed by the section id. The checklist section is an
 array of page references. Entries can be local checklist pages or a source
 page's checklist entries.
 
-`content_type`, `folder`, and `parent` are not stored in that map. They remain
-REST-only structural metadata so folder moves and permission checks stay
+`content_type`, `folder`, and `parent` are not stored in that map. They are
+structural metadata outside the CRDT, so folder moves and permission checks stay
 server-authoritative. All other properties can be changed while offline and
 sync with the document CRDT.
 
@@ -436,8 +444,10 @@ that member’s profile at `#/u/<account-id>`. The profile loads two paginated
 lists in parallel: **Recent activity** (documents they edited, newest touch and
 update count) and **Created** (pages whose first update they authored). Both
 lists only include pages that appear in the workspace index (a `folder`
-property), so table rows and checklist child documents are skipped. They also
-respect the viewer’s access relations and load 20 rows at a time.
+property), so table rows and checklist child documents are skipped. Activity is
+read from a per-member/per-page summary maintained with each update, so the
+lists stay fast regardless of edit-history length. They also respect the
+viewer’s access relations and load 20 rows at a time.
 **Settings** opens a drawer with:
 
 - **Account** — change your username. It updates the sidebar, session, and live
@@ -446,9 +456,9 @@ respect the viewer’s access relations and load 20 rows at a time.
   `admin` or `member` roles, edit usernames or reset passwords, and remove
   accounts. You cannot remove your own account, change your own role, remove the
   last account, or demote/remove the last admin. `@` mentions and `user`
-  property values resolve through the narrower workspace directory
-  (`GET /users`), which includes admins and accounts with access to the
-  workspace folder tree.
+  property values resolve through the narrower workspace `users` GraphQL
+  query, which includes admins and accounts with access to the workspace folder
+  tree.
 
 Pages and folders can be shared by admins. Use the Share button in the page top
 bar, **Share page** in a page context menu, or **Share folder** in a folder
@@ -535,14 +545,37 @@ The app is local-first:
   section id and a `page_section_order` array of ids. These queue and merge as
   ordinary Yjs updates but are not projected into the JSONB property column.
   User properties remain independent per-key entries; `content_type`, `folder`,
-  and `parent` stay REST-only.
+  and `parent` stay outside the CRDT.
 - The cached session and page/folder metadata are used to boot the workspace
   immediately; the server is validated in the background and becomes the
   source of truth again as sockets reconnect.
 - The signed-in role and the account’s access relations are cached and loaded
   into the WASM `WasmAccessControl` from the shared `planrs-auth` crate. Offline
   page filtering and read-only gating use the same relationship model as the
-  API.
+  API. Relation snapshots are pushed over the WebSocket on connect and whenever
+  an admin changes a grant, so there is no polling loop.
+- **Settings → Offline** pins pages to this device. Selected pages and their
+  direct references are downloaded into IndexedDB; while disconnected only the
+  pinned set (and ancestors needed for inheritance) is exposed. The selection,
+  relation snapshot, and document/ancestor metadata are persisted in an
+  `offlineAccess` record so the WASM model can authorize reads and writes
+  without a server.
+- Workspace reads go through `WorkspaceClient` in
+  `web/src/lib/workspaceSocket.ts`. The remote adapter posts GraphQL queries
+  and mutations to `POST /graphql`; the local adapter executes the same schema
+  in the unified WASM `WorkspaceCore`. UI code does not branch on
+  online/offline.
+- The unified core composes Yrs CRDT documents, the GlueSQL portable SQL
+  projection, the ReBAC access model, and Juniper. It is seeded from cached
+  documents/relations, its bincode snapshot is stored in IndexedDB, and it is
+  restored on reload. A TypeScript cache fallback is kept for browsers where
+  the core cannot initialize. The service worker precaches the main WASM binary
+  so the core is available offline.
+- Share relation changes work offline too. They are applied optimistically and
+  stored in a last-writer-wins outbox (`workspaceMutations`), coalesced per
+  `subject/object` tuple, then replayed through the same socket on reconnect.
+  The server validates each edit; rejected edits are dropped and the
+  authoritative relation snapshot replaces the optimistic state.
 - A salted device-local credential verifier is created by the WASM core after
   an online login. If the network is unavailable, the cached account can sign
   in with the last verified password and open the cached workspace. The API
@@ -551,8 +584,11 @@ The app is local-first:
 - Public share links open without an account while the API is reachable. Guests
   get only the public pages, never the workspace index, and cannot manage users
   or sharing. An unavailable link always shows the same message whether the
-  page is private or missing. Changing access relations is online-only and
-  never goes through the CRDT.
+  page is private or missing. Relation changes can be made offline: they enter
+  the last-writer-wins outbox, update the local WASM model optimistically, and
+  are validated by the server when the connection returns. The authoritative
+  snapshot then replaces the optimistic state. Storing the relation set itself
+  in a shared CRDT access document remains the next step.
 
 The connection dot in the sidebar footer is orange while a page is operating
 from the offline cache. Operations that allocate or remove server documents
@@ -578,8 +614,8 @@ bun install
 bun run dev
 ```
 
-Open <http://localhost:5173>. The Vite proxy forwards `/login`, `/whoami`,
-`/documents`, and `/ws` to `127.0.0.1:3000`, so the session cookie stays on one
+Open <http://localhost:5173>. The Vite proxy forwards `/login`, `/accounts`,
+`/graphql`, and `/ws` to `127.0.0.1:3000`, so the session cookie stays on one
 origin and no CORS configuration is needed. The backend sets a `Secure` cookie,
 which browsers accept on `localhost`.
 
@@ -640,32 +676,48 @@ complexity.
 
 ## API properties
 
-`POST /documents` accepts properties:
+Document properties are created and changed through GraphQL:
 
-```json
-{"properties":{"content_type":"page","folder":"workspace/projects"}}
+```graphql
+mutation {
+  createDocument(
+    propertiesJson: "{\"content_type\":\"page\",\"folder\":\"workspace/projects\"}"
+  ) { id properties }
+}
+
+mutation {
+  updateDocumentProperties(
+    id: "<id>"
+    propertiesJson: "{\"folder\":\"workspace/projects\"}"
+  ) { id properties }
+}
 ```
 
-`GET /documents` matches every query parameter except `limit`, `before`, and
-`trash` against string document properties. Properties are stored in a JSONB
-column with a GIN index and filtered with JSONB containment.
+`documents(filterJson: "...")` matches string document properties. Properties
+are stored in a JSONB column with a GIN index on the server and mirrored into
+the local core's SQL projection. Page section layout is written through the
+reserved CRDT `properties` map instead. `deleteDocument` soft-deletes into the
+trash; `restoreDocument` restores it.
 
-`PATCH /documents/<id>/properties` merges structural properties such as
-`folder`, `parent`, and `content_type`. Page section layout is written through
-the reserved CRDT `properties` map instead. `DELETE` soft-deletes into the trash. See
-the repository README for the full API.
+The workspace read path, document activity/history, document mutations, relation
+mutations, `me`, and the user directory are served by `POST /graphql`. Login and
+account administration remain REST; the legacy REST document/access routes were
+removed.
 
 ## WASM package
 
-The generated package lives in `src/wasm`. Rebuild it after changing Rust code:
+The unified package lives in `src/wasm` and contains the CRDT document API, the
+access model, and the `WorkspaceCore` storage/GraphQL engine. Rebuild it after
+changing Rust code:
 
 ```sh
 bun run build:wasm
 ```
 
-That runs `cargo build --target wasm32-unknown-unknown --lib --release` and
-`wasm-bindgen --target web --typescript`. The installed `wasm-bindgen` must match
-the crate version in `Cargo.lock` (currently 0.2.130).
+It runs `cargo build --target wasm32-unknown-unknown --release` and
+`wasm-bindgen --target web --typescript`. The service worker precaches the
+binary for offline use. The installed `wasm-bindgen` must match the crate
+version in `Cargo.lock` (currently 0.2.130).
 
 ## Checks
 

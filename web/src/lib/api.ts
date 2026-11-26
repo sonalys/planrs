@@ -1,14 +1,4 @@
-import type {
-  AccessRelation,
-  AccountSummary,
-  DocumentActivity,
-  DocumentSummary,
-  HistoryEvent,
-  Page,
-  UserActivityEntry,
-  UserSummary,
-  WhoAmI,
-} from './types'
+import type { AccountSummary } from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -38,27 +28,10 @@ async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
   return (text ? JSON.parse(text) : null) as T
 }
 
-function pageQuery(cursor: string | null | undefined, limit: number): string {
-  const params = new URLSearchParams({ limit: String(limit) })
-  if (cursor) params.set('before', cursor)
-  return params.toString()
-}
-
-function documentQuery(
-  cursor: string | null | undefined,
-  limit: number,
-  properties: Record<string, string>,
-  trashed: boolean,
-): string {
-  const params = new URLSearchParams({ limit: String(limit) })
-  if (cursor) params.set('before', cursor)
-  if (trashed) params.set('trash', 'true')
-  for (const [key, value] of Object.entries(properties)) {
-    params.set(key, value)
-  }
-  return params.toString()
-}
-
+/**
+ * Remaining REST surface: login and account administration. All workspace
+ * data, document mutations, activity, history, and relations use `/graphql`.
+ */
 export const api = {
   async login(username: string, password: string): Promise<string> {
     const response = await fetch('/login', {
@@ -74,66 +47,8 @@ export const api = {
     return response.text()
   },
 
-  whoami(): Promise<WhoAmI> {
-    return jsonRequest<WhoAmI>('/whoami')
-  },
-
-  getDocument(id: string): Promise<DocumentSummary> {
-    return jsonRequest<DocumentSummary>(
-      `/documents/${encodeURIComponent(id)}`,
-    )
-  },
-
-  getDocumentActivity(id: string): Promise<DocumentActivity> {
-    return jsonRequest<DocumentActivity>(
-      `/documents/${encodeURIComponent(id)}/activity`,
-    )
-  },
-
-  getUserActivity(
-    userId: string,
-    cursor: string | null = null,
-    limit = 20,
-  ): Promise<Page<UserActivityEntry>> {
-    return jsonRequest<Page<UserActivityEntry>>(
-      `/users/${encodeURIComponent(userId)}/activity?${pageQuery(cursor, limit)}`,
-    )
-  },
-
-  getUserDocuments(
-    userId: string,
-    cursor: string | null = null,
-    limit = 20,
-  ): Promise<Page<DocumentSummary>> {
-    return jsonRequest<Page<DocumentSummary>>(
-      `/users/${encodeURIComponent(userId)}/documents?${pageQuery(cursor, limit)}`,
-    )
-  },
-
-  getDocumentAccess(
-    id: string,
-  ): Promise<{
-    read: boolean
-    write: boolean
-    deleted_at: string | null
-  }> {
-    return jsonRequest<{
-      read: boolean
-      write: boolean
-      deleted_at: string | null
-    }>(`/documents/${encodeURIComponent(id)}/access`)
-  },
-
-  getMyAccessRelations(): Promise<AccessRelation[]> {
-    return jsonRequest<AccessRelation[]>('/access/me')
-  },
-
   listAccounts(): Promise<AccountSummary[]> {
     return jsonRequest<AccountSummary[]>('/accounts')
-  },
-
-  listUsers(): Promise<UserSummary[]> {
-    return jsonRequest<UserSummary[]>('/users')
   },
 
   createAccount(
@@ -169,115 +84,5 @@ export const api = {
       const text = await response.text()
       throw new ApiError(response.status, text || response.statusText)
     }
-  },
-
-  listAccessRelations(
-    objectType: 'document' | 'folder',
-    objectId: string,
-  ): Promise<AccessRelation[]> {
-    return jsonRequest<AccessRelation[]>(
-      `/access/${objectType}/${encodeURIComponent(objectId)}`,
-    )
-  },
-
-  async setAccessRelation(
-    objectType: 'document' | 'folder',
-    objectId: string,
-    subjectId: string,
-    relation: 'viewer' | 'editor' | 'blocked',
-  ): Promise<void> {
-    const response = await fetch(
-      `/access/${objectType}/${encodeURIComponent(objectId)}/${encodeURIComponent(subjectId)}`,
-      {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ relation }),
-      },
-    )
-    if (!response.ok) {
-      const text = await response.text()
-      throw new ApiError(response.status, text || response.statusText)
-    }
-  },
-
-  async deleteAccessRelation(
-    objectType: 'document' | 'folder',
-    objectId: string,
-    subjectId: string,
-  ): Promise<void> {
-    const response = await fetch(
-      `/access/${objectType}/${encodeURIComponent(objectId)}/${encodeURIComponent(subjectId)}`,
-      {
-        method: 'DELETE',
-        credentials: 'include',
-      },
-    )
-    if (!response.ok) {
-      const text = await response.text()
-      throw new ApiError(response.status, text || response.statusText)
-    }
-  },
-
-  createDocument(
-    properties: Record<string, unknown> = {},
-  ): Promise<DocumentSummary> {
-    return jsonRequest<DocumentSummary>('/documents', {
-      method: 'POST',
-      body: JSON.stringify({ properties }),
-    })
-  },
-
-  listDocuments(
-    cursor: string | null,
-    limit = 10,
-    properties: Record<string, string> = {},
-    trashed = false,
-  ): Promise<Page<DocumentSummary>> {
-    return jsonRequest<Page<DocumentSummary>>(
-      `/documents?${documentQuery(cursor, limit, properties, trashed)}`,
-    )
-  },
-
-  updateDocumentProperties(
-    id: string,
-    properties: Record<string, unknown>,
-  ): Promise<DocumentSummary> {
-    return jsonRequest<DocumentSummary>(
-      `/documents/${encodeURIComponent(id)}/properties`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ properties }),
-      },
-    )
-  },
-
-  async deleteDocument(id: string): Promise<void> {
-    const response = await fetch(`/documents/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    })
-    if (!response.ok) {
-      const text = await response.text()
-      throw new ApiError(response.status, text || response.statusText)
-    }
-  },
-
-  restoreDocument(id: string): Promise<DocumentSummary> {
-    return jsonRequest<DocumentSummary>(
-      `/documents/${encodeURIComponent(id)}/restore`,
-      { method: 'POST' },
-    )
-  },
-
-  listEvents(
-    documentId: string,
-    cursor: string | null,
-    limit = 10,
-  ): Promise<Page<HistoryEvent>> {
-    const id = encodeURIComponent(documentId)
-    return jsonRequest<Page<HistoryEvent>>(
-      `/documents/${id}/events?${pageQuery(cursor, limit)}`,
-    )
   },
 }

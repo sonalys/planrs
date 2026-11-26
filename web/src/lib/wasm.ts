@@ -1,6 +1,7 @@
 import init, {
   WasmAccessControl,
   WasmCrdtDocument,
+  WorkspaceCore,
   authModel,
   localCredentialVerifier,
   verifyLocalCredential,
@@ -20,6 +21,7 @@ export function initWasm(): Promise<void> {
 export {
   WasmAccessControl,
   WasmCrdtDocument,
+  WorkspaceCore,
   authModel,
   localCredentialVerifier,
   verifyLocalCredential,

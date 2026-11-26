@@ -236,7 +236,8 @@ impl AccessRepository for PostgresRepository {
     ) -> Result<Vec<AccessRelation>, String> {
         let relations = sqlx::query(
             "SELECT subject_id, object_type, object_id, relation \
-             FROM access_relations WHERE subject_id = $1",
+             FROM access_relations WHERE subject_id = $1 \
+             ORDER BY object_type, object_id",
         )
         .bind(subject_id)
         .fetch_all(&self.pool)
@@ -620,6 +621,26 @@ impl DocumentRepository for PostgresRepository {
         let event_id: i64 = event_row.get("id");
         let created_at: DateTime<Utc> = event_row.get("created_at");
 
+        // Maintain the profile summary in the same transaction as the update
+        // log. Compaction may delete old update rows later; the summary keeps
+        // the true count and newest event.
+        sqlx::query(
+            "INSERT INTO user_document_activity \
+                 (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+             VALUES ($1, $2, $3, $4, 1) \
+             ON CONFLICT (actor_id, document_id) DO UPDATE SET \
+                 last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
+                 last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
+                 activity_count = user_document_activity.activity_count + 1",
+        )
+        .bind(actor_id)
+        .bind(id)
+        .bind(event_id)
+        .bind(created_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to update member activity summary: {error}"))?;
+
         let projected_properties =
             projected_properties.map(|properties| Json(Value::Object(properties)));
         let materialize = since_snapshot.saturating_add(1) >= SNAPSHOT_INTERVAL;
@@ -769,27 +790,25 @@ impl DocumentRepository for PostgresRepository {
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<UserDocumentActivity>, String> {
+        // One row per (member, document) is maintained by `append_update`, so
+        // the profile only scans summary rows. The cursor is the document's
+        // `last_event_id`; applying it here (not to individual updates) keeps
+        // pages stable. Filtering to workspace pages happens before the limit,
+        // so table rows and checklist items can neither consume a page nor
+        // hide later pages.
         let rows = sqlx::query(
-            "WITH activity AS ( \
-                 SELECT document_id, MAX(id) AS last_event_id, \
-                        MAX(created_at) AS last_activity_at, \
-                        COUNT(*) AS activity_count \
-                 FROM document_updates \
-                 WHERE actor_id = $1 \
-                 GROUP BY document_id \
-                 HAVING ($2::bigint IS NULL OR MAX(id) < $2) \
-                 ORDER BY MAX(id) DESC \
-                 LIMIT $3 \
-             ) \
-             SELECT a.last_event_id, a.last_activity_at, a.activity_count, \
+            "SELECT ua.last_event_id, ua.last_activity_at, ua.activity_count, \
                     d.id, d.created_at, d.updated_at, d.deleted_at, d.deleted_by, \
                     d.properties \
-             FROM activity a \
-             JOIN documents d ON d.id = a.document_id \
+             FROM user_document_activity ua \
+             JOIN documents d ON d.id = ua.document_id \
                  AND d.deleted_at IS NULL \
                  AND d.properties->>'content_type' = 'page' \
                  AND d.properties ? 'folder' \
-             ORDER BY a.last_event_id DESC",
+             WHERE ua.actor_id = $1 \
+               AND ua.last_event_id < COALESCE($2::bigint, 9223372036854775807) \
+             ORDER BY ua.last_event_id DESC \
+             LIMIT $3",
         )
         .bind(actor_id)
         .bind(before)

@@ -1,0 +1,440 @@
+//! Unified local workspace core.
+//!
+//! One WebAssembly module owns the CRDT documents, the portable SQL
+//! projection, the access model, and the GraphQL engine. JavaScript only
+//! supplies network updates, opaque snapshots, and UI queries.
+
+use std::collections::{HashMap, HashSet};
+
+use planrs_api::{AccessRelation as ApiAccessRelation, DocumentSummary as ApiDocumentSummary};
+use planrs_auth::{AccessControl, DocumentMeta, Role};
+use planrs_local_graphql::{DocumentInput, LocalGraphql, RelationInput};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::crdt::CrdtDocument;
+
+const CORE_SNAPSHOT_VERSION: u32 = 1;
+
+pub struct WorkspaceCore {
+    graphql: LocalGraphql,
+    documents: HashMap<String, CrdtDocument>,
+    relations: Vec<ApiAccessRelation>,
+    access: AccessControl,
+    role: Role,
+    offline_set: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CoreSnapshot {
+    version: u32,
+    graphql: Vec<u8>,
+    documents: Vec<(String, Vec<u8>)>,
+    relations: Vec<ApiAccessRelation>,
+    role: String,
+    offline_set: Vec<String>,
+}
+
+impl WorkspaceCore {
+    pub fn new() -> Self {
+        Self {
+            graphql: LocalGraphql::new(),
+            documents: HashMap::new(),
+            relations: Vec::new(),
+            access: AccessControl::new(Role::Member, Vec::new(), []),
+            role: Role::Member,
+            offline_set: Vec::new(),
+        }
+    }
+
+    pub fn import_workspace(
+        &mut self,
+        documents_json: &str,
+        relations_json: &str,
+        role: &str,
+        offline_set_json: &str,
+    ) -> Result<(), String> {
+        let documents: Vec<ApiDocumentSummary> =
+            serde_json::from_str(documents_json).map_err(|error| error.to_string())?;
+        let relations: Vec<ApiAccessRelation> =
+            serde_json::from_str(relations_json).map_err(|error| error.to_string())?;
+        let offline_set: Vec<String> = if offline_set_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(offline_set_json).map_err(|error| error.to_string())?
+        };
+        let role = Role::parse(role);
+        let filtered = filter_documents(&documents, &offline_set);
+
+        let document_inputs = filtered
+            .iter()
+            .map(|document| DocumentInput {
+                id: document.id.clone(),
+                created_at: document.created_at.clone(),
+                updated_at: document.updated_at.clone(),
+                deleted_at: document.deleted_at.clone(),
+                deleted_by: document.deleted_by.clone(),
+                properties: serde_json::to_string(&document.properties)
+                    .unwrap_or_else(|_| "{}".to_string()),
+            })
+            .collect::<Vec<_>>();
+        self.graphql.replace_documents(document_inputs)?;
+
+        let relation_inputs = relations
+            .iter()
+            .map(|relation| RelationInput {
+                subject_id: relation.subject_id.clone(),
+                object_type: relation.object_type.clone(),
+                object_id: relation.object_id.clone(),
+                relation: relation.relation.clone(),
+            })
+            .collect::<Vec<_>>();
+        self.graphql.replace_relations(relation_inputs)?;
+
+        self.relations = relations;
+        self.role = role;
+        self.offline_set = offline_set;
+        self.rebuild_access()?;
+        Ok(())
+    }
+
+    pub fn execute(&self, query: &str, variables_json: &str) -> String {
+        self.graphql.execute(query, variables_json, None)
+    }
+
+    pub fn apply_update(&mut self, document_id: &str, update: &[u8]) -> Result<bool, String> {
+        let document = self.documents.entry(document_id.to_string()).or_default();
+        document
+            .apply_update(update)
+            .map_err(|error| error.to_string())?;
+        let properties = document
+            .get_properties()
+            .map_err(|error| error.to_string())?;
+        let existing = self.graphql.document(document_id)?;
+        // The CRDT property map only contains user-owned keys (structural keys
+        // such as content_type/folder live in the projection). Merge so an
+        // update never drops the imported structural properties.
+        let mut merged = existing
+            .as_ref()
+            .and_then(|document| serde_json::from_str::<Value>(&document.properties).ok())
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        for (key, value) in properties {
+            merged.insert(key, value);
+        }
+        let properties_json = Value::Object(merged).to_string();
+        let now = chrono::Utc::now().to_rfc3339();
+        let created_at = existing
+            .as_ref()
+            .map(|document| document.created_at.clone())
+            .unwrap_or_else(|| now.clone());
+        self.graphql.upsert_document(DocumentInput {
+            id: document_id.to_string(),
+            created_at,
+            updated_at: now,
+            deleted_at: existing
+                .as_ref()
+                .and_then(|document| document.deleted_at.clone()),
+            deleted_by: existing
+                .as_ref()
+                .and_then(|document| document.deleted_by.clone()),
+            properties: properties_json,
+        })?;
+        Ok(true)
+    }
+
+    pub fn document_state(&self, document_id: &str) -> Vec<u8> {
+        self.documents
+            .get(document_id)
+            .map(CrdtDocument::encode_state)
+            .unwrap_or_default()
+    }
+
+    pub fn snapshot(&self) -> Result<Vec<u8>, String> {
+        let snapshot = CoreSnapshot {
+            version: CORE_SNAPSHOT_VERSION,
+            graphql: self.graphql.snapshot()?,
+            documents: self
+                .documents
+                .iter()
+                .map(|(id, document)| (id.clone(), document.encode_state()))
+                .collect(),
+            relations: self.relations.clone(),
+            role: self.role.as_str().to_string(),
+            offline_set: self.offline_set.clone(),
+        };
+        bincode::serialize(&snapshot).map_err(|error| error.to_string())
+    }
+
+    pub fn restore(&mut self, snapshot: &[u8]) -> bool {
+        let snapshot: CoreSnapshot = match bincode::deserialize(snapshot) {
+            Ok(snapshot) => snapshot,
+            Err(_) => return false,
+        };
+        if snapshot.version != CORE_SNAPSHOT_VERSION {
+            return false;
+        }
+        let graphql = match LocalGraphql::restore(&snapshot.graphql) {
+            Ok(graphql) => graphql,
+            Err(_) => return false,
+        };
+        let mut documents = HashMap::new();
+        for (id, state) in snapshot.documents {
+            let mut document = CrdtDocument::default();
+            if document.apply_update(&state).is_err() {
+                return false;
+            }
+            documents.insert(id, document);
+        }
+        self.graphql = graphql;
+        self.documents = documents;
+        self.relations = snapshot.relations;
+        self.role = Role::parse(&snapshot.role);
+        self.offline_set = snapshot.offline_set;
+        self.rebuild_access().is_ok()
+    }
+
+    pub fn can_read(&self, document_id: &str) -> bool {
+        self.access.can_read_document_id(document_id)
+    }
+
+    pub fn can_write(&self, document_id: &str) -> bool {
+        self.access.can_write_document_id(document_id)
+    }
+
+    pub fn can_read_folder(&self, key: &str) -> bool {
+        self.access.can_read_folder(key)
+    }
+
+    pub fn can_write_folder(&self, key: &str) -> bool {
+        self.access.can_write_folder(key)
+    }
+
+    fn rebuild_access(&mut self) -> Result<(), String> {
+        let documents = self.graphql.all_documents()?;
+        let mut metas = Vec::with_capacity(documents.len());
+        for document in documents {
+            let properties: Value = serde_json::from_str(&document.properties)
+                .unwrap_or_else(|_| Value::Object(Default::default()));
+            metas.push(DocumentMeta::from_properties(document.id, &properties));
+        }
+        let relations = self
+            .relations
+            .iter()
+            .map(|relation| planrs_auth::AccessRelation {
+                subject_id: relation.subject_id.clone(),
+                object_type: relation.object_type.clone(),
+                object_id: relation.object_id.clone(),
+                relation: relation.relation.clone(),
+            })
+            .collect::<Vec<_>>();
+        self.access = AccessControl::new(self.role, relations, metas);
+        Ok(())
+    }
+}
+
+impl Default for WorkspaceCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn filter_documents(
+    documents: &[ApiDocumentSummary],
+    offline_set: &[String],
+) -> Vec<ApiDocumentSummary> {
+    if offline_set.is_empty() {
+        return documents.to_vec();
+    }
+    let by_id = documents
+        .iter()
+        .map(|document| (document.id.as_str(), document))
+        .collect::<HashMap<_, _>>();
+    let mut keep = offline_set.iter().cloned().collect::<HashSet<_>>();
+    for id in offline_set {
+        let mut current = by_id.get(id.as_str()).copied();
+        let mut depth = 0;
+        while let Some(document) = current {
+            if depth >= 16 {
+                break;
+            }
+            let parent = document
+                .properties
+                .get("parent")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if parent.is_empty() || !keep.insert(parent.to_string()) {
+                break;
+            }
+            current = by_id.get(parent).copied();
+            depth += 1;
+        }
+    }
+    documents
+        .iter()
+        .filter(|document| keep.contains(&document.id))
+        .cloned()
+        .collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+    use wasm_bindgen::prelude::*;
+
+    fn js_error(error: impl std::fmt::Display) -> JsValue {
+        JsValue::from_str(&error.to_string())
+    }
+
+    #[wasm_bindgen]
+    pub struct WorkspaceCore {
+        inner: super::WorkspaceCore,
+    }
+
+    #[wasm_bindgen]
+    impl WorkspaceCore {
+        #[wasm_bindgen(constructor)]
+        pub fn new() -> Self {
+            Self {
+                inner: super::WorkspaceCore::new(),
+            }
+        }
+
+        #[wasm_bindgen(js_name = importWorkspace)]
+        pub fn import_workspace(
+            &mut self,
+            documents_json: &str,
+            relations_json: &str,
+            role: &str,
+            offline_set_json: &str,
+        ) -> Result<(), JsValue> {
+            self.inner
+                .import_workspace(documents_json, relations_json, role, offline_set_json)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = execute)]
+        pub fn execute(&self, query: &str, variables_json: &str) -> String {
+            self.inner.execute(query, variables_json)
+        }
+
+        #[wasm_bindgen(js_name = applyUpdate)]
+        pub fn apply_update(
+            &mut self,
+            document_id: &str,
+            update: Vec<u8>,
+        ) -> Result<bool, JsValue> {
+            self.inner
+                .apply_update(document_id, &update)
+                .map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = documentState)]
+        pub fn document_state(&self, document_id: &str) -> Vec<u8> {
+            self.inner.document_state(document_id)
+        }
+
+        #[wasm_bindgen(js_name = snapshot)]
+        pub fn snapshot(&self) -> Result<Vec<u8>, JsValue> {
+            self.inner.snapshot().map_err(js_error)
+        }
+
+        #[wasm_bindgen(js_name = restore)]
+        pub fn restore(&mut self, snapshot: &[u8]) -> bool {
+            self.inner.restore(snapshot)
+        }
+
+        #[wasm_bindgen(js_name = canRead)]
+        pub fn can_read(&self, document_id: &str) -> bool {
+            self.inner.can_read(document_id)
+        }
+
+        #[wasm_bindgen(js_name = canWrite)]
+        pub fn can_write(&self, document_id: &str) -> bool {
+            self.inner.can_write(document_id)
+        }
+
+        #[wasm_bindgen(js_name = canReadFolder)]
+        pub fn can_read_folder(&self, key: &str) -> bool {
+            self.inner.can_read_folder(key)
+        }
+
+        #[wasm_bindgen(js_name = canWriteFolder)]
+        pub fn can_write_folder(&self, key: &str) -> bool {
+            self.inner.can_write_folder(key)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn document(id: &str, content_type: &str) -> ApiDocumentSummary {
+        ApiDocumentSummary {
+            id: id.to_string(),
+            created_at: "2026-11-26T00:00:00Z".to_string(),
+            updated_at: "2026-11-26T00:00:00Z".to_string(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({
+                "title": format!("Title {id}"),
+                "content_type": content_type,
+                "folder": "workspace"
+            }),
+        }
+    }
+
+    #[test]
+    fn core_owns_crdt_storage_access_and_graphql() {
+        let mut core = WorkspaceCore::new();
+        let documents = vec![document("doc-a", "page"), document("doc-b", "table")];
+        let relations = vec![ApiAccessRelation {
+            subject_id: "actor-a".to_string(),
+            object_type: "document".to_string(),
+            object_id: "doc-a".to_string(),
+            relation: "viewer".to_string(),
+        }];
+        core.import_workspace(
+            &serde_json::to_string(&documents).unwrap(),
+            &serde_json::to_string(&relations).unwrap(),
+            "member",
+            "[]",
+        )
+        .unwrap();
+
+        assert!(core.can_read("doc-a"));
+        assert!(!core.can_write("doc-a"));
+        assert!(!core.can_read("doc-b"));
+
+        let listed = core.execute("{ documents { items { id } } }", "");
+        assert!(listed.contains("doc-a"), "{listed}");
+        assert!(listed.contains("doc-b"), "{listed}");
+
+        let mut crdt = CrdtDocument::default();
+        crdt.set_property("title", json!("Updated title")).unwrap();
+        core.apply_update("doc-a", &crdt.encode_state()).unwrap();
+        let updated = core.execute("{ document(id: \"doc-a\") { title } }", "");
+        assert!(updated.contains("Updated title"), "{updated}");
+
+        let snapshot = core.snapshot().unwrap();
+        let mut restored = WorkspaceCore::new();
+        assert!(restored.restore(&snapshot));
+        let updated = restored.execute("{ document(id: \"doc-a\") { title } }", "");
+        assert!(updated.contains("Updated title"), "{updated}");
+
+        let offline = vec![document("doc-a", "page"), document("doc-b", "page")];
+        let mut scoped = WorkspaceCore::new();
+        scoped
+            .import_workspace(
+                &serde_json::to_string(&offline).unwrap(),
+                "[]",
+                "member",
+                "[\"doc-a\"]",
+            )
+            .unwrap();
+        let listed = scoped.execute("{ documents { items { id } } }", "");
+        assert!(listed.contains("doc-a"), "{listed}");
+        assert!(!listed.contains("doc-b"), "{listed}");
+    }
+}

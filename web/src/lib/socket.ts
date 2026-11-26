@@ -1,5 +1,7 @@
 import * as Y from 'yjs'
+import type { AccessRelation } from './types'
 import { ChunkAssembler, chunkFrames } from './chunks'
+import { applyWorkspaceCoreUpdate } from './workspaceCore'
 import {
   cacheDocumentInitial,
   cacheDocumentUpdate,
@@ -80,6 +82,16 @@ export interface AwarenessRequestMessage {
   document_id: string
 }
 
+/**
+ * Authoritative relation snapshot for this connection. Sent on connect and
+ * whenever an admin changes a grant; it keeps the local WASM auth model in
+ * sync without polling.
+ */
+export interface AccessChangedMessage {
+  type: 'access_changed'
+  relations: AccessRelation[]
+}
+
 export interface ErrorMessage {
   type: 'error'
   document_id?: string
@@ -94,6 +106,7 @@ export type ServerMessage =
   | UpdateAckMessage
   | AwarenessMessage
   | AwarenessRequestMessage
+  | AccessChangedMessage
   | ErrorMessage
 
 export interface SocketHandlers {
@@ -108,6 +121,7 @@ export interface SocketHandlers {
   onSubscribed?: (scope: string) => void
   onAwareness?: (update: Uint8Array) => void
   onAwarenessRequest?: () => void
+  onAccessChanged?: (relations: AccessRelation[]) => void
   onError?: (message: string) => void
 }
 
@@ -233,6 +247,8 @@ function serverSummary(message: ServerMessage): string {
       return `awareness ${message.update.length} B`
     case 'awareness_request':
       return 'awareness_request'
+    case 'access_changed':
+      return `access_changed ${message.relations.length} relations`
     case 'error':
       return `error: ${message.message}`
   }
@@ -272,6 +288,35 @@ class DocumentHub {
   private connecting = false
   private offline = false
   private readonly onlineHandler = () => this.reconnectNow()
+  private readonly accessHandlers = new Set<
+    (relations: AccessRelation[]) => void
+  >()
+
+  /**
+   * Register a connection-level access subscription. The server pushes a full
+   * relation snapshot on connect and after each grant change, even when no
+   * document is open.
+   */
+  registerAccessHandler(
+    handler: (relations: AccessRelation[]) => void,
+  ): () => void {
+    this.accessHandlers.add(handler)
+    this.ensureSocket()
+    return () => {
+      this.accessHandlers.delete(handler)
+      if (this.groups.size === 0 && this.accessHandlers.size === 0) {
+        this.closeSocket()
+      }
+    }
+  }
+
+  /** Reconnect after login/logout so the socket uses the new identity. */
+  reconnect(): void {
+    this.closeSocket()
+    if (this.accessHandlers.size > 0 || this.groups.size > 0) {
+      this.ensureSocket()
+    }
+  }
 
   subscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
     const key = groupKey(documentId, mode)
@@ -346,7 +391,9 @@ class DocumentHub {
       const candidate = remaining.find((entry) => entry.mode.kind !== 'sections')
       if (candidate) this.sendSubscribe(candidate)
     }
-    if (this.groups.size === 0) this.closeSocket()
+    if (this.groups.size === 0 && this.accessHandlers.size === 0) {
+      this.closeSocket()
+    }
   }
 
   sendCommand(documentId: string, message: Record<string, unknown>): void {
@@ -387,7 +434,13 @@ class DocumentHub {
   }
 
   private ensureSocket(): void {
-    if (this.ws || this.connecting || this.groups.size === 0) return
+    if (
+      this.ws ||
+      this.connecting ||
+      (this.groups.size === 0 && this.accessHandlers.size === 0)
+    ) {
+      return
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.onlineHandler)
       window.addEventListener('online', this.onlineHandler)
@@ -453,7 +506,12 @@ class DocumentHub {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer || this.groups.size === 0) return
+    if (
+      this.reconnectTimer ||
+      (this.groups.size === 0 && this.accessHandlers.size === 0)
+    ) {
+      return
+    }
     if (typeof navigator !== 'undefined' && !navigator.onLine) return
     const delay = this.reconnectDelay
     this.reconnectDelay = Math.min(this.reconnectDelay * 2, RECONNECT_MAX_MS)
@@ -464,7 +522,12 @@ class DocumentHub {
   }
 
   private reconnectNow(): void {
-    if (this.ws || this.groups.size === 0) return
+    if (
+      this.ws ||
+      (this.groups.size === 0 && this.accessHandlers.size === 0)
+    ) {
+      return
+    }
     this.clearReconnect()
     this.reconnectDelay = RECONNECT_BASE_MS
     this.ensureSocket()
@@ -600,7 +663,12 @@ class DocumentHub {
       )
       return
     }
+    const existingReplica = this.replica.get(documentId)
     this.applyReplica(documentId, update)
+    const replica = this.replica.get(documentId)
+    const coreUpdate =
+      existingReplica || !replica ? update : Y.encodeStateAsUpdate(replica)
+    void applyWorkspaceCoreUpdate(documentId, coreUpdate)
     for (const group of this.groups.values()) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind === 'sections') continue
@@ -688,6 +756,11 @@ class DocumentHub {
       case 'awareness_request':
         for (const socket of this.socketsForDocument(message.document_id)) {
           socket.hubAwarenessRequest()
+        }
+        break
+      case 'access_changed':
+        for (const handler of this.accessHandlers) {
+          handler(message.relations)
         }
         break
       case 'error': {
@@ -1138,6 +1211,22 @@ export class DocumentSocket {
   private log(direction: LogEntry['direction'], text: string): void {
     this.handlers.onLog?.({ at: Date.now(), direction, text })
   }
+}
+
+/**
+ * Subscribe to authoritative access relation snapshots. The connection is kept
+ * open even when no document socket is active, so grants and revocations reach
+ * the WASM authorization model immediately.
+ */
+export function subscribeAccess(
+  handler: (relations: AccessRelation[]) => void,
+): () => void {
+  return hub.registerAccessHandler(handler)
+}
+
+/** Force a fresh authenticated connection (login, logout, public mode). */
+export function reconnectAccess(): void {
+  hub.reconnect()
 }
 
 export function parseSections(text: string): string[] {

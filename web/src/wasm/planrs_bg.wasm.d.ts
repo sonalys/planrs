@@ -3,6 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
 export const __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
+export const __wbg_workspacecore_free: (a: number, b: number) => void;
 export const authModel: (a: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
 export const verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -33,6 +34,17 @@ export const wasmcrdtdocument_setPageSections: (a: number, b: number, c: number,
 export const wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_snapshot: (a: number, b: number) => void;
+export const workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const workspacecore_canRead: (a: number, b: number, c: number) => number;
+export const workspacecore_canReadFolder: (a: number, b: number, c: number) => number;
+export const workspacecore_canWrite: (a: number, b: number, c: number) => number;
+export const workspacecore_canWriteFolder: (a: number, b: number, c: number) => number;
+export const workspacecore_documentState: (a: number, b: number, c: number, d: number) => void;
+export const workspacecore_execute: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const workspacecore_importWorkspace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const workspacecore_new: () => number;
+export const workspacecore_restore: (a: number, b: number, c: number) => number;
+export const workspacecore_snapshot: (a: number, b: number) => void;
 export const __wbindgen_export: (a: number) => void;
 export const __wbindgen_export2: () => number;
 export const __wbindgen_externrefs: WebAssembly.Table;
