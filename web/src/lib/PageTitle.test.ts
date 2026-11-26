@@ -80,10 +80,11 @@ describe('PageTitle', () => {
     expect(oncommit).toHaveBeenCalledOnce()
   })
 
-  it('disables the icon button for read-only pages', () => {
-    setup('📄 Hello', false)
-    expect(
-      screen.getByRole('button', { name: 'Change page icon' }),
-    ).toBeDisabled()
+  it('disables the icon button for read-only pages', async () => {
+    const { oniconclick } = setup('📄 Hello', false)
+    const button = screen.getByRole('button', { name: 'Change page icon' })
+    expect(button).toBeDisabled()
+    await userEvent.click(button)
+    expect(oniconclick).not.toHaveBeenCalled()
   })
 })

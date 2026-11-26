@@ -4137,6 +4137,12 @@ button:disabled {
   background: var(--hover);
 }
 
+.folder-icon.static,
+.folder-icon.static:hover {
+  background: transparent;
+  cursor: default;
+}
+
 .emoji-picker-backdrop {
   position: fixed;
   inset: 0;

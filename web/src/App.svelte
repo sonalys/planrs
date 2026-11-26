@@ -3405,6 +3405,7 @@
     value: string,
     source: 'input' | 'shortcut',
   ): void {
+    if (!pageCanWrite) return
     titleDraft.value = value
     if (source === 'input') scheduleTitleCommit()
   }
@@ -3414,6 +3415,7 @@
   }
 
   function openFolderIconPicker(event: Event, folderId: string): void {
+    if (!isAdmin) return
     emojiDrawer.openFor(event.currentTarget as HTMLElement, {
       kind: 'folder',
       folderId,
@@ -3421,6 +3423,7 @@
   }
 
   async function setPageIcon(id: DocumentId, emoji: string): Promise<void> {
+    if (!canWriteLocally(id)) return
     const base =
       id === selectedId && initialLoaded
         ? titleDraft.value
@@ -3439,6 +3442,7 @@
     folderId: string,
     emoji: string,
   ): Promise<void> {
+    if (!isAdmin) return
     const tree = cloneTree(indexTree)
     const node = findNodeAtPath(tree.nodes, folderId)
     if (!node || node.icon === emoji) return
@@ -3864,6 +3868,7 @@
   }
 
   function openNewChecklistEntryEditor(): void {
+    if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
       showNotice('You have read-only access to this checklist.')
       return
@@ -3884,6 +3889,11 @@
   }
 
   function openEditChecklistEntryEditor(item: ChecklistItemState): void {
+    if (!requirePageWrite()) return
+    if (!checklistItemCanWrite(item)) {
+      showNotice('You have read-only access to this checklist item.')
+      return
+    }
     if (
       checklistEntryEditor?.mode === 'edit' &&
       checklistEntryEditor.key === item.key
@@ -4871,7 +4881,7 @@
   }
 
   function dragOverTableColumn(event: DragEvent, columnId: string): void {
-    if (!tableColumnDrag) return
+    if (!pageCanWrite || !tableColumnDrag) return
     const column = tableConfig.columns.find((entry) => entry.id === columnId)
     if (!column || column.id === tableColumnDrag) return
     event.preventDefault()
@@ -4885,7 +4895,7 @@
   }
 
   function dropTableColumn(event: DragEvent, columnId: string): void {
-    if (!tableColumnDrag) return
+    if (!pageCanWrite || !tableColumnDrag) return
     const column = tableConfig.columns.find((entry) => entry.id === columnId)
     if (!column) return
     event.preventDefault()
@@ -4905,6 +4915,7 @@
     targetId: ColumnId,
     after: boolean,
   ): void {
+    if (!requirePageWrite()) return
     const columns = reorderItems(
       tableConfig.columns,
       tableConfig.columns.findIndex((column) => column.id === sourceId),
@@ -4962,7 +4973,7 @@
   }
 
   function dragOverTableRow(event: DragEvent, rowRef: TableRowKey): void {
-    if (!tableRowDrag || tableRowDrag === rowRef) return
+    if (!pageCanWrite || !tableRowDrag || tableRowDrag === rowRef) return
     event.preventDefault()
     event.stopPropagation()
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -4974,7 +4985,7 @@
   }
 
   function dropTableRow(event: DragEvent, rowRef: TableRowKey): void {
-    if (!tableRowDrag) return
+    if (!pageCanWrite || !tableRowDrag) return
     event.preventDefault()
     event.stopPropagation()
     const sourceRef = tableRowDrag
@@ -4992,6 +5003,7 @@
     targetRef: TableRowKey,
     after: boolean,
   ): void {
+    if (!requirePageWrite()) return
     const rows = reorderItems(
       tableConfig.rows,
       tableConfig.rows.findIndex((row) => row.$ref === sourceRef),
@@ -5383,6 +5395,10 @@
     key: string,
     offset: number,
   ): Promise<void> {
+    if (!pageCanWrite || !checklistSourceCanWrite()) {
+      showNotice('You have read-only access to this checklist.')
+      return
+    }
     const index = checklistRefs.findIndex((item) => item.key === key)
     const targetId = checklistRefs[index]?.annotation.$ref
     const items = moveItemByOffset(
@@ -9851,6 +9867,7 @@
   {#if column}
     {@const cellValue = tableCellValue(row.$ref, column)}
     {@const editing =
+      pageCanWrite &&
       tableCellEdit?.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -9859,21 +9876,25 @@
       class="table-cell"
       class:is-editing={editing}
       data-table-cell={tableCellKey(row.$ref, column.id)}
-      role={editing ? undefined : 'button'}
-      tabindex={editing ? -1 : 0}
-      onclick={(event) => {
-        if (editing) return
-        const target = event.target as HTMLElement | null
-        if (target?.closest('a, button, input, select, textarea')) return
-        startTableCellEdit(row.$ref, column)
-      }}
-      onkeydown={(event) => {
-        if (editing || event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          startTableCellEdit(row.$ref, column)
-        }
-      }}
+      role={pageCanWrite && !editing ? 'button' : undefined}
+      tabindex={pageCanWrite && !editing ? 0 : -1}
+      onclick={pageCanWrite
+        ? (event) => {
+            if (editing) return
+            const target = event.target as HTMLElement | null
+            if (target?.closest('a, button, input, select, textarea')) return
+            startTableCellEdit(row.$ref, column)
+          }
+        : undefined}
+      onkeydown={pageCanWrite
+        ? (event) => {
+            if (editing || event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              startTableCellEdit(row.$ref, column)
+            }
+          }
+        : undefined}
     >
       {#if cellValue === undefined}
         <span class="muted">—</span>
@@ -10640,19 +10661,28 @@
                       handleFolderClick(event, row.folder)
                     }}
                   >
-                    <button
-                      type="button"
-                      class="page-list-icon folder-icon"
-                      title="Change folder icon"
-                      aria-label={`Change icon for ${row.folder.name}`}
-                      onclick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        openFolderIconPicker(event, row.folder.id)
-                      }}
-                    >
-                      {row.folder.icon}
-                    </button>
+                    {#if isAdmin}
+                      <button
+                        type="button"
+                        class="page-list-icon folder-icon"
+                        title="Change folder icon"
+                        aria-label={`Change icon for ${row.folder.name}`}
+                        onclick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          openFolderIconPicker(event, row.folder.id)
+                        }}
+                      >
+                        {row.folder.icon}
+                      </button>
+                    {:else}
+                      <span
+                        class="page-list-icon folder-icon static"
+                        aria-hidden="true"
+                      >
+                        {row.folder.icon}
+                      </span>
+                    {/if}
                     <span class="page-list-title">{row.folder.name}</span>
                     {#if selectedFolderIds.includes(row.folder.id)}
                       <span class="selection-check" aria-hidden="true">✓</span>
@@ -11530,7 +11560,8 @@
                       editor={checklistEntryEditor}
                       dragKey={checklistDragKey}
                       drop={checklistDrop}
-                      canWriteSource={checklistSourceCanWrite}
+                      canWriteSource={() =>
+                        pageCanWrite && checklistSourceCanWrite()}
                       itemCanWrite={checklistItemCanWrite}
                       collaborationFor={collaborationFor}
                       linkOptions={linkOptions}

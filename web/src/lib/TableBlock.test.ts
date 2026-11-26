@@ -129,6 +129,28 @@ describe('TableBlock', () => {
     expect(onRowDrop).toHaveBeenCalledWith(expect.anything(), documentRow)
   })
 
+  it('does not forward drag events for read-only pages', async () => {
+    const {
+      onColumnDragOver,
+      onColumnDrop,
+      onRowDragOver,
+      onRowDrop,
+    } = setup({ pageCanWrite: false })
+    const header = screen.getByRole('columnheader', { name: 'Priority' })
+    const row = screen.getByText('Cell 1').closest('tr')
+    if (!row) throw new Error('row not found')
+
+    await fireEvent.dragOver(header)
+    await fireEvent.drop(header)
+    await fireEvent.dragOver(row)
+    await fireEvent.drop(row)
+
+    expect(onColumnDragOver).not.toHaveBeenCalled()
+    expect(onColumnDrop).not.toHaveBeenCalled()
+    expect(onRowDragOver).not.toHaveBeenCalled()
+    expect(onRowDrop).not.toHaveBeenCalled()
+  })
+
   it('marks dragged and drop-target columns', () => {
     const columnId = newColumnId()
     setup({

@@ -59,9 +59,12 @@
                   !columnDrop.after}
                 class:drop-after={columnDrop?.columnId === header.column.id &&
                   columnDrop.after}
-                ondragover={(event) =>
-                  onColumnDragOver(event, header.column.id)}
-                ondrop={(event) => onColumnDrop(event, header.column.id)}
+                ondragover={pageCanWrite
+                  ? (event) => onColumnDragOver(event, header.column.id)
+                  : undefined}
+                ondrop={pageCanWrite
+                  ? (event) => onColumnDrop(event, header.column.id)
+                  : undefined}
               >
                 <FlexRender {header} />
               </th>
@@ -78,8 +81,12 @@
             !rowDrop.after}
           class:drop-after={rowDrop?.rowRef === row.original.$ref &&
             rowDrop.after}
-          ondragover={(event) => onRowDragOver(event, row.original.$ref)}
-          ondrop={(event) => onRowDrop(event, row.original.$ref)}
+          ondragover={pageCanWrite
+            ? (event) => onRowDragOver(event, row.original.$ref)
+            : undefined}
+          ondrop={pageCanWrite
+            ? (event) => onRowDrop(event, row.original.$ref)
+            : undefined}
         >
           {#each row.getAllCells() as cell (cell.id)}
             <td class:table-tools-cell={cell.column.id === '__tools'}>
