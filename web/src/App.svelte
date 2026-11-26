@@ -28,6 +28,8 @@
   import PopupForm from './lib/PopupForm.svelte'
   import PageTitle from './lib/PageTitle.svelte'
   import Icon from './lib/Icon.svelte'
+  import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
+  import ShareOptions from './lib/ShareOptions.svelte'
   import ChecklistBlock from './lib/ChecklistBlock.svelte'
   import TableBlock from './lib/TableBlock.svelte'
   import ViewTableBlock from './lib/ViewTableBlock.svelte'
@@ -8153,13 +8155,14 @@
       : 'Offline — showing cached sharing state.'
     shareRelations = {}
     shareDraft.publish({})
-    if (networkOnline) await loadUsers()
+    if (networkOnline) void loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
       const relations = await workspace.objectRelations(
         target.kind,
         target.id,
       )
+      if (!shareTarget || shareTarget.id !== target.id) return
       const map: Record<string, string> = {}
       for (const relation of relations) {
         map[relation.subject_id] = relation.relation
@@ -10591,19 +10594,12 @@
                       <span class="selection-check" aria-hidden="true">✓</span>
                     {/if}
                   </div>
-                  <button
-                    type="button"
-                    class="page-list-menu"
+                  <SidebarMenuButton
+                    label={`Folder menu for ${row.folder.name}`}
                     title="Folder menu"
-                    aria-label={`Folder menu for ${row.folder.name}`}
-                    onclick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      openFolderContextMenu(event, row.folder.id)
-                    }}
-                  >
-                    <Icon name="more" />
-                  </button>
+                    onopen={(event) =>
+                      openFolderContextMenu(event, row.folder.id)}
+                  />
                 </div>
               {/if}
             {:else if row.kind === 'new-folder'}
@@ -10657,19 +10653,12 @@
                       <span class="selection-check" aria-hidden="true">✓</span>
                     {/if}
                   </button>
-                  <button
-                    type="button"
-                    class="page-list-menu"
+                  <SidebarMenuButton
+                    label={`Page menu for ${pageTitle(row.page.id)}`}
                     title="Page menu"
-                    aria-label={`Page menu for ${pageTitle(row.page.id)}`}
-                    onclick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      openPageContextMenu(event, row.page.id, row.folderId)
-                    }}
-                  >
-                    <Icon name="more" />
-                  </button>
+                    onopen={(event) =>
+                      openPageContextMenu(event, row.page.id, row.folderId)}
+                  />
                 </div>
               {/if}
             {/if}
@@ -12696,58 +12685,18 @@
     {#if shareNotice}
       <p class="muted small">{shareNotice}</p>
     {/if}
-    {#if usersLoading}
-      <p class="muted">Loading users…</p>
-    {:else}
-      <ul class="share-list">
-        <li class="share-row public-share-row">
-          <div class="user-identity">
-            <strong>Anyone with the link</strong>
-            <span class="muted small">Public access</span>
-          </div>
-          <select
-            aria-label="Public access"
-            value={shareDraft.value['*'] ?? ''}
-            disabled={shareSaving}
-            onchange={(event) =>
-              setShareDraft('*', event.currentTarget.value)}
-          >
-            <option value="">No public access</option>
-            <option value="viewer">Can view</option>
-            <option value="editor">Can edit</option>
-            <option value="blocked">Blocked</option>
-          </select>
-        </li>
-        {#each managedUsers as user (user.id)}
-          <li class="share-row">
-            <div class="user-identity">
-              <button
-                type="button"
-                class="inline-user-link user-name-link"
-                onclick={() => openUserProfile(user.id)}
-              >
-                {user.username}
-              </button>
-              <span class="muted small">
-                {user.role}{user.id === session?.user_id ? ' · you' : ''}
-              </span>
-            </div>
-            <select
-              aria-label={`Access for ${user.username}`}
-              value={shareDraft.value[user.id] ?? ''}
-              disabled={shareSaving}
-              onchange={(event) =>
-                setShareDraft(user.id, event.currentTarget.value)}
-            >
-              <option value="">Inherited / no direct access</option>
-              <option value="viewer">Can view</option>
-              <option value="editor">Can edit</option>
-              <option value="blocked">Blocked</option>
-            </select>
-          </li>
-        {/each}
-      </ul>
-    {/if}
+    <ShareOptions
+      publicRelation={shareDraft.value['*'] ?? ''}
+      users={managedUsers}
+      relations={shareDraft.value}
+      currentUserId={session?.user_id}
+      saving={shareSaving}
+      loading={usersLoading}
+      error={usersError}
+      onPublicChange={(relation) => setShareDraft('*', relation)}
+      onUserChange={(id, relation) => setShareDraft(id, relation)}
+      onOpenUser={openUserProfile}
+    />
     <div class="share-footer">
       <span class="muted small">
         Unsaved changes are discarded when you close this dialog.
