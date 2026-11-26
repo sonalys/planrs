@@ -3,5 +3,6 @@
   "entry": ["public/sw.js"],
   "project": ["src/**/*.{ts,js,svelte}", "public/**/*.js"],
   "ignore": ["src/wasm/**"],
-  "ignoreBinaries": ["wasm-bindgen"]
+  "ignoreBinaries": ["wasm-bindgen"],
+  "ignoreDependencies": ["@vitest/browser"]
 }

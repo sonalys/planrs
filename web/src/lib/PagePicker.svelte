@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import { fuzzyScore } from './search'
   import type { DocumentId } from './ids'
 
@@ -32,6 +32,8 @@
   let query = $state('')
   let dropUp = $state(false)
   let input = $state<HTMLInputElement | null>(null)
+  let root = $state<HTMLDivElement | null>(null)
+  let focusTimer: ReturnType<typeof setTimeout> | null = null
 
   let selected = $derived(options.find((option) => option.id === value) ?? null)
   let filtered = $derived.by(() => {
@@ -75,7 +77,44 @@
     open = false
     query = ''
     dropUp = false
+    if (focusTimer !== null) {
+      clearTimeout(focusTimer)
+      focusTimer = null
+    }
   }
+
+  function closeIfFocusLeft(): void {
+    focusTimer = null
+    if (!open) return
+    const active = document.activeElement
+    if (active instanceof Node && root?.contains(active)) return
+    closePicker()
+  }
+
+  function handleFocusOut(event: FocusEvent): void {
+    if (!open) return
+    const next = event.relatedTarget
+    if (next instanceof Node && root?.contains(next)) return
+    if (next === null) {
+      // Replacing the trigger with the search input briefly moves focus to the
+      // document. Let the input claim focus before deciding to close.
+      if (focusTimer !== null) clearTimeout(focusTimer)
+      focusTimer = setTimeout(closeIfFocusLeft, 0)
+      return
+    }
+    closePicker()
+  }
+
+  function handleWindowPointerDown(event: PointerEvent): void {
+    if (!open) return
+    const target = event.target
+    if (target instanceof Node && root?.contains(target)) return
+    closePicker()
+  }
+
+  onDestroy(() => {
+    if (focusTimer !== null) clearTimeout(focusTimer)
+  })
 
   function choose(id: DocumentId): void {
     onchange(id)
@@ -104,15 +143,13 @@
   })
 </script>
 
+<svelte:window onpointerdown={handleWindowPointerDown} />
+
 <div
+  bind:this={root}
   class="page-picker"
   class:disabled
-  onfocusout={(event) => {
-    if (!open) return
-    const next = event.relatedTarget
-    if (next instanceof Node && event.currentTarget.contains(next)) return
-    closePicker()
-  }}
+  onfocusout={handleFocusOut}
 >
   {#if open}
     <div class="page-picker-control">

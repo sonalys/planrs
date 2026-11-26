@@ -1,0 +1,84 @@
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import PagePicker from './PagePicker.svelte'
+import { documentId } from './ids'
+
+const pages = [
+  { id: documentId('0190a000-0000-7000-8000-000000000101'), title: 'Roadmap' },
+  {
+    id: documentId('0190a000-0000-7000-8000-000000000102'),
+    title: 'Release tracker',
+  },
+  {
+    id: documentId('0190a000-0000-7000-8000-000000000103'),
+    title: 'Launch checklist',
+  },
+]
+
+function setup(overrides: Record<string, unknown> = {}) {
+  const onchange = vi.fn()
+  render(PagePicker, {
+    value: null,
+    options: pages,
+    ariaLabel: 'Search pages',
+    onchange,
+    ...overrides,
+  })
+  return { onchange }
+}
+
+async function openPicker(): Promise<HTMLElement> {
+  await userEvent.click(screen.getByRole('button', { name: 'Search pages' }))
+  return screen.getByRole('listbox')
+}
+
+describe('PagePicker', () => {
+  it('opens a menu of page options and applies the chosen page', async () => {
+    const { onchange } = setup()
+    const menu = await openPicker()
+
+    expect(
+      within(menu)
+        .getAllByRole('option')
+        .map((option) => option.textContent?.trim()),
+    ).toEqual(['Roadmap', 'Release tracker', 'Launch checklist'])
+
+    await userEvent.click(
+      within(menu).getByRole('option', { name: 'Release tracker' }),
+    )
+
+    expect(onchange).toHaveBeenCalledWith(pages[1]?.id)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('filters options by title and selects the first match with Enter', async () => {
+    const { onchange } = setup()
+    await openPicker()
+
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Search pages' }),
+      'launch{Enter}',
+    )
+
+    expect(onchange).toHaveBeenCalledWith(pages[2]?.id)
+  })
+
+  it('closes when the user presses Escape', async () => {
+    setup()
+    await openPicker()
+
+    await userEvent.keyboard('{Escape}')
+
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('closes when the user taps outside the picker', async () => {
+    setup()
+    await openPicker()
+
+    await fireEvent.pointerDown(document.body)
+
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+})

@@ -1,0 +1,86 @@
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import Breadcrumb from './Breadcrumb.svelte'
+import { documentId } from './ids'
+
+const documents = [
+  {
+    id: documentId('0190a000-0000-7000-8000-000000000201'),
+    label: 'Roadmap',
+  },
+  {
+    id: documentId('0190a000-0000-7000-8000-000000000202'),
+    label: 'Release tracker',
+  },
+]
+
+function setup(overrides: Record<string, unknown> = {}) {
+  const onselect = vi.fn()
+  const onopenpage = vi.fn()
+  render(Breadcrumb, {
+    items: [
+      { id: 'workspace', label: 'planrs', icon: '🏠' },
+      {
+        id: 'workspace/projects',
+        label: 'Projects',
+        icon: '🚀',
+        documents,
+      },
+      { id: 'workspace/projects/current', label: 'Roadmap' },
+    ],
+    onselect,
+    onopenpage,
+    ...overrides,
+  })
+  return { onselect, onopenpage }
+}
+
+async function openMenu(): Promise<HTMLElement> {
+  await userEvent.click(
+    screen.getByRole('button', { name: 'List documents in Projects' }),
+  )
+  return screen.getByRole('menu', { name: 'Documents in Projects' })
+}
+
+describe('Breadcrumb document menu', () => {
+  it('opens the folder menu and selects a document', async () => {
+    const { onopenpage } = setup()
+    const menu = await openMenu()
+
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(['Roadmap', 'Release tracker'])
+
+    await userEvent.click(
+      within(menu).getByRole('menuitem', { name: 'Release tracker' }),
+    )
+
+    expect(onopenpage).toHaveBeenCalledWith(documents[1]?.id)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('toggles closed when the same folder trigger is used again', async () => {
+    setup()
+    await openMenu()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'List documents in Projects' }),
+    )
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('closes when the user clicks outside or presses Escape', async () => {
+    setup()
+    await openMenu()
+    await userEvent.click(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    await openMenu()
+    await fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+})

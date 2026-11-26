@@ -128,8 +128,8 @@ reserved for relinking properties and view sources.
   a context menu. Page and folder icons can be changed from the context menu
   with a searchable emoji picker; a page icon is the leading emoji in its name.
   Options are context-sensitive: for example,
-  **Open page** is hidden for the page already open, **New subfolder** is hidden
-  while a subfolder input is already open there, and **Delete folder** is hidden
+  **New subfolder** is hidden while a subfolder input is already open there,
+  and **Delete folder** is hidden
   for the last root folder.
 
 ### Why folders are not documents
@@ -660,6 +660,25 @@ rich-text editor) are precached on install.
 Log in with the bootstrap user printed in the server log, or any user
 already in the development database.
 
+### Storybook and interaction tests
+
+Storybook covers the menus and editors whose touch behavior differs from a
+normal click:
+
+```sh
+cd web
+bun run storybook       # http://localhost:6006
+bun run build:storybook # static site in storybook-static/
+bun run test:browser    # real Chromium hit-testing tests
+```
+
+The browser tests use `@vitest/browser` with Playwright. They open menus,
+assert that every option is rendered, and click options through the browser's
+real hit testing so an overlapping backdrop, stale layer, or wrong z-index
+fails the test instead of silently sending the click to another element.
+Set `CHROMIUM_PATH` to choose a browser binary; otherwise the tests use
+`/usr/bin/chromium-browser` or Playwright's bundled Chromium.
+
 ## First run
 
 Server onboarding seeds the demo workspace when it creates the bootstrap admin,
@@ -758,8 +777,13 @@ version in `Cargo.lock` (currently 0.2.130).
 ## Checks
 
 ```sh
-bun run check       # svelte-check + tsc, including unused locals/parameters
-bun run lint:dead   # Knip: unused files, exports, types, and dependencies
-bun run test
+bun run check        # svelte-check + tsc, including unused locals/parameters
+bun run lint:dead    # Knip: unused files, exports, types, and dependencies
+bun run test         # jsdom unit and component tests
+bun run test:browser # Chromium menu open/select and z-index tests
 bun run build
+bun run build:storybook
 ```
+
+`make verify` runs the full check set, the production web build, the browser
+interaction tests, and the Storybook build.

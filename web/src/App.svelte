@@ -29,6 +29,7 @@
   import PageTitle from './lib/PageTitle.svelte'
   import Icon from './lib/Icon.svelte'
   import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
+  import ContextMenu from './lib/ContextMenu.svelte'
   import ShareDialog from './lib/ShareDialog.svelte'
   import RemoteTextSelection from './lib/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
@@ -8766,7 +8767,6 @@
   function pageMenuVisible(pageId: DocumentId, folderId: string): boolean {
     const folder = findFolderById(pageTree, folderId)
     return pageMenuAvailable({
-      current: selectedId === pageId,
       writable: isAdmin || canWriteReference(pageId),
       canCreatePage:
         !!folder &&
@@ -12185,23 +12185,12 @@
 
 {#if contextMenu}
   {@const menu = contextMenu}
-  <button
-    type="button"
-    class="context-menu-backdrop"
-    aria-label="Close context menu"
-    onclick={closeContextMenu}
-  ></button>
-  <div
-    class="context-menu"
-    style={`left: ${menu.x}px; top: ${menu.y}px`}
-    role="menu"
-    tabindex="-1"
-    oncontextmenu={(event) => {
-      event.preventDefault()
-      event.stopPropagation()
-    }}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    title={contextMenuTitle(menu.target)}
+    onclose={closeContextMenu}
   >
-    <div class="context-menu-title">{contextMenuTitle(menu.target)}</div>
     {#if menu.target.kind === 'page'}
       {@const target = menu.target}
       {@const pageFolder = findFolderById(pageTree, target.folderId)}
@@ -12209,7 +12198,6 @@
         isAdmin || canWriteReference(target.pageId)}
       {@const canRenamePage =
         pageWritable && renamingPageId !== target.pageId}
-      {@const canOpenPage = selectedId !== target.pageId}
       {@const canCreatePageHere =
         !!pageFolder &&
         canWriteFolderKey(pageFolder.filter.folder) &&
@@ -12250,18 +12238,6 @@
           }}
         >
           Rename page
-        </button>
-      {/if}
-      {#if canOpenPage}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageId = target.pageId
-            closeContextMenu()
-            void selectPage(pageId)
-          }}
-        >
-          Open page
         </button>
       {/if}
       {#if canCreatePageHere}
@@ -12516,7 +12492,7 @@
         </button>
       {/if}
     {/if}
-  </div>
+  </ContextMenu>
 {/if}
 
 {#if emojiDrawer.open}

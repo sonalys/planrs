@@ -7,3 +7,5 @@ target
 **/node_modules
 web/dist
 README.md
+web/storybook-static
+web/.vitest
