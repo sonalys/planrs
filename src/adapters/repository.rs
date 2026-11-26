@@ -26,6 +26,12 @@ impl InMemoryUserRepository {
     }
 }
 
+impl Default for InMemoryUserRepository {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait::async_trait]
 impl UserRepository for InMemoryUserRepository {
     async fn create_user(&self, user: &User) -> Result<(), String> {
@@ -216,6 +222,12 @@ impl InMemoryOnboardingRepository {
     }
 }
 
+impl Default for InMemoryOnboardingRepository {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait::async_trait]
 impl OnboardingRepository for InMemoryOnboardingRepository {
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
@@ -327,11 +339,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 created_at: document.created_at,
                 updated_at: document.updated_at,
                 deleted_at: document.deleted_at,
-                deleted_by: document.deleted_by.clone(),
+                deleted_by: document.deleted_by,
                 properties: document.properties.clone(),
             })
             .collect::<Vec<_>>();
-        results.sort_by(|left, right| right.id.cmp(&left.id));
+        results.sort_by_key(|left| std::cmp::Reverse(left.id));
         results.truncate(limit as usize);
         Ok(results)
     }
@@ -363,7 +375,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             created_at: document.created_at,
             updated_at: document.updated_at,
             deleted_at: document.deleted_at,
-            deleted_by: document.deleted_by.clone(),
+            deleted_by: document.deleted_by,
             properties: document.properties.clone(),
         }))
     }
@@ -472,9 +484,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let author = document.events.first();
         let last_editor = document.events.last();
         Ok(Some(DocumentActivity {
-            author_id: author.map(|event| event.actor_id.clone()),
+            author_id: author.map(|event| event.actor_id),
             author_at: author.map(|event| event.created_at),
-            last_editor_id: last_editor.map(|event| event.actor_id.clone()),
+            last_editor_id: last_editor.map(|event| event.actor_id),
             last_editor_at: last_editor.map(|event| event.created_at),
         }))
     }
@@ -505,7 +517,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                         created_at: document.created_at,
                         updated_at: document.updated_at,
                         deleted_at: document.deleted_at,
-                        deleted_by: document.deleted_by.clone(),
+                        deleted_by: document.deleted_by,
                         properties: document.properties.clone(),
                     },
                     last_activity_at: latest.created_at,
@@ -514,7 +526,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 })
             })
             .collect::<Vec<_>>();
-        results.sort_by(|left, right| right.last_event_id.cmp(&left.last_event_id));
+        results.sort_by_key(|left| std::cmp::Reverse(left.last_event_id));
         results.truncate(limit as usize);
         Ok(results)
     }
@@ -545,7 +557,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 created_at: document.created_at,
                 updated_at: document.updated_at,
                 deleted_at: document.deleted_at,
-                deleted_by: document.deleted_by.clone(),
+                deleted_by: document.deleted_by,
                 properties: document.properties.clone(),
             })
             .collect::<Vec<_>>();
@@ -585,7 +597,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             created_at: document.created_at,
             updated_at: document.updated_at,
             deleted_at: document.deleted_at,
-            deleted_by: document.deleted_by.clone(),
+            deleted_by: document.deleted_by,
             properties: document.properties.clone(),
         }))
     }

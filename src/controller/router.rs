@@ -331,7 +331,7 @@ async fn create_user(
         .password(payload.password)
         .build()
         .with_role(&role);
-    let id = user.id.clone();
+    let id = user.id;
     match state.dependencies.user_repository.create_user(&user).await {
         Ok(()) => {
             if let Err(error) = state
@@ -439,7 +439,7 @@ async fn update_user(
         None => existing.role.clone(),
     };
     let updated = ports::repository::User {
-        id: existing.id.clone(),
+        id: existing.id,
         username: username.clone(),
         password_hash,
         role: role.clone(),
@@ -3110,7 +3110,7 @@ mod tests {
             .username("alice".to_string())
             .password("correct-password".to_string())
             .build();
-        let user_id = user.id.clone();
+        let user_id = user.id;
         user_repository.create_user(&user).await.unwrap();
 
         let state = Arc::new(AppState {
@@ -3191,7 +3191,7 @@ mod tests {
             .await
             .unwrap();
         let caller = Some(Extension(AuthenticatedUser {
-            user_id: alice_id.clone(),
+            user_id: alice_id,
             username: "alice".to_string(),
             role: "admin".to_string(),
         }));
