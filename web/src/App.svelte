@@ -903,6 +903,11 @@
   } | null>(null)
   let checklistMigrationPage = $state<string | null>(null)
   let pendingChecklistFocus = $state<string | null>(null)
+  let checklistDraft = $state<{
+    key: string
+    label: string
+    creating: boolean
+  } | null>(null)
   const ownedChecklistPages = new Set<string>()
   let tableDocValues = $state<Record<string, Record<string, unknown>>>({})
   let tableDocRedacted = $state<Record<string, boolean>>({})
@@ -3776,6 +3781,7 @@
     newPropertyType = 'string'
     closeChecklistEntryEditor()
     checklistMigrationPage = null
+    checklistDraft = null
     pendingChecklistFocus = null
     stopReferenceValueSubscriptions()
     richTextReferences = {}
@@ -4355,6 +4361,23 @@
     }
   })
 
+  $effect(() => {
+    const draft = checklistDraft
+    if (!draft) return
+    let cancelled = false
+    let attempts = 120
+    const attempt = () => {
+      if (cancelled || checklistDraft !== draft) return
+      if (focusChecklistDraftLabel()) return
+      attempts -= 1
+      if (attempts > 0) requestAnimationFrame(attempt)
+    }
+    requestAnimationFrame(attempt)
+    return () => {
+      cancelled = true
+    }
+  })
+
   async function updateLinkedChecklistArray(
     annotations: ReferenceAnnotation[],
   ): Promise<void> {
@@ -4467,7 +4490,7 @@
     }
   }
 
-  async function addChecklistItem(): Promise<void> {
+  function addChecklistItem(): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
       showNotice('You have read-only access to this checklist.')
@@ -4475,9 +4498,46 @@
     }
     if (!requireOnline('Adding a checklist item')) return
     if (!isTemplatePage) return
+    if (checklistDraft) {
+      void tick().then(() => focusChecklistDraftLabel())
+      return
+    }
+    checklistDraft = {
+      key: `draft:${crypto.randomUUID()}`,
+      label: '',
+      creating: false,
+    }
+  }
+
+  function focusChecklistDraftLabel(): boolean {
+    const editor = document.querySelector<HTMLElement>(
+      '[data-focus-key="checklist:draft"] .rich-text-content',
+    )
+    if (!editor) return false
+    if (document.activeElement === editor) return true
+    editor.focus()
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.collapse(false)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    return true
+  }
+
+  async function commitChecklistDraft(html: string): Promise<void> {
+    const draft = checklistDraft
+    if (!draft || draft.creating) return
+    const label = isRichTextEmpty(html) ? '' : html
+    const plain = richTextToPlainText(label)
+    if (plain.trim() === '') {
+      checklistDraft = null
+      return
+    }
+    draft.creating = true
     try {
       const reference = await createChecklistDocument(
-        '',
+        plain,
         false,
         checklistSourceId || selectedId || undefined,
       )
@@ -4493,8 +4553,9 @@
         ]
         applySectionValues([['checklist', items]])
       }
-      pendingChecklistFocus = reference.$ref
+      if (checklistDraft === draft) checklistDraft = null
     } catch (error) {
+      draft.creating = false
       editorError = errorText(error)
     }
   }
@@ -4801,6 +4862,12 @@
     return pageTitle(ref)
   }
 
+  const LOCAL_TABLE_ROW_PREFIX = 'local-row:'
+
+  function isLocalTableRow(rowRef: string): boolean {
+    return rowRef.startsWith(LOCAL_TABLE_ROW_PREFIX)
+  }
+
   function tableCellKey(rowRef: string, columnId: string): string {
     return `${rowRef}|${columnId}`
   }
@@ -5021,7 +5088,9 @@
   ): void {
     const required = new Set<string>()
     for (const config of configs) {
-      for (const row of config.rows) required.add(row.$ref)
+      for (const row of config.rows) {
+        if (!isLocalTableRow(row.$ref)) required.add(row.$ref)
+      }
       for (const cell of Object.values(config.cells)) {
         required.add(cell.$ref)
       }
@@ -5243,20 +5312,50 @@
     return document.id
   }
 
-  async function addTableRow(): Promise<void> {
-    if (!requirePageWrite()) return
-    if (!requireOnline('Adding a table row')) return
-    if (!tableSection) return
+  async function createTableRowPage(): Promise<void> {
+    const setup = tableCellSetup
+    if (!setup || !isLocalTableRow(setup.rowRef)) return
+    if (!requireOnline('Creating a row page')) return
+    setup.error = ''
     try {
       const id = await createTableRowDocument(selectedId ?? undefined)
-      await saveTableConfig({
-        ...tableConfig,
-        rows: [...tableConfig.rows, { $ref: id }],
-      })
-      tableRowSearch = null
+      const sourceRef = setup.rowRef
+      const rows = tableConfig.rows.map((row) =>
+        row.$ref === sourceRef ? { $ref: id } : row,
+      )
+      const cells: TableSectionConfig['cells'] = {}
+      for (const [key, cell] of Object.entries(tableConfig.cells)) {
+        const separator = key.indexOf('|')
+        const rowRef = separator >= 0 ? key.slice(0, separator) : key
+        const suffix = separator >= 0 ? key.slice(separator) : ''
+        cells[rowRef === sourceRef ? `${id}${suffix}` : key] = cell
+      }
+      const saved = await saveTableConfig({ ...tableConfig, rows, cells })
+      if (!saved) {
+        setup.error = 'Could not create the page.'
+        return
+      }
+      if (tableCellSetup !== setup) return
+      setup.rowRef = id
+      setup.anchor = `[data-table-cell="${CSS.escape(
+        tableCellKey(id, setup.columnId),
+      )}"]`
+      setup.docId = id
+      await loadTableCellFields(id)
     } catch (error) {
-      editorError = errorText(error)
+      setup.error = errorText(error)
     }
+  }
+
+  function addTableRow(): void {
+    if (!requirePageWrite()) return
+    if (!tableSection) return
+    const rowRef = `${LOCAL_TABLE_ROW_PREFIX}${crypto.randomUUID()}`
+    void saveTableConfig({
+      ...tableConfig,
+      rows: [...tableConfig.rows, { $ref: rowRef }],
+    })
+    tableRowSearch = null
   }
 
   function openTableRowSearch(): void {
@@ -5302,7 +5401,8 @@
     if (tableCellSetup?.rowRef === row.$ref) tableCellSetup = null
     const properties = tableDocValues[row.$ref] ?? {}
     const ownsPage =
-      ownedTablePages.has(row.$ref) || properties.table_created === true
+      !isLocalTableRow(row.$ref) &&
+      (ownedTablePages.has(row.$ref) || properties.table_created === true)
     if (!ownsPage) return
     try {
       await workspace.deleteDocument(row.$ref)
@@ -5439,7 +5539,8 @@
       anchor: `[data-table-cell="${CSS.escape(
         tableCellKey(rowRef, column.id),
       )}"]`,
-      docId: existing?.$ref ?? rowRef,
+      docId:
+        existing?.$ref ?? (isLocalTableRow(rowRef) ? '' : rowRef),
       loading: true,
       fields: [],
       path: existing?.path ?? '',
@@ -5517,6 +5618,10 @@
   function openTableCellNewProperty(): void {
     const setup = tableCellSetup
     if (!setup) return
+    if (setup.docId === '') {
+      setup.error = 'Choose a page.'
+      return
+    }
     const existing = new Set(setup.fields.map((field) => field.path))
     let name = 'property'
     let index = 2
@@ -7851,6 +7956,7 @@
     newPropertyType = 'string'
     closeChecklistEntryEditor()
     checklistMigrationPage = null
+    checklistDraft = null
     pendingChecklistFocus = null
     stopReferenceValueSubscriptions()
     stopReferenceResolvers(true)
@@ -9683,6 +9789,7 @@
     if (folderId) selectedFolderId = folderId
     closeChecklistEntryEditor()
     checklistMigrationPage = null
+    checklistDraft = null
     pendingChecklistFocus = null
     tableCellEdit = null
     tableColumnEditor = null
@@ -11064,9 +11171,19 @@
           />
         </label>
         <div class="table-cell-setup-actions">
+          {#if isLocalTableRow(tableCellSetup.rowRef)}
+            <button
+              type="button"
+              class="secondary small"
+              onclick={() => void createTableRowPage()}
+            >
+              New page
+            </button>
+          {/if}
           <button
             type="button"
             class="secondary small"
+            disabled={tableCellSetup.docId === ''}
             onclick={openTableCellNewProperty}
           >
             New property
@@ -12853,6 +12970,53 @@
                       {@render checklistEntryEditorPanel()}
                     {/if}
                   {/each}
+                  {#if checklistDraft && checklistSourceCanWrite()}
+                    <div
+                      class="check-row checklist-draft"
+                      role="listitem"
+                      data-checklist-key={checklistDraft.key}
+                      data-focus-key="checklist:draft"
+                    >
+                      <input
+                        type="checkbox"
+                        disabled
+                        aria-label={checklistLabelName}
+                      />
+                      <div class="check-label-editor">
+                        {#await import('./lib/RichTextEditor.svelte')}
+                          <div
+                            class="rich-text-loading"
+                            aria-hidden="true"
+                          ></div>
+                        {:then { default: RichTextEditor }}
+                          <RichTextEditor
+                            value={checklistDraft?.label ?? ''}
+                            collaboration={null}
+                            compact
+                            inlineOnly
+                            singleLine
+                            placeholder={checklistLabelName}
+                            ariaLabel={checklistLabelName}
+                            referenceOptions={linkOptions}
+                            users={userDirectory}
+                            currentUser={currentUserSummary}
+                            referenceValueResolver={resolveReferenceValue}
+                            referencePropertyValueResolver={resolveReferencePropertyValue}
+                            onOpenReference={openDocumentReference}
+                            onOpenUser={openUserProfile}
+                            loadReferenceTarget={loadReferenceTarget}
+                            referenceValues={referenceValues}
+                            onchange={(html) => {
+                              if (checklistDraft) {
+                                checklistDraft.label = html
+                              }
+                            }}
+                            onblur={(html) => void commitChecklistDraft(html)}
+                          />
+                        {/await}
+                      </div>
+                    </div>
+                  {/if}
                 </div>
                 {#if checklistSourceCanWrite()}
                   <div class="add-row-actions">

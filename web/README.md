@@ -242,7 +242,9 @@ Property paths resolve first in the referenced page’s `properties` map, then i
 its shaped sections (for legacy checklist-item documents). New checklist pages
 are ordinary `content_type: page` documents with `title` and `done` properties
 and a `parent`; they do not need a folder or a sidebar entry to be referenced.
-The pencil on each row opens the entry editor for that item; the `#` action
+**+ Add** shows an inline draft row and only creates that page document once the
+draft label is non-empty; leaving the draft empty discards it without creating a
+page. The pencil on each row opens the entry editor for that item; the `#` action
 beside **+ Add** opens the same editor for a new entry. The document field is a
 searchable dropdown. Choose a readable page, then pick the label and checked
 properties (or create a boolean property) to add it. The editor floats above
@@ -269,17 +271,20 @@ add/remove/reorder operations route back to the source section, using each
 entry’s own property mapping. Table views render the source table read-only with
 the same TanStack model and formatting.
 
-A table is another generic `page_sections` entry. Each row is a page document
-and columns are simple definitions without sources. There is no implicit
-row-title column; add a document column (an empty `path`) or a property column
-if you want the row page name or another attribute visible:
+A table is another generic `page_sections` entry. Columns are simple
+definitions without sources. A row is identified by a `$ref` that is either a
+linked page document or a local `local-row:<uuid>` key. Document-less local rows
+are created immediately; a page document is only created when **New page** is
+used from a cell’s link panel. There is no implicit row-title column; add a
+document column (an empty `path`) or a property column if you want the row page
+name or another attribute visible:
 
 ```json
 {
   "columns": [{ "id": "<column-uuid>", "name": "Status", "type": "string" }],
-  "rows": [{ "$ref": "<row-page-uuid>" }],
+  "rows": [{ "$ref": "<row-key>" }],
   "cells": {
-    "<row-page-uuid>|<column-uuid>": {
+    "<row-key>|<column-uuid>": {
       "$ref": "<page-uuid>",
       "path": "Status"
     }
@@ -302,9 +307,13 @@ leaving the property empty links the selected document itself. Property links
 open the value editor inline, while document, `title`, and reference properties
 render as page references. Clicking a linked value cell edits it; clicking
 reference text opens the document; the chain icon re-links or unlinks the cell.
-New rows are ordinary pages with a `table_created` marker, while linked rows
-keep their existing pages when removed. The front end uses TanStack Table for
-the table model and renders headers and cells with Svelte snippets.
+**+ New row** appends a document-less row immediately, so no empty page is
+created while you decide what to put in it. The cell link panel offers **New
+page** for a row that needs its own page; that page is created on demand and
+turns the row into a page-backed row. Linked rows keep their existing pages when
+removed, and pages created for a row are deleted with it. The front end uses
+TanStack Table for the table model and renders headers and cells with Svelte
+snippets.
 
 The page section vector can be reordered by dragging a section handle or with
 Alt+↑/↓. Reordering only moves the section id in `page_section_order`; section
