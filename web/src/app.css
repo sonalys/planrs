@@ -4246,7 +4246,14 @@ button:disabled {
 
 .share-footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.share-footer .muted {
+  flex: 1;
+  min-width: 0;
 }
 
 .confirm-dialog {
@@ -4936,6 +4943,7 @@ button:disabled {
   overflow: hidden;
   color: var(--text);
   font-weight: 600;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

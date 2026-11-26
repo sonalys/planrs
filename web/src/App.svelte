@@ -632,9 +632,22 @@
     label: string
   } | null>(null)
   let shareRelations = $state<Record<string, string>>({})
-  let shareSaving = $state<string | null>(null)
+  let shareDraft = $state<Record<string, string>>({})
+  let shareSaving = $state(false)
   let shareError = $state('')
   let shareNotice = $state('')
+  let shareDirty = $derived.by(() => {
+    const subjects = new Set([
+      ...Object.keys(shareRelations),
+      ...Object.keys(shareDraft),
+    ])
+    for (const subject of subjects) {
+      if ((shareRelations[subject] ?? '') !== (shareDraft[subject] ?? '')) {
+        return true
+      }
+    }
+    return false
+  })
 
   let connectionStatus = $state<SocketStatus | 'idle'>('idle')
   let connectionDetail = $state('')
@@ -9234,6 +9247,7 @@
       ? ''
       : 'Offline — showing cached sharing state.'
     shareRelations = {}
+    shareDraft = {}
     if (networkOnline) await loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
@@ -9246,6 +9260,7 @@
         map[relation.subject_id] = relation.relation
       }
       shareRelations = map
+      shareDraft = { ...map }
     } catch (error) {
       if (handleUnauthorized(error)) {
         closeShare()
@@ -9258,57 +9273,65 @@
   function closeShare(): void {
     shareTarget = null
     shareRelations = {}
-    shareSaving = null
+    shareDraft = {}
+    shareSaving = false
     shareError = ''
     shareNotice = ''
   }
 
-  async function refreshShareRelations(target: {
-    kind: 'document' | 'folder'
-    id: DocumentId | FolderKey
-  }): Promise<void> {
-    try {
-      const relations = await workspace.objectRelations(target.kind, target.id)
-      const map: Record<string, string> = {}
-      for (const relation of relations) {
-        map[relation.subject_id] = relation.relation
-      }
-      shareRelations = map
-    } catch {
-      // Keep the optimistic map if the authoritative read also fails.
-    }
+  function setShareDraft(subject: string, relation: string): void {
+    const next = { ...shareDraft }
+    if (relation === '') delete next[subject]
+    else next[subject] = relation
+    shareDraft = next
+    shareError = ''
   }
 
-  async function updateShareRelation(
-    user: UserSummary,
-    relation: string,
-  ): Promise<void> {
+  async function saveShareChanges(): Promise<void> {
     const target = shareTarget
-    if (!target) return
-    shareSaving = user.id
+    if (!target || shareSaving) return
+    const subjects = new Set([
+      ...Object.keys(shareRelations),
+      ...Object.keys(shareDraft),
+    ])
+    const changes = [...subjects].filter(
+      (subject) =>
+        (shareRelations[subject] ?? '') !== (shareDraft[subject] ?? ''),
+    )
+    if (changes.length === 0) {
+      closeShare()
+      return
+    }
+    shareSaving = true
     shareError = ''
-    shareNotice = ''
     try {
-      if (relation === '') {
-        await workspace.deleteRelation(user.id, target.kind, target.id)
-        const next = { ...shareRelations }
-        delete next[user.id]
-        shareRelations = next
-      } else if (
-        relation === 'viewer' ||
-        relation === 'editor' ||
-        relation === 'blocked'
-      ) {
-        await workspace.setRelation(
-          user.id,
-          target.kind,
-          target.id,
-          relation,
-        )
-        shareRelations = { ...shareRelations, [user.id]: relation }
+      for (const subject of changes) {
+        const subjectValue = subject === '*' ? '*' : tryUserId(subject)
+        if (!subjectValue) continue
+        const relation = shareDraft[subject] ?? ''
+        if (relation === '') {
+          await workspace.deleteRelation(subjectValue, target.kind, target.id)
+          const applied = { ...shareRelations }
+          delete applied[subject]
+          shareRelations = applied
+        } else if (
+          relation === 'viewer' ||
+          relation === 'editor' ||
+          relation === 'blocked'
+        ) {
+          await workspace.setRelation(
+            subjectValue,
+            target.kind,
+            target.id,
+            relation,
+          )
+          shareRelations = { ...shareRelations, [subject]: relation }
+        }
       }
-      if (workspace.pendingMutations() > 0) {
-        shareNotice = 'Saved on this device; syncing when online.'
+      const pending = workspace.pendingMutations() > 0
+      closeShare()
+      if (pending) {
+        showNotice('Sharing changes saved on this device; syncing when online.')
       }
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -9316,45 +9339,9 @@
         return
       }
       shareError = errorText(error)
-      await refreshShareRelations(target)
     } finally {
-      shareSaving = null
+      shareSaving = false
       void refreshUserDirectory()
-    }
-  }
-
-  async function updatePublicShareRelation(relation: string): Promise<void> {
-    const target = shareTarget
-    if (!target) return
-    shareSaving = '*'
-    shareError = ''
-    shareNotice = ''
-    try {
-      if (relation === '') {
-        await workspace.deleteRelation('*', target.kind, target.id)
-        const next = { ...shareRelations }
-        delete next['*']
-        shareRelations = next
-      } else if (
-        relation === 'viewer' ||
-        relation === 'editor' ||
-        relation === 'blocked'
-      ) {
-        await workspace.setRelation('*', target.kind, target.id, relation)
-        shareRelations = { ...shareRelations, '*': relation }
-      }
-      if (workspace.pendingMutations() > 0) {
-        shareNotice = 'Saved on this device; syncing when online.'
-      }
-    } catch (error) {
-      if (handleUnauthorized(error)) {
-        closeShare()
-        return
-      }
-      shareError = errorText(error)
-      await refreshShareRelations(target)
-    } finally {
-      shareSaving = null
     }
   }
 
@@ -14404,10 +14391,10 @@
           </div>
           <select
             aria-label="Public access"
-            value={shareRelations['*'] ?? ''}
-            disabled={shareSaving === '*'}
+            value={shareDraft['*'] ?? ''}
+            disabled={shareSaving}
             onchange={(event) =>
-              void updatePublicShareRelation(event.currentTarget.value)}
+              setShareDraft('*', event.currentTarget.value)}
           >
             <option value="">No public access</option>
             <option value="viewer">Can view</option>
@@ -14431,10 +14418,10 @@
             </div>
             <select
               aria-label={`Access for ${user.username}`}
-              value={shareRelations[user.id] ?? ''}
-              disabled={shareSaving === user.id}
+              value={shareDraft[user.id] ?? ''}
+              disabled={shareSaving}
               onchange={(event) =>
-                void updateShareRelation(user, event.currentTarget.value)}
+                setShareDraft(user.id, event.currentTarget.value)}
             >
               <option value="">Inherited / no direct access</option>
               <option value="viewer">Can view</option>
@@ -14446,7 +14433,16 @@
       </ul>
     {/if}
     <div class="share-footer">
-      <button class="secondary" onclick={closeShare}>Done</button>
+      <span class="muted small">
+        Unsaved changes are discarded when you close this dialog.
+      </span>
+      <button
+        class="secondary"
+        disabled={shareSaving}
+        onclick={() => void saveShareChanges()}
+      >
+        {shareSaving ? 'Saving…' : shareDirty ? 'Save changes' : 'Done'}
+      </button>
     </div>
   </div>
 {/if}
