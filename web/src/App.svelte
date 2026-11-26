@@ -29,7 +29,8 @@
   import PageTitle from './lib/PageTitle.svelte'
   import Icon from './lib/Icon.svelte'
   import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
-  import ShareOptions from './lib/ShareOptions.svelte'
+  import ShareDialog from './lib/ShareDialog.svelte'
+  import RemoteTextSelection from './lib/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
   import ChecklistBlock from './lib/ChecklistBlock.svelte'
   import TableBlock from './lib/TableBlock.svelte'
@@ -82,9 +83,14 @@
   } from './lib/pageModel'
   import { committedTitle } from './lib/pageTitle'
   import { sameValue } from './lib/equality'
+  import { preserveTextSelection } from './lib/textSelection'
   import {
     collectAwarenessPresence,
+    MAX_SELECTION_CONTEXT,
+    MAX_SELECTION_TEXT,
+    selectionField,
     type AwarenessPresence,
+    type AwarenessSelection,
   } from './lib/awareness'
   import {
     createDocumentAccessControl,
@@ -149,6 +155,7 @@
     tableCellKey,
     tableCellNextValue,
     tableCellRedacted as linkedTableCellRedacted,
+    tableCellSelectionText,
     tableCellValueUnchanged,
   } from './lib/tableCells'
   import { avatarColor } from './lib/avatar'
@@ -384,7 +391,10 @@
   const COLLAB_SEND_DELAY = 40
   let awarenessUsers = $state<AwarenessPresence[]>([])
   let focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
+  let remoteSelections = $state.raw<Record<string, AwarenessSelection[]>>({})
   let collabFocusKey: string | null = null
+  let collabSelectionKey: string | null = null
+  let collabSelectionSignature = ''
   let pageActivity = $state<DocumentActivity | null>(null)
 
   let documents = $state<DocumentSummary[]>(
@@ -2586,12 +2596,175 @@
     )
   }
 
+  interface CollabTextSelection {
+    key: string
+    anchor: number
+    head: number
+    text: string
+    prefix: string
+    suffix: string
+  }
+
+  function selectionContext(
+    value: string,
+    start: number,
+    end: number,
+  ): { prefix: string; suffix: string } {
+    return {
+      prefix: value.slice(
+        Math.max(0, start - MAX_SELECTION_CONTEXT),
+        start,
+      ),
+      suffix: value.slice(end, end + MAX_SELECTION_CONTEXT),
+    }
+  }
+
+  function selectionHolder(node: Node | null): HTMLElement | null {
+    const element =
+      node instanceof Element ? node : (node?.parentElement ?? null)
+    return element?.closest<HTMLElement>('[data-selection-key]') ?? null
+  }
+
+  function textOffsetWithin(
+    root: HTMLElement,
+    node: Node,
+    offset: number,
+  ): number | null {
+    if (!root.contains(node)) return null
+    const range = document.createRange()
+    range.selectNodeContents(root)
+    try {
+      range.setEnd(node, offset)
+    } catch {
+      return null
+    }
+    return range.toString().length
+  }
+
+  function activeInputSelection(): CollabTextSelection | null {
+    const active = document.activeElement
+    if (
+      !(active instanceof HTMLInputElement) &&
+      !(active instanceof HTMLTextAreaElement)
+    ) {
+      return null
+    }
+    const holder = selectionHolder(active)
+    const key = holder?.dataset.selectionKey
+    const start = active.selectionStart
+    const end = active.selectionEnd
+    if (!key || !holder || start === null || end === null) return null
+    const backward = active.selectionDirection === 'backward'
+    const from = Math.min(start, end)
+    const to = Math.max(start, end)
+    // Table cell values may belong to a source page the receiver cannot read.
+    // Publish offsets only; the reader maps them onto its own readable copy.
+    const privateText = holder.matches('.table-cell')
+    return {
+      key,
+      anchor: backward ? end : start,
+      head: backward ? start : end,
+      text: privateText
+        ? ''
+        : active.value.slice(from, to).slice(0, MAX_SELECTION_TEXT),
+      ...(privateText
+        ? { prefix: '', suffix: '' }
+        : selectionContext(active.value, from, to)),
+    }
+  }
+
+  function activeDomSelection(): CollabTextSelection | null {
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return null
+    }
+    const anchorNode = selection.anchorNode
+    const focusNode = selection.focusNode
+    if (!anchorNode || !focusNode) return null
+    const holder = selectionHolder(anchorNode)
+    const key = holder?.dataset.selectionKey
+    if (!holder || !key || !holder.contains(focusNode)) return null
+    // Rich text has its own collaborative cursor protocol.
+    if (
+      holder.closest(
+        '.rich-text-content, [contenteditable="true"], .ProseMirror',
+      )
+    ) {
+      return null
+    }
+    const anchor = textOffsetWithin(
+      holder,
+      anchorNode,
+      selection.anchorOffset,
+    )
+    const head = textOffsetWithin(holder, focusNode, selection.focusOffset)
+    if (anchor === null || head === null) return null
+    const from = Math.min(anchor, head)
+    const to = Math.max(anchor, head)
+    const value = holder.textContent ?? ''
+    const privateText = holder.matches('.table-cell')
+    return {
+      key,
+      anchor,
+      head,
+      text: privateText
+        ? ''
+        : value.slice(from, to).slice(0, MAX_SELECTION_TEXT),
+      ...(privateText
+        ? { prefix: '', suffix: '' }
+        : selectionContext(value, from, to)),
+    }
+  }
+
+  function activeTextSelection(): CollabTextSelection | null {
+    return activeInputSelection() ?? activeDomSelection()
+  }
+
+  function publishCollabSelection(next: CollabTextSelection | null): void {
+    if (!collabAwareness) return
+    if (!next) {
+      if (!collabSelectionKey) return
+      collabAwareness.setLocalStateField(
+        selectionField(collabSelectionKey),
+        null,
+      )
+      collabSelectionKey = null
+      collabSelectionSignature = ''
+      return
+    }
+    const signature = `${next.key}\u0000${next.anchor}\u0000${next.head}\u0000${next.text}\u0000${next.prefix}\u0000${next.suffix}`
+    if (collabSelectionKey === next.key && collabSelectionSignature === signature) {
+      return
+    }
+    if (collabSelectionKey && collabSelectionKey !== next.key) {
+      collabAwareness.setLocalStateField(
+        selectionField(collabSelectionKey),
+        null,
+      )
+    }
+    collabSelectionKey = next.key
+    collabSelectionSignature = signature
+    collabAwareness.setLocalStateField(selectionField(next.key), {
+      anchor: next.anchor,
+      head: next.head,
+      text: next.text,
+      prefix: next.prefix,
+      suffix: next.suffix,
+    })
+  }
+
+  function refreshCollabSelection(): void {
+    if (!collabAwareness) return
+    publishCollabSelection(activeTextSelection())
+  }
+
   function handleSectionFocusIn(event: FocusEvent): void {
     const key = focusKeyFromTarget(event.target)
     if (key !== null) {
       focusedSectionKey = key
       publishCollabFocus(key)
     }
+    refreshCollabSelection()
   }
 
   function handleSectionFocusOut(event: FocusEvent): void {
@@ -2602,6 +2775,7 @@
         focusedSectionKey = null
         publishCollabFocus(null)
       }
+      refreshCollabSelection()
     }, 0)
   }
 
@@ -2902,6 +3076,7 @@
     )
     awarenessUsers = presence.users
     focusedSections = presence.focused
+    remoteSelections = presence.selections
   }
 
   function activityName(person: ActivityPerson | null | undefined): string {
@@ -2995,8 +3170,11 @@
     collabDoc = null
     collabUser = null
     collabFocusKey = null
+    collabSelectionKey = null
+    collabSelectionSignature = ''
     awarenessUsers = []
     focusedSections = {}
+    remoteSelections = {}
   }
 
   if (typeof window !== 'undefined') {
@@ -3052,6 +3230,7 @@
     collabDoc = doc
     collabAwareness = awareness
     refreshAwarenessUsers(awareness)
+    refreshCollabSelection()
 
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (token !== connectToken || collabDoc !== doc) return
@@ -9408,6 +9587,7 @@
     const hashListener = () => void handleHashChange()
     const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
     const focusOutListener = (event: FocusEvent) => handleSectionFocusOut(event)
+    const selectionChangeListener = () => refreshCollabSelection()
     const resizeListener = () => handleWindowResize()
     const storageListener = (event: StorageEvent) => {
       if (event.key !== 'planrs:offline:session') return
@@ -9434,6 +9614,7 @@
     window.addEventListener('storage', storageListener)
     document.addEventListener('focusin', focusInListener)
     document.addEventListener('focusout', focusOutListener)
+    document.addEventListener('selectionchange', selectionChangeListener)
     // Keep the WASM authorization model subscribed to authoritative relation
     // snapshots even when no document is open.
     const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
@@ -9523,6 +9704,7 @@
       window.removeEventListener('storage', storageListener)
       document.removeEventListener('focusin', focusInListener)
       document.removeEventListener('focusout', focusOutListener)
+      document.removeEventListener('selectionchange', selectionChangeListener)
       unsubscribeAccess()
       if (historyTimer) clearTimeout(historyTimer)
       if (noticeTimer) clearTimeout(noticeTimer)
@@ -9821,6 +10003,11 @@
   {#if column}
     {@const cellValue = tableCellValue(row.$ref, column)}
     {@const cellRedacted = tableCellRedacted(tableConfig, row.$ref, column)}
+    {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
+    {@const cellSelections = cellRedacted
+      ? []
+      : (remoteSelections[cellSelectionKey] ?? [])}
+    {@const cellSelectionText = tableCellSelectionText(cellValue)}
     {@const editing =
       pageCanWrite &&
       tableCellEdit?.rowRef === row.$ref &&
@@ -9830,7 +10017,8 @@
     <div
       class="table-cell"
       class:is-editing={editing}
-      data-table-cell={tableCellKey(row.$ref, column.id)}
+      data-table-cell={cellSelectionKey}
+      data-selection-key={cellSelectionKey}
       role={pageCanWrite && !editing ? 'button' : undefined}
       tabindex={pageCanWrite && !editing ? 0 : -1}
       onclick={pageCanWrite
@@ -9851,6 +10039,13 @@
           }
         : undefined}
     >
+      {#if cellSelections.length > 0}
+        <RemoteTextSelection
+          text={cellSelectionText ?? ''}
+          selections={cellSelections}
+          fallback="chip"
+        />
+      {/if}
       {#if cellValue === undefined && !cellRedacted}
         <span class="muted">—</span>
       {:else}
@@ -11651,6 +11846,9 @@
                 </section>
               {:else if section.type === 'heading'}
                 {@const headingLevel = section.level ?? 2}
+                {@const headingValue =
+                  headingDrafts.value[section.id] ?? section.value ?? ''}
+                {@const headingSelections = remoteSelections[section.id] ?? []}
                 <section
                   class="block heading-block page-block"
                   class:dragging={pageSectionDrag === section.id}
@@ -11669,78 +11867,90 @@
                   {@render pageSectionRail(section.id)}
                   <div class="page-block-content">
                     <div class="heading-editor" data-focus-key={section.id}>
-                      {#if pageCanWrite}
-                        <input
-                          class="heading-input"
-                          class:level-1={headingLevel === 1}
-                          class:level-2={headingLevel === 2}
-                          class:level-3={headingLevel === 3}
-                          data-heading-level={headingLevel}
-                          value={headingDrafts.value[section.id] ?? section.value ?? ''}
-                          placeholder="Heading"
-                          aria-label={`Heading ${headingLevel}`}
-                          oninput={(event) =>
-                            scheduleHeadingSave(
-                              section.id,
-                              event.currentTarget.value,
-                            )}
-                          onblur={(event) =>
-                            saveHeadingSection(
-                              section.id,
-                              event.currentTarget.value,
-                            )}
-                          onkeydown={(event) => {
-                            if (event.key === 'Escape') {
-                              event.preventDefault()
-                              event.currentTarget.blur()
-                              return
-                            }
-                            if (
-                              (event.key === 'ArrowUp' ||
-                                event.key === 'ArrowDown') &&
-                              !event.shiftKey &&
-                              !event.ctrlKey &&
-                              !event.metaKey &&
-                              !event.altKey &&
-                              event.currentTarget.selectionStart ===
-                                event.currentTarget.selectionEnd
-                            ) {
-                              const moved = focusAdjacentPageSection(
+                      <div
+                        class={`heading-field level-${headingLevel}`}
+                        class:read-only={!pageCanWrite}
+                      >
+                        <RemoteTextSelection
+                          text={headingValue}
+                          selections={headingSelections}
+                        />
+                        {#if pageCanWrite}
+                          <input
+                            class="heading-input"
+                            class:level-1={headingLevel === 1}
+                            class:level-2={headingLevel === 2}
+                            class:level-3={headingLevel === 3}
+                            data-heading-level={headingLevel}
+                            data-selection-key={section.id}
+                            value={headingValue}
+                            placeholder="Heading"
+                            aria-label={`Heading ${headingLevel}`}
+                            use:preserveTextSelection
+                            oninput={(event) =>
+                              scheduleHeadingSave(
                                 section.id,
-                                event.key === 'ArrowUp' ? -1 : 1,
-                              )
-                              if (moved) {
+                                event.currentTarget.value,
+                              )}
+                            onblur={(event) =>
+                              saveHeadingSection(
+                                section.id,
+                                event.currentTarget.value,
+                              )}
+                            onkeydown={(event) => {
+                              if (event.key === 'Escape') {
                                 event.preventDefault()
+                                event.currentTarget.blur()
                                 return
                               }
-                            }
-                            if (
-                              event.key !== 'Enter' ||
-                              event.shiftKey ||
-                              event.ctrlKey ||
-                              event.metaKey ||
-                              event.altKey ||
-                              !pageCanWrite
-                            ) {
-                              return
-                            }
-                            event.preventDefault()
-                            event.currentTarget.blur()
-                            void addSectionAfter(section.id)
-                          }}
-                        />
-                      {:else}
-                        <div
-                          class="heading-input read-only"
-                          class:level-1={headingLevel === 1}
-                          class:level-2={headingLevel === 2}
-                          class:level-3={headingLevel === 3}
-                          data-heading-level={headingLevel}
-                          aria-label={`Heading ${headingLevel}`}
-                        >
-                          {section.value ?? ''}
-                        </div>
-                      {/if}
+                              if (
+                                (event.key === 'ArrowUp' ||
+                                  event.key === 'ArrowDown') &&
+                                !event.shiftKey &&
+                                !event.ctrlKey &&
+                                !event.metaKey &&
+                                !event.altKey &&
+                                event.currentTarget.selectionStart ===
+                                  event.currentTarget.selectionEnd
+                              ) {
+                                const moved = focusAdjacentPageSection(
+                                  section.id,
+                                  event.key === 'ArrowUp' ? -1 : 1,
+                                )
+                                if (moved) {
+                                  event.preventDefault()
+                                  return
+                                }
+                              }
+                              if (
+                                event.key !== 'Enter' ||
+                                event.shiftKey ||
+                                event.ctrlKey ||
+                                event.metaKey ||
+                                event.altKey ||
+                                !pageCanWrite
+                              ) {
+                                return
+                              }
+                              event.preventDefault()
+                              event.currentTarget.blur()
+                              void addSectionAfter(section.id)
+                            }}
+                          />
+                        {:else}
+                          <div
+                            class="heading-input read-only"
+                            class:level-1={headingLevel === 1}
+                            class:level-2={headingLevel === 2}
+                            class:level-3={headingLevel === 3}
+                            data-heading-level={headingLevel}
+                            data-selection-key={section.id}
+                            aria-label={`Heading ${headingLevel}`}
+                          >
+                            {headingValue}
+                          </div>
+                        {/if}
+                      </div>
                       {#if pageCanWrite}
                         <div class="heading-level-menu">
                           <button
@@ -12723,60 +12933,24 @@
 {/if}
 
 {#if shareTarget}
-  <button
-    type="button"
-    class="modal-backdrop"
-    aria-label="Close sharing"
-    onclick={closeShare}
-  ></button>
-  <div
-    class="share-dialog"
-    role="dialog"
-    aria-modal="true"
-    aria-label={`Share ${shareTarget.label}`}
-  >
-    <div class="share-header">
-      <div>
-        <h2>Share “{shareTarget.label}”</h2>
-        <p class="muted small">
-          {shareTarget.kind === 'folder'
-            ? 'Folder access is inherited by subfolders and pages. Blocked entries stop inheritance.'
-            : 'Document access overrides inherited folder access.'}
-        </p>
-      </div>
-      <button class="drawer-close" onclick={closeShare}>×</button>
-    </div>
-    {#if shareError}
-      <p class="error">{shareError}</p>
-    {/if}
-    {#if shareNotice}
-      <p class="muted small">{shareNotice}</p>
-    {/if}
-    <ShareOptions
-      publicRelation={shareDraft.value['*'] ?? ''}
-      users={managedUsers}
-      relations={shareDraft.value}
-      currentUserId={session?.user_id}
-      saving={shareSaving}
-      loading={usersLoading}
-      error={usersError}
-      onPublicChange={(relation) => setShareDraft('*', relation)}
-      onUserChange={(id, relation) => setShareDraft(id, relation)}
-      onOpenUser={openUserProfile}
-    />
-    <div class="share-footer">
-      <span class="muted small">
-        Unsaved changes are discarded when you close this dialog.
-      </span>
-      <button
-        class="secondary"
-        disabled={shareSaving}
-        onclick={() => void saveShareChanges()}
-      >
-        {shareSaving ? 'Saving…' : shareDirty ? 'Save changes' : 'Done'}
-      </button>
-    </div>
-  </div>
+  <ShareDialog
+    {shareTarget}
+    users={managedUsers}
+    relations={shareDraft.value}
+    currentUserId={session?.user_id}
+    saving={shareSaving}
+    dirty={shareDirty}
+    loading={usersLoading}
+    error={shareError}
+    membersError={usersError}
+    notice={shareNotice}
+    onPublicChange={(relation) => setShareDraft('*', relation)}
+    onUserChange={(id, relation) => setShareDraft(id, relation)}
+    onOpenUser={openUserProfile}
+    onReloadUsers={() => void loadUsers()}
+    onClose={closeShare}
+    onSave={() => void saveShareChanges()}
+  />
 {/if}
 
 {#if devToolsOpen}

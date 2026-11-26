@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { collectAwarenessPresence } from './awareness'
+import {
+  collectAwarenessPresence,
+  MAX_SELECTION_TEXT,
+  normalizeTextSelection,
+  resolveTextSelection,
+  selectionField,
+} from './awareness'
 import { userId } from './ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000401')
@@ -53,15 +59,176 @@ describe('collectAwarenessPresence', () => {
     expect(result.focused['section-2']).toBeUndefined()
   })
 
+  it('reports text selections instead of a coarse section marker', () => {
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            focus: { key: 'section-1' },
+            [selectionField('section-1')]: {
+              anchor: 2,
+              head: 7,
+              text: 'hello',
+            },
+          }),
+        ],
+        [
+          2,
+          state('Bob', bob, {
+            focus: { key: 'table|status' },
+            [selectionField('table|status')]: {
+              anchor: 0,
+              head: 0,
+              text: '',
+            },
+          }),
+        ],
+      ],
+      99,
+    )
+    expect(result.focused).toEqual({})
+    expect(result.selections['section-1']).toEqual([
+      {
+        clientId: 1,
+        id: alice,
+        name: 'Alice',
+        color: '#123456',
+        anchor: 2,
+        head: 7,
+        text: 'hello',
+        prefix: '',
+        suffix: '',
+      },
+    ])
+    expect(result.selections['table|status']?.[0]?.anchor).toBe(0)
+  })
+
   it('ignores malformed and empty presence', () => {
     const result = collectAwarenessPresence(
       [
         [1, { user: { name: '   ' } }],
         [2, { user: { name: 'Alice' }, focus: { key: '   ' } }],
+        [3, { user: { name: 'Bob' }, 'selection:': { anchor: 0, head: 0 } }],
+        [4, { user: { name: 'Cara' }, 'selection:key': { anchor: 'x' } }],
       ],
       99,
     )
-    expect(result.users).toHaveLength(1)
+    expect(result.users).toHaveLength(3)
     expect(result.focused).toEqual({})
+    expect(result.selections).toEqual({})
+  })
+})
+
+describe('normalizeTextSelection', () => {
+  it('rejects malformed payloads and caps the selected text', () => {
+    expect(normalizeTextSelection(null)).toBeNull()
+    expect(normalizeTextSelection({ anchor: 1 })).toBeNull()
+    expect(normalizeTextSelection({ head: 2 })).toBeNull()
+    expect(
+      normalizeTextSelection({ anchor: -2, head: 1.9, text: 'x'.repeat(400) }),
+    ).toEqual({
+      anchor: 0,
+      head: 1,
+      text: 'x'.repeat(MAX_SELECTION_TEXT),
+      prefix: '',
+      suffix: '',
+    })
+  })
+})
+
+describe('resolveTextSelection', () => {
+  it('keeps offsets that still match the rendered text', () => {
+    expect(
+      resolveTextSelection('hello world', {
+        anchor: 6,
+        head: 11,
+        text: 'world',
+      }),
+    ).toEqual({ start: 6, end: 11 })
+  })
+
+  it('follows text that shifted underneath the selection', () => {
+    expect(
+      resolveTextSelection('say hello world', {
+        anchor: 0,
+        head: 5,
+        text: 'hello',
+      }),
+    ).toEqual({ start: 4, end: 9 })
+  })
+
+  it('relocates a range when text is inserted before it', () => {
+    expect(
+      resolveTextSelection('typed first: hello world', {
+        anchor: 0,
+        head: 5,
+        text: 'hello',
+        prefix: '',
+        suffix: ' world',
+      }),
+    ).toEqual({ start: 13, end: 18 })
+  })
+
+  it('uses the surrounding context when the selected text repeats', () => {
+    expect(
+      resolveTextSelection('NEW NEW NEW Welcome', {
+        anchor: 0,
+        head: 3,
+        text: 'NEW',
+        prefix: '',
+        suffix: ' NEW Welcome',
+      }),
+    ).toEqual({ start: 4, end: 7 })
+  })
+
+  it('expands a range when text is inserted inside it', () => {
+    expect(
+      resolveTextSelection('say hello big world', {
+        anchor: 6,
+        head: 11,
+        text: 'hello',
+        prefix: 'say ',
+        suffix: ' world',
+      }),
+    ).toEqual({ start: 4, end: 13 })
+  })
+
+  it('relocates a caret when text is inserted around it', () => {
+    expect(
+      resolveTextSelection('say hello world', {
+        anchor: 3,
+        head: 3,
+        text: '',
+        prefix: 'say',
+        suffix: ' hello',
+      }),
+    ).toEqual({ start: 3, end: 3 })
+  })
+
+  it('drops selections whose text is no longer present', () => {
+    expect(
+      resolveTextSelection('goodbye', {
+        anchor: 0,
+        head: 5,
+        text: 'hello',
+      }),
+    ).toBeNull()
+  })
+
+  it('keeps a range that publishes offsets without its text', () => {
+    expect(
+      resolveTextSelection('In progress', {
+        anchor: 0,
+        head: 3,
+        text: '',
+      }),
+    ).toEqual({ start: 0, end: 3 })
+  })
+
+  it('clamps caret positions to the local text', () => {
+    expect(
+      resolveTextSelection('short', { anchor: 99, head: 99, text: '' }),
+    ).toEqual({ start: 5, end: 5 })
   })
 })

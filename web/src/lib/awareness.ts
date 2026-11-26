@@ -9,21 +9,228 @@ export interface AwarenessPresence {
   color: string
 }
 
+/** A remote text selection inside a plain input or content element. */
+export interface AwarenessSelection extends AwarenessPresence {
+  anchor: number
+  head: number
+  /** The selected text, truncated for the awareness payload. */
+  text: string
+  /** Text immediately before the range, used to relocate it after edits. */
+  prefix: string
+  /** Text immediately after the range, used to relocate it after edits. */
+  suffix: string
+}
+
+export interface AwarenessPresenceResult {
+  users: AwarenessPresence[]
+  focused: Record<string, AwarenessPresence[]>
+  selections: Record<string, AwarenessSelection[]>
+}
+
+const SELECTION_FIELD_PREFIX = 'selection:'
+export const MAX_SELECTION_TEXT = 280
+export const MAX_SELECTION_CONTEXT = 48
+
+/** Awareness field used to publish a selection inside `key`. */
+export function selectionField(key: string): string {
+  return `${SELECTION_FIELD_PREFIX}${key}`
+}
+
+function integerOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.trunc(value)
+    : null
+}
+
+/** Validate and normalize an awareness selection payload. */
+export function normalizeTextSelection(
+  value: unknown,
+): {
+  anchor: number
+  head: number
+  text: string
+  prefix: string
+  suffix: string
+} | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as {
+    anchor?: unknown
+    head?: unknown
+    text?: unknown
+    prefix?: unknown
+    suffix?: unknown
+  }
+  const anchor = integerOrNull(record.anchor)
+  const head = integerOrNull(record.head)
+  if (anchor === null || head === null) return null
+  return {
+    anchor: Math.max(0, anchor),
+    head: Math.max(0, head),
+    text:
+      typeof record.text === 'string'
+        ? record.text.slice(0, MAX_SELECTION_TEXT)
+        : '',
+    prefix:
+      typeof record.prefix === 'string'
+        ? record.prefix.slice(-MAX_SELECTION_CONTEXT)
+        : '',
+    suffix:
+      typeof record.suffix === 'string'
+        ? record.suffix.slice(0, MAX_SELECTION_CONTEXT)
+        : '',
+  }
+}
+
+function nearestOccurrence(
+  text: string,
+  needle: string,
+  hint: number,
+  from = 0,
+): number {
+  if (needle === '') return -1
+  let best = -1
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (
+    let index = text.indexOf(needle, Math.max(0, from));
+    index !== -1;
+    index = text.indexOf(needle, index + 1)
+  ) {
+    const distance = Math.abs(index - hint)
+    if (distance < bestDistance) {
+      best = index
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
 /**
- * Split remote awareness states into the topbar presence list and the
- * section-level focus map. A text editor has its own y-prosemirror caret, so
- * its section is not also outlined as a coarse focus marker.
+ * Map a remote character range onto the locally rendered text. When the text
+ * changed underneath the selection, fall back to the selected snippet so the
+ * highlight still lands on the right words.
+ */
+export function resolveTextSelection(
+  text: string,
+  selection: {
+    anchor: number
+    head: number
+    text: string
+    prefix?: string
+    suffix?: string
+  },
+): { start: number; end: number } | null {
+  const clamp = (value: number): number =>
+    Math.min(Math.max(value, 0), text.length)
+  const snippet = selection.text
+  const prefix = selection.prefix ?? ''
+  const suffix = selection.suffix ?? ''
+  const hintStart = Math.min(clamp(selection.anchor), clamp(selection.head))
+  const hintEnd = Math.max(clamp(selection.anchor), clamp(selection.head))
+
+  // Fast path: the range still points at the same characters *and* the
+  // surrounding context. Context matters when the selected text repeats, for
+  // example when someone inserts the same word just before the selection.
+  if (snippet !== '') {
+    const exactEnd = hintStart + snippet.length
+    const prefixMatches =
+      prefix === '' ||
+      text.slice(Math.max(0, hintStart - prefix.length), hintStart) ===
+        prefix
+    const suffixMatches =
+      suffix === '' || text.slice(exactEnd, exactEnd + suffix.length) === suffix
+    if (
+      text.slice(hintStart, exactEnd) === snippet &&
+      prefixMatches &&
+      suffixMatches
+    ) {
+      return { start: hintStart, end: exactEnd }
+    }
+  } else if (prefix === '' && suffix === '') {
+    // Offsets alone still describe the range. Table cells use this so their
+    // selected text never crosses the awareness relay to unreadable clients.
+    return { start: hintStart, end: hintEnd }
+  }
+
+  // Plain page sections and table cells are CRDT map strings, not Y.Text, so
+  // they cannot publish Yjs relative positions. The surrounding characters
+  // act as stable boundaries instead: edits before, after, or inside the
+  // selection move the resolved range with the text.
+  const prefixIndex =
+    prefix !== ''
+      ? nearestOccurrence(
+          text,
+          prefix,
+          Math.max(0, hintStart - prefix.length),
+        )
+      : -1
+  const start = prefixIndex === -1 ? hintStart : prefixIndex + prefix.length
+  const suffixIndex =
+    suffix !== ''
+      ? nearestOccurrence(
+          text,
+          suffix,
+          Math.max(start, hintEnd - suffix.length),
+          start,
+        )
+      : -1
+
+  if (suffixIndex !== -1 && suffixIndex >= start) {
+    if (prefixIndex === -1) {
+      if (snippet === '') {
+        return { start: suffixIndex, end: suffixIndex }
+      }
+      const before = suffixIndex - snippet.length
+      if (before >= 0 && text.slice(before, suffixIndex) === snippet) {
+        return { start: before, end: suffixIndex }
+      }
+      const found = nearestOccurrence(
+        text,
+        snippet,
+        Math.max(0, suffixIndex - snippet.length),
+      )
+      if (found !== -1 && found + snippet.length <= suffixIndex) {
+        return { start: found, end: found + snippet.length }
+      }
+    }
+    return { start, end: suffixIndex }
+  }
+
+  if (prefixIndex !== -1) {
+    if (snippet === '') return { start, end: start }
+    if (text.slice(start, start + snippet.length) === snippet) {
+      return { start, end: start + snippet.length }
+    }
+    const found = nearestOccurrence(text, snippet, start, start)
+    if (found !== -1) return { start: found, end: found + snippet.length }
+    return {
+      start,
+      end: Math.min(text.length, start + snippet.length),
+    }
+  }
+
+  if (snippet !== '') {
+    const found = nearestOccurrence(text, snippet, hintStart)
+    if (found === -1) return null
+    return { start: found, end: found + snippet.length }
+  }
+
+  return { start: hintStart, end: hintStart }
+}
+
+/**
+ * Split remote awareness states into the topbar presence list, the
+ * section-level focus map, and the text-selection map. A text editor has its
+ * own selection field, so its section is not also outlined as a coarse focus
+ * marker.
  */
 export function collectAwarenessPresence(
   states: Iterable<readonly [number, Record<string, unknown>]>,
   selfClientId: number,
-): {
-  users: AwarenessPresence[]
-  focused: Record<string, AwarenessPresence[]>
-} {
+): AwarenessPresenceResult {
   const seen = new Set<string>()
   const users: AwarenessPresence[] = []
   const focused: Record<string, AwarenessPresence[]> = {}
+  const selections: Record<string, AwarenessSelection[]> = {}
   for (const [clientId, state] of states) {
     if (clientId === selfClientId) continue
     const user = state.user as
@@ -39,12 +246,25 @@ export function collectAwarenessPresence(
       color:
         typeof user?.color === 'string' ? user.color : COLLAB_COLORS[0]!,
     }
+    for (const [field, value] of Object.entries(state)) {
+      if (!field.startsWith(SELECTION_FIELD_PREFIX)) continue
+      const key = field.slice(SELECTION_FIELD_PREFIX.length).trim()
+      const selection = normalizeTextSelection(value)
+      if (key === '' || !selection) continue
+      selections[key] = [
+        ...(selections[key] ?? []),
+        { ...presence, ...selection },
+      ]
+    }
     const focus = state.focus as { key?: unknown } | null | undefined
     const focusKey = typeof focus?.key === 'string' ? focus.key.trim() : ''
-    const hasTextCursor = Object.entries(state).some(
-      ([field, value]) => field.startsWith('cursor:') && value != null,
+    const hasTextSelection = Object.entries(state).some(
+      ([field, value]) =>
+        (field.startsWith('cursor:') ||
+          field.startsWith(SELECTION_FIELD_PREFIX)) &&
+        value != null,
     )
-    if (focusKey !== '' && !hasTextCursor) {
+    if (focusKey !== '' && !hasTextSelection) {
       focused[focusKey] = [...(focused[focusKey] ?? []), presence]
     }
     const dedupeKey = name.toLowerCase()
@@ -53,5 +273,5 @@ export function collectAwarenessPresence(
     users.push(presence)
   }
   users.sort((left, right) => left.name.localeCompare(right.name))
-  return { users: users.slice(0, 8), focused }
+  return { users: users.slice(0, 8), focused, selections }
 }

@@ -21,6 +21,42 @@ export function tableCellConfig(
   return config.cells[tableCellKey(rowRef, column.id)] ?? null
 }
 
+/**
+ * Plain text a remote selection can be mapped onto. Complex values (linked
+ * pages, users, dates, lists) are displayed differently from their editor
+ * value, so callers show a selection chip instead of a broken highlight.
+ */
+export function tableCellSelectionText(value: unknown): string | null {
+  let type = 'string'
+  let inner = value
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'type' in value
+  ) {
+    const record = value as { type?: unknown; value?: unknown }
+    if (typeof record.type !== 'string') return null
+    type = record.type
+    inner = record.value
+  }
+  if (type === 'string' || type === 'url') {
+    if (typeof inner === 'string') return inner
+    return inner === undefined || inner === null ? '' : String(inner)
+  }
+  if (type === 'integer' || type === 'float') {
+    if (typeof inner === 'number') return String(inner)
+    return inner === undefined || inner === null ? '' : String(inner)
+  }
+  if (type === 'coordinates') {
+    const point = inner as { lat?: unknown; lng?: unknown } | null
+    return typeof point?.lat === 'number' && typeof point?.lng === 'number'
+      ? `${point.lat}, ${point.lng}`
+      : null
+  }
+  return null
+}
+
 export function tableCellSourceId(
   config: TableSectionConfig,
   rowRef: TableRowKey,

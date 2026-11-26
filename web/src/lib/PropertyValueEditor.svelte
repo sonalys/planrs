@@ -1,5 +1,6 @@
 <script lang="ts">
   import Self from './PropertyValueEditor.svelte'
+  import { preserveTextSelection } from './textSelection'
 
   const PROPERTY_TYPES = [
     'string',
@@ -432,6 +433,7 @@
             value={scalarText(entry.itemType, item)}
             readonly={readOnly}
             aria-label={`List item ${index + 1}`}
+            use:preserveTextSelection
             onblur={(event) => setListValue(index, event.currentTarget.value)}
             onkeydown={(event) => {
               if (event.key === 'Enter') event.currentTarget.blur()
@@ -488,6 +490,7 @@
       readonly={readOnly}
       placeholder="lat, lng"
       aria-label="Coordinates"
+      use:preserveTextSelection
       onblur={(event) => setScalar(event.currentTarget.value)}
       onkeydown={handleTextKeydown}
     />
@@ -498,6 +501,7 @@
       value={scalarText(entry.type as ListItemType, entry.value)}
       readonly={readOnly}
       aria-label="Property value"
+      use:preserveTextSelection
       onblur={(event) => setScalar(event.currentTarget.value)}
       onkeydown={handleTextKeydown}
     ></textarea>
@@ -507,6 +511,7 @@
       value={scalarText(entry.type as ListItemType, entry.value)}
       readonly={readOnly}
       aria-label="Property value"
+      use:preserveTextSelection
       onblur={(event) => setScalar(event.currentTarget.value)}
       onkeydown={handleTextKeydown}
     />

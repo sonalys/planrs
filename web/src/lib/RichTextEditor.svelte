@@ -546,7 +546,7 @@
                 const color = user.color ?? '#888888'
                 const cursor = document.createElement('span')
                 cursor.classList.add('collaboration-caret')
-                cursor.style.borderColor = color
+                cursor.style.setProperty('--collab-caret-color', color)
                 const label = document.createElement('span')
                 label.className = 'collaboration-caret-label'
                 label.style.backgroundColor = color

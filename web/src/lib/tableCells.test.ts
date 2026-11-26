@@ -5,6 +5,7 @@ import {
   tableCellKey,
   tableCellNextValue,
   tableCellRedacted,
+  tableCellSelectionText,
   tableCellSourceId,
   tableCellValueUnchanged,
 } from './tableCells'
@@ -103,5 +104,39 @@ describe('table cell access', () => {
     expect(tableCellSourceId(config, row, column)).toBeNull()
     expect(tableCellCanWrite(config, row, column, () => true)).toBe(false)
     expect(tableCellRedacted(config, row, column, () => false, {})).toBe(false)
+  })
+})
+
+describe('table cell selection text', () => {
+  it('returns the text rendered for scalar values', () => {
+    expect(tableCellSelectionText('Roadmap')).toBe('Roadmap')
+    expect(tableCellSelectionText({ type: 'string', value: 'Roadmap' })).toBe(
+      'Roadmap',
+    )
+    expect(
+      tableCellSelectionText({ type: 'url', value: 'https://example.com' }),
+    ).toBe('https://example.com')
+    expect(tableCellSelectionText({ type: 'integer', value: 12 })).toBe('12')
+    expect(
+      tableCellSelectionText({
+        type: 'coordinates',
+        value: { lat: 1.5, lng: -2 },
+      }),
+    ).toBe('1.5, -2')
+  })
+
+  it('declines values whose display text differs from the editor', () => {
+    expect(
+      tableCellSelectionText({
+        type: 'reference',
+        value: { $ref: '0190a000-0000-7000-8000-000000000001' },
+      }),
+    ).toBeNull()
+    expect(
+      tableCellSelectionText({ type: 'date', value: '2026-11-26' }),
+    ).toBeNull()
+    expect(
+      tableCellSelectionText({ type: 'list', value: ['one', 'two'] }),
+    ).toBeNull()
   })
 })
