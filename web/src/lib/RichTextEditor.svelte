@@ -355,6 +355,7 @@
   function collaborationSchemaExtensions() {
     return [
       StarterKit.configure({
+        heading: false,
         link: false,
         trailingNode: false,
       }),
@@ -387,26 +388,6 @@
     const meta = config.doc.getMap('planrs-collab')
     const flag = `seeded:${config.section}`
     const fragment = config.doc.getXmlFragment(config.section)
-    if (config.section === 'checklist:heading') {
-      const headingText = fragment
-        .toString()
-        .replace(/<[^>]*>/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-      if (headingText === '☑ Checklist') {
-        try {
-          const extensions = collaborationSchemaExtensions()
-          const json = generateJSON('<h2></h2>', extensions)
-          const schema = getSchema(extensions)
-          fragment.delete(0, fragment.length)
-          prosemirrorJSONToYXmlFragment(schema, json, fragment)
-          meta.set(flag, true)
-        } catch (error) {
-          console.warn('Could not reset the checklist heading', error)
-        }
-        return
-      }
-    }
     if (meta.get(flag) === true) return
     if (fragmentHasText(fragment)) {
       meta.set(flag, true)
@@ -596,6 +577,7 @@
     }>
     referenceValues?: Record<string, string>
     onreferenceschange?: (references: ReferenceSelection[]) => void
+    onEnterAtEnd?: () => void
     onchange: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
@@ -621,6 +603,7 @@
     loadReferenceTarget,
     referenceValues = {},
     onreferenceschange,
+    onEnterAtEnd,
     onchange,
     onfocus,
     onblur,
@@ -692,11 +675,6 @@
   function isActive(name: string): boolean {
     revision
     return editor?.isActive(name) ?? false
-  }
-
-  function isHeading(level: number): boolean {
-    revision
-    return editor?.isActive('heading', { level }) ?? false
   }
 
   function currentColor(): string {
@@ -1459,6 +1437,7 @@
       editable: !readOnly,
       extensions: [
         StarterKit.configure({
+          heading: false,
           link: false,
           trailingNode: false,
           ...(collaboration ? { undoRedo: false } : {}),
@@ -1596,6 +1575,25 @@
               } else {
                 insertSelectedReferenceSection()
               }
+              return true
+            }
+          }
+          if (
+            event.key === 'Enter' &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !singleLine &&
+            onEnterAtEnd &&
+            view.state.selection.empty
+          ) {
+            const selection = view.state.selection
+            const atEndOfDocument =
+              selection.from === view.state.doc.content.size - 1
+            if (atEndOfDocument) {
+              event.preventDefault()
+              onEnterAtEnd()
               return true
             }
           }
@@ -1987,42 +1985,6 @@
     </div>
     {#if !inlineOnly}
       <span class="rich-text-separator"></span>
-      <button
-        type="button"
-        class:active={isHeading(1)}
-        title="Heading 1"
-        aria-label="Heading 1"
-        onclick={() =>
-          run((current) =>
-            current.chain().focus().toggleHeading({ level: 1 }).run(),
-          )}
-      >
-        H1
-      </button>
-    <button
-      type="button"
-      class:active={isHeading(2)}
-      title="Heading 2"
-      aria-label="Heading 2"
-      onclick={() =>
-        run((current) =>
-          current.chain().focus().toggleHeading({ level: 2 }).run(),
-        )}
-    >
-      H2
-    </button>
-    <button
-      type="button"
-      class:active={isHeading(3)}
-      title="Heading 3"
-      aria-label="Heading 3"
-      onclick={() =>
-        run((current) =>
-          current.chain().focus().toggleHeading({ level: 3 }).run(),
-        )}
-    >
-      H3
-    </button>
     <button
       type="button"
       class:active={isActive('bulletList')}

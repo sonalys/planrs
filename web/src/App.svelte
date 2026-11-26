@@ -140,17 +140,28 @@
     title: string
     icon: string
     intro: string
+    introHeading?: string
+    introHeadingLevel?: HeadingLevel
     checklist: ChecklistEntryOptions[]
-    extraText?: Array<{ id: string; value: string }>
-    linkedChecklist?: { id: string; section: string }
+    extraText?: Array<{
+      id: string
+      value: string
+      heading?: string
+      level?: HeadingLevel
+    }>
     table?: TableSectionConfig
+    tableHeading?: string
+    tableHeadingLevel?: HeadingLevel
+    linkedChecklist?: { id: string; section: string }
     includeChecklist?: boolean
     properties?: Record<string, string>
     userProperties?: Record<string, unknown>
   }
 
   type PageSectionKey = string
-  type PageSectionType = 'text' | 'checklist' | 'view' | 'table'
+  type PageSectionType = 'text' | 'heading' | 'checklist' | 'view' | 'table'
+  type HeadingLevel = 1 | 2 | 3
+  const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
 
   interface TableColumnConfig {
     id: string
@@ -176,6 +187,7 @@
   interface PageSectionEntry {
     id: string
     type: PageSectionType
+    level?: HeadingLevel
     value?: string
     table?: TableSectionConfig
     view?: ViewSectionConfig
@@ -288,6 +300,7 @@
     new URLSearchParams(window.location.search).has('devtools')
   const PAGE_SECTION_TYPES: PageSectionType[] = [
     'text',
+    'heading',
     'checklist',
     'view',
     'table',
@@ -296,7 +309,6 @@
     { id: 'text', type: 'text', value: '' },
     { id: 'checklist', type: 'checklist' },
   ]
-  const CHECKLIST_HEADING_HTML = '<h2></h2>'
   const PROPERTY_TYPES = [
     'string',
     'url',
@@ -349,17 +361,67 @@
   }
   const PAGE_SECTION_LABELS: Record<PageSectionType, string> = {
     text: 'Text',
+    heading: 'Heading',
     checklist: 'Checklist',
     view: 'View',
     table: 'Table',
   }
   const NEW_SECTION_COMMANDS = [
-    { id: 'text', label: 'Text', icon: '¶' },
-    { id: 'checklist', label: 'Checklist', icon: '☑' },
-    { id: 'view', label: 'View', icon: '▤' },
-    { id: 'table', label: 'Table', icon: '▦' },
+    {
+      id: 'text',
+      type: 'text',
+      label: 'Text',
+      icon: '¶',
+      aliases: 'text paragraph p',
+    },
+    {
+      id: 'heading1',
+      type: 'heading',
+      level: 1,
+      label: 'Heading 1',
+      icon: 'H1',
+      aliases: 'h1 heading1 heading-1 title',
+    },
+    {
+      id: 'heading2',
+      type: 'heading',
+      level: 2,
+      label: 'Heading 2',
+      icon: 'H2',
+      aliases: 'h2 heading2 heading-2 subtitle',
+    },
+    {
+      id: 'heading3',
+      type: 'heading',
+      level: 3,
+      label: 'Heading 3',
+      icon: 'H3',
+      aliases: 'h3 heading3 heading-3',
+    },
+    {
+      id: 'checklist',
+      type: 'checklist',
+      label: 'Checklist',
+      icon: '☑',
+      aliases: 'checklist todo task',
+    },
+    {
+      id: 'view',
+      type: 'view',
+      label: 'View',
+      icon: '▤',
+      aliases: 'view linked table checklist',
+    },
+    {
+      id: 'table',
+      type: 'table',
+      label: 'Table',
+      icon: '▦',
+      aliases: 'table grid',
+    },
   ] as const
-  type NewSectionCommandId = (typeof NEW_SECTION_COMMANDS)[number]['id']
+  type NewSectionCommand = (typeof NEW_SECTION_COMMANDS)[number]
+  type NewSectionCommandId = NewSectionCommand['id']
   const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     checklist: 'array',
     scratch: 'string',
@@ -631,6 +693,7 @@
   const referenceRawValues = new Map<string, unknown>()
   const referenceDependencies = new Map<string, string[]>()
   let sectionDrafts = $state<Record<string, string>>({})
+  let headingDrafts = $state<Record<string, string>>({})
   const sectionSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let propertyDrafts = $state<Record<string, string>>({})
   let editingProperty = $state<string | null>(null)
@@ -2288,14 +2351,20 @@
           ? (record.type as PageSectionType)
           : null
       if (id === '' || type === null || seenIds.has(id)) continue
-      if (type !== 'text') {
+      if (type !== 'text' && type !== 'heading') {
         if (id !== type || seenTypes.has(type)) continue
         seenTypes.add(type)
       }
       seenIds.add(id)
       const section: PageSectionEntry = { id, type }
-      if (type === 'text') {
+      if (type === 'text' || type === 'heading') {
         section.value = typeof record.value === 'string' ? record.value : ''
+        if (type === 'heading') {
+          section.level =
+            record.level === 1 || record.level === 3
+              ? record.level
+              : 2
+        }
       } else if (type === 'table') {
         section.table = normalizeTableConfig(record.table)
       } else if (type === 'view') {
@@ -2309,7 +2378,9 @@
   function pageSectionLabel(section: PageSectionEntry | PageSectionKey): string {
     const entry =
       typeof section === 'string' ? findPageSection(section) : section
-    return entry ? (PAGE_SECTION_LABELS[entry.type] ?? 'Text') : 'Section'
+    if (!entry) return 'Section'
+    if (entry.type === 'heading') return `Heading ${entry.level ?? 2}`
+    return PAGE_SECTION_LABELS[entry.type] ?? 'Text'
   }
 
   function findPageSection(id: string): PageSectionEntry | null {
@@ -3636,6 +3707,7 @@
     for (const timer of sectionSaveTimers.values()) clearTimeout(timer)
     sectionSaveTimers.clear()
     sectionDrafts = {}
+    headingDrafts = {}
     propertyDrafts = {}
     editingProperty = null
     newPropertyName = ''
@@ -6191,7 +6263,10 @@
     const hasTable = pageSections.some((section) => section.type === 'table')
     return NEW_SECTION_COMMANDS.filter((command) => {
       if (command.id === 'table' && hasTable) return false
-      return query === '' || command.label.toLowerCase().includes(query)
+      if (query === '') return true
+      return `${command.label} ${command.aliases}`
+        .toLowerCase()
+        .includes(query)
     })
   }
 
@@ -6199,11 +6274,34 @@
     id: NewSectionCommandId,
     afterKey: PageSectionKey,
   ): Promise<void> {
-    if (id === 'text') {
+    const command = NEW_SECTION_COMMANDS.find((entry) => entry.id === id)
+    if (!command) return
+    if (command.type === 'text') {
       await addSectionAfter(afterKey)
       return
     }
-    if (id === 'view') {
+    if (command.type === 'heading') {
+      const index = pageSectionIndex(afterKey)
+      const sectionId = crypto.randomUUID()
+      const saved = await insertPageSection(
+        index >= 0 ? index + 1 : pageSections.length,
+        {
+          id: sectionId,
+          type: 'heading',
+          level: 'level' in command ? command.level : 2,
+          value: '',
+        },
+      )
+      if (!saved) return
+      await tick()
+      document
+        .querySelector<HTMLElement>(
+          `[data-page-section="${CSS.escape(sectionId)}"] .heading-input`,
+        )
+        ?.focus()
+      return
+    }
+    if (command.type === 'view') {
       if (pageSections.some((section) => section.type === 'view')) {
         showNotice('This page already has a view.')
         return
@@ -6227,16 +6325,20 @@
       )
       return
     }
-    if (pageSections.some((section) => section.type === id)) {
-      showNotice(`${pageSectionLabel(id)} already exists.`)
+    if (pageSections.some((section) => section.type === command.type)) {
+      showNotice(`${command.label} already exists.`)
       return
     }
     const index = pageSectionIndex(afterKey)
     await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
-      id === 'table'
-        ? { id, type: id, table: { columns: [], rows: [], cells: {} } }
-        : { id, type: id },
+      command.type === 'table'
+        ? {
+            id: command.type,
+            type: command.type,
+            table: { columns: [], rows: [], cells: {} },
+          }
+        : { id: command.type, type: command.type },
     )
   }
 
@@ -6504,7 +6606,6 @@
   }
 
   function pageSectionFocusKey(key: PageSectionKey): string | null {
-    if (key === 'checklist') return 'checklist:heading'
     if (isPageSectionKey(key)) return key
     return null
   }
@@ -6665,11 +6766,21 @@
     )
     if (!saved) return
     await tick()
-    document
-      .querySelector<HTMLElement>(
-        `[data-page-section="${CSS.escape(id)}"] .rich-text-content`,
-      )
-      ?.focus()
+    void focusTextSection(id)
+  }
+
+  async function focusTextSection(id: string, attempt = 0): Promise<void> {
+    await tick()
+    const element = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(id)}"] .rich-text-content`,
+    )
+    if (element) {
+      element.focus()
+      return
+    }
+    if (attempt < 20) {
+      setTimeout(() => void focusTextSection(id, attempt + 1), 50)
+    }
   }
 
   async function persistSection(id: string, html: string): Promise<void> {
@@ -6701,6 +6812,51 @@
     void persistSection(id, html)
   }
 
+  async function persistHeadingSection(
+    id: string,
+    value: string,
+  ): Promise<void> {
+    const section = findPageSection(id)
+    if (!section || section.type !== 'heading') return
+    if ((section.value ?? '') === value) return
+    const saved = await savePageSection({ ...section, value })
+    if (saved && headingDrafts[id] === value) {
+      const next = { ...headingDrafts }
+      delete next[id]
+      headingDrafts = next
+    }
+  }
+
+  function scheduleHeadingSave(id: string, value: string): void {
+    headingDrafts = { ...headingDrafts, [id]: value }
+    const timer = sectionSaveTimers.get(id)
+    if (timer) clearTimeout(timer)
+    sectionSaveTimers.set(
+      id,
+      setTimeout(() => {
+        sectionSaveTimers.delete(id)
+        persistHeadingSection(id, value)
+      }, 600),
+    )
+  }
+
+  function saveHeadingSection(id: string, value: string): void {
+    const timer = sectionSaveTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      sectionSaveTimers.delete(id)
+    }
+    persistHeadingSection(id, value)
+  }
+
+  async function setHeadingLevel(
+    section: PageSectionEntry,
+    level: HeadingLevel,
+  ): Promise<void> {
+    if ((section.level ?? 2) === level) return
+    await savePageSection({ ...section, level })
+  }
+
   async function removeSection(section: PageSectionEntry): Promise<void> {
     const timer = sectionSaveTimers.get(section.id)
     if (timer) {
@@ -6710,11 +6866,11 @@
     const drafts = { ...sectionDrafts }
     delete drafts[section.id]
     sectionDrafts = drafts
+    const headingDraftsNext = { ...headingDrafts }
+    delete headingDraftsNext[section.id]
+    headingDrafts = headingDraftsNext
     removeRichTextReferences(section.id)
     if (section.type === 'checklist' || section.type === 'view') {
-      if (section.type === 'checklist') {
-        removeRichTextReferences('checklist:heading')
-      }
       for (const item of checklistItems) {
         removeRichTextReferences(`checklist:${item.targetId}`)
       }
@@ -6733,15 +6889,20 @@
     if (!requirePageWrite()) return
     const section = findPageSection(id)
     if (!section) return
-    if (section.type === 'text') {
-      if (isRichTextEmpty(section.value ?? '')) {
+    if (section.type === 'text' || section.type === 'heading') {
+      if ((section.value ?? '').trim() === '') {
         void removeSection(section)
         return
       }
       requestConfirm({
-        title: 'Remove section?',
-        message: 'The text in this section will be removed from the page.',
-        confirmLabel: 'Remove section',
+        title:
+          section.type === 'heading' ? 'Remove heading?' : 'Remove section?',
+        message:
+          section.type === 'heading'
+            ? 'The heading text will be removed from the page.'
+            : 'The text in this section will be removed from the page.',
+        confirmLabel:
+          section.type === 'heading' ? 'Remove heading' : 'Remove section',
         action: () => removeSection(section),
       })
       return
@@ -7566,6 +7727,8 @@
     snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
     titleDraft = ''
     watchedSections = {}
+    sectionDrafts = {}
+    headingDrafts = {}
     propertyDrafts = {}
     editingProperty = null
     newPropertyName = ''
@@ -9517,15 +9680,40 @@
       content_type: PAGE_CONTENT_TYPE,
     })
     const name = pageNameWithIcon(options.title, options.icon)
-    const pageSections: PageSectionEntry[] = [
-      { id: 'text', type: 'text', value: options.intro },
-      ...(options.extraText ?? []).map((section) => ({
+    const pageSections: PageSectionEntry[] = []
+    if (options.introHeading) {
+      pageSections.push({
+        id: 'intro-heading',
+        type: 'heading',
+        level: options.introHeadingLevel ?? 2,
+        value: options.introHeading,
+      })
+    }
+    pageSections.push({ id: 'text', type: 'text', value: options.intro })
+    for (const section of options.extraText ?? []) {
+      if (section.heading) {
+        pageSections.push({
+          id: `${section.id}-heading`,
+          type: 'heading',
+          level: section.level ?? 2,
+          value: section.heading,
+        })
+      }
+      pageSections.push({
         id: section.id,
-        type: 'text' as const,
+        type: 'text',
         value: section.value,
-      })),
-    ]
+      })
+    }
     if (options.table) {
+      if (options.tableHeading) {
+        pageSections.push({
+          id: 'table-heading',
+          type: 'heading',
+          level: options.tableHeadingLevel ?? 2,
+          value: options.tableHeading,
+        })
+      }
       pageSections.push({
         id: 'table',
         type: 'table',
@@ -9673,22 +9861,26 @@
       const tour = await createTemplatePage({
         title: 'Feature tour',
         icon: '🧭',
-        intro: `<h2>A tour of the page model</h2><p>Every block is a generic <code>page_sections</code> entry addressed by id. Use the <strong>+</strong> handle beside a block to add another, or drag the handle to reorder. This page links to the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
+        introHeading: 'A tour of the page model',
+        intro: `<p>Every block is a generic <code>page_sections</code> entry addressed by id. Use the <strong>+</strong> handle beside a block to add another, or drag the handle to reorder. This page links to the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
         extraText: [
           {
             id: 'views',
+            heading: 'Views and checklists',
             value:
-              '<h2>Views and checklists</h2><p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>',
+              '<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>',
           },
           {
             id: 'references',
+            heading: 'References and mentions',
             value:
-              '<h2>References and mentions</h2><p>Type <code>#</code> in a text block to insert a reference to a page, a section, or a property. Type <code>@</code> to mention a workspace member, or <code>@me</code> to tag yourself. Labels resolve live and redact when the target is not readable.</p>',
+              '<p>Type <code>#</code> in a text block to insert a reference to a page, a section, or a property. Type <code>@</code> to mention a workspace member, or <code>@me</code> to tag yourself. Labels resolve live and redact when the target is not readable.</p>',
           },
           {
             id: 'offline',
+            heading: 'Offline first',
             value:
-              '<h2>Offline first</h2><blockquote>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</blockquote>',
+              '<p>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</p>',
           },
         ],
         checklist: [
@@ -9739,6 +9931,7 @@
         icon: '📊',
         intro:
           '<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value, or use the link action to relink it.</p>',
+        tableHeading: 'Tracked releases',
         checklist: [],
         includeChecklist: false,
         table: {
@@ -9807,16 +10000,19 @@
       const welcome = await createTemplatePage({
         title: 'Welcome to planrs',
         icon: '👋',
-        intro: `<h2>Welcome to the planrs demo</h2><p>This workspace shows the full page model: generic sections, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the ${richTextReference(tour.id, '🧭 Feature tour')} or open the ${richTextReference(project.id, '📚 Project hub')}.</p><p>The Project hub is currently ${richTextReference(project.id, 'Active', { property: 'Status' })} and its checklist is a live view of the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
+        introHeading: 'Welcome to the planrs demo',
+        intro: `<p>This workspace shows the full page model: generic sections, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the ${richTextReference(tour.id, '🧭 Feature tour')} or open the ${richTextReference(project.id, '📚 Project hub')}.</p><p>The Project hub is currently ${richTextReference(project.id, 'Active', { property: 'Status' })} and its checklist is a live view of the ${richTextReference(launch.id, '🚀 Launch checklist')}.</p>`,
         extraText: [
           {
             id: 'try-these',
-            value: `<h2>Try these features</h2><ul><li>Type <code>/</code> in a text block to add a section, including a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${richTextReference(tracker.id, '📊 Release tracker')} to see table cells linking properties from different documents.</li><li>Open the ${richTextReference(shared.id, '🌐 Shared resources')} page through its public link.</li><li>Compare it with ${richTextReference(privateNotes.id, '🔒 Private notes')} while signed out.</li></ul>`,
+            heading: 'Try these features',
+            value: `<ul><li>Type <code>/</code> in a new block to add a heading, a checklist, or a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${richTextReference(tracker.id, '📊 Release tracker')} to see table cells linking properties from different documents.</li><li>Open the ${richTextReference(shared.id, '🌐 Shared resources')} page through its public link.</li><li>Compare it with ${richTextReference(privateNotes.id, '🔒 Private notes')} while signed out.</li></ul>`,
           },
           {
             id: 'sharing',
+            heading: 'Sharing model',
             value:
-              '<h2>Sharing model</h2><p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> overrides that with a blocked public relation. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>',
+              '<p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> overrides that with a blocked public relation. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>',
           },
         ],
         checklist: [
@@ -10594,7 +10790,6 @@
         data-table-cell={tableCellKey(row.$ref, column.id)}
         role="button"
         tabindex="0"
-        title={cellValue === undefined ? 'Link a property' : 'Edit value'}
         onclick={(event) => {
           const target = event.target as HTMLElement | null
           if (target?.closest('a, button, input, select, textarea')) return
@@ -11057,52 +11252,76 @@
   </svg>
 {/snippet}
 
-{#snippet pageSectionRemoveButton(key: PageSectionKey)}
-  {#if pageCanWrite}
-    <button
-      type="button"
-      class="page-block-remove"
-      title="Delete section"
-      aria-label="Delete section"
-      onclick={() => confirmRemoveSection(key)}
-    >
-      {@render trashIcon()}
-    </button>
-  {/if}
-{/snippet}
-
-{#snippet pageSectionViewLinkButton(key: PageSectionKey)}
-  {#if pageCanWrite}
-    <button
-      type="button"
-      class="page-block-link"
-      data-view-link={key}
-      title="Change linked source"
-      aria-label="Change linked source"
-      onclick={() => openViewSourceEditor(key)}
-    >
-      {@render clipIcon()}
-    </button>
-  {/if}
-{/snippet}
-
-{#snippet pageSectionCopyButton(key: PageSectionKey)}
+{#snippet pageSectionActions(
+  key: PageSectionKey,
+  showViewLink = false,
+)}
   {@const focusKey = pageSectionFocusKey(key)}
-  {#if focusKey}
+  <div class="page-block-actions">
     <button
       type="button"
-      class="page-block-copy"
-      title="Copy link to this section"
-      aria-label="Copy link to this section"
-      onmousedown={(event) => event.preventDefault()}
-      onclick={() => copySectionLink(focusKey)}
+      class="page-block-actions-trigger"
+      title="Section actions"
+      aria-label="Section actions"
+      aria-haspopup="menu"
     >
-      {@render copyIcon()}
+      <svg
+        viewBox="0 0 12 20"
+        width="12"
+        height="20"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <circle cx="6" cy="3.5" r="1.2" />
+        <circle cx="6" cy="10" r="1.2" />
+        <circle cx="6" cy="16.5" r="1.2" />
+      </svg>
     </button>
-  {/if}
+    <div class="page-block-actions-menu" role="menu" aria-label="Section actions">
+      {#if showViewLink && pageCanWrite}
+        <button
+          type="button"
+          class="page-block-link"
+          role="menuitem"
+          data-view-link={key}
+          title="Change linked source"
+          aria-label="Change linked source"
+          onclick={() => openViewSourceEditor(key)}
+        >
+          {@render clipIcon()}
+        </button>
+      {/if}
+      {#if focusKey}
+        <button
+          type="button"
+          class="page-block-copy"
+          role="menuitem"
+          title="Copy link to this section"
+          aria-label="Copy link to this section"
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() => copySectionLink(focusKey)}
+        >
+          {@render copyIcon()}
+        </button>
+      {/if}
+      {#if pageCanWrite}
+        <button
+          type="button"
+          class="page-block-remove"
+          role="menuitem"
+          title="Delete section"
+          aria-label="Delete section"
+          onclick={() => confirmRemoveSection(key)}
+        >
+          {@render trashIcon()}
+        </button>
+      {/if}
+    </div>
+  </div>
 {/snippet}
 
 {#snippet pageSectionRail(key: PageSectionKey)}
+  {@const section = findPageSection(key)}
   {#if pageCanWrite}
     <div class="page-block-rail">
       <button
@@ -11118,15 +11337,17 @@
       >
         {@render gripIcon()}
       </button>
-      <button
-        type="button"
-        class="page-block-add"
-        title="Add section below"
-        aria-label="Add section below"
-        onclick={() => startNewSectionAfter(key)}
-      >
-        {@render plusIcon()}
-      </button>
+      {#if section && section.type !== 'text' && section.type !== 'heading'}
+        <button
+          type="button"
+          class="page-block-add"
+          title="Add section below"
+          aria-label="Add section below"
+          onclick={() => startNewSectionAfter(key)}
+        >
+          {@render plusIcon()}
+        </button>
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -12355,27 +12576,11 @@
                   }}
                 >
                   {@render pageSectionRail(section.id)}
-                  <div class="page-block-content">
-                    <div
-                      class="block-heading block-heading-rich"
-                      data-focus-key="checklist:heading"
-                    >
-                      {#await import('./lib/RichTextEditor.svelte')}
-                        <div class="rich-text-loading" aria-hidden="true"></div>
-                      {:then { default: RichTextEditor }}
-                        <RichTextEditor
-                          value={CHECKLIST_HEADING_HTML}
-                          collaboration={collaborationFor('checklist:heading')}
-                          readOnly={!pageCanWrite}
-                          compact
-                          singleLine
-                          placeholder="Checklist title"
-                          ariaLabel="Checklist heading"
-                          onchange={() => {}}
-                        />
-                      {/await}
-                    </div>
-              {#if checklistSupported}
+                  <div
+                    class="page-block-content"
+                    data-focus-key={section.id}
+                  >
+                    {#if checklistSupported}
                 <div class="checklist" role="list">
                   {#each checklistItems as item (item.key)}
                     {@const itemLabel = richTextToPlainText(item.label)}
@@ -12539,11 +12744,7 @@
                 </p>
               {/if}
                 </div>
-                {#if section.type === 'view'}
-                  {@render pageSectionViewLinkButton(section.id)}
-                {/if}
-                {@render pageSectionCopyButton(section.id)}
-                {@render pageSectionRemoveButton(section.id)}
+                {@render pageSectionActions(section.id, section.type === 'view')}
                 </section>
               {:else if section.type === 'view'}
                 <section
@@ -12561,10 +12762,7 @@
                   }}
                 >
                   {@render pageSectionRail(section.id)}
-                  <div class="page-block-content">
-                    <div class="table-heading">
-                      <span class="table-heading-title">▦ Table</span>
-                    </div>
+                  <div class="page-block-content" data-focus-key={section.id}>
                     {#if viewTableStatus === 'error'}
                       <p class="muted small">{viewTableError}</p>
                     {:else if viewTableConfig}
@@ -12600,9 +12798,7 @@
                       <p class="muted small">Loading linked table…</p>
                     {/if}
                   </div>
-                  {@render pageSectionViewLinkButton(section.id)}
-                  {@render pageSectionCopyButton(section.id)}
-                  {@render pageSectionRemoveButton(section.id)}
+                  {@render pageSectionActions(section.id, section.type === 'view')}
                 </section>
               {:else if section.type === 'table'}
                 <section
@@ -12620,10 +12816,7 @@
                   }}
                 >
                   {@render pageSectionRail(section.id)}
-                  <div class="page-block-content">
-                    <div class="table-heading">
-                      <span class="table-heading-title">▦ Table</span>
-                    </div>
+                  <div class="page-block-content" data-focus-key={section.id}>
                     <div class="data-table-wrap">
                       <table class="data-table">
                         <thead>
@@ -12694,10 +12887,110 @@
                     </div>
                     {@render tableRowSearchPanel()}
                   </div>
-                  {@render pageSectionCopyButton(section.id)}
-                  {@render pageSectionRemoveButton(section.id)}
+                  {@render pageSectionActions(section.id)}
                   {@render tableColumnEditorPanel()}
                   {@render tableCellSetupPanel()}
+                </section>
+              {:else if section.type === 'heading'}
+                {@const headingLevel = section.level ?? 2}
+                <section
+                  class="block heading-block page-block"
+                  class:dragging={pageSectionDrag === section.id}
+                  data-page-section={section.id}
+                  role="group"
+                  aria-label={pageSectionLabel(section)}
+                  ondragover={(event) => {
+                    if (pageSectionDrag) event.preventDefault()
+                  }}
+                  ondrop={(event) => {
+                    if (!pageSectionDrag) return
+                    event.preventDefault()
+                    endPageSectionDrag()
+                  }}
+                >
+                  {@render pageSectionRail(section.id)}
+                  <div class="page-block-content">
+                    <div class="heading-editor">
+                      <input
+                        class="heading-input"
+                        class:level-1={headingLevel === 1}
+                        class:level-2={headingLevel === 2}
+                        class:level-3={headingLevel === 3}
+                        data-focus-key={section.id}
+                        data-heading-level={headingLevel}
+                        value={headingDrafts[section.id] ?? section.value ?? ''}
+                        placeholder="Heading"
+                        aria-label={`Heading ${headingLevel}`}
+                        readonly={!pageCanWrite}
+                        oninput={(event) =>
+                          scheduleHeadingSave(
+                            section.id,
+                            event.currentTarget.value,
+                          )}
+                        onblur={(event) =>
+                          saveHeadingSection(
+                            section.id,
+                            event.currentTarget.value,
+                          )}
+                        onkeydown={(event) => {
+                          if (event.key === 'Escape') {
+                            event.preventDefault()
+                            event.currentTarget.blur()
+                            return
+                          }
+                          if (
+                            event.key !== 'Enter' ||
+                            event.shiftKey ||
+                            event.ctrlKey ||
+                            event.metaKey ||
+                            event.altKey ||
+                            !pageCanWrite
+                          ) {
+                            return
+                          }
+                          event.preventDefault()
+                          event.currentTarget.blur()
+                          void addSectionAfter(section.id)
+                        }}
+                      />
+                      {#if pageCanWrite}
+                        <div class="heading-level-menu">
+                          <button
+                            type="button"
+                            class="heading-level-trigger"
+                            title="Heading level"
+                            aria-label={`Heading level: H${headingLevel}`}
+                            aria-haspopup="menu"
+                          >
+                            H{headingLevel}
+                          </button>
+                          <div
+                            class="heading-level-options"
+                            role="menu"
+                            aria-label="Heading level"
+                          >
+                            {#each HEADING_LEVELS as level (level)}
+                              <button
+                                type="button"
+                                class:active={headingLevel === level}
+                                role="menuitemradio"
+                                aria-checked={headingLevel === level}
+                                title={`Heading ${level}`}
+                                aria-label={`Heading ${level}`}
+                                onmousedown={(event) =>
+                                  event.preventDefault()}
+                                onclick={() =>
+                                  void setHeadingLevel(section, level)}
+                              >
+                                H{level}
+                              </button>
+                            {/each}
+                          </div>
+                        </div>
+                      {/if}
+                    </div>
+                  </div>
+                  {@render pageSectionActions(section.id)}
                 </section>
               {:else}
                 <section
@@ -12741,6 +13034,7 @@
                       referenceValues={referenceValues}
                         onreferenceschange={(ids) =>
                           updateRichTextReferences(section.id, ids)}
+                        onEnterAtEnd={() => void addSectionAfter(section.id)}
                         onchange={(html) => {
                           if (collabDoc) {
                             if (sectionDrafts[section.id] === html) return
@@ -12757,8 +13051,7 @@
                     {/await}
                   </div>
                   </div>
-                  {@render pageSectionCopyButton(section.id)}
-                  {@render pageSectionRemoveButton(section.id)}
+                  {@render pageSectionActions(section.id)}
                 </section>
               {/if}
               {#if newSectionAfterKey === section.id}

@@ -35,6 +35,8 @@
   })
 
   let observer: MutationObserver | null = null
+  let inputTarget: HTMLElement | null = null
+  let inputHandler: ((event: Event) => void) | null = null
   let scanTimer: ReturnType<typeof setTimeout> | null = null
   let frame = 0
 
@@ -46,26 +48,19 @@
       return
     }
     const next: TocHeading[] = []
-    const sectionCounts = new Map<string, number>()
-    for (const element of page.querySelectorAll<HTMLElement>(
-      '.page-block.text-block .section-editor .rich-text-content h1, ' +
-        '.page-block.text-block .section-editor .rich-text-content h2, ' +
-        '.page-block.text-block .section-editor .rich-text-content h3',
+    for (const element of page.querySelectorAll<HTMLInputElement>(
+      '.page-block.heading-block .heading-input',
     )) {
-      const text = (element.textContent ?? '').replace(/\s+/g, ' ').trim()
+      const text = element.value.replace(/\s+/g, ' ').trim()
       if (text === '') continue
       const sectionId =
         element.closest<HTMLElement>('[data-page-section]')?.dataset
           .pageSection ?? ''
-      const index = sectionCounts.get(sectionId) ?? 0
-      sectionCounts.set(sectionId, index + 1)
-      const focusKey =
-        sectionId === '' ? '' : `toc:${sectionId}:${index}`
       next.push({
         element,
         text,
-        level: Number(element.tagName.slice(1)) || 2,
-        focusKey,
+        level: Number(element.dataset.headingLevel) || 2,
+        focusKey: sectionId,
       })
     }
     const previous = headings
@@ -150,9 +145,28 @@
         childList: true,
         subtree: true,
         characterData: true,
+        attributes: true,
+        attributeFilter: ['data-heading-level'],
       })
+      const onInput = (event: Event) => {
+        const target = event.target
+        if (
+          target instanceof HTMLInputElement &&
+          target.classList.contains('heading-input')
+        ) {
+          scheduleScan()
+        }
+      }
+      page.addEventListener('input', onInput)
+      inputTarget = page
+      inputHandler = onInput
     })
     return () => {
+      if (inputTarget && inputHandler) {
+        inputTarget.removeEventListener('input', inputHandler)
+      }
+      inputTarget = null
+      inputHandler = null
       observer?.disconnect()
       observer = null
       if (scanTimer !== null) {

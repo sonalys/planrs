@@ -310,9 +310,10 @@ Page section layout is stored separately: a `page_sections` map keyed by section
 id and a `page_section_order` array of ids. Mutations address sections by id;
 reordering is a distinct operation on the order array. Snapshots expose the
 combined result as an ordered vector, so the array index is the visual position.
-The CRDT layer treats section entries generically; text, checklist, and view are
-front-end interpretations. Outgoing rich-text references are computed at
-runtime from the document content and are not persisted as a page property.
+The CRDT layer treats section entries generically; text, heading, checklist,
+view, and table are front-end interpretations. Outgoing rich-text references are
+computed at runtime from the document content and are not persisted as a page
+property.
 
 Structural metadata (`content_type`, `folder`, `parent`) is deliberately not
 part of that CRDT map. It stays outside the CRDT so folder moves and permission

@@ -311,35 +311,43 @@ Alt+↑/↓. Reordering only moves the section id in `page_section_order`; secti
 contents are untouched. Adding a section writes its map entry and inserts its id
 at the requested index. Removing it deletes both.
 
-A **Contents** tab on the top-right lists the headings from the page’s text
-sections. It is fixed to the viewport edge below the topbar, so it stays visible
-while scrolling, and its list scrolls internally. On desktop it opens as a
-flat, full-height drawer that shrinks the page column; below the sidebar
-breakpoint it becomes an overlay with a backdrop and closes after choosing an
-entry. The open/closed preference is shared across documents. ToC entries update
-the page URL with a section focus, and arriving from a section or ToC link
-briefly highlights the targeted block.
+A **Contents** tab on the top-right lists the page’s heading sections. It is
+fixed to the viewport edge below the topbar, so it stays visible while
+scrolling, and its list scrolls internally. On desktop it opens as a flat,
+full-height drawer that shrinks the page column; below the sidebar breakpoint it
+becomes an overlay with a backdrop and closes after choosing an entry. The
+open/closed preference is shared across documents. ToC entries update the page
+URL with a section focus, and arriving from a section or ToC link briefly
+highlights the targeted block.
 
 Hovering a page section reveals a `+` button at the end of its left-side drag
 lane. It opens a local draft below that section. Typing plain text and pressing
 Enter creates a text section; typing `/` at the beginning of the draft opens a
-section-type menu for Text, Checklist, or View. Choosing View replaces a local
-checklist block with a view block. The view renders the same block as its
-source, with a chain action in the right gutter to pick another checklist or
-table source. Nothing is written to the page until the draft is committed, so
-cancelling the draft creates nothing.
+section-type menu for Text, Heading 1–3 (`/h1`, `/h2`, `/h3`), Checklist, View,
+or Table. Choosing View replaces a local checklist block with a view block. The
+view renders the same block as its source, with a chain action in the right
+gutter to pick another checklist or table source. Nothing is written to the
+page until the draft is committed, so cancelling the draft creates nothing.
 
 Text sections are generic id/value entries in the `page_sections` map. Each
 section ID is stable and sections are addressed by that ID directly. Sections
-can be reordered or removed the same way. Every section exposes a trash action
-in the right gutter; deleting a built-in section removes it from the order after
-confirmation, while an empty text section deletes immediately.
+can be reordered or removed the same way. Section actions live in a compact menu
+in the right gutter that expands on hover; deleting a built-in section removes
+it from the order after confirmation, while an empty text or heading section
+deletes immediately.
 
-The checklist heading is a compact rich-text editor. New checklists start with
-an empty H2 and a “Checklist title” placeholder, and the legacy default
-“☑ Checklist” heading is reset to an empty H2. Checklist item labels use the
-same compact editor. Section title metadata no longer exists; labels are
-generic by section kind.
+Headings are their own `heading` page sections with plain-text values and an
+H1/H2/H3 level. They are edited with a single-line field, not the rich-text
+editor. A compact menu inside the heading block shows the current level and
+expands on hover to switch between H1, H2, and H3. Rich-text text sections no
+longer support heading formatting. Checklist and table blocks do not have a
+mandatory title: add a heading section above them when a visible title is
+wanted.
+
+Pressing Enter at the very end of a text or heading section creates a new text
+section below it; Shift+Enter never does. Text and heading blocks therefore show
+only the drag handle, while checklist, view, and table sections still expose the
+`+` action for inserting another section.
 
 A page link is now a typed `reference` property, for example
 `{"type":"reference","value":{"$ref":"<page-uuid>"}}`. The properties table
@@ -374,9 +382,10 @@ The first text section is a generic `text` entry in `page_sections`. It is
 edited with a lazily-loaded TipTap editor, stored as HTML in the section value,
 and mirrored into the Yjs `XmlFragment` keyed by the section id. Formatting
 controls appear as a floating bubble
-menu when text is selected, including inline marks, headings, lists, quotes,
+menu when text is selected, including inline marks, lists, quotes,
 code, a text-color palette, and link editing with separate label and URL
-inputs. Typing `#` opens a document picker, then a table picker for the chosen
+inputs. Headings are separate page sections, so rich text does not offer heading
+formatting. Typing `#` opens a document picker, then a table picker for the chosen
 document’s textual sections and properties. The selection is inserted as an
 inline document reference. Typing `@` opens the workspace member picker and
 inserts an inline user mention; the `@me` alias resolves to the signed-in
@@ -397,8 +406,8 @@ changing one writes only the index document and updates every connected tab.
 ### Live rich-text collaboration
 
 Rich-text sections are backed by Yjs `XmlFragment`s in the page document:
-`<section-id>` for generic text sections, `checklist:heading`, and
-`checklist:<item-id>`. TipTap uses the `Collaboration`
+`<section-id>` for generic text sections and `checklist:<item-id>` for checklist
+item labels. TipTap uses the `Collaboration`
 extension bound to that fragment, so concurrent typing merges at the character
 level instead of replacing the whole HTML string. Existing HTML/property values
 are imported into an empty fragment once, guarded by a collaborative seed
@@ -408,7 +417,7 @@ non-collaborative readers.
 
 Cursors and selections use the Yjs awareness protocol. Each editor writes its
 cursor to a section-specific awareness key (`cursor:<section-id>`,
-`cursor:checklist:heading`, etc.) and reads the same
+`cursor:checklist:<item-id>`, etc.) and reads the same
 key from every connected client. This lets several rich-text sections on one
 page show independent remote cursors. Awareness user labels use the signed-in username. The server relays
 awareness messages for the document; it does not persist them. Awareness
@@ -512,16 +521,15 @@ The focused page section is part of the route too:
 ```text
 #/w/workspace/projects/p/<page-id>/s/text
 #/w/workspace/projects/p/<page-id>/s/<section-id>
-#/w/workspace/projects/p/<page-id>/s/checklist%3Aheading
 #/w/workspace/projects/p/<page-id>/s/checklist%3A<item-id>
 ```
 
 Focus changes use `replaceState`, so they do not fill history. Refreshing or
 following a focused link restores the page and places the caret at the end of
-that section. Each page section has a clip button in its right-hand gutter, next
-to the delete `×`, which copies that section’s link and moves the current URL
-and focus to it. The clip button in the top bar copies the page link without a
-focus segment and clears the section focus from the URL.
+that section. Each page section’s right-gutter action menu contains a clip
+button that copies that section’s link and moves the current URL and focus to
+it, next to the delete action. The clip button in the top bar copies the page
+link without a focus segment and clears the section focus from the URL.
 
 The app is local-first:
 

@@ -167,9 +167,12 @@ export interface ViewSectionConfig {
   section: 'checklist' | 'table'
 }
 
+export type HeadingLevel = 1 | 2 | 3
+
 export interface PageSectionEntry {
   id: string
-  type: 'text' | 'checklist' | 'view' | 'table'
+  type: 'text' | 'heading' | 'checklist' | 'view' | 'table'
+  level?: HeadingLevel
   value?: string
   table?: TableSectionConfig
   view?: ViewSectionConfig
