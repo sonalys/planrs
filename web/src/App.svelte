@@ -4604,8 +4604,14 @@
     }
   }
 
-  function finishTableCellEdit(): void {
+  function finishTableCellEdit(restoreFocus = false): void {
+    const edit = tableCellEdit
     tableCellEdit = null
+    if (restoreFocus && edit) {
+      void tick().then(() => {
+        focusTableCell(edit.rowRef, edit.columnId)
+      })
+    }
   }
 
   function focusAdjacentTableCell(
@@ -10594,7 +10600,7 @@
           onkeydown={(event) => {
             if (event.key === 'Escape') {
               event.preventDefault()
-              finishTableCellEdit()
+              finishTableCellEdit(true)
             }
           }}
         >
@@ -11089,7 +11095,7 @@
         return
       }
       if (tableCellEdit) {
-        finishTableCellEdit()
+        finishTableCellEdit(true)
         return
       }
       if (emojiDrawer.open) {
