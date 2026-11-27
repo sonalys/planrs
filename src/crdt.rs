@@ -433,6 +433,14 @@ impl CrdtDocument {
         }
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "crdt.restore",
+            skip_all,
+            fields(snapshot_bytes = snapshot.len(), updates = updates.len())
+        )
+    )]
     pub fn restore(snapshot: &[u8], updates: &[Vec<u8>]) -> Result<Self, CrdtError> {
         let mut document = Self::new();
         if !snapshot.is_empty() {
@@ -477,6 +485,14 @@ impl CrdtDocument {
         Ok(shape)
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "crdt.set_section",
+            skip_all,
+            fields(section = %operation.section)
+        )
+    )]
     pub fn set_section(&mut self, operation: &SetSection) -> Result<(), CrdtError> {
         let snapshot = self.snapshot()?;
         let shape = snapshot
@@ -576,6 +592,10 @@ impl CrdtDocument {
 
     /// Returns the ordered page section vector. Section data is stored by id;
     /// order lives in a separate CRDT array.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.get_page_sections", skip_all)
+    )]
     pub fn get_page_sections(&self) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
         let ids = self.page_section_order_ids(&txn)?;
@@ -659,6 +679,10 @@ impl CrdtDocument {
 
     /// Replaces the whole vector in one update. This is used only to seed a new
     /// page; normal edits use the per-id operations above.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.set_page_sections", skip_all)
+    )]
     pub fn set_page_sections(&mut self, sections: Value) -> Result<(), CrdtError> {
         let sections = sections.as_array().cloned().ok_or_else(|| {
             CrdtError::InvalidSnapshot("page sections must be an array".to_string())
@@ -708,6 +732,10 @@ impl CrdtDocument {
             })
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.snapshot", skip_all)
+    )]
     pub fn snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
         let shape = self.shape_snapshot()?;
         let txn = self.doc.transact();
@@ -729,20 +757,36 @@ impl CrdtDocument {
         })
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.validate", skip_all)
+    )]
     pub fn validate(&self) -> Result<(), CrdtError> {
         self.snapshot()?.validate()
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.encode_state", skip_all)
+    )]
     pub fn encode_state(&self) -> Vec<u8> {
         self.doc
             .transact()
             .encode_state_as_update_v1(&StateVector::default())
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.state_vector", skip_all)
+    )]
     pub fn state_vector(&self) -> StateVector {
         self.doc.transact().state_vector()
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.encode_state_since", skip_all)
+    )]
     pub fn encode_state_since(&self, state_vector: &StateVector) -> Vec<u8> {
         self.doc.transact().encode_state_as_update_v1(state_vector)
     }
@@ -755,6 +799,11 @@ impl CrdtDocument {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[tracing::instrument(
+        name = "crdt.apply_update_delta",
+        skip_all,
+        fields(bytes = update_bytes.len())
+    )]
     pub(crate) fn apply_update_and_encode_delta(
         &mut self,
         update_bytes: &[u8],
@@ -783,6 +832,10 @@ impl CrdtDocument {
         Ok(self.encode_state_since(&before))
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.apply_update", skip_all, fields(bytes = update_bytes.len()))
+    )]
     pub fn apply_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
         // The optimistic path avoids copying the whole document. Keep a
         // binary backup so a rejected structural update still leaves the

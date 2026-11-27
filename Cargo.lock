@@ -102,6 +102,7 @@ dependencies = [
  "serde_yaml",
  "sqlx",
  "tokio",
+ "tracing",
  "wasm-bindgen",
 ]
 
@@ -1852,6 +1853,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tracing",
  "wasm-bindgen",
 ]
 
