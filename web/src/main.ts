@@ -5,8 +5,11 @@ import { resetLegacyWorkspaceCaches } from './lib/offline'
 
 await resetLegacyWorkspaceCaches()
 
+const target = document.getElementById('app')
+if (!target) throw new Error('Missing #app mount point')
+
 const app = mount(App, {
-  target: document.getElementById('app')!,
+  target,
 })
 
 if ('serviceWorker' in navigator) {

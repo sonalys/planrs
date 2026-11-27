@@ -11,12 +11,16 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
+    "lint": "biome lint .",
+    "lint:fix": "biome lint --write .",
+    "format": "biome format --write .",
     "lint:dead": "knip --no-progress",
     "test:browser": "vitest run --config vitest.browser.config.ts",
     "storybook": "storybook dev -p 6006",
     "build:storybook": "storybook build"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@storybook/addon-a11y": "10.6.9",
     "@storybook/addon-docs": "10.6.9",
     "@storybook/svelte-vite": "10.6.9",

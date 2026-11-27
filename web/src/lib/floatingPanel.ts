@@ -36,7 +36,7 @@ export function positionFloatingPanel(
             availableWidth,
           )
     const height = Math.min(node.offsetHeight, window.innerHeight - MARGIN * 2)
-    let left = Math.max(
+    const left = Math.max(
       MARGIN,
       Math.min(anchorRect.left, window.innerWidth - width - MARGIN),
     )

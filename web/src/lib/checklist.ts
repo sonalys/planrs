@@ -134,7 +134,7 @@ export function checklistPropertyValue(
   }
   const segments = path.split('.').filter((segment) => segment !== '')
   if (segments.length !== 1) return value
-  const existing = (properties as Record<string, unknown>)[segments[0]!]
+  const existing = (properties as Record<string, unknown>)[segments[0] ?? '']
   if (
     existing &&
     typeof existing === 'object' &&

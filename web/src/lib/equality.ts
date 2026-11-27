@@ -35,7 +35,7 @@ export function sameValue(left: unknown, right: unknown): boolean {
   if (keys.length !== rightKeys.length) return false
   return keys.every(
     (key) =>
-      Object.prototype.hasOwnProperty.call(rightRecord, key) &&
+      Object.hasOwn(rightRecord, key) &&
       sameValue(leftRecord[key], rightRecord[key]),
   )
 }

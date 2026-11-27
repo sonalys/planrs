@@ -11,7 +11,7 @@ DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/nul
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	test fmt-check clippy machete web-install web-check web-deadcode web-test web-build \
+	test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook check verify
 
 help: ## Show this help
@@ -64,6 +64,9 @@ web-install: ## Install the web dependencies
 web-check: ## Type-check the web application
 	cd web && bun run check
 
+web-lint: ## Lint the web application with Biome
+	cd web && bun run lint
+
 web-deadcode: ## Detect unused web files, exports, and dependencies
 	cd web && bun run lint:dead
 
@@ -79,6 +82,6 @@ web-browser-test: ## Run menu z-index and hit-testing tests in Chromium
 web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
 
-check: fmt-check clippy machete test web-check web-deadcode web-test ## Run the full CI check set
+check: fmt-check clippy machete test web-check web-lint web-deadcode web-test ## Run the full CI check set
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

@@ -1,7 +1,7 @@
 import * as Y from 'yjs'
 import { tryDocumentId } from './ids'
 import type { DocumentId } from './ids'
-import type { AccessRelation } from './types'
+import type { AccessRelation, Snapshot } from './types'
 import { ChunkAssembler, chunkFrames } from './chunks'
 import { applyWorkspaceCoreUpdate } from './workspaceCore'
 import {
@@ -224,7 +224,7 @@ function snapshotSection(
     return { present: true, value: snapshot.properties }
   }
   return {
-    present: Object.prototype.hasOwnProperty.call(snapshot.sections, section),
+    present: Object.hasOwn(snapshot.sections, section),
     value: snapshot.sections[section],
   }
 }
@@ -564,7 +564,7 @@ class DocumentHub {
     )
     if (groups.length === 0) return
 
-    let snapshot
+    let snapshot: Snapshot
     try {
       snapshot = await snapshotFromState(state)
     } catch {

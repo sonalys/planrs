@@ -7,7 +7,7 @@
 
   interface Props {
     ariaLabel: string
-    position: (node: HTMLElement) => PositionCleanup | void
+    position: (node: HTMLElement) => PositionCleanup | undefined
     onclose: () => void
     keepFocus?: string[]
     unpublished?: boolean

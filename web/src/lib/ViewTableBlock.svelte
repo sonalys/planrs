@@ -3,6 +3,7 @@
   import type { Table_Core } from '@tanstack/table-core'
   import type { TableRowConfig, TableSectionConfig } from './types'
 
+  // biome-ignore lint/complexity/noBannedTypes: `{}` is the empty feature map for the table core.
   type WorkspaceTable = Table_Core<{}, TableRowConfig>
 
   interface Props {

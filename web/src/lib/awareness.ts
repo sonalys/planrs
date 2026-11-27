@@ -255,7 +255,9 @@ export function collectAwarenessPresence(
       ...(id ? { id } : {}),
       name,
       color:
-        typeof user?.color === 'string' ? user.color : COLLAB_COLORS[0]!,
+        typeof user?.color === 'string'
+          ? user.color
+          : (COLLAB_COLORS[0] ?? 'var(--accent)'),
     }
     for (const [field, value] of Object.entries(state)) {
       if (!field.startsWith(SELECTION_FIELD_PREFIX)) continue

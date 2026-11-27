@@ -1193,7 +1193,7 @@
       (entry) =>
         entry.section === targetSection && entry.property === targetProperty,
     )
-    referenceSectionIndex = index >= 0 ? index : 0
+    referenceSectionIndex = Math.max(index, 0)
   }
 
   function chooseReferenceDocument(option: ReferenceDocumentOption): void {

@@ -216,7 +216,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
-        afterTargetId: items[0]!.targetId,
+        afterTargetId: items[0]?.targetId ?? null,
       },
     })
     const editor = await screen.findByRole('textbox', {

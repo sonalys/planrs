@@ -22,19 +22,21 @@ Run `make help` for the full target list.
   unreachable and unused code, and `cargo machete` (install with
   `cargo install cargo-machete --locked`) reports dependencies that are no
   longer used. `make machete` runs the dependency scan on its own.
-- Web: `bun run lint:dead` (Knip) reports unused files, exports, exported
-  types, and dependencies. `web/knip.json` marks the service worker as an
-  entry point and ignores generated `wasm-bindgen` output. The app tsconfig
-  also enables `noUnusedLocals` and `noUnusedParameters`, so dead locals and
-  imports fail the normal type-check.
+- Web: `bun run lint` (Biome) enforces the recommended rule set, and
+  `bun run lint:dead` (Knip) reports unused files, exports, exported types, and
+  dependencies. `web/knip.json` marks the service worker as an entry point and
+  ignores generated `wasm-bindgen` output. The app tsconfig also enables
+  `noUnusedLocals` and `noUnusedParameters`, so dead locals and imports fail the
+  normal type-check.
 
 ## Container image and CI
 
 `.gitea/workflows/ci.yml` checks Rust formatting, runs clippy, scans for unused
-dependencies, and runs the test suite; it type-checks the web app, scans for
-dead files/exports/dependencies, and builds both the web app and the container
-through the same `make image` recipe. Pushes to `main` and `v*` tags publish the image to
-the Gitea container registry as `<server>/<owner>/planrs`; set the repository
+dependencies, and runs the test suite; it type-checks the web app, lints it
+with Biome, scans for dead files/exports/dependencies, and builds both the web
+app and the container through the same `make image` recipe. Pushes to `main`
+and `v*` tags publish the image to the Gitea container registry as
+`<server>/<owner>/planrs`; set the repository
 variable `REGISTRY` to override the registry host. The image serves the built web
 frontend, the GraphQL API, the REST login/user routes, and the WebSocket
 transport from one origin, so a deployment is reachable on a single host and

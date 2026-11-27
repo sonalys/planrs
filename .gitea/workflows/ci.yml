@@ -87,6 +87,10 @@ jobs:
         working-directory: web
         run: bun run check
 
+      - name: Lint
+        working-directory: web
+        run: bun run lint
+
       - name: Check dead code
         working-directory: web
         run: bun run lint:dead
