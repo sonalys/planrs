@@ -55,6 +55,37 @@ describe('Page block lanes', () => {
     host.remove()
   })
 
+  it('keeps the first checklist grip below the section action lane', async () => {
+    await page.viewport(414, 896)
+    const host = document.createElement('div')
+    host.style.width = '300px'
+    const block = document.createElement('section')
+    block.className = 'block checklist-block page-block'
+    const content = document.createElement('div')
+    content.className = 'page-block-content'
+    const checklist = document.createElement('div')
+    checklist.className = 'checklist'
+    const row = document.createElement('div')
+    row.className = 'check-row'
+    const handle = document.createElement('button')
+    handle.className = 'check-drag'
+    row.append(handle)
+    checklist.append(row)
+    content.append(checklist)
+    const actions = document.createElement('div')
+    actions.className = 'page-block-actions'
+    const trigger = document.createElement('button')
+    trigger.className = 'page-block-actions-trigger'
+    actions.append(trigger)
+    block.append(content, actions)
+    host.append(block)
+    document.body.append(host)
+
+    expect(rect(handle).top).toBeGreaterThanOrEqual(rect(trigger).bottom)
+
+    host.remove()
+  })
+
   it('keeps an open actions menu above later triggers', async () => {
     await page.viewport(414, 896)
     const first = document.createElement('div')
