@@ -53,6 +53,14 @@ pub trait AccessRepository: Sync + Send {
         object_id: &str,
         relation: &str,
     ) -> Result<(), String>;
+    /// Makes `subject_id` the only owner of an object. Reassignment is
+    /// atomic so a document never loses its owner mid-transfer.
+    async fn transfer_owner(
+        &self,
+        object_type: &str,
+        object_id: &str,
+        subject_id: &SubjectId,
+    ) -> Result<(), String>;
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,

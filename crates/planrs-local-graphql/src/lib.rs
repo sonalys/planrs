@@ -316,8 +316,30 @@ impl LocalDatabase {
         if !matches!(object_type, "document" | "folder") {
             return Err("Invalid object type".to_string());
         }
-        if !matches!(relation, "" | "viewer" | "editor") {
+        if !matches!(relation, "" | "viewer" | "editor" | "owner") {
             return Err("Invalid relation".to_string());
+        }
+        if relation == "owner" && object_type != "document" {
+            return Err("Only documents have owners".to_string());
+        }
+        if relation.is_empty()
+            && self
+                .relations(Some(subject_id), Some(object_type), Some(object_id))?
+                .iter()
+                .any(|relation| relation.relation == "owner")
+        {
+            return Err("Transfer ownership instead of removing the owner".to_string());
+        }
+        // Ownership is unique: moving it clears the previous owner before the
+        // new owner tuple is written.
+        if relation == "owner" {
+            self.glue
+                .execute_with_params(
+                    "DELETE FROM relations \
+                     WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
+                    gluesql::params![object_type, object_id],
+                )
+                .map_err(|error| error.to_string())?;
         }
         let key = format!("{subject_id}|{object_type}|{object_id}");
         self.glue
@@ -751,6 +773,39 @@ mod tests {
             None,
         );
         assert!(relations.contains("\"relation\":\"viewer\""), "{relations}");
+
+        let owner = execute(
+            "mutation { setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\") }",
+            "",
+            None,
+        );
+        assert!(owner.contains("\"setRelation\":true"), "{owner}");
+        let transfer = execute(
+            "mutation { setRelation(subjectId: \"user-2\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\") }",
+            "",
+            None,
+        );
+        assert!(transfer.contains("\"setRelation\":true"), "{transfer}");
+        let owners = execute(
+            "{ relations(objectId: \"doc-a\") { subjectId relation } }",
+            "",
+            None,
+        );
+        assert!(!owners.contains("\"user-1\""), "{owners}");
+        assert_eq!(
+            owners.matches("\"relation\":\"owner\"").count(),
+            1,
+            "{owners}"
+        );
+        let remove_owner = execute(
+            "mutation { setRelation(subjectId: \"user-2\", objectType: \"document\", objectId: \"doc-a\", relation: \"\") }",
+            "",
+            None,
+        );
+        assert!(
+            remove_owner.contains("Transfer ownership"),
+            "{remove_owner}"
+        );
 
         let snapshot = snapshot();
         assert!(!snapshot.is_empty());

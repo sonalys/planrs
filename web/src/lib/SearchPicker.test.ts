@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import PagePicker from './PagePicker.svelte'
+import SearchPicker from './SearchPicker.svelte'
 import { documentId } from './ids'
 
 const pages = [
@@ -18,7 +18,7 @@ const pages = [
 
 function setup(overrides: Record<string, unknown> = {}) {
   const onchange = vi.fn()
-  render(PagePicker, {
+  render(SearchPicker, {
     value: null,
     options: pages,
     ariaLabel: 'Search pages',
@@ -33,7 +33,7 @@ async function openPicker(): Promise<HTMLElement> {
   return screen.getByRole('listbox')
 }
 
-describe('PagePicker', () => {
+describe('SearchPicker', () => {
   it('opens a menu of page options and applies the chosen page', async () => {
     const { onchange } = setup()
     const menu = await openPicker()

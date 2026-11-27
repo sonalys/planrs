@@ -200,7 +200,7 @@ interface GraphqlRelation {
   subjectId: string
   objectType: 'document' | 'folder'
   objectId: string
-  relation: AccessGrant | 'owner'
+  relation: AccessGrant
 }
 
 interface GraphqlUserActivityEntry {

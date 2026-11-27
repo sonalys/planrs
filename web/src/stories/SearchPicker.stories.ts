@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import PagePicker from '../lib/PagePicker.svelte'
+import SearchPicker from '../lib/SearchPicker.svelte'
 import { documentId } from '../lib/ids'
 
 const pages = [
@@ -16,8 +16,8 @@ const pages = [
 ]
 
 const meta = {
-  title: 'Menus/Page picker',
-  component: PagePicker,
+  title: 'Menus/Search picker',
+  component: SearchPicker,
   args: {
     value: null,
     options: pages,
@@ -27,7 +27,7 @@ const meta = {
     autoOpen: false,
     onchange: fn(),
   },
-} satisfies Meta<typeof PagePicker>
+} satisfies Meta<typeof SearchPicker>
 
 export default meta
 type Story = StoryObj<typeof meta>

@@ -1255,6 +1255,13 @@ button.folder-icon {
   opacity: 1;
 }
 
+.page-properties .select-control,
+.checklist-page-field .select-control,
+.checklist-page-new-property .select-control,
+.property-value-editor .select-control {
+  width: 100%;
+}
+
 .page-properties .property-row-delete {
   opacity: 1;
 }
@@ -4580,47 +4587,9 @@ button:disabled {
   flex: none;
 }
 
-.share-search {
+.share-add-controls .search-picker {
   flex: 1;
   min-width: 0;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-}
-
-.share-search-results {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.share-search-result {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.share-search-result:hover,
-.share-search-result:focus-visible {
-  background: var(--hover);
 }
 
 .share-row {
@@ -4633,10 +4602,16 @@ button:disabled {
   border-radius: 8px;
 }
 
-.share-role-fixed {
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
+.share-owner-picker {
+  flex: 0 0 210px;
+  min-width: 0;
+}
+
+@media (max-width: 520px) {
+  .share-owner-picker {
+    flex-basis: 100%;
+    width: 100%;
+  }
 }
 
 .share-row select {

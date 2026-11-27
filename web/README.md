@@ -495,11 +495,19 @@ Pages and folders can be shared by admins. Use the Share button in the page top
 bar, **Share page** in a page context menu, or **Share folder** in a folder
 context menu. The dialog separates public and person-level grants:
 
+- **Owner** shows the document author, who always keeps write access. The
+  owner can transfer ownership to another member; a document always keeps an
+  owner.
 - **General access** chooses the public role: Restricted, anyone with the link
   can view or edit.
-- **Role permissions** shows the workspace roles: admins carry the workspace
-  admin grants, while the member role can be set to no role access, can view,
-  or can edit for this object.
+- **Role access** lists only roles that already have a grant, each editable or
+  removable. Add a role from **Add role access** the same way as a person:
+  choose who and the access level, then add. Admins are ordinary roles here;
+  their workspace grants are inherited, not a hardcoded override.
+- **Inherited from folders** shows read-only grants the object receives from
+  its parent folder chain. Change those on the folder itself. A subject with a
+  direct grant is not listed here, because the direct grant overrides whatever
+  it would inherit.
 - **People with direct access** shows only the explicit user grants for this
   object,
   including grants whose user is no longer in the cached member list, and lets
@@ -515,11 +523,12 @@ Each direct grant can be set to:
 - **Can edit** — read and write access.
 
 Folder grants inherit to descendant folders and to pages with that folder
-property. Relations only grant access, so a page hides inherited access by
-being marked private. New pages created in a folder, and new subfolders,
-automatically inherit those folder
-relations. Checklist documents created by this frontend carry a `parent`
-document id and inherit the parent page.
+property. A direct grant on a page takes precedence over inherited folder or
+parent access, so it can reduce or raise the effective role; removing the
+direct grant falls back to inheritance. New pages created in a folder, and new
+subfolders, automatically inherit those folder relations. Checklist documents
+created by this frontend carry a `parent` document id and inherit the parent
+page.
 
 The page byline shows who created the page and who last updated it, using the
 document update history. Active collaborators report awareness on the page and
@@ -633,7 +642,7 @@ The app is local-first:
 - Public share links open without an user while the API is reachable. Guests
   get only the public pages, never the workspace index, and cannot manage users
   or sharing. An unavailable link always shows the same message whether the
-  page is private or missing. Relation changes can be made offline: they enter
+  page is unreadable or missing. Relation changes can be made offline: they enter
   the last-writer-wins outbox, update the local WASM model optimistically, and
   are validated by the server when the connection returns. The authoritative
   snapshot then replaces the optimistic state. Storing the relation set itself
@@ -716,14 +725,14 @@ workspace contains:
   launch and project pages and user-defined Title, Status, and Due columns; the
   Title cells link the row documents themselves, while Status and Due link
   their properties
-- **Shared resources** and **Private notes** in `workspace/resources`
+- **Shared resources** in `workspace/resources`
 
 The demo covers multiple text sections, a linked checklist view, a document-backed
 table with per-cell property links, inline page and property references, all
 property types, and folder-level sharing. The
-Resources folder is public to anyone with the link, while Private notes is a
-private document, so guests see its reference redacted and cannot open it. The
-welcome page is selected on first load.
+Resources folder is public to anyone who has the link, so guests can open the
+shared page but not workspace-only pages. The welcome page is selected on first
+load.
 
 The database uses one baseline migration; recreate the Postgres volume when
 the pre-release schema changes instead of carrying legacy rows forward. The

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Self from './PropertyValueEditor.svelte'
+  import Select from './Select.svelte'
   import { preserveTextSelection } from './textSelection'
 
   const PROPERTY_TYPES = [
@@ -26,6 +27,15 @@
     'coordinates',
   ] as const
   type ListItemType = (typeof LIST_ITEM_TYPES)[number]
+
+  const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
+    value: type,
+    label: type,
+  }))
+  const LIST_ITEM_TYPE_OPTIONS = LIST_ITEM_TYPES.map((type) => ({
+    value: type,
+    label: type,
+  }))
 
   interface DocumentOption {
     id: string
@@ -340,17 +350,13 @@
 
 <div class="property-value-editor">
   {#if showType}
-    <select
+    <Select
+      ariaLabel="Property value type"
       value={entry.type}
+      options={PROPERTY_TYPE_OPTIONS}
       disabled={readOnly}
-      aria-label="Property value type"
-      onchange={(event) =>
-        changeRootType(event.currentTarget.value as PropertyType)}
-    >
-      {#each PROPERTY_TYPES as type (type)}
-        <option value={type}>{type}</option>
-      {/each}
-    </select>
+      onchange={(value) => changeRootType(value as PropertyType)}
+    />
   {/if}
 
   {#if entry.type === 'reference'}
@@ -386,17 +392,14 @@
   {:else if entry.type === 'list'}
     <div class="property-children-head">
       <span>List items</span>
-      <select
+      <Select
+        ariaLabel="List item type"
         value={entry.itemType}
+        options={LIST_ITEM_TYPE_OPTIONS}
         disabled={readOnly}
-        aria-label="List item type"
-        onchange={(event) =>
-          changeListItemType(event.currentTarget.value as ListItemType)}
-      >
-        {#each LIST_ITEM_TYPES as type (type)}
-          <option value={type}>{type}</option>
-        {/each}
-      </select>
+        onchange={(value) =>
+          changeListItemType(value as ListItemType)}
+      />
       {#if !readOnly}
         <button class="secondary small" onclick={addListItem}>Add item</button>
       {/if}

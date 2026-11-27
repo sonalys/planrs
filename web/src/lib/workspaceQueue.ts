@@ -84,7 +84,17 @@ export function applyRelationMutation(
     relation.subject_id === mutation.subject_id &&
     relation.object_type === mutation.object_type &&
     relation.object_id === mutation.object_id
-  const next = relations.filter((relation) => !matches(relation))
+  const next = relations.filter((relation) => {
+    if (matches(relation)) return false
+    // A transfer replaces the unique owner for the same object.
+    return !(
+      mutation.kind === 'set_relation' &&
+      mutation.relation === 'owner' &&
+      relation.object_type === mutation.object_type &&
+      relation.object_id === mutation.object_id &&
+      relation.relation === 'owner'
+    )
+  })
   if (mutation.kind === 'set_relation') {
     next.push({
       subject_id: mutation.subject_id,

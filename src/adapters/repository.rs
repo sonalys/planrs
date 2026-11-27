@@ -220,6 +220,27 @@ impl AccessRepository for InMemoryAccessRepository {
         Ok(())
     }
 
+    async fn transfer_owner(
+        &self,
+        object_type: &str,
+        object_id: &str,
+        subject_id: &SubjectId,
+    ) -> Result<(), String> {
+        let mut relations = self.relations.lock().await;
+        relations.retain(|(_, kind, id), relation| {
+            !(kind == object_type && id == object_id && relation == "owner")
+        });
+        relations.insert(
+            (
+                subject_id.to_string(),
+                object_type.to_string(),
+                object_id.to_string(),
+            ),
+            "owner".to_string(),
+        );
+        Ok(())
+    }
+
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,

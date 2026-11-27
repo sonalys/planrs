@@ -47,12 +47,11 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// subject can read or write an object. The extra relations encode the
 /// precedence planrs has always used:
 ///
-/// Relations only grant access; there is no deny relation. Inheritance is a
-/// union of every applicable grant, and a private document simply opts out of
-/// folder/parent inheritance.
+/// Relations only grant access; there is no deny relation. A direct grant on a
+/// document takes precedence over access inherited from its folder or parent,
+/// so a direct viewer cannot gain extra write access from an inherited editor.
 ///
-/// `owner` records the author and always grants access. `private` disables
-/// inherited access but does not affect direct grants. The `legacy` relation
+/// `owner` records the author and always grants access. The `legacy` relation
 /// is reserved for parentless checklist documents that authenticated users can
 /// still edit. Workspace-wide management capabilities live on the system
 /// resource, so admins also need relation grants rather than code bypasses.
@@ -78,16 +77,19 @@ type document
     define folder: [folder]
     define parent: [document]
     define owner: [user]
-    define private: [user]
     define viewer: [user]
     define editor: [user]
     define legacy: [user]
+    define direct: owner or viewer or editor or legacy
+    define direct_write: owner or editor or legacy
     define folder_read: folder->can_read
     define folder_write: folder->can_write
     define parent_read: parent->can_read
     define parent_write: parent->can_write
-    define can_read: owner or viewer or editor or legacy or ((folder_read or parent_read) but not private)
-    define can_write: owner or editor or legacy or ((folder_write or parent_write) but not private)
+    define inherited_read: folder_read or parent_read
+    define inherited_write: folder_write or parent_write
+    define can_read: direct or (inherited_read but not direct)
+    define can_write: direct_write or (inherited_write but not direct)
 "#;
 
 /// The subject used for every tuple in the per-principal snapshot.
@@ -211,8 +213,6 @@ pub struct DocumentMeta {
     pub folder: Option<String>,
     #[serde(default)]
     pub parent: Option<String>,
-    #[serde(default)]
-    pub private: bool,
 }
 
 impl DocumentMeta {
@@ -232,10 +232,6 @@ impl DocumentMeta {
                 .get("parent")
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
-            private: properties
-                .get("private")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
         }
     }
 }
@@ -455,13 +451,6 @@ impl AccessControl {
                 ));
             }
         }
-        if document.private {
-            context.push(RelationshipTuple::new(
-                principal().to_string_form(),
-                "private",
-                format!("{}:{id}", object::DOCUMENT),
-            ));
-        }
         context
     }
 }
@@ -522,14 +511,6 @@ fn build_engine(
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
         }
-        if document.private {
-            store.insert(AuthzTuple::new(
-                subject.clone(),
-                "private",
-                AuthzObject::new(object::DOCUMENT, &id),
-            ));
-        }
-
         if document.content_type == "workspace-index" {
             // The index does not inherit folder or parent access.
             continue;

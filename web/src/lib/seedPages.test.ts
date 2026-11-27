@@ -13,7 +13,7 @@ import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 const TOUR = documentId('0190a000-0000-7000-8000-000000000001')
 const PROJECT = documentId('0190a000-0000-7000-8000-000000000002')
 const LAUNCH = documentId('0190a000-0000-7000-8000-000000000003')
-const PRIVATE = documentId('0190a000-0000-7000-8000-000000000004')
+const RESTRICTED = documentId('0190a000-0000-7000-8000-000000000004')
 const OWNER = userId('0190a000-0000-7000-8000-000000000005')
 
 function reference(
@@ -54,7 +54,6 @@ describe('seed page rendering', () => {
       ['🚀 Launch checklist', '🚀', 'Launch checklist'],
       ['📊 Release tracker', '📊', 'Release tracker'],
       ['🌐 Shared resources', '🌐', 'Shared resources'],
-      ['🔒 Private notes', '🔒', 'Private notes'],
     ] as const
 
     for (const [value, icon, title] of pages) {
@@ -83,7 +82,7 @@ describe('seed page rendering', () => {
     expect(input).toHaveAttribute('readonly')
   })
 
-  it('resolves seeded inline references and redacts private pages in view-only mode', async () => {
+  it('resolves seeded inline references and redacts inaccessible pages in view-only mode', async () => {
     const onOpenReference = vi.fn()
     const value = `<p>Start with ${reference(TOUR, 'Tour')} or open ${reference(
       PROJECT,
@@ -95,7 +94,7 @@ describe('seed page rendering', () => {
     )} and its checklist is a live view of the ${reference(
       LAUNCH,
       'Checklist',
-    )}. Compare it with ${reference(PRIVATE, 'Private notes')} while signed out.</p>`
+    )}. Compare it with ${reference(RESTRICTED, 'Restricted notes')} while signed out.</p>`
 
     render(RichTextEditor, {
       value,
@@ -105,7 +104,7 @@ describe('seed page rendering', () => {
         [`${PROJECT}||title`]: '📚 Project hub',
         [`${PROJECT}||Status`]: 'Active',
         [`${LAUNCH}||title`]: '🚀 Launch checklist',
-        [`${PRIVATE}||title`]: REDACTED_REFERENCE,
+        [`${RESTRICTED}||title`]: REDACTED_REFERENCE,
       },
       onOpenReference,
       onchange: vi.fn(),
@@ -119,7 +118,7 @@ describe('seed page rendering', () => {
     expect(editor).toHaveTextContent('Active')
     expect(editor).toHaveTextContent('🚀 Launch checklist')
     expect(editor).toHaveAttribute('contenteditable', 'false')
-    expect(editor).not.toHaveTextContent('Private notes')
+    expect(editor).not.toHaveTextContent('Restricted notes')
 
     const redacted = screen.getByText(REDACTED_REFERENCE)
     expect(redacted.closest('.document-reference')).toHaveClass(

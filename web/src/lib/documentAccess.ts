@@ -6,7 +6,6 @@ export interface DocumentMetaJson {
   content_type: string
   folder: string | null
   parent: string | null
-  private: boolean
 }
 
 /** The document metadata shape the authorization model understands. */
@@ -22,7 +21,6 @@ export function documentMeta(
         : '',
     folder: typeof properties?.folder === 'string' ? properties.folder : null,
     parent: typeof properties?.parent === 'string' ? properties.parent : null,
-    private: properties?.private === true,
   }
 }
 
@@ -50,9 +48,9 @@ export interface ReadableDocumentsContext {
 }
 
 /**
- * Keep only the documents this session may read. Admins see everything, and
- * sessions without a relation snapshot fall back to the local list (guests see
- * nothing until the server sends relations).
+ * Keep only the documents this session may read. Sessions without a relation
+ * snapshot fall back to the local list; guests see nothing until the server
+ * sends relations.
  */
 export function filterReadableDocuments(
   source: DocumentSummary[],
@@ -60,9 +58,9 @@ export function filterReadableDocuments(
 ): DocumentSummary[] {
   if (isGuest) return []
   if (!control || relations.length === 0) {
-    // Without a relation snapshot we cannot resolve ownership, so keep the
-    // local list but never show private documents optimistically.
-    return source.filter((document) => document.properties.private !== true)
+    // Without a relation snapshot there is nothing to resolve, so keep the
+    // local list rather than hiding documents optimistically.
+    return source
   }
   return source.filter((document) => {
     try {
@@ -70,7 +68,7 @@ export function filterReadableDocuments(
         JSON.stringify(documentMeta(document.id, document.properties)),
       )
     } catch {
-      return document.properties.private !== true
+      return true
     }
   })
 }

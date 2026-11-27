@@ -342,6 +342,45 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn transfer_owner(
+        &self,
+        object_type: &str,
+        object_id: &str,
+        subject_id: &SubjectId,
+    ) -> Result<(), String> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| format!("Failed to start owner transfer: {error}"))?;
+        sqlx::query(
+            "DELETE FROM access_relations \
+             WHERE object_type = $1 AND object_id = $2 AND relation = 'owner'",
+        )
+        .bind(object_type)
+        .bind(object_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to clear previous owner: {error}"))?;
+        sqlx::query(
+            "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+             VALUES ($1, $2, $3, 'owner') \
+             ON CONFLICT (subject_id, object_type, object_id) \
+             DO UPDATE SET relation = 'owner'",
+        )
+        .bind(subject_id.as_str())
+        .bind(object_type)
+        .bind(object_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to set the new owner: {error}"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| format!("Failed to commit owner transfer: {error}"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
@@ -686,8 +725,7 @@ impl DocumentRepository for PostgresRepository {
                      $4::jsonb || jsonb_strip_nulls(jsonb_build_object( \
                          'content_type', properties->'content_type', \
                          'folder', properties->'folder', \
-                         'parent', properties->'parent', \
-                         'private', properties->'private' \
+                         'parent', properties->'parent' \
                      )), \
                      properties \
                  ) WHERE id = $1",
@@ -711,8 +749,7 @@ impl DocumentRepository for PostgresRepository {
                      $3::jsonb || jsonb_strip_nulls(jsonb_build_object( \
                          'content_type', properties->'content_type', \
                          'folder', properties->'folder', \
-                         'parent', properties->'parent', \
-                         'private', properties->'private' \
+                         'parent', properties->'parent' \
                      )), \
                      properties \
                  ) WHERE id = $1 AND snapshot_event_id = $2",

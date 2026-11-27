@@ -303,25 +303,26 @@ and therefore require a connection.
 The shared engine in `crates/planrs-auth` implements a relationship-based
 access model: direct grants plus computed `can_read`/`can_write`, and
 inheritance through folder and document parents. Relations only grant access;
-documents opt out of inheritance by being private. The model is embedded in the
+there is no property flag that overrides them. The model is embedded in the
 crate as `AUTH_MODEL`.
 
 Resolution rules:
 
-1. Relations only grant access. Every applicable user, role, folder, or parent
-   grant is combined; there is no explicit deny.
+1. Relations only grant access. A direct user, role, or link grant on a
+   document takes precedence over access inherited from its folder or parent,
+   even when the inherited grant is stronger. With no direct grant, folder and
+   parent grants combine. There is no explicit deny.
 2. Folder access is inherited by descendants using the `folder` property key
    path (`workspace/projects` inherits from `workspace`).
-3. A document with `private: true` ignores folder and parent inheritance. Its
-   owner and any direct grants can still read it, and only the owner can change
-   its sharing.
-4. The `owner` relation always grants write access to the author.
-5. Admins are ordinary relation subjects: `role:admin` holds the workspace
+3. The `owner` relation always grants write access to the author. Every
+   document has exactly one owner, and that owner can transfer ownership to
+   another user; deleting the owner relation is rejected.
+4. Admins are ordinary relation subjects: `role:admin` holds the workspace
    system admin grant and an editor grant on the workspace tree.
-6. Checklist pages created by the current frontend are ordinary pages with a
+5. Checklist pages created by the current frontend are ordinary pages with a
    `parent` document id and inherit that page's access. Legacy checklist
    documents without a parent remain readable/writable for authenticated users.
-7. The workspace index document is readable by every authenticated user;
+6. The workspace index document is readable by every authenticated user;
    writing it requires an explicit editor or owner grant.
 
 The GraphQL `relations` query returns the caller's own tuples; anonymous
@@ -355,7 +356,7 @@ own username/password from Settings.
 
 Document listings and reads are filtered to what the caller can access. Asking
 for a document the caller cannot read returns the same `404` as a missing
-document, so API responses do not reveal whether a private page exists.
+document, so API responses do not reveal whether an unreadable page exists.
 Documents carry a JSONB `properties` object for queryable metadata such as a
 content type. Create a document with properties, or with no body for empty
 properties:
@@ -622,7 +623,7 @@ coordinates. Onboarding seeds a demo workspace with a welcome page, a feature
 tour, a project hub, a launch checklist, and a shared-resources folder. The
 Project hub renders the launch checklist as a live view, the welcome page uses
 inline references and typed properties, and the Resources folder demonstrates
-folder-level public access with a private page that opts out of inheritance.
+folder-level public access.
 
 The **Dev tools** drawer keeps the lower-level console: section inspector,
 subscription modes, reference diagnostics, event history, protocol log, stress

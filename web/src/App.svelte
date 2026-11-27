@@ -24,6 +24,7 @@
   import PropertyValueEditor from './lib/PropertyValueEditor.svelte'
   import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
   import FieldDropdown from './lib/FieldDropdown.svelte'
+  import Select from './lib/Select.svelte'
   import InlineForm from './lib/InlineForm.svelte'
   import PopupForm from './lib/PopupForm.svelte'
   import PageTitle from './lib/PageTitle.svelte'
@@ -37,7 +38,7 @@
   import ChecklistBlock from './lib/ChecklistBlock.svelte'
   import TableBlock from './lib/TableBlock.svelte'
   import ViewTableBlock from './lib/ViewTableBlock.svelte'
-  import PagePicker from './lib/PagePicker.svelte'
+  import SearchPicker from './lib/SearchPicker.svelte'
   import { createDraft, sameRecord } from './lib/draft.svelte'
   import Breadcrumb from './lib/Breadcrumb.svelte'
   import PresenceAvatars from './lib/PresenceAvatars.svelte'
@@ -212,6 +213,7 @@
     type UserSummary,
     type UserDirectoryEntry,
     type AccessRelation,
+    type InheritedAccess,
     type PageSectionEntry,
     type PageTemplateOptions,
     type TableColumnConfig,
@@ -287,6 +289,10 @@
 
   const PAGE_CONTENT_TYPE = 'page'
   const INDEX_CONTENT_TYPE = 'workspace-index'
+  const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
+    value: type,
+    label: type,
+  }))
   const INDEX_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     title: 'string',
     tree: 'string',
@@ -563,15 +569,28 @@
     label: string
   } | null>(null)
   let shareRelations = $state<Record<string, string>>({})
+  let shareOwnerId = $state<UserId | null>(null)
+  let shareInherited = $state<InheritedAccess[]>([])
   let shareDraft = createDraft<Record<string, string>>({}, sameRecord)
   let shareSaving = $state(false)
   let shareError = $state('')
   let shareNotice = $state('')
   let shareDirty = $derived(shareDraft.dirty)
-  let sharePrivate = $derived(
-    shareTarget?.kind === 'document'
-      ? isDocumentPrivate(shareTarget.id as DocumentId)
-      : false,
+  let shareRoles = $derived(
+    [
+      ...new Set([
+        'admin',
+        'member',
+        ...managedUsers
+          .map((user) => user.role)
+          .filter((role) => role.trim() !== ''),
+      ]),
+    ].sort((left, right) => {
+      if (left === right) return 0
+      if (left === 'admin') return -1
+      if (right === 'admin') return 1
+      return left.localeCompare(right)
+    }),
   )
 
   let connectionStatus = $state<SocketStatus | 'idle'>('idle')
@@ -5874,7 +5893,6 @@
   async function changePropertyType(
     name: string,
     type: PropertyType,
-    event: Event,
   ): Promise<void> {
     if (name === 'title') return
     try {
@@ -5884,8 +5902,6 @@
       delete drafts[name]
       propertyDrafts.value = drafts
     } catch (error) {
-      const current = propertyEntry(pageProperties[name])
-      ;(event.currentTarget as HTMLSelectElement).value = current.type
       showNotice(errorText(error))
     }
   }
@@ -8037,7 +8053,6 @@
       trashOpen = false
       return
     }
-    mobileSidebarOpen = false
     devToolsOpen = false
     settingsOpen = false
     trashOpen = true
@@ -8349,10 +8364,6 @@
     return isAdmin || isDocumentOwner(pageId)
   }
 
-  function isDocumentPrivate(pageId: DocumentId): boolean {
-    return documentSummary(pageId)?.properties.private === true
-  }
-
   function shareCurrentPage(): void {
     if (!selectedId) return
     sharePageById(selectedId)
@@ -8377,6 +8388,94 @@
     void openShare({ kind: 'folder', id: key, label: folder.name })
   }
 
+  function applyShareRelations(
+    relations: { subject_id: string; relation: string }[],
+  ): void {
+    const map: Record<string, string> = {}
+    let ownerId: UserId | null = null
+    for (const relation of relations) {
+      if (relation.relation === 'owner') {
+        ownerId = tryUserId(relation.subject_id)
+        continue
+      }
+      map[relation.subject_id] = relation.relation
+    }
+    shareOwnerId = ownerId
+    shareRelations = map
+    shareDraft.publish({ ...map })
+  }
+
+  /** Folder keys from the nearest parent up to the workspace root. */
+  function folderShareChain(
+    start: string,
+    includeStart: boolean,
+  ): FolderKey[] {
+    const chain: FolderKey[] = []
+    let current = start.trim().replace(/^\/+|\/+$/g, '')
+    let first = true
+    while (current !== '') {
+      if (includeStart || !first) {
+        const key = tryFolderKey(current)
+        if (key) chain.push(key)
+      }
+      first = false
+      const index = current.lastIndexOf('/')
+      if (index < 0) break
+      current = current.slice(0, index)
+    }
+    return chain
+  }
+
+  async function loadInheritedAccess(target: {
+    kind: 'document' | 'folder'
+    id: DocumentId | FolderKey
+  }): Promise<InheritedAccess[]> {
+    let start = ''
+    let includeStart = true
+    if (target.kind === 'document') {
+      start =
+        (documentSummary(target.id as DocumentId)?.properties.folder as
+          | string
+          | undefined) ?? ''
+    } else {
+      const folder = target.id as string
+      const index = folder.lastIndexOf('/')
+      start = index < 0 ? '' : folder.slice(0, index)
+      includeStart = true
+    }
+    const chain = folderShareChain(start, includeStart)
+    if (chain.length === 0) return []
+    const lists = await Promise.all(
+      chain.map(async (folder) => {
+        try {
+          return await workspace.objectRelations('folder', folder)
+        } catch {
+          return []
+        }
+      }),
+    )
+    const inherited = new Map<string, InheritedAccess>()
+    chain.forEach((folder, index) => {
+      for (const relation of lists[index] ?? []) {
+        if (relation.relation === 'owner') continue
+        const current = inherited.get(relation.subject_id)
+        const rank = (value: string) => (value === 'editor' ? 2 : 1)
+        if (current && rank(current.relation) >= rank(relation.relation)) {
+          continue
+        }
+        // Folder grants are combined; keep the strongest and nearest source.
+        // The dialog hides a row when the document has a direct grant for the
+        // same subject, because that grant overrides the inherited access.
+        inherited.set(relation.subject_id, {
+          subject_id: relation.subject_id,
+          relation: relation.relation,
+          folder,
+        })
+      }
+    })
+    return [...inherited.values()]
+  }
+
   async function openShare(target: {
     kind: 'document' | 'folder'
     id: DocumentId | FolderKey
@@ -8392,6 +8491,8 @@
       ? ''
       : 'Offline — showing cached sharing state.'
     shareRelations = {}
+    shareOwnerId = null
+    shareInherited = []
     shareDraft.publish({})
     if (networkOnline) void loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
@@ -8401,13 +8502,10 @@
         target.id,
       )
       if (!shareTarget || shareTarget.id !== target.id) return
-      const map: Record<string, string> = {}
-      for (const relation of relations) {
-        if (relation.relation === 'owner') continue
-        map[relation.subject_id] = relation.relation
-      }
-      shareRelations = map
-      shareDraft.publish({ ...map })
+      applyShareRelations(relations)
+      const inherited = await loadInheritedAccess(target)
+      if (!shareTarget || shareTarget.id !== target.id) return
+      shareInherited = inherited
       if (!networkOnline) {
         // An empty cache is not the same as an empty share list, so say which
         // one the dialog is showing instead of looking silently inaccessible.
@@ -8428,6 +8526,8 @@
   function closeShare(): void {
     shareTarget = null
     shareRelations = {}
+    shareOwnerId = null
+    shareInherited = []
     shareDraft.publish({})
     shareSaving = false
     shareError = ''
@@ -8442,22 +8542,41 @@
     shareError = ''
   }
 
-  async function setSharePrivate(value: boolean): Promise<void> {
+  function requestOwnerTransfer(id: UserId): void {
     const target = shareTarget
     if (!target || target.kind !== 'document' || shareSaving) return
-    const id = target.id as DocumentId
+    if (id === shareOwnerId) return
+    const name =
+      managedUsers.find((user) => user.id === id)?.username ?? 'this member'
+    requestConfirm({
+      title: 'Transfer ownership?',
+      message: `${name} will own “${target.label}” and can manage its sharing. Make sure you still have access through a folder or direct grant.`,
+      confirmLabel: 'Transfer owner',
+      action: () => transferShareOwner(target.id as DocumentId, id, name),
+    })
+  }
+
+  async function transferShareOwner(
+    documentId: DocumentId,
+    ownerId: UserId,
+    ownerName: string,
+  ): Promise<void> {
     shareSaving = true
     shareError = ''
     try {
-      const updated = await updateDocumentProperties(id, { private: value })
-      if (!updated) return
-      rebuildAccessControl()
-      showNotice(
-        value
-          ? 'This document is private. Only you and people you share it with can open it.'
-          : 'This document now follows folder access.',
-      )
+      await workspace.setRelation(ownerId, 'document', documentId, 'owner')
+      const [relations, ownRelations] = await Promise.all([
+        workspace.objectRelations('document', documentId),
+        workspace.relations(),
+      ])
+      if (shareTarget?.id === documentId) applyShareRelations(relations)
+      applyAccessRelations(ownRelations)
+      showNotice(`${ownerName} is now the owner of this document.`)
     } catch (error) {
+      if (handleUnauthorized(error)) {
+        closeShare()
+        return
+      }
       shareError = errorText(error)
     } finally {
       shareSaving = false
@@ -9800,13 +9919,13 @@
       unpublished={checklistEntryEditorUnpublished(checklistEntryEditor)}
       onclose={closeChecklistEntryEditor}
     >
-      <PagePicker
+      <SearchPicker
         value={checklistEntryEditor.targetId}
         options={checklistEntryPageOptions}
         placeholder="Search pages…"
         ariaLabel="Search pages"
         autoOpen={checklistEntryEditor.mode === 'new'}
-        onchange={chooseChecklistEntryPage}
+        onchange={(id) => chooseChecklistEntryPage(id as DocumentId)}
       />
       {#if checklistEntryEditor.targetId !== ''}
         {#if checklistEntryEditor.loading}
@@ -10215,21 +10334,16 @@
       </label>
       <label class="checklist-page-field">
         <span>Type</span>
-        <select
+        <Select
+          ariaLabel="Column type"
           value={tableColumnEditor.type}
-          aria-label="Column type"
-          onchange={(event) => {
+          options={PROPERTY_TYPE_OPTIONS}
+          onchange={(value) => {
             if (tableColumnEditor) {
-              tableColumnEditor.type = tableColumnType(
-                event.currentTarget.value,
-              )
+              tableColumnEditor.type = tableColumnType(value)
             }
           }}
-        >
-          {#each PROPERTY_TYPES as type (type)}
-            <option value={type}>{type}</option>
-          {/each}
-        </select>
+        />
       </label>
       {#if tableColumnEditor.error}
         <p class="error small">{tableColumnEditor.error}</p>
@@ -10279,12 +10393,12 @@
       focusPanel
       onclose={closeTableCellSetup}
     >
-      <PagePicker
+      <SearchPicker
         value={tableCellSetup.docId}
         options={tableCellDocOptions}
         placeholder="Search pages…"
         ariaLabel="Search pages"
-        onchange={chooseTableCellDoc}
+        onchange={(id) => chooseTableCellDoc(id as DocumentId)}
       />
       {#if tableCellSetup.loading}
         <p class="muted small">Loading properties…</p>
@@ -10338,14 +10452,16 @@
             aria-label="New property name"
             use:focusOnMount
           />
-          <select
-            bind:value={tableCellSetup.newPropertyType}
-            aria-label="New property type"
-          >
-            {#each PROPERTY_TYPES as type (type)}
-              <option value={type}>{type}</option>
-            {/each}
-          </select>
+          <Select
+            ariaLabel="New property type"
+            value={tableCellSetup.newPropertyType}
+            options={PROPERTY_TYPE_OPTIONS}
+            onchange={(value) => {
+              if (tableCellSetup) {
+                tableCellSetup.newPropertyType = value as PropertyType
+              }
+            }}
+          />
           <button
             type="button"
             class="small"
@@ -10399,17 +10515,17 @@
     >
       <label class="checklist-page-field">
         <span>Source document</span>
-        <PagePicker
+        <SearchPicker
           value={viewSourceEditor.docId}
           options={viewSourcePageOptions}
           placeholder="Search pages…"
           ariaLabel="Search view source pages"
           onchange={(id) => {
             if (!viewSourceEditor) return
-            viewSourceEditor.docId = id
+            viewSourceEditor.docId = id as DocumentId
             viewSourceEditor.error = ''
             viewSourceEditor.availableSections = []
-            if (id !== '') void refreshViewSourceSections(id)
+            if (id !== '') void refreshViewSourceSections(id as DocumentId)
           }}
         />
       </label>
@@ -11575,20 +11691,16 @@
                         <td><code>{name}</code></td>
                         <td>
                           {#if editingProperty === name && pageCanWrite}
-                            <select
+                            <Select
+                              ariaLabel={`Type of ${name}`}
                               value={entry.type}
-                              aria-label={`Type of ${name}`}
-                              onchange={(event) =>
+                              options={PROPERTY_TYPE_OPTIONS}
+                              onchange={(value) =>
                                 void changePropertyType(
                                   name,
-                                  event.currentTarget.value as PropertyType,
-                                  event,
+                                  value as PropertyType,
                                 )}
-                            >
-                              {#each PROPERTY_TYPES as type (type)}
-                                <option value={type}>{type}</option>
-                              {/each}
-                            </select>
+                            />
                           {:else}
                             <span class="property-type-label">{entry.type}</span>
                           {/if}
@@ -11662,14 +11774,13 @@
                           />
                         </td>
                         <td>
-                          <select
-                            bind:value={newPropertyType}
-                            aria-label="New property type"
-                          >
-                            {#each PROPERTY_TYPES as type (type)}
-                              <option value={type}>{type}</option>
-                            {/each}
-                          </select>
+                          <Select
+                            ariaLabel="New property type"
+                            value={newPropertyType}
+                            options={PROPERTY_TYPE_OPTIONS}
+                            onchange={(value) =>
+                              (newPropertyType = value as PropertyType)}
+                          />
                         </td>
                         <td>
                           {#if newPropertyType === 'reference'}
@@ -12947,6 +13058,9 @@
     {shareTarget}
     users={managedUsers}
     relations={shareDraft.value}
+    roles={shareRoles}
+    ownerId={shareOwnerId}
+    inherited={shareInherited}
     currentUserId={session?.user_id}
     saving={shareSaving}
     dirty={shareDirty}
@@ -12954,12 +13068,11 @@
     error={shareError}
     membersError={usersError}
     notice={shareNotice}
-    isPrivate={sharePrivate}
-    onPrivateChange={(value) => void setSharePrivate(value)}
     onPublicChange={(relation) => setShareDraft('*', relation)}
     onRoleChange={(role, relation) =>
       setShareDraft(roleSubject(role), relation)}
     onUserChange={(id, relation) => setShareDraft(id, relation)}
+    onOwnerChange={requestOwnerTransfer}
     onOpenUser={openUserProfile}
     onReloadUsers={() => void loadUsers()}
     onClose={closeShare}

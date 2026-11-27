@@ -30,7 +30,6 @@ fn document(
         content_type: content_type.to_string(),
         folder: folder.map(ToString::to_string),
         parent: parent.map(|id| id.to_string()),
-        private: false,
     }
 }
 
@@ -59,13 +58,12 @@ fn model_declares_the_expected_relations() {
         "type folder",
         "type document",
         "define owner: [user]",
-        "define private: [user]",
         "define admin: [user]",
         "define can_read:",
         "define can_write:",
         "parent->can_read",
         "parent->can_write",
-        "but not private",
+        "but not direct",
     ] {
         assert!(
             AUTH_MODEL.contains(fragment),
@@ -75,6 +73,10 @@ fn model_declares_the_expected_relations() {
     assert!(
         !AUTH_MODEL.contains("blocked"),
         "relations only authorize; the model must not contain a deny relation"
+    );
+    assert!(
+        !AUTH_MODEL.contains("private"),
+        "document access must come from relations, not a property flag"
     );
 }
 
@@ -129,19 +131,38 @@ fn folder_relations_inherit_to_descendants() {
 }
 
 #[test]
-fn document_relations_combine_with_inherited_access() {
+fn direct_document_relations_override_inherited_access() {
     let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
     let document_id = doc.id.to_string();
 
-    // Relations authorize; a local viewer does not deny an inherited editor.
-    let combined = member(
+    // A direct document grant wins over inherited folder access, even when the
+    // inherited grant is stronger.
+    let overridden = member(
         vec![
             relation("editor", "folder", "workspace"),
             relation("viewer", "document", &document_id),
         ],
         vec![doc.clone()],
     );
-    assert_eq!(combined.document_access(&doc), AccessLevel::Write);
+    assert_eq!(overridden.document_access(&doc), AccessLevel::Read);
+
+    // The reverse direction: a direct editor keeps write access even though
+    // the folder only grants read.
+    let elevated = member(
+        vec![
+            relation("viewer", "folder", "workspace"),
+            relation("editor", "document", &document_id),
+        ],
+        vec![doc.clone()],
+    );
+    assert_eq!(elevated.document_access(&doc), AccessLevel::Write);
+
+    // With no direct grant, folder access still applies.
+    let inherited = member(
+        vec![relation("editor", "folder", "workspace")],
+        vec![doc.clone()],
+    );
+    assert_eq!(inherited.document_access(&doc), AccessLevel::Write);
 
     let viewer = member(
         vec![relation("viewer", "document", &document_id)],
@@ -335,22 +356,15 @@ fn folder_keys_with_reserved_characters_round_trip() {
 }
 
 #[test]
-fn private_documents_only_allow_the_owner_and_explicit_shares() {
+fn owners_keep_write_access_without_inherited_grants() {
     let id = DocumentId::new();
-    let mut doc = document(id, "page", Some("workspace"), None);
-    doc.private = true;
+    let doc = document(id, "page", Some("elsewhere/notes"), None);
 
     let owner = member(
         vec![relation("owner", "document", &id.to_string())],
         vec![doc.clone()],
     );
     assert_eq!(owner.document_access(&doc), AccessLevel::Write);
-
-    let inherited = member(
-        vec![relation("editor", "folder", "workspace")],
-        vec![doc.clone()],
-    );
-    assert_eq!(inherited.document_access(&doc), AccessLevel::None);
 
     let shared = member(
         vec![relation("viewer", "document", &id.to_string())],
@@ -365,40 +379,19 @@ fn private_documents_only_allow_the_owner_and_explicit_shares() {
 }
 
 #[test]
-fn private_documents_ignore_folder_and_parent_inheritance() {
-    let parent_id = DocumentId::new();
-    let parent = document(parent_id, "page", None, None);
-    let mut child = document(
+fn document_metadata_reads_folder_and_parent() {
+    let parent = DocumentId::new();
+    let meta = DocumentMeta::from_properties(
         DocumentId::new(),
-        "page",
-        Some("workspace"),
-        Some(parent_id),
+        &serde_json::json!({
+            "content_type": "page",
+            "folder": "workspace/notes",
+            "parent": parent.to_string()
+        }),
     );
-    child.private = true;
-
-    let control = member(
-        vec![
-            relation("editor", "folder", "workspace"),
-            relation("editor", "document", &parent_id.to_string()),
-        ],
-        vec![parent, child.clone()],
-    );
-    assert_eq!(control.document_access(&child), AccessLevel::None);
-}
-
-#[test]
-fn document_metadata_reads_the_private_flag() {
-    let private = DocumentMeta::from_properties(
-        DocumentId::new(),
-        &serde_json::json!({ "content_type": "page", "private": true }),
-    );
-    assert!(private.private);
-
-    let public = DocumentMeta::from_properties(
-        DocumentId::new(),
-        &serde_json::json!({ "content_type": "page" }),
-    );
-    assert!(!public.private);
+    assert_eq!(meta.content_type, "page");
+    assert_eq!(meta.folder.as_deref(), Some("workspace/notes"));
+    assert_eq!(meta.parent.as_deref(), Some(parent.to_string().as_str()));
 }
 
 #[test]

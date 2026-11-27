@@ -1,7 +1,10 @@
 <script lang="ts">
   import ShareOptions from './ShareOptions.svelte'
+  import SearchPicker from './SearchPicker.svelte'
+  import { isRoleSubject } from './ids'
   import type { UserId } from './ids'
   import type { UserSummary } from './types'
+  import type { InheritedAccess } from './types'
 
   interface ShareTarget {
     kind: 'document' | 'folder'
@@ -13,6 +16,9 @@
     shareTarget: ShareTarget
     users: UserSummary[]
     relations: Record<string, string>
+    roles?: string[]
+    ownerId?: UserId | null
+    inherited?: InheritedAccess[]
     currentUserId?: UserId | null
     saving: boolean
     dirty: boolean
@@ -20,11 +26,10 @@
     error: string
     membersError: string
     notice: string
-    isPrivate?: boolean
-    onPrivateChange?: (value: boolean) => void
     onPublicChange: (relation: string) => void
-    onRoleChange: (role: 'admin' | 'member', relation: string) => void
+    onRoleChange: (role: string, relation: string) => void
     onUserChange: (id: UserId, relation: string) => void
+    onOwnerChange: (id: UserId) => void
     onOpenUser: (id: UserId) => void
     onReloadUsers: () => void
     onClose: () => void
@@ -35,6 +40,9 @@
     shareTarget,
     users,
     relations,
+    roles = [],
+    ownerId = null,
+    inherited = [],
     currentUserId = null,
     saving,
     dirty,
@@ -42,16 +50,67 @@
     error,
     membersError,
     notice,
-    isPrivate = false,
-    onPrivateChange = () => {},
     onPublicChange,
     onRoleChange,
     onUserChange,
+    onOwnerChange,
     onOpenUser,
     onReloadUsers,
     onClose,
     onSave,
   }: Props = $props()
+
+  const owner = $derived(
+    users.find((user) => user.id === ownerId) ?? null,
+  )
+  const ownerName = $derived(
+    owner?.username ??
+      (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : 'Unassigned'),
+  )
+  const ownerOptions = $derived(
+    users
+      .filter((user) => user.id !== ownerId)
+      .map((user) => ({
+        id: user.id,
+        title: user.username,
+        description: user.role,
+      })),
+  )
+
+  function roleName(role: string): string {
+    if (role === 'admin') return 'Admins'
+    if (role === 'member') return 'Members'
+    return role.charAt(0).toUpperCase() + role.slice(1)
+  }
+
+  function subjectLabel(subject: string): string {
+    if (subject === '*') return 'Anyone with the link'
+    if (isRoleSubject(subject)) return roleName(subject.slice('role:'.length))
+    const user = users.find((entry) => entry.id === subject)
+    return user?.username ?? `Unknown user ${subject.slice(0, 8)}`
+  }
+
+  const inheritedRows = $derived(
+    inherited
+      // A direct grant on a document overrides inherited access for the same
+      // subject, so that subject must not also appear as inherited.
+      .filter(
+        (entry) =>
+          shareTarget.kind !== 'document' ||
+          !Object.hasOwn(relations, entry.subject_id),
+      )
+      .map((entry) => ({
+        key: `${entry.folder}|${entry.subject_id}`,
+        label: subjectLabel(entry.subject_id),
+        folder: entry.folder,
+        access: entry.relation === 'editor' ? 'Can edit' : 'Can view',
+      }))
+      .sort(
+        (left, right) =>
+          left.folder.localeCompare(right.folder) ||
+          left.label.localeCompare(right.label),
+      ),
+  )
 </script>
 
 <button
@@ -72,7 +131,7 @@
       <p class="muted small">
         {shareTarget.kind === 'folder'
           ? 'Folder access is inherited by subfolders and pages.'
-          : 'Private documents ignore inherited folder access.'}
+          : 'Access comes from relations. Authors always keep write access.'}
       </p>
     </div>
     <button
@@ -90,32 +149,50 @@
     <p class="muted small">{notice}</p>
   {/if}
   {#if shareTarget.kind === 'document'}
-    <section class="share-section" aria-labelledby="share-privacy-title">
-      <h3 id="share-privacy-title">Privacy</h3>
+    <section class="share-section" aria-labelledby="share-owner-title">
+      <h3 id="share-owner-title">Owner</h3>
       <div class="share-row">
         <div class="user-identity">
-          <strong>{isPrivate ? 'Private document' : 'Folder access'}</strong>
+          <strong>{ownerName}</strong>
           <span class="muted small">
-            {isPrivate
-              ? 'Only you and people you share it with can open it.'
-              : 'Make this document private to ignore inherited folder access.'}
+            Always can edit. Transfer ownership to another member.
           </span>
         </div>
-        <label class="share-private-toggle">
-          <input
-            type="checkbox"
-            checked={isPrivate}
-            disabled={saving}
-            onchange={(event) => onPrivateChange(event.currentTarget.checked)}
+        <div class="share-owner-picker">
+          <SearchPicker
+            value={null}
+            options={ownerOptions}
+            placeholder="Transfer owner…"
+            searchPlaceholder="Search by name"
+            ariaLabel="Transfer owner"
+            emptyLabel="No matching people."
+            disabled={saving || users.length === 0}
+            onchange={(id) => onOwnerChange(id as UserId)}
           />
-          <span>Private</span>
-        </label>
+        </div>
       </div>
+    </section>
+  {/if}
+  {#if inheritedRows.length > 0}
+    <section class="share-section" aria-labelledby="share-inherited-title">
+      <h3 id="share-inherited-title">Inherited from folders</h3>
+      <ul class="share-list">
+        {#each inheritedRows as row (row.key)}
+          <li class="share-row">
+            <div class="user-identity">
+              <strong>{row.label}</strong>
+              <span class="muted small">From {row.folder}</span>
+            </div>
+            <span class="muted small">{row.access}</span>
+          </li>
+        {/each}
+      </ul>
     </section>
   {/if}
   <ShareOptions
     {users}
     {relations}
+    {roles}
     {currentUserId}
     {saving}
     {loading}

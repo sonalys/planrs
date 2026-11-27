@@ -28,7 +28,6 @@ export const STRUCTURAL_PROPERTY_KEYS = new Set([
   'content_type',
   'folder',
   'parent',
-  'private',
 ])
 
 export const INTERNAL_PROPERTY_KEYS = new Set([

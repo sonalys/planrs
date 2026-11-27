@@ -1,36 +1,43 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
   import { fuzzyScore } from './search'
-  import type { DocumentId } from './ids'
 
-  interface PageOption {
-    id: DocumentId
+  export interface SearchOption {
+    id: string
     title: string
+    description?: string
   }
 
   interface Props {
-    value: DocumentId | null
-    options: PageOption[]
+    value: string | null
+    options: SearchOption[]
     placeholder?: string
+    searchPlaceholder?: string
     ariaLabel?: string
+    emptyLabel?: string
     disabled?: boolean
     autoOpen?: boolean
-    onchange: (id: DocumentId) => void
+    onchange: (id: string) => void
   }
 
   let {
     value,
     options,
-    placeholder = 'Search pages…',
-    ariaLabel = 'Search pages',
+    placeholder = 'Search…',
+    searchPlaceholder = 'Search…',
+    ariaLabel = 'Search',
+    emptyLabel = 'No matches found.',
     disabled = false,
     autoOpen = false,
     onchange,
   }: Props = $props()
 
+  const menuId = $props.id()
+
   let open = $state(false)
   let query = $state('')
   let dropUp = $state(false)
+  let menuMaxHeight = $state(240)
   let input = $state<HTMLInputElement | null>(null)
   let root = $state<HTMLDivElement | null>(null)
   let focusTimer: ReturnType<typeof setTimeout> | null = null
@@ -51,17 +58,45 @@
           left.title.localeCompare(right.title),
       )
       .slice(0, 12)
-      .map(({ id, title }) => ({ id, title }))
+      .map(({ id, title, description }) => ({ id, title, description }))
   })
+
+  /**
+   * The nearest scrolling container bounds the menu. Dialogs scroll
+   * internally, so the viewport alone is not enough to decide whether the
+   * menu fits below the trigger.
+   */
+  function scrollBoundary(element: HTMLElement): HTMLElement | null {
+    let node = element.parentElement
+    while (node) {
+      const style = getComputedStyle(node)
+      if (
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        node.clientHeight > 0
+      ) {
+        return node
+      }
+      node = node.parentElement
+    }
+    return null
+  }
 
   function updateDirection(): void {
     if (!open || !input) return
     const rect = input.getBoundingClientRect()
     const menu = input
-      .closest('.page-picker')
-      ?.querySelector<HTMLElement>('.page-picker-menu')
-    const height = menu?.offsetHeight ?? 240
-    dropUp = rect.bottom + height + 10 > window.innerHeight
+      .closest('.search-picker')
+      ?.querySelector<HTMLElement>('.search-picker-menu')
+    const contentHeight = Math.min(240, menu?.scrollHeight ?? 240)
+    const boundary = scrollBoundary(input)
+    const boundaryRect = boundary?.getBoundingClientRect()
+    const top = boundaryRect?.top ?? 0
+    const bottom = boundaryRect?.bottom ?? window.innerHeight
+    const below = bottom - rect.bottom - 10
+    const above = rect.top - top - 10
+    dropUp = below < contentHeight && above > below
+    const available = dropUp ? above : below
+    menuMaxHeight = Math.min(240, Math.max(0, available))
   }
 
   async function openPicker(): Promise<void> {
@@ -116,7 +151,7 @@
     if (focusTimer !== null) clearTimeout(focusTimer)
   })
 
-  function choose(id: DocumentId): void {
+  function choose(id: string): void {
     onchange(id)
     closePicker()
   }
@@ -147,20 +182,20 @@
 
 <div
   bind:this={root}
-  class="page-picker"
+  class="search-picker"
   class:disabled
   onfocusout={handleFocusOut}
 >
   {#if open}
-    <div class="page-picker-control">
+    <div class="search-picker-control">
       <input
         bind:this={input}
         bind:value={query}
-        class="page-picker-input"
-        placeholder="Search pages…"
+        class="search-picker-input"
+        placeholder={searchPlaceholder}
         role="combobox"
         aria-label={ariaLabel}
-        aria-controls="page-picker-menu"
+        aria-controls={menuId}
         aria-expanded={open}
         autocomplete="off"
         onkeydown={(event) => {
@@ -177,7 +212,7 @@
         }}
       />
       <svg
-        class="page-picker-chevron"
+        class="search-picker-chevron"
         viewBox="0 0 16 16"
         width="12"
         height="12"
@@ -192,13 +227,14 @@
       </svg>
     </div>
     <div
-      id="page-picker-menu"
-      class="page-picker-menu"
+      id={menuId}
+      class="search-picker-menu"
       class:drop-up={dropUp}
+      style={`max-height: ${menuMaxHeight}px`}
       role="listbox"
     >
       {#if filtered.length === 0}
-        <p class="page-picker-empty">No pages found.</p>
+        <p class="search-picker-empty">{emptyLabel}</p>
       {:else}
         {#each filtered as option (option.id)}
           <button
@@ -208,7 +244,12 @@
             onmousedown={(event) => event.preventDefault()}
             onclick={() => choose(option.id)}
           >
-            {option.title}
+            <span class="search-picker-option-title">{option.title}</span>
+            {#if option.description}
+              <span class="search-picker-option-description">
+                {option.description}
+              </span>
+            {/if}
           </button>
         {/each}
       {/if}
@@ -216,18 +257,18 @@
   {:else}
     <button
       type="button"
-      class="page-picker-trigger"
+      class="search-picker-trigger"
       {disabled}
       aria-label={ariaLabel}
       onclick={() => void openPicker()}
     >
       {#if selected}
-        <span class="page-picker-value">{selected.title}</span>
+        <span class="search-picker-value">{selected.title}</span>
       {:else}
-        <span class="page-picker-placeholder">{placeholder}</span>
+        <span class="search-picker-placeholder">{placeholder}</span>
       {/if}
       <svg
-        class="page-picker-chevron"
+        class="search-picker-chevron"
         viewBox="0 0 16 16"
         width="12"
         height="12"
@@ -245,7 +286,7 @@
 </div>
 
 <style>
-  .page-picker {
+  .search-picker {
     position: relative;
     width: 100%;
     min-width: 0;
@@ -253,12 +294,12 @@
     text-transform: none;
   }
 
-  .page-picker.disabled {
+  .search-picker.disabled {
     opacity: 0.6;
   }
 
-  .page-picker-trigger,
-  .page-picker-input {
+  .search-picker-trigger,
+  .search-picker-input {
     width: 100%;
     min-height: 30px;
     padding: 5px 28px 5px 8px;
@@ -272,37 +313,37 @@
     text-align: left;
   }
 
-  .page-picker-trigger {
+  .search-picker-trigger {
     cursor: pointer;
   }
 
-  .page-picker-trigger:hover {
+  .search-picker-trigger:hover {
     border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
   }
 
-  .page-picker-input {
+  .search-picker-input {
     border-color: var(--accent);
     outline: none;
   }
 
-  .page-picker-value {
+  .search-picker-value {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .page-picker-placeholder {
+  .search-picker-placeholder {
     color: var(--muted);
   }
 
-  .page-picker-control {
+  .search-picker-control {
     position: relative;
     display: flex;
     align-items: center;
   }
 
-  .page-picker-chevron {
+  .search-picker-chevron {
     position: absolute;
     top: 50%;
     right: 8px;
@@ -311,7 +352,7 @@
     transform: translateY(-50%);
   }
 
-  .page-picker-menu {
+  .search-picker-menu {
     position: absolute;
     top: calc(100% + 4px);
     right: 0;
@@ -329,12 +370,12 @@
     box-shadow: var(--shadow);
   }
 
-  .page-picker-menu.drop-up {
+  .search-picker-menu.drop-up {
     top: auto;
     bottom: calc(100% + 4px);
   }
 
-  .page-picker-menu button {
+  .search-picker-menu button {
     width: 100%;
     padding: 7px 9px;
     border: 0;
@@ -347,12 +388,23 @@
     cursor: pointer;
   }
 
-  .page-picker-menu button:hover {
+  .search-picker-menu button:hover {
     background: var(--accent-soft);
     color: var(--accent);
   }
 
-  .page-picker-empty {
+  .search-picker-option-title,
+  .search-picker-option-description {
+    display: block;
+  }
+
+  .search-picker-option-description {
+    margin-top: 1px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .search-picker-empty {
     margin: 0;
     padding: 6px 8px;
     color: var(--muted);

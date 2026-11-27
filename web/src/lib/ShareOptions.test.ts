@@ -55,25 +55,59 @@ describe('ShareOptions', () => {
     expect(onPublicChange).toHaveBeenCalledWith('editor')
   })
 
-  it('chooses the member role permission and keeps role grants out of the people list', async () => {
+  it('shows only roles with access and keeps role grants out of the people list', async () => {
     const { onRoleChange } = setup({
-      relations: { 'role:member': 'viewer' },
+      relations: { 'role:member': 'viewer', 'role:admin': 'editor' },
     })
 
-    expect(screen.getByText('Role permissions')).toBeInTheDocument()
+    expect(screen.getByText('Role access')).toBeInTheDocument()
     expect(screen.getByText('Admins')).toBeInTheDocument()
-    expect(screen.getByText('Full access')).toBeInTheDocument()
+    expect(screen.getByText('Members')).toBeInTheDocument()
+    expect(screen.queryByText('Full access')).toBeNull()
     expect(screen.queryByText('role:member')).toBeNull()
+    expect(screen.queryByText('role:admin')).toBeNull()
+
+    const adminSelect = screen.getByRole('combobox', {
+      name: 'Access for admin',
+    })
+    expect(adminSelect).toHaveValue('editor')
 
     const memberSelect = screen.getByRole('combobox', {
-      name: 'Access for members',
+      name: 'Access for member',
     })
     expect(memberSelect).toHaveValue('viewer')
     await fireEvent.change(memberSelect, { target: { value: 'editor' } })
     expect(onRoleChange).toHaveBeenCalledWith('member', 'editor')
 
+    await fireEvent.change(adminSelect, { target: { value: '' } })
+    expect(onRoleChange).toHaveBeenCalledWith('admin', '')
+
     await fireEvent.change(memberSelect, { target: { value: '' } })
     expect(onRoleChange).toHaveBeenCalledWith('member', '')
+  })
+
+  it('adds a role by selecting it and choosing access', async () => {
+    const { onRoleChange } = setup({
+      roles: ['admin', 'member', 'guest'],
+      relations: {},
+    })
+
+    expect(screen.getByText('No roles have direct access yet. Add one below.')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('combobox', { name: 'Access for guest' }),
+    ).toBeNull()
+
+    await userEvent.selectOptions(
+      screen.getByRole('combobox', { name: 'Access for new role' }),
+      'editor',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Add role' }))
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Add role' }),
+      'guest',
+    )
+    await userEvent.click(await screen.findByRole('option', { name: /Guest/ }))
+    expect(onRoleChange).toHaveBeenCalledWith('guest', 'editor')
   })
 
   it('shows only the people with direct grants for the object', () => {
@@ -124,12 +158,15 @@ describe('ShareOptions', () => {
       screen.getByRole('combobox', { name: 'Role for new people' }),
       'editor',
     )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
-      screen.getByRole('searchbox', { name: 'Search people' }),
+      screen.getByRole('combobox', { name: 'Search people' }),
       'car',
     )
 
-    const result = await screen.findByRole('button', { name: /carol/ })
+    const result = await screen.findByRole('option', { name: /carol/ })
     expect(within(result).getByText('carol')).toBeInTheDocument()
 
     await userEvent.click(result)
@@ -139,8 +176,11 @@ describe('ShareOptions', () => {
   it('explains when a search has no matches', async () => {
     setup({ relations: { [bob]: 'viewer' } })
 
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
-      screen.getByRole('searchbox', { name: 'Search people' }),
+      screen.getByRole('combobox', { name: 'Search people' }),
       'zed',
     )
 

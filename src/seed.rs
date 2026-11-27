@@ -272,41 +272,16 @@ impl Seeder<'_> {
             })
             .await?;
 
-        let private_notes = self
-            .create_page(PageSpec {
-                folder: RESOURCES_FOLDER,
-                title: "Private notes",
-                icon: "🔒",
-                sections: vec![
-                    text("<p>This page lives in a publicly shared folder but is <strong>private</strong>. Only its owner can read it, regardless of folder access. Open it as a guest to see the reference redact.</p>"),
-                    checklist_section(),
-                ],
-                checklist: ChecklistSpec::Items(vec![
-                    ("Confirm the private page stays hidden", false),
-                    ("Ask the owner for access", false),
-                ]),
-                user_properties: properties(json!({
-                    "Visibility": { "type": "string", "value": "Owner only" },
-                })),
-            })
-            .await?;
-        self.documents
-            .update_document_properties(private_notes.id, &json!({ "private": true }))
-            .await?;
-
-        let shared_intro = format!(
-            "<p>This page lives in a folder shared with <strong>anyone who has the link</strong>. The {} page in the same folder is private, so guests see it as <em>Redacted</em>.</p>",
-            reference(private_notes.id, "🔒 Private notes", None),
-        );
+        let shared_intro = "<p>This page lives in a folder shared with <strong>anyone who has the link</strong>.</p>";
         let shared = self
             .create_page(PageSpec {
                 folder: RESOURCES_FOLDER,
                 title: "Shared resources",
                 icon: "🌐",
-                sections: vec![text(&shared_intro), checklist_section()],
+                sections: vec![text(shared_intro), checklist_section()],
                 checklist: ChecklistSpec::Items(vec![
                     ("Open this page through its public link", false),
-                    ("Compare it with Private notes as a guest", false),
+                    ("Compare it with the workspace-only pages as a guest", false),
                 ]),
                 user_properties: properties(json!({
                     "Visibility": { "type": "string", "value": "Anyone with the link" },
@@ -331,13 +306,12 @@ impl Seeder<'_> {
                     text(&welcome_intro),
                     heading(2, "Try these features"),
                     text(&format!(
-                        "<ul><li>Type <code>/</code> in a new block to add a heading, a checklist, or a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Compare it with {} while signed out.</li></ul>",
+                        "<ul><li>Type <code>/</code> in a new block to add a heading, a checklist, or a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>",
                         reference(tracker.id, "📊 Release tracker", None),
                         reference(shared.id, "🌐 Shared resources", None),
-                        reference(private_notes.id, "🔒 Private notes", None),
                     )),
                     heading(2, "Sharing model"),
-                    text("<p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> opts out of that inheritance. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>"),
+                    text("<p>The <strong>Resources</strong> folder is shared with anyone who has the link. Everything else is workspace-only. Authors always keep write access, and access checks run in the WASM ReBAC core offline and on the server online.</p>"),
                     checklist_section(),
                 ],
                 checklist: ChecklistSpec::Items(vec![
@@ -399,6 +373,7 @@ impl Seeder<'_> {
                 "folder": spec.folder,
             }))
             .await?;
+        self.record_owner(page.id).await?;
 
         let checklist = match spec.checklist {
             ChecklistSpec::Hidden => None,
@@ -460,6 +435,7 @@ impl Seeder<'_> {
                 "parent": parent_id.to_string(),
             }))
             .await?;
+        self.record_owner(item.id).await?;
         let mut document = CrdtDocument::new();
         for (key, value) in [
             ("title", json!(label)),
@@ -496,6 +472,7 @@ impl Seeder<'_> {
             .documents
             .create_document(&json!({ "content_type": INDEX_CONTENT_TYPE }))
             .await?;
+        self.record_owner(index.id).await?;
         let tree = json!({
             "nodes": [{
                 "name": "Workspace",
@@ -555,6 +532,19 @@ impl Seeder<'_> {
             )
             .await?;
         Ok(index)
+    }
+
+    /// Authors own every seeded document, so the bootstrap admin can always
+    /// edit the demo even if folder grants are later changed.
+    async fn record_owner(&self, id: DocumentId) -> Result<(), String> {
+        self.access
+            .set_relation(
+                &SubjectId::user(self.actor_id),
+                "document",
+                &id.to_string(),
+                "owner",
+            )
+            .await
     }
 
     async fn append(&self, id: &DocumentId, document: CrdtDocument) -> Result<(), String> {
@@ -711,7 +701,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(pages.len(), 23);
+        assert_eq!(pages.len(), 20);
 
         let public_relations = access
             .list_subject_relations(&SubjectId::public())
@@ -722,11 +712,6 @@ mod tests {
                 && relation.object_id.as_str() == RESOURCES_FOLDER
                 && relation.relation == "viewer"
         }));
-        let private_notes = pages
-            .iter()
-            .find(|page| page.properties["title"] == json!("🔒 Private notes"))
-            .unwrap();
-        assert_eq!(private_notes.properties["private"], json!(true));
 
         let admin_relations = access
             .list_subject_relations(&SubjectId::role("admin"))
@@ -781,7 +766,6 @@ mod tests {
                 "🚀 Launch checklist".to_string(),
                 "📊 Release tracker".to_string(),
                 "🌐 Shared resources".to_string(),
-                "🔒 Private notes".to_string(),
             ])
         );
 
@@ -832,11 +816,9 @@ mod tests {
             ("👋 Welcome to planrs", "🚀 Launch checklist", "title"),
             ("👋 Welcome to planrs", "📊 Release tracker", "title"),
             ("👋 Welcome to planrs", "🌐 Shared resources", "title"),
-            ("👋 Welcome to planrs", "🔒 Private notes", "title"),
             ("👋 Welcome to planrs", "📚 Project hub", "Status"),
             ("🧭 Feature tour", "🚀 Launch checklist", "title"),
             ("📚 Project hub", "🧭 Feature tour", "title"),
-            ("🌐 Shared resources", "🔒 Private notes", "title"),
         ] {
             let target_id = titles[target].to_string();
             assert!(
@@ -890,11 +872,8 @@ mod tests {
                 .map(|page| DocumentMeta::from_properties(page.id, &page.properties)),
         );
         let shared = titles["🌐 Shared resources"];
-        let private = titles["🔒 Private notes"];
         assert!(public_control.can_read_document_id(shared));
         assert!(!public_control.can_write_document_id(shared));
-        assert!(!public_control.can_read_document_id(private));
-        assert!(!public_control.can_write_document_id(private));
         assert!(!public_control.can_read_document_id(titles["👋 Welcome to planrs"]));
     }
 }

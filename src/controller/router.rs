@@ -630,6 +630,35 @@ async fn delete_user(
         .find(|user| user.id == user_id)
         .map(|user| user.username.clone())
         .unwrap_or_default();
+    let owned_documents = match state
+        .dependencies
+        .access_repository
+        .list_subject_relations(&SubjectId::user(user_id))
+        .await
+    {
+        Ok(relations) => relations
+            .into_iter()
+            .filter(|relation| relation.object_type == "document" && relation.relation == "owner")
+            .map(|relation| relation.object_id)
+            .collect::<Vec<_>>(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to list owned documents");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    // A document must keep an owner, so hand the departing user's documents to
+    // the admin performing the deletion before the user row disappears.
+    for object_id in owned_documents {
+        if let Err(error) = state
+            .dependencies
+            .access_repository
+            .transfer_owner("document", object_id.as_str(), &SubjectId::user(actor_id))
+            .await
+        {
+            tracing::error!(%error, %object_id, "Failed to transfer document ownership");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
     match state
         .dependencies
         .user_repository
@@ -637,6 +666,10 @@ async fn delete_user(
         .await
     {
         Ok(true) => {
+            if let Err(error) = publish_subject_relations(&state, &SubjectId::user(actor_id)).await
+            {
+                tracing::error!(%error, "Failed to publish reassigned ownership");
+            }
             tracing::info!(
                 target: "audit",
                 event = "user.deleted",
@@ -740,31 +773,11 @@ async fn can_manage_relations(
     if object_type != "document" {
         return Ok(workspace_admin);
     }
-    let private = match DocumentId::parse(object_id) {
-        Ok(document_id) => state
-            .dependencies
-            .document_repository
-            .get_document_summary(document_id)
-            .await?
-            .is_some_and(|document| {
-                document
-                    .properties
-                    .get("private")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            }),
-        Err(_) => false,
-    };
     let relation = state
         .dependencies
         .access_repository
         .get_relation(&principal.subject_id, object_type, object_id)
         .await?;
-    // Private documents are owner-managed even for admins, so an admin cannot
-    // grant themselves access to a document they were not invited to.
-    if private {
-        return Ok(relation.as_deref() == Some("owner"));
-    }
     Ok(workspace_admin || relation.as_deref() == Some("owner"))
 }
 
@@ -971,6 +984,10 @@ async fn create_document_service(
     principal: &AccessPrincipal,
     properties: Value,
 ) -> Result<DocumentSummary, ServiceError> {
+    // Every document records an owner, so creation requires a real user.
+    if principal.subject_id.user_id().is_none() {
+        return Err(ServiceError::Forbidden);
+    }
     let object = properties
         .as_object()
         .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
@@ -983,18 +1000,6 @@ async fn create_document_service(
         .get("content_type")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let private = match properties.get("private") {
-        None => false,
-        Some(Value::Bool(private)) => *private,
-        Some(_) => {
-            return Err(ServiceError::BadRequest(
-                "The private property must be a boolean".to_string(),
-            ));
-        }
-    };
-    if private && principal.subject_id.user_id().is_none() {
-        return Err(ServiceError::Forbidden);
-    }
     if matches!(content_type, "workspace-index" | "access-index") {
         if !can_manage_workspace(state, principal)
             .await
@@ -1103,23 +1108,6 @@ async fn update_document_properties_service(
         Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
         Ok(Some(_)) | Ok(None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
-    }
-    if let Some(private) = object.get("private") {
-        if !private.is_boolean() {
-            return Err(ServiceError::BadRequest(
-                "The private property must be a boolean".to_string(),
-            ));
-        }
-        let relation = state
-            .dependencies
-            .access_repository
-            .get_relation(&principal.subject_id, "document", &document_id.to_string())
-            .await
-            .map_err(service_backend)?;
-        // Privacy is owner-managed, including for admins.
-        if relation.as_deref() != Some("owner") {
-            return Err(ServiceError::Forbidden);
-        }
     }
     if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
         let relations = effective_relations(state, principal)
@@ -1247,9 +1235,8 @@ async fn restore_document_service(
     Ok(restored)
 }
 
-/// Filters documents the principal is allowed to read. Admins bypass ordinary
-/// folder checks but must still be excluded from private documents they do not
-/// own.
+/// Filters documents the principal is allowed to read using the same relation
+/// grants as every other access check.
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
 async fn filter_readable_documents(
     state: &AppState,
@@ -1494,7 +1481,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
-        if !matches!(input.relation.as_str(), "viewer" | "editor") {
+        if !matches!(input.relation.as_str(), "viewer" | "editor" | "owner") {
             return Err(workspace_invalid("Invalid relation"));
         }
         if !can_manage_relations(
@@ -1508,24 +1495,82 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         {
             return Err(WorkspaceError::Unauthorized);
         }
-        if !can_manage_workspace(self.state, self.principal)
-            .await
-            .map_err(workspace_backend_error)?
-        {
-            let existing = self
+        if input.relation == "owner" {
+            if input.object_type != "document" {
+                return Err(workspace_invalid("Only documents have owners"));
+            }
+            let Some(owner_id) = input.subject_id.user_id() else {
+                return Err(workspace_invalid("A document owner must be a user"));
+            };
+            if self
+                .state
+                .dependencies
+                .user_repository
+                .get_user_by_id(owner_id)
+                .await
+                .map_err(workspace_backend_error)?
+                .is_none()
+            {
+                return Err(workspace_invalid(
+                    "A document owner must be an existing user",
+                ));
+            }
+            let previous_owners = self
                 .state
                 .dependencies
                 .access_repository
-                .get_relation(
-                    &input.subject_id,
+                .list_object_relations(&input.object_type, input.object_id.as_str())
+                .await
+                .map_err(workspace_backend_error)?
+                .into_iter()
+                .filter(|relation| relation.relation == "owner")
+                .map(|relation| relation.subject_id)
+                .collect::<Vec<_>>();
+            self.state
+                .dependencies
+                .access_repository
+                .transfer_owner(
                     &input.object_type,
                     input.object_id.as_str(),
+                    &input.subject_id,
                 )
                 .await
                 .map_err(workspace_backend_error)?;
-            if existing.as_deref() == Some("owner") {
-                return Err(WorkspaceError::Unauthorized);
+            for previous in previous_owners {
+                if previous != input.subject_id {
+                    publish_subject_relations(self.state, &previous)
+                        .await
+                        .map_err(workspace_backend_error)?;
+                }
             }
+            publish_subject_relations(self.state, &input.subject_id)
+                .await
+                .map_err(workspace_backend_error)?;
+            tracing::info!(
+                target: "audit",
+                event = "access.owner_transferred",
+                actor_id = %self.principal.subject_id,
+                subject_id = %input.subject_id,
+                object_type = %input.object_type,
+                object_id = %input.object_id,
+                "Transferred document ownership"
+            );
+            return Ok(());
+        }
+        // Ownership cannot be demoted to a regular grant; transfer it instead.
+        let existing = self
+            .state
+            .dependencies
+            .access_repository
+            .get_relation(
+                &input.subject_id,
+                &input.object_type,
+                input.object_id.as_str(),
+            )
+            .await
+            .map_err(workspace_backend_error)?;
+        if existing.as_deref() == Some("owner") {
+            return Err(WorkspaceError::Unauthorized);
         }
         self.state
             .dependencies
@@ -1569,24 +1614,20 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         {
             return Err(WorkspaceError::Unauthorized);
         }
-        if !can_manage_workspace(self.state, self.principal)
+        // Removing an owner would strand the document; transfer it instead.
+        let existing = self
+            .state
+            .dependencies
+            .access_repository
+            .get_relation(
+                &input.subject_id,
+                &input.object_type,
+                input.object_id.as_str(),
+            )
             .await
-            .map_err(workspace_backend_error)?
-        {
-            let existing = self
-                .state
-                .dependencies
-                .access_repository
-                .get_relation(
-                    &input.subject_id,
-                    &input.object_type,
-                    input.object_id.as_str(),
-                )
-                .await
-                .map_err(workspace_backend_error)?;
-            if existing.as_deref() == Some("owner") {
-                return Err(WorkspaceError::Unauthorized);
-            }
+            .map_err(workspace_backend_error)?;
+        if existing.as_deref() == Some("owner") {
+            return Err(WorkspaceError::Unauthorized);
         }
         let relation_existed = self
             .state
@@ -4138,6 +4179,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleting_a_user_reassigns_owned_documents() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let alice = User::builder()
+            .username("alice".to_string())
+            .password("secret".to_string())
+            .build()
+            .with_role("admin");
+        let alice_id = alice.id;
+        let bob = User::builder()
+            .username("bob".to_string())
+            .password("secret".to_string())
+            .build();
+        let bob_id = bob.id;
+        for user in [&alice, &bob] {
+            state
+                .dependencies
+                .user_repository
+                .create_user(user)
+                .await
+                .unwrap();
+        }
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(bob_id), "folder", "workspace", "editor")
+            .await
+            .unwrap();
+        let document = create_document_service(
+            &state,
+            &member_principal(bob_id),
+            json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Bob's page"
+            }),
+        )
+        .await
+        .unwrap();
+        let caller = Some(Extension(AuthenticatedUser {
+            user_id: alice_id,
+            username: "alice".to_string(),
+            role: "admin".to_string(),
+        }));
+
+        let response = delete_user(State(state.clone()), caller, Path(bob_id)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let owners = state
+            .dependencies
+            .access_repository
+            .list_object_relations("document", &document.id.to_string())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|relation| relation.relation == "owner")
+            .map(|relation| relation.subject_id)
+            .collect::<Vec<_>>();
+        assert_eq!(owners, vec![SubjectId::user(alice_id)]);
+    }
+
+    #[tokio::test]
     async fn graphql_serves_documents_and_relations() {
         let state = test_state();
         grant_admin_relations(&state).await;
@@ -4427,6 +4530,73 @@ mod tests {
         assert_eq!(
             document_access(&state, &member, &page).await.unwrap(),
             AccessLevel::Write
+        );
+    }
+
+    #[tokio::test]
+    async fn created_documents_inherit_folder_authorizations() {
+        let state = test_state();
+        let author_id = UserId::new();
+        let viewer_id = UserId::new();
+        let author = member_principal(author_id);
+        let viewer = member_principal(viewer_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                "workspace/projects",
+                "editor",
+            )
+            .await
+            .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(viewer_id), "folder", "workspace", "viewer")
+            .await
+            .unwrap();
+
+        let document = create_document_service(
+            &state,
+            &author,
+            json!({
+                "content_type": "page",
+                "folder": "workspace/projects",
+                "title": "New project page"
+            }),
+        )
+        .await
+        .unwrap();
+
+        // The new document inherits the parent folder grant immediately.
+        assert_eq!(
+            document_access(&state, &viewer, &document).await.unwrap(),
+            AccessLevel::Read
+        );
+
+        // Changing a grant higher in the folder tree applies recursively.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(viewer_id), "folder", "workspace", "editor")
+            .await
+            .unwrap();
+        assert_eq!(
+            document_access(&state, &viewer, &document).await.unwrap(),
+            AccessLevel::Write
+        );
+
+        state
+            .dependencies
+            .access_repository
+            .delete_relation(&SubjectId::user(viewer_id), "folder", "workspace")
+            .await
+            .unwrap();
+        assert_eq!(
+            document_access(&state, &viewer, &document).await.unwrap(),
+            AccessLevel::None
         );
     }
 
@@ -5932,24 +6102,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_documents_are_owner_only_and_owners_can_share() {
+    async fn document_owners_can_manage_sharing_without_admin() {
         let state = test_state();
         let author_id = UserId::new();
         let other_id = UserId::new();
         let author = member_principal(author_id);
         let other = member_principal(other_id);
 
-        for (subject, relation) in [
-            (SubjectId::user(author_id), "editor"),
-            (SubjectId::user(other_id), "viewer"),
-        ] {
-            state
-                .dependencies
-                .access_repository
-                .set_relation(&subject, "folder", "workspace", relation)
-                .await
-                .unwrap();
-        }
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(author_id), "folder", "workspace", "editor")
+            .await
+            .unwrap();
 
         let document = create_document_service(
             &state,
@@ -5957,8 +6122,7 @@ mod tests {
             json!({
                 "content_type": "page",
                 "folder": "workspace",
-                "title": "Private notes",
-                "private": true
+                "title": "Owned notes"
             }),
         )
         .await
@@ -6033,18 +6197,107 @@ mod tests {
             })
             .await
             .unwrap();
+        assert_eq!(
+            document_access(&state, &other, &document).await.unwrap(),
+            AccessLevel::Write
+        );
+    }
 
-        // A non-owner cannot change the privacy flag even with write access.
+    #[tokio::test]
+    async fn document_ownership_can_be_transferred_but_not_removed() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let author_id = UserId::new();
+        let author = member_principal(author_id);
+        let admin = admin_principal(UserId::new());
+        let user = User::builder()
+            .username("new-owner".to_string())
+            .password("new-owner-password".to_string())
+            .build();
+        state
+            .dependencies
+            .user_repository
+            .create_user(&user)
+            .await
+            .unwrap();
+        // The repository generated its own id; use the stored one.
+        let target_id = user.id;
+        let target = member_principal(target_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(author_id), "folder", "workspace", "editor")
+            .await
+            .unwrap();
+        let document = create_document_service(
+            &state,
+            &author,
+            json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Owned page"
+            }),
+        )
+        .await
+        .unwrap();
+        let admin_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &admin,
+        };
+        let author_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &author,
+        };
+
+        // An admin cannot demote the author's owner grant to viewer/editor.
         assert!(matches!(
-            update_document_properties_service(
-                &state,
-                &other,
-                document.id,
-                json!({ "private": false })
-            )
-            .await,
-            Err(ServiceError::Forbidden)
+            admin_backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(author_id),
+                    object_type: "document".to_string(),
+                    object_id: ObjectId::document(document.id),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Unauthorized)
         ));
+        // Or remove it altogether.
+        assert!(matches!(
+            admin_backend
+                .delete_relation(DeleteRelationInput {
+                    subject_id: SubjectId::user(author_id),
+                    object_type: "document".to_string(),
+                    object_id: ObjectId::document(document.id),
+                })
+                .await,
+            Err(WorkspaceError::Unauthorized)
+        ));
+
+        // The author can hand ownership to another existing user.
+        author_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(target_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(document.id),
+                relation: "owner".to_string(),
+            })
+            .await
+            .unwrap();
+        let owners = state
+            .dependencies
+            .access_repository
+            .list_object_relations("document", &document.id.to_string())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|relation| relation.relation == "owner")
+            .map(|relation| relation.subject_id)
+            .collect::<Vec<_>>();
+        assert_eq!(owners, vec![SubjectId::user(target_id)]);
+        assert_eq!(
+            document_access(&state, &target, &document).await.unwrap(),
+            AccessLevel::Write
+        );
     }
 
     #[tokio::test]

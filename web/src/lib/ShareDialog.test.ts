@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import ShareDialog from './ShareDialog.svelte'
-import { userId } from './ids'
+import { folderKey, userId } from './ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000601')
 const bob = userId('0190a000-0000-7000-8000-000000000602')
@@ -17,6 +17,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     onPublicChange: vi.fn(),
     onRoleChange: vi.fn(),
     onUserChange: vi.fn(),
+    onOwnerChange: vi.fn(),
     onOpenUser: vi.fn(),
     onReloadUsers: vi.fn(),
     onClose: vi.fn(),
@@ -26,6 +27,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     shareTarget: { kind: 'document', id: 'doc-1', label: 'Roadmap' },
     users,
     relations: {},
+    ownerId: alice,
     currentUserId: alice,
     saving: false,
     dirty: false,
@@ -58,11 +60,14 @@ describe('ShareDialog', () => {
 
     expect(screen.getByText('No one has direct access yet. Search below to add someone.')).toBeInTheDocument()
 
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
-      screen.getByRole('searchbox', { name: 'Search people' }),
+      screen.getByRole('combobox', { name: 'Search people' }),
       'ali',
     )
-    const result = await screen.findByRole('button', { name: /alice/ })
+    const result = await screen.findByRole('option', { name: /alice/ })
     expect(within(result).getByText('alice')).toBeInTheDocument()
     await userEvent.click(result)
     expect(onUserChange).toHaveBeenCalledWith(alice, 'viewer')
@@ -72,12 +77,15 @@ describe('ShareDialog', () => {
     setup({ loading: true })
 
     expect(screen.getByText('Loading members…')).toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
-      screen.getByRole('searchbox', { name: 'Search people' }),
+      screen.getByRole('combobox', { name: 'Search people' }),
       'bob',
     )
     expect(
-      await screen.findByRole('button', { name: /bob/ }),
+      await screen.findByRole('option', { name: /bob/ }),
     ).toBeInTheDocument()
   })
 
@@ -103,14 +111,80 @@ describe('ShareDialog', () => {
     expect(screen.getByText('Could not load members.')).toBeInTheDocument()
   })
 
-  it('toggles the private flag for documents', async () => {
-    const onPrivateChange = vi.fn()
-    setup({ isPrivate: false, onPrivateChange })
+  it('shows the owner and can transfer ownership', async () => {
+    const { onOwnerChange } = setup({ ownerId: alice })
 
-    const checkbox = screen.getByRole('checkbox', { name: 'Private' })
-    expect(checkbox).not.toBeChecked()
-    await fireEvent.click(checkbox)
-    expect(onPrivateChange).toHaveBeenCalledWith(true)
+    expect(screen.getByText('alice')).toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Transfer owner' }),
+    )
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Transfer owner' }),
+      'bob',
+    )
+    await userEvent.click(await screen.findByRole('option', { name: /bob/ }))
+    expect(onOwnerChange).toHaveBeenCalledWith(bob)
+  })
+
+  it('shows inherited folder access as read-only rows', () => {
+    setup({
+      inherited: [
+        {
+          subject_id: bob,
+          relation: 'viewer',
+          folder: folderKey('workspace'),
+        },
+        {
+          subject_id: 'role:member',
+          relation: 'editor',
+          folder: folderKey('workspace/projects'),
+        },
+      ],
+    })
+
+    expect(screen.getByText('Inherited from folders')).toBeInTheDocument()
+    expect(screen.getByText('bob')).toBeInTheDocument()
+    expect(screen.getByText('From workspace')).toBeInTheDocument()
+    expect(screen.getByText('Members')).toBeInTheDocument()
+    expect(screen.getByText('From workspace/projects')).toBeInTheDocument()
+  })
+
+  it('hides inherited access overridden by a direct grant', () => {
+    setup({
+      relations: { [bob]: 'viewer' },
+      inherited: [
+        {
+          subject_id: bob,
+          relation: 'editor',
+          folder: folderKey('workspace'),
+        },
+      ],
+    })
+
+    expect(
+      screen.queryByText('Inherited from folders'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('From workspace')).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Role for bob' })).toHaveValue(
+      'viewer',
+    )
+  })
+
+  it('keeps inherited parent folder grants on folders', () => {
+    setup({
+      shareTarget: { kind: 'folder', id: 'workspace', label: 'Workspace' },
+      relations: { [bob]: 'viewer' },
+      inherited: [
+        {
+          subject_id: bob,
+          relation: 'editor',
+          folder: folderKey('parent'),
+        },
+      ],
+    })
+
+    expect(screen.getByText('Inherited from folders')).toBeInTheDocument()
+    expect(screen.getByText('From parent')).toBeInTheDocument()
   })
 
   it('saves, closes, and reports access changes', async () => {

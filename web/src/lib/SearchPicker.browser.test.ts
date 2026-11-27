@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import PagePicker from './PagePicker.svelte'
+import SearchPicker from './SearchPicker.svelte'
 import { documentId } from './ids'
 
 const pages = [
@@ -20,10 +20,10 @@ function topElementAt(element: Element): Element | null {
   )
 }
 
-describe('PagePicker in a real browser', () => {
+describe('SearchPicker in a real browser', () => {
   it('opens the listbox and reaches the clicked option', async () => {
     const onchange = vi.fn()
-    render(PagePicker, {
+    render(SearchPicker, {
       value: null,
       options: pages,
       ariaLabel: 'Search pages',

@@ -13,14 +13,13 @@ import { initWasm } from './wasm'
 const MEMBER = userId('0190a000-0000-7000-8000-000000000401')
 const ADMIN = userId('0190a000-0000-7000-8000-000000000405')
 const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000000402')
-const PRIVATE_PAGE = documentId('0190a000-0000-7000-8000-000000000403')
+const HIDDEN_PAGE = documentId('0190a000-0000-7000-8000-000000000403')
 const NESTED_PAGE = documentId('0190a000-0000-7000-8000-000000000404')
 
 function page(
   id: ReturnType<typeof documentId>,
   title: string,
   folder: string,
-  isPrivate = false,
 ): DocumentSummary {
   return {
     id,
@@ -31,18 +30,11 @@ function page(
       content_type: 'page',
       folder,
       title,
-      ...(isPrivate ? { private: true } : {}),
     },
   }
 }
 
 const RELATIONS: AccessRelation[] = [
-  {
-    subject_id: MEMBER,
-    object_type: 'folder',
-    object_id: folderKey('workspace'),
-    relation: 'viewer',
-  },
   {
     subject_id: MEMBER,
     object_type: 'folder',
@@ -64,13 +56,13 @@ const TREE: IndexNode[] = [
         children: [],
       },
       {
-        name: 'Private',
+        name: 'Restricted',
         icon: '🔒',
-        filter: { folder: 'workspace/private' },
+        filter: { folder: 'workspace/restricted' },
         children: [
           {
-            name: 'Private child',
-            filter: { folder: 'workspace/private/child' },
+            name: 'Restricted child',
+            filter: { folder: 'workspace/restricted/child' },
             children: [],
           },
         ],
@@ -84,8 +76,8 @@ describe('resolved folder tree visibility', () => {
     await initWasm()
     const workspacePages = [
       page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(PRIVATE_PAGE, 'Private page', 'workspace/private', true),
-      page(NESTED_PAGE, 'Nested private page', 'workspace/private/child', true),
+      page(HIDDEN_PAGE, 'Hidden page', 'workspace/restricted'),
+      page(NESTED_PAGE, 'Nested hidden page', 'workspace/restricted/child'),
     ]
     const control = createDocumentAccessControl(
       'member',
@@ -106,7 +98,7 @@ describe('resolved folder tree visibility', () => {
     )
     expect(resolvedPageIds).toEqual([PUBLIC_PAGE])
     expect(folderMap[PUBLIC_PAGE]).toBe('0.0')
-    expect(folderMap[PRIVATE_PAGE]).toBeUndefined()
+    expect(folderMap[HIDDEN_PAGE]).toBeUndefined()
     expect(folderMap[NESTED_PAGE]).toBeUndefined()
 
     const publicFolder = flattenFolders(folders).find(
@@ -115,40 +107,24 @@ describe('resolved folder tree visibility', () => {
     expect(publicFolder?.pages.map((entry) => entry.properties.title)).toEqual([
       'Public page',
     ])
-    const privateFolders = flattenFolders(folders).filter((folder) =>
-      folder.filter.folder?.startsWith('workspace/private'),
+    const restrictedFolders = flattenFolders(folders).filter((folder) =>
+      folder.filter.folder?.startsWith('workspace/restricted'),
     )
-    expect(privateFolders).toHaveLength(2)
-    expect(privateFolders.flatMap((folder) => folder.pages)).toEqual([])
+    expect(restrictedFolders).toHaveLength(2)
+    expect(restrictedFolders.flatMap((folder) => folder.pages)).toEqual([])
   })
 
-  it('hides private documents from admins without ownership', async () => {
+  it('shows a direct grant even without folder access', async () => {
     await initWasm()
     const workspacePages = [
       page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(PRIVATE_PAGE, 'Private page', 'workspace/private', true),
-    ]
-    const readable = filterReadableDocuments(workspacePages, {
-      role: 'admin',
-      relations: [],
-      isGuest: false,
-      control: null,
-    })
-    const { resolvedPageIds } = resolveFolderTree(TREE, readable)
-    expect(resolvedPageIds).toEqual([PUBLIC_PAGE])
-  })
-
-  it('shows private documents to their owner', async () => {
-    await initWasm()
-    const workspacePages = [
-      page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(PRIVATE_PAGE, 'Private page', 'workspace/private', true),
+      page(HIDDEN_PAGE, 'Hidden page', 'workspace/restricted'),
     ]
     const relations: AccessRelation[] = [
       {
         subject_id: ADMIN,
         object_type: 'document',
-        object_id: PRIVATE_PAGE,
+        object_id: HIDDEN_PAGE,
         relation: 'owner',
       },
     ]
@@ -163,10 +139,7 @@ describe('resolved folder tree visibility', () => {
       isGuest: false,
       control,
     })
-    expect(readable.map((entry) => entry.id)).toEqual([
-      PUBLIC_PAGE,
-      PRIVATE_PAGE,
-    ])
+    expect(readable.map((entry) => entry.id)).toEqual([HIDDEN_PAGE])
   })
 
   it('shows no documents to guests without relations', async () => {

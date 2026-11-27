@@ -117,13 +117,19 @@ export interface UserActivityEntry {
   activity_count: number
 }
 
-export type AccessGrant = 'viewer' | 'editor'
+export type AccessGrant = 'viewer' | 'editor' | 'owner'
 
 export interface AccessRelation {
   subject_id: SubjectId
   object_type: 'document' | 'folder'
   object_id: DocumentId | FolderKey
-  relation: AccessGrant | 'owner'
+  relation: AccessGrant
+}
+
+export interface InheritedAccess {
+  subject_id: SubjectId
+  relation: AccessGrant
+  folder: FolderKey
 }
 
 interface Shape {

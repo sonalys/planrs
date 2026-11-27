@@ -1,5 +1,6 @@
 <script lang="ts">
   import Select from './Select.svelte'
+  import SearchPicker from './SearchPicker.svelte'
   import { isRoleSubject, roleSubject, tryUserId } from './ids'
   import type { UserId } from './ids'
   import type { UserSummary } from './types'
@@ -31,12 +32,13 @@
     publicRelation: string
     users: UserSummary[]
     relations: Record<string, string>
+    roles?: string[]
     currentUserId?: UserId | null
     saving: boolean
     loading: boolean
     error: string
     onPublicChange: (relation: string) => void
-    onRoleChange: (role: 'admin' | 'member', relation: string) => void
+    onRoleChange: (role: string, relation: string) => void
     onUserChange: (id: UserId, relation: string) => void
     onOpenUser: (id: UserId) => void
   }
@@ -45,6 +47,7 @@
     publicRelation,
     users,
     relations,
+    roles = [],
     currentUserId = null,
     saving,
     loading,
@@ -55,8 +58,8 @@
     onOpenUser,
   }: Props = $props()
 
-  let query = $state('')
   let newRole = $state('viewer')
+  let newRoleGrant = $state('viewer')
 
   const usersById = $derived(
     new Map(users.map((user) => [user.id, user] as const)),
@@ -97,17 +100,56 @@
 
   const grantedIds = $derived(new Set(grants.map((grant) => grant.id)))
 
-  const results = $derived.by(() => {
-    const term = query.trim().toLowerCase()
-    if (term === '') return []
-    return users
+  const peopleOptions = $derived(
+    users
       .filter((user) => !grantedIds.has(user.id))
-      .filter((user) => user.username.toLowerCase().includes(term))
       .sort((left, right) => left.username.localeCompare(right.username))
-      .slice(0, 6)
+      .map((user) => ({
+        id: user.id,
+        title: user.username,
+        description: user.role,
+      })),
+  )
+
+  const roleList = $derived.by(() => {
+    const available =
+      roles.length > 0
+        ? roles
+        : users.map((user) => user.role).filter((role) => role.trim() !== '')
+    return [...new Set(available)].sort((left, right) => {
+      if (left === right) return 0
+      if (left === 'admin') return -1
+      if (right === 'admin') return 1
+      return left.localeCompare(right)
+    })
   })
 
-  const memberRole = $derived(relations[roleSubject('member')] ?? '')
+  const roleGrants = $derived(
+    Object.entries(relations)
+      .filter(([subject]) => isRoleSubject(subject))
+      .map(([subject, relation]) => ({
+        subject,
+        role: subject.slice('role:'.length),
+        relation,
+      }))
+      .sort((left, right) => roleLabel(left.role).localeCompare(roleLabel(right.role))),
+  )
+
+  const availableRoleOptions = $derived(
+    roleList
+      .filter((role) => !(roleSubject(role) in relations))
+      .map((role) => ({
+        id: role,
+        title: roleLabel(role),
+        description: `Everyone with the ${role} role`,
+      })),
+  )
+
+  function roleLabel(role: string): string {
+    if (role === 'admin') return 'Admins'
+    if (role === 'member') return 'Members'
+    return role.charAt(0).toUpperCase() + role.slice(1)
+  }
 
   const publicTitle = $derived(
     publicRelation === '' ? 'Restricted' : 'Anyone with the link',
@@ -115,14 +157,9 @@
 
   const publicHint = $derived(
     publicRelation === ''
-      ? 'Only people with direct access can open this'
+      ? 'Only people with direct or folder access can open this'
       : 'Public link access',
   )
-
-  function addUser(user: UserSummary): void {
-    onUserChange(user.id, newRole)
-    query = ''
-  }
 </script>
 
 {#if error}
@@ -147,29 +184,55 @@
 </section>
 
 <section class="share-section" aria-labelledby="share-roles-title">
-  <h3 id="share-roles-title">Role permissions</h3>
-  <ul class="share-list">
-    <li class="share-row">
-      <div class="user-identity">
-        <strong>Admins</strong>
-        <span class="muted small">Always have full access</span>
-      </div>
-      <span class="share-role-fixed">Full access</span>
-    </li>
-    <li class="share-row">
-      <div class="user-identity">
-        <strong>Members</strong>
-        <span class="muted small">Everyone with the member role</span>
-      </div>
-      <Select
-        ariaLabel="Access for members"
-        value={memberRole}
-        options={ROLE_OPTIONS}
-        disabled={saving}
-        onchange={(value) => onRoleChange('member', value)}
-      />
-    </li>
-  </ul>
+  <h3 id="share-roles-title">Role access</h3>
+  {#if roleGrants.length === 0}
+    <p class="muted small share-hint">
+      No roles have direct access yet. Add one below.
+    </p>
+  {:else}
+    <ul class="share-list">
+      {#each roleGrants as grant (grant.subject)}
+        <li class="share-row">
+          <div class="user-identity">
+            <strong>{roleLabel(grant.role)}</strong>
+            <span class="muted small">
+              Everyone with the {grant.role} role
+            </span>
+          </div>
+          <Select
+            ariaLabel={`Access for ${grant.role}`}
+            value={grant.relation}
+            options={ROLE_OPTIONS}
+            disabled={saving}
+            onchange={(value) => onRoleChange(grant.role, value)}
+          />
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+<section class="share-section" aria-labelledby="share-add-role-title">
+  <h3 id="share-add-role-title">Add role access</h3>
+  <div class="share-add-controls">
+    <SearchPicker
+      value={null}
+      options={availableRoleOptions}
+      placeholder="Add a role…"
+      searchPlaceholder="Search roles"
+      ariaLabel="Add role"
+      emptyLabel="No roles available."
+      disabled={saving}
+      onchange={(role) => onRoleChange(role, newRoleGrant)}
+    />
+    <Select
+      ariaLabel="Access for new role"
+      value={newRoleGrant}
+      options={NEW_USER_OPTIONS}
+      disabled={saving}
+      onchange={(value) => (newRoleGrant = value)}
+    />
+  </div>
 </section>
 
 <section class="share-section" aria-labelledby="share-people-title">
@@ -210,14 +273,15 @@
 <section class="share-section" aria-labelledby="share-add-title">
   <h3 id="share-add-title">Add people</h3>
   <div class="share-add-controls">
-    <input
-      class="share-search"
-      type="search"
-      aria-label="Search people"
-      placeholder="Search by name"
-      autocomplete="off"
-      bind:value={query}
+    <SearchPicker
+      value={null}
+      options={peopleOptions}
+      placeholder="Add a person…"
+      searchPlaceholder="Search by name"
+      ariaLabel="Search people"
+      emptyLabel="No matching people."
       disabled={saving}
+      onchange={(id) => onUserChange(id as UserId, newRole)}
     />
     <Select
       ariaLabel="Role for new people"
@@ -229,25 +293,5 @@
   </div>
   {#if loading}
     <p class="muted small share-hint">Loading members…</p>
-  {/if}
-  {#if query.trim() !== ''}
-    {#if results.length === 0}
-      <p class="muted small share-hint">No matching people.</p>
-    {:else}
-      <ul class="share-search-results">
-        {#each results as user (user.id)}
-          <li>
-            <button
-              type="button"
-              class="share-search-result"
-              onclick={() => addUser(user)}
-            >
-              <span>{user.username}</span>
-              <span class="muted small">{user.role}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
   {/if}
 </section>
