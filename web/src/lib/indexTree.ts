@@ -1,4 +1,5 @@
 import type { ResolvedFolder } from './folders'
+import { isUuidFolderPath, uuidv7, WORKSPACE_FOLDER_KEY } from './ids'
 import { normalizeFolderIcon } from './pageModel'
 
 export interface IndexNode {
@@ -12,23 +13,26 @@ export interface IndexTree {
   nodes: IndexNode[]
 }
 
+export const PROJECTS_FOLDER_KEY = `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000002`
+export const RESOURCES_FOLDER_KEY = `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000003`
+
 const DEFAULT_INDEX_TREE: IndexTree = {
   nodes: [
     {
       name: 'Workspace',
       icon: '🏠',
-      filter: { folder: 'workspace' },
+      filter: { folder: WORKSPACE_FOLDER_KEY },
       children: [
         {
           name: 'Projects',
           icon: '🚀',
-          filter: { folder: 'workspace/projects' },
+          filter: { folder: PROJECTS_FOLDER_KEY },
           children: [],
         },
         {
           name: 'Resources',
           icon: '🌐',
-          filter: { folder: 'workspace/resources' },
+          filter: { folder: RESOURCES_FOLDER_KEY },
           children: [],
         },
       ],
@@ -112,35 +116,15 @@ export function collectFolderKeys(nodes: IndexNode[]): string[] {
   return keys
 }
 
-function slugifyFolderName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'folder'
-  )
-}
-
 export function nextFolderKey(
   parentFilter: Record<string, string>,
-  name: string,
-  tree: IndexTree,
 ): string {
-  const parentKey =
+  const rawParent =
     typeof parentFilter.folder === 'string' ? parentFilter.folder.trim() : ''
-  const base = parentKey
-    ? `${parentKey}/${slugifyFolderName(name)}`
-    : slugifyFolderName(name)
-  const used = new Set(collectFolderKeys(tree.nodes))
-  let key = base
-  let suffix = 2
-  while (used.has(key)) {
-    key = `${base}-${suffix}`
-    suffix += 1
-  }
-  return key
+  const parentKey = isUuidFolderPath(rawParent)
+    ? rawParent.replace(/^\/+|\/+$/g, '')
+    : WORKSPACE_FOLDER_KEY
+  return `${parentKey}/${uuidv7()}`
 }
 
 function parseIndexNode(value: unknown, path: string): IndexNode {

@@ -5,7 +5,7 @@ import {
   filterReadableDocuments,
 } from './documentAccess'
 import { resolveFolderTree, flattenFolders } from './folders'
-import { documentId, folderKey, userId } from './ids'
+import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from './ids'
 import type { IndexNode } from './indexTree'
 import type { AccessRelation, DocumentSummary } from './types'
 import { initWasm } from './wasm'
@@ -15,6 +15,12 @@ const ADMIN = userId('0190a000-0000-7000-8000-000000000405')
 const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000000402')
 const HIDDEN_PAGE = documentId('0190a000-0000-7000-8000-000000000403')
 const NESTED_PAGE = documentId('0190a000-0000-7000-8000-000000000404')
+
+const ROOT_FOLDER = WORKSPACE_FOLDER_KEY
+const PUBLIC_FOLDER = `${ROOT_FOLDER}/0190a000-0000-7000-8000-000000000006`
+const PUBLIC_ARCHIVE_FOLDER = `${PUBLIC_FOLDER}/0190a000-0000-7000-8000-00000000000a`
+const RESTRICTED_FOLDER = `${ROOT_FOLDER}/0190a000-0000-7000-8000-000000000007`
+const RESTRICTED_CHILD_FOLDER = `${RESTRICTED_FOLDER}/0190a000-0000-7000-8000-000000000008`
 
 function page(
   id: ReturnType<typeof documentId>,
@@ -38,7 +44,7 @@ const RELATIONS: AccessRelation[] = [
   {
     subject_id: MEMBER,
     object_type: 'folder',
-    object_id: folderKey('workspace/public'),
+    object_id: folderKey(PUBLIC_FOLDER),
     relation: 'editor',
   },
 ]
@@ -47,22 +53,22 @@ const TREE: IndexNode[] = [
   {
     name: 'Workspace',
     icon: '🏠',
-    filter: { folder: 'workspace' },
+    filter: { folder: ROOT_FOLDER },
     children: [
       {
         name: 'Public',
         icon: '🌐',
-        filter: { folder: 'workspace/public' },
+        filter: { folder: PUBLIC_FOLDER },
         children: [],
       },
       {
         name: 'Restricted',
         icon: '🔒',
-        filter: { folder: 'workspace/restricted' },
+        filter: { folder: RESTRICTED_FOLDER },
         children: [
           {
             name: 'Restricted child',
-            filter: { folder: 'workspace/restricted/child' },
+            filter: { folder: RESTRICTED_CHILD_FOLDER },
             children: [],
           },
         ],
@@ -75,9 +81,9 @@ describe('resolved folder tree visibility', () => {
   it('shows only documents the session may read', async () => {
     await initWasm()
     const workspacePages = [
-      page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(HIDDEN_PAGE, 'Hidden page', 'workspace/restricted'),
-      page(NESTED_PAGE, 'Nested hidden page', 'workspace/restricted/child'),
+      page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER),
+      page(HIDDEN_PAGE, 'Hidden page', RESTRICTED_FOLDER),
+      page(NESTED_PAGE, 'Nested hidden page', RESTRICTED_CHILD_FOLDER),
     ]
     const control = createDocumentAccessControl(
       'member',
@@ -102,13 +108,13 @@ describe('resolved folder tree visibility', () => {
     expect(folderMap[NESTED_PAGE]).toBeUndefined()
 
     const publicFolder = flattenFolders(folders).find(
-      (folder) => folder.filter.folder === 'workspace/public',
+      (folder) => folder.filter.folder === PUBLIC_FOLDER,
     )
     expect(publicFolder?.pages.map((entry) => entry.properties.title)).toEqual([
       'Public page',
     ])
     const restrictedFolders = flattenFolders(folders).filter((folder) =>
-      folder.filter.folder?.startsWith('workspace/restricted'),
+      folder.filter.folder?.startsWith(RESTRICTED_FOLDER),
     )
     expect(restrictedFolders).toHaveLength(2)
     expect(restrictedFolders.flatMap((folder) => folder.pages)).toEqual([])
@@ -117,8 +123,8 @@ describe('resolved folder tree visibility', () => {
   it('shows a direct grant even without folder access', async () => {
     await initWasm()
     const workspacePages = [
-      page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(HIDDEN_PAGE, 'Hidden page', 'workspace/restricted'),
+      page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER),
+      page(HIDDEN_PAGE, 'Hidden page', RESTRICTED_FOLDER),
     ]
     const relations: AccessRelation[] = [
       {
@@ -143,7 +149,7 @@ describe('resolved folder tree visibility', () => {
   })
 
   it('shows no documents to guests without relations', async () => {
-    const workspacePages = [page(PUBLIC_PAGE, 'Public page', 'workspace/public')]
+    const workspacePages = [page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER)]
     const readable = filterReadableDocuments(workspacePages, {
       role: 'member',
       relations: [],
@@ -152,5 +158,48 @@ describe('resolved folder tree visibility', () => {
     })
     expect(readable).toEqual([])
     expect(resolveFolderTree(TREE, readable).resolvedPageIds).toEqual([])
+  })
+
+  it('allows folder editors to create pages in that folder and below', async () => {
+    await initWasm()
+    const control = createDocumentAccessControl('member', RELATIONS, [])
+    expect(control).not.toBeNull()
+    expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(true)
+    expect(control?.canCreateFolder(PUBLIC_ARCHIVE_FOLDER)).toBe(true)
+    expect(control?.canCreateFolder(ROOT_FOLDER)).toBe(false)
+    expect(control?.canCreateFolder(RESTRICTED_FOLDER)).toBe(false)
+
+    const rootEditor = createDocumentAccessControl(
+      'member',
+      [
+        {
+          subject_id: MEMBER,
+          object_type: 'folder',
+          object_id: folderKey(ROOT_FOLDER),
+          relation: 'editor',
+        },
+      ],
+      [],
+    )
+    expect(rootEditor?.canCreateFolder(ROOT_FOLDER)).toBe(true)
+    expect(rootEditor?.canCreateFolder(RESTRICTED_CHILD_FOLDER)).toBe(true)
+  })
+
+  it('never grants creation to viewers', async () => {
+    await initWasm()
+    const control = createDocumentAccessControl(
+      'member',
+      [
+        {
+          subject_id: MEMBER,
+          object_type: 'folder',
+          object_id: folderKey(ROOT_FOLDER),
+          relation: 'viewer',
+        },
+      ],
+      [],
+    )
+    expect(control?.canCreateFolder(ROOT_FOLDER)).toBe(false)
+    expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(false)
   })
 })

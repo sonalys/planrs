@@ -103,7 +103,11 @@
         key: `${entry.folder}|${entry.subject_id}`,
         label: subjectLabel(entry.subject_id),
         folder: entry.folder,
-        access: entry.relation === 'editor' ? 'Can edit' : 'Can view',
+        access: entry.relation === 'editor'
+          ? shareTarget.kind === 'folder'
+            ? 'Can create and edit'
+            : 'Can edit'
+          : 'Can view',
       }))
       .sort(
         (left, right) =>
@@ -130,7 +134,7 @@
       <h2>Share “{shareTarget.label}”</h2>
       <p class="muted small">
         {shareTarget.kind === 'folder'
-          ? 'Folder access is inherited by subfolders and pages.'
+          ? 'Folder access is inherited by subfolders and pages. Editors can create new pages and edit existing ones.'
           : 'Access comes from relations. Authors always keep write access.'}
       </p>
     </div>
@@ -193,6 +197,7 @@
     <ShareOptions
       {users}
       {relations}
+      targetKind={shareTarget.kind}
       {roles}
       {currentUserId}
       {saving}

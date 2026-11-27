@@ -7,6 +7,7 @@ export const __wbg_workspacecore_free: (a: number, b: number) => void;
 export const authModel: (a: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
 export const verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+export const wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
 export const wasmaccesscontrol_canManageFolders: (a: number) => number;
 export const wasmaccesscontrol_canManageUsers: (a: number) => number;
 export const wasmaccesscontrol_canReadDocument: (a: number, b: number, c: number, d: number) => void;
@@ -35,6 +36,7 @@ export const wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: 
 export const wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_snapshot: (a: number, b: number) => void;
 export const workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
 export const workspacecore_canRead: (a: number, b: number, c: number) => number;
 export const workspacecore_canReadFolder: (a: number, b: number, c: number) => number;
 export const workspacecore_canWrite: (a: number, b: number, c: number) => number;

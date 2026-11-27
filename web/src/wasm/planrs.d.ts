@@ -4,6 +4,7 @@
 export class WasmAccessControl {
     free(): void;
     [Symbol.dispose](): void;
+    canCreateFolder(key: string): boolean;
     canManageFolders(): boolean;
     canManageUsers(): boolean;
     canReadDocumentById(id: string): boolean;
@@ -46,6 +47,7 @@ export class WorkspaceCore {
     free(): void;
     [Symbol.dispose](): void;
     applyUpdate(document_id: string, update: Uint8Array | number[]): boolean;
+    canCreateFolder(key: string): boolean;
     canReadFolder(key: string): boolean;
     canRead(document_id: string): boolean;
     canWriteFolder(key: string): boolean;
@@ -79,6 +81,7 @@ export interface InitOutput {
     readonly authModel: (a: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_canManageFolders: (a: number) => number;
     readonly wasmaccesscontrol_canManageUsers: (a: number) => number;
     readonly wasmaccesscontrol_canReadDocument: (a: number, b: number, c: number, d: number) => void;
@@ -107,6 +110,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;
     readonly workspacecore_canReadFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canWrite: (a: number, b: number, c: number) => number;

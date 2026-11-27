@@ -12,6 +12,16 @@ export class WasmAccessControl {
         wasm.__wbg_wasmaccesscontrol_free(ptr, 0);
     }
     /**
+     * @param {string} key
+     * @returns {boolean}
+     */
+    canCreateFolder(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmaccesscontrol_canCreateFolder(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * @returns {boolean}
      */
     canManageFolders() {
@@ -602,6 +612,16 @@ export class WorkspaceCore {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * @param {string} key
+     * @returns {boolean}
+     */
+    canCreateFolder(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.workspacecore_canCreateFolder(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
     }
     /**
      * @param {string} key

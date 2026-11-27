@@ -887,7 +887,7 @@ mod tests {
         let summary = repository
             .create_document(&json!({
                 "content_type": "page",
-                "folder": "workspace"
+                "folder": "0190a000-0000-7000-8000-000000000001"
             }))
             .await
             .unwrap();
@@ -919,7 +919,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(updated.properties["status"], json!("Draft"));
-        assert_eq!(updated.properties["folder"], json!("workspace"));
+        assert_eq!(
+            updated.properties["folder"],
+            json!("0190a000-0000-7000-8000-000000000001")
+        );
         assert!(updated.properties.get("page_sections").is_none());
 
         let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
@@ -944,7 +947,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(updated.properties.get("status").is_none());
-        assert_eq!(updated.properties["folder"], json!("workspace"));
+        assert_eq!(
+            updated.properties["folder"],
+            json!("0190a000-0000-7000-8000-000000000001")
+        );
     }
 
     #[tokio::test]

@@ -1,6 +1,30 @@
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role};
 
+const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
+const PROJECTS_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000002"
+);
+const PROJECTS_ARCHIVE_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000002",
+    "/0190a000-0000-7000-8000-000000000011"
+);
+const RESOURCES_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000003"
+);
+const PUBLIC_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000006"
+);
+const NOTES_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-00000000000d"
+);
+const SLASHED_ROOT_FOLDER: &str = concat!("/", "0190a000-0000-7000-8000-000000000001", "/");
+
 fn relation(relation: &str, object_type: &str, object_id: &str) -> AccessRelation {
     AccessRelation {
         subject_id: SubjectId::user(UserId::new()),
@@ -42,7 +66,7 @@ fn member(relations: Vec<AccessRelation>, documents: Vec<DocumentMeta>) -> Acces
 fn admin_relations() -> Vec<AccessRelation> {
     vec![
         role_relation("admin", "admin", "system", "workspace"),
-        role_relation("admin", "editor", "folder", "workspace"),
+        role_relation("admin", "editor", "folder", ROOT_FOLDER),
     ]
 }
 
@@ -61,8 +85,10 @@ fn model_declares_the_expected_relations() {
         "define admin: [user]",
         "define can_read:",
         "define can_write:",
+        "define can_create:",
         "parent->can_read",
         "parent->can_write",
+        "parent->can_create",
         "but not direct",
     ] {
         assert!(
@@ -87,9 +113,9 @@ fn admin_capabilities_come_from_relations() {
     assert!(admin.can_manage_users());
     assert!(admin.can_manage_folders());
     assert!(admin.can_share());
-    assert!(admin.can_read_folder("workspace"));
-    assert!(admin.can_write_folder("workspace"));
-    let page = document(DocumentId::new(), "page", Some("workspace"), None);
+    assert!(admin.can_read_folder(ROOT_FOLDER));
+    assert!(admin.can_write_folder(ROOT_FOLDER));
+    let page = document(DocumentId::new(), "page", Some(ROOT_FOLDER), None);
     assert!(admin.can_read_document(&page));
     assert!(admin.can_write_document(&page));
 
@@ -97,33 +123,30 @@ fn admin_capabilities_come_from_relations() {
     let role_only = AccessControl::new(Role::Admin, vec![], []);
     assert!(!role_only.is_admin());
     assert!(!role_only.can_manage_users());
-    assert_eq!(role_only.folder_access("workspace"), AccessLevel::None);
+    assert_eq!(role_only.folder_access(ROOT_FOLDER), AccessLevel::None);
 
     let member = member(vec![], vec![]);
     assert!(!member.is_admin());
     assert!(!member.can_manage_users());
     assert!(!member.can_manage_folders());
     assert!(!member.can_share());
-    assert_eq!(member.folder_access("workspace"), AccessLevel::None);
+    assert_eq!(member.folder_access(ROOT_FOLDER), AccessLevel::None);
 }
 
 #[test]
 fn folder_relations_inherit_to_descendants() {
-    let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
+    let doc = document(DocumentId::new(), "page", Some(PROJECTS_FOLDER), None);
 
     let viewer = member(
-        vec![relation("viewer", "folder", "workspace")],
+        vec![relation("viewer", "folder", ROOT_FOLDER)],
         vec![doc.clone()],
     );
-    assert_eq!(
-        viewer.folder_access("workspace/projects"),
-        AccessLevel::Read
-    );
+    assert_eq!(viewer.folder_access(PROJECTS_FOLDER), AccessLevel::Read);
     assert!(viewer.can_read_document(&doc));
     assert!(!viewer.can_write_document(&doc));
 
     let editor = member(
-        vec![relation("editor", "folder", "workspace/projects")],
+        vec![relation("editor", "folder", PROJECTS_FOLDER)],
         vec![doc.clone()],
     );
     assert!(editor.can_read_document(&doc));
@@ -131,15 +154,43 @@ fn folder_relations_inherit_to_descendants() {
 }
 
 #[test]
+fn folder_editor_can_create_and_create_inherits_to_descendants() {
+    // The workspace root folder is an ordinary folder key and the first
+    // segment of every descendant path.
+    let root_editor = member(vec![relation("editor", "folder", ROOT_FOLDER)], vec![]);
+    assert!(root_editor.can_create_folder(ROOT_FOLDER));
+    assert!(root_editor.can_create_folder(PROJECTS_FOLDER));
+    assert!(root_editor.can_create_folder(PROJECTS_ARCHIVE_FOLDER));
+
+    // A folder editor also inherits create into child folders.
+    let nested_editor = member(vec![relation("editor", "folder", PROJECTS_FOLDER)], vec![]);
+    assert!(nested_editor.can_create_folder(PROJECTS_FOLDER));
+    assert!(nested_editor.can_create_folder(PROJECTS_ARCHIVE_FOLDER));
+    assert!(!nested_editor.can_create_folder(ROOT_FOLDER));
+    assert!(!nested_editor.can_create_folder(RESOURCES_FOLDER));
+
+    // Viewers read but cannot create.
+    let viewer = member(vec![relation("viewer", "folder", ROOT_FOLDER)], vec![]);
+    assert!(viewer.can_read_folder(PROJECTS_FOLDER));
+    assert!(!viewer.can_create_folder(PROJECTS_FOLDER));
+
+    // The role label alone and public mode grant nothing.
+    let role_only = AccessControl::new(Role::Admin, vec![], []);
+    assert!(!role_only.can_create_folder(ROOT_FOLDER));
+    let public = AccessControl::new(Role::Public, vec![], []);
+    assert!(!public.can_create_folder(ROOT_FOLDER));
+}
+
+#[test]
 fn direct_document_relations_override_inherited_access() {
-    let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
+    let doc = document(DocumentId::new(), "page", Some(PROJECTS_FOLDER), None);
     let document_id = doc.id.to_string();
 
     // A direct document grant wins over inherited folder access, even when the
     // inherited grant is stronger.
     let overridden = member(
         vec![
-            relation("editor", "folder", "workspace"),
+            relation("editor", "folder", ROOT_FOLDER),
             relation("viewer", "document", &document_id),
         ],
         vec![doc.clone()],
@@ -150,7 +201,7 @@ fn direct_document_relations_override_inherited_access() {
     // the folder only grants read.
     let elevated = member(
         vec![
-            relation("viewer", "folder", "workspace"),
+            relation("viewer", "folder", ROOT_FOLDER),
             relation("editor", "document", &document_id),
         ],
         vec![doc.clone()],
@@ -159,7 +210,7 @@ fn direct_document_relations_override_inherited_access() {
 
     // With no direct grant, folder access still applies.
     let inherited = member(
-        vec![relation("editor", "folder", "workspace")],
+        vec![relation("editor", "folder", ROOT_FOLDER)],
         vec![doc.clone()],
     );
     assert_eq!(inherited.document_access(&doc), AccessLevel::Write);
@@ -174,18 +225,18 @@ fn direct_document_relations_override_inherited_access() {
 #[test]
 fn parent_document_relations_inherit_to_child_documents() {
     let page_id = DocumentId::new();
-    let page = document(page_id, "page", Some("workspace"), None);
+    let page = document(page_id, "page", Some(ROOT_FOLDER), None);
     let child = document(DocumentId::new(), "checklist", None, Some(page_id));
 
     let viewer = member(
-        vec![relation("viewer", "folder", "workspace")],
+        vec![relation("viewer", "folder", ROOT_FOLDER)],
         vec![page.clone(), child.clone()],
     );
     assert!(viewer.can_read_document(&child));
     assert!(!viewer.can_write_document(&child));
 
     let editor = member(
-        vec![relation("editor", "folder", "workspace")],
+        vec![relation("editor", "folder", ROOT_FOLDER)],
         vec![page.clone(), child.clone()],
     );
     assert!(editor.can_read_document(&child));
@@ -199,7 +250,7 @@ fn parent_cycles_terminate_without_access() {
     let left = document(left_id, "page", None, Some(right_id));
     let right = document(right_id, "page", None, Some(left_id));
     let control = member(
-        vec![relation("viewer", "folder", "workspace")],
+        vec![relation("viewer", "folder", ROOT_FOLDER)],
         vec![left.clone(), right.clone()],
     );
     assert_eq!(control.document_access(&left), AccessLevel::None);
@@ -231,7 +282,7 @@ fn index_and_legacy_checklist_rules_are_preserved() {
 
 #[test]
 fn public_wildcard_subject_uses_the_same_model() {
-    let doc = document(DocumentId::new(), "page", Some("workspace/public"), None);
+    let doc = document(DocumentId::new(), "page", Some(PUBLIC_FOLDER), None);
     let public_relation = |relation: &str, object_type: &str, object_id: &str| AccessRelation {
         subject_id: SubjectId::public(),
         object_type: object_type.to_string(),
@@ -241,7 +292,7 @@ fn public_wildcard_subject_uses_the_same_model() {
 
     let viewer = AccessControl::new(
         Role::Member,
-        vec![public_relation("viewer", "folder", "workspace")],
+        vec![public_relation("viewer", "folder", ROOT_FOLDER)],
         vec![doc.clone()],
     );
     assert!(viewer.can_read_document(&doc));
@@ -249,7 +300,7 @@ fn public_wildcard_subject_uses_the_same_model() {
 
     let editor = AccessControl::new(
         Role::Member,
-        vec![public_relation("editor", "folder", "workspace/public")],
+        vec![public_relation("editor", "folder", PUBLIC_FOLDER)],
         vec![doc.clone()],
     );
     assert!(editor.can_write_document(&doc));
@@ -263,13 +314,13 @@ fn document_metadata_is_read_from_properties() {
         page_id,
         &serde_json::json!({
             "content_type": "page",
-            "folder": "workspace/projects",
+            "folder": PROJECTS_FOLDER,
             "parent": parent_id.to_string()
         }),
     );
     assert_eq!(meta.id, page_id);
     assert_eq!(meta.content_type, "page");
-    assert_eq!(meta.folder.as_deref(), Some("workspace/projects"));
+    assert_eq!(meta.folder.as_deref(), Some(PROJECTS_FOLDER));
     let parent_value = parent_id.to_string();
     assert_eq!(meta.parent.as_deref(), Some(parent_value.as_str()));
 
@@ -281,12 +332,12 @@ fn document_metadata_is_read_from_properties() {
 
 #[test]
 fn folder_grants_are_combined() {
-    let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
+    let doc = document(DocumentId::new(), "page", Some(PROJECTS_FOLDER), None);
 
     let editor = member(
         vec![
-            relation("editor", "folder", "workspace"),
-            relation("viewer", "folder", "workspace/projects"),
+            relation("editor", "folder", ROOT_FOLDER),
+            relation("viewer", "folder", PROJECTS_FOLDER),
         ],
         vec![doc.clone()],
     );
@@ -294,8 +345,8 @@ fn folder_grants_are_combined() {
 
     let viewer = member(
         vec![
-            relation("viewer", "folder", "workspace"),
-            relation("editor", "folder", "workspace/projects"),
+            relation("viewer", "folder", ROOT_FOLDER),
+            relation("editor", "folder", PROJECTS_FOLDER),
         ],
         vec![doc.clone()],
     );
@@ -309,13 +360,13 @@ fn folder_and_parent_grants_are_combined() {
     let child = document(
         DocumentId::new(),
         "page",
-        Some("workspace"),
+        Some(ROOT_FOLDER),
         Some(parent_id),
     );
 
     let control = member(
         vec![
-            relation("viewer", "folder", "workspace"),
+            relation("viewer", "folder", ROOT_FOLDER),
             relation("editor", "document", &parent_id.to_string()),
         ],
         vec![parent, child.clone()],
@@ -325,9 +376,9 @@ fn folder_and_parent_grants_are_combined() {
 
 #[test]
 fn legacy_checklists_only_fill_in_without_folder_or_parent() {
-    let with_folder = document(DocumentId::new(), "checklist", Some("workspace"), None);
+    let with_folder = document(DocumentId::new(), "checklist", Some(ROOT_FOLDER), None);
     let viewer = member(
-        vec![relation("viewer", "folder", "workspace")],
+        vec![relation("viewer", "folder", ROOT_FOLDER)],
         vec![with_folder.clone()],
     );
     assert_eq!(viewer.document_access(&with_folder), AccessLevel::Read);
@@ -338,21 +389,28 @@ fn legacy_checklists_only_fill_in_without_folder_or_parent() {
 }
 
 #[test]
-fn folder_keys_with_reserved_characters_round_trip() {
-    let doc = document(DocumentId::new(), "page", Some("workspace/#notes*"), None);
-
-    let editor = member(
+fn name_based_folder_keys_are_never_authorized() {
+    // Folder keys must be UUID paths. Legacy slugs are denied at the
+    // authorization boundary so a stale cache or relation cannot grant access.
+    let control = member(
         vec![relation("editor", "folder", "workspace/#notes*")],
-        vec![doc.clone()],
+        vec![],
     );
-    assert!(editor.can_write_document(&doc));
-    assert!(editor.can_write_folder("workspace/#notes*"));
+    assert_eq!(
+        control.folder_access("workspace/#notes*"),
+        AccessLevel::None
+    );
+    assert!(!control.can_write_folder("workspace/#notes*"));
+    assert!(!control.can_create_folder("workspace/#notes*"));
 
-    let inherited = member(
-        vec![relation("viewer", "folder", "workspace")],
-        vec![doc.clone()],
+    // UUID folder keys are normalized, so grants written with surrounding
+    // slashes still resolve after lookups trim the key.
+    let slashed = member(
+        vec![relation("editor", "folder", SLASHED_ROOT_FOLDER)],
+        vec![],
     );
-    assert!(inherited.can_read_document(&doc));
+    assert!(slashed.can_create_folder(ROOT_FOLDER));
+    assert!(slashed.can_create_folder(SLASHED_ROOT_FOLDER));
 }
 
 #[test]
@@ -385,12 +443,12 @@ fn document_metadata_reads_folder_and_parent() {
         DocumentId::new(),
         &serde_json::json!({
             "content_type": "page",
-            "folder": "workspace/notes",
+            "folder": NOTES_FOLDER,
             "parent": parent.to_string()
         }),
     );
     assert_eq!(meta.content_type, "page");
-    assert_eq!(meta.folder.as_deref(), Some("workspace/notes"));
+    assert_eq!(meta.folder.as_deref(), Some(NOTES_FOLDER));
     assert_eq!(meta.parent.as_deref(), Some(parent.to_string().as_str()));
 }
 

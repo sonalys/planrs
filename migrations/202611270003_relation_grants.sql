@@ -34,7 +34,7 @@ WHERE is_admin
 ON CONFLICT (subject_id, object_type, object_id) DO NOTHING;
 
 INSERT INTO access_relations (subject_id, object_type, object_id, relation)
-SELECT 'role:' || name, 'folder', 'workspace', 'editor'
+SELECT 'role:' || name, 'folder', '0190a000-0000-7000-8000-000000000001', 'editor'
 FROM roles
 WHERE is_admin
 ON CONFLICT (subject_id, object_type, object_id) DO NOTHING;

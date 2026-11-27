@@ -22,6 +22,7 @@ pub mod relation {
     pub const ADMIN: &str = "admin";
     pub const CAN_READ: &str = "can_read";
     pub const CAN_WRITE: &str = "can_write";
+    pub const CAN_CREATE: &str = "can_create";
     pub const PARENT: &str = "parent";
     pub const FOLDER: &str = "folder";
 }
@@ -55,6 +56,11 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// is reserved for parentless checklist documents that authenticated users can
 /// still edit. Workspace-wide management capabilities live on the system
 /// resource, so admins also need relation grants rather than code bypasses.
+///
+/// Folder `editor` carries both capabilities: it can create new documents in
+/// the folder and edit existing ones. The separate `can_create` relation keeps
+/// the creation capability explicit so the server and the client can gate
+/// creation without implying folder write access for future grant types.
 pub const AUTH_MODEL: &str = r#"model
   schema 1.1
 
@@ -71,6 +77,7 @@ type folder
     define editor: [user]
     define can_read: viewer or editor or parent->can_read
     define can_write: editor or parent->can_write
+    define can_create: editor or parent->can_create
 
 type document
   relations
@@ -114,9 +121,24 @@ fn normalize_folder(key: &str) -> String {
     key.trim_matches('/').to_string()
 }
 
-/// Folder keys are free-form; `authz` tuples reserve `#` for usersets and `*`
-/// for wildcards. Escape those (and `%`, so the mapping stays reversible)
-/// before a folder key enters the snapshot.
+/// A folder key is a path of UUID segments. Keys that still contain names are
+/// rejected by the authorization boundary so stale caches or old relations
+/// cannot keep name-based grants alive.
+fn valid_folder_key(key: &str) -> Option<String> {
+    let key = normalize_folder(key);
+    if key.is_empty()
+        || !key
+            .split('/')
+            .all(|segment| DocumentId::parse(segment).is_ok())
+    {
+        return None;
+    }
+    Some(key)
+}
+
+/// Before a folder key enters the authorization snapshot, escape characters
+/// that `authz` tuples reserve for usersets and wildcards. App folder keys are
+/// UUID paths today, so this is defensive for arbitrary legacy keys.
 fn folder_id(key: &str) -> String {
     let mut id = String::with_capacity(key.len());
     for character in key.chars() {
@@ -321,10 +343,9 @@ impl AccessControl {
         tracing::instrument(name = "rebac.folder_access", skip_all, fields(folder = %key))
     )]
     pub fn folder_access(&self, key: &str) -> AccessLevel {
-        let key = normalize_folder(key);
-        if key.is_empty() {
+        let Some(key) = valid_folder_key(key) else {
             return AccessLevel::None;
-        }
+        };
         let subject = principal();
         let context = folder_parent_tuples(&key);
         let object = AuthzObject::new(object::FOLDER, folder_id(&key));
@@ -368,6 +389,28 @@ impl AccessControl {
 
     pub fn can_write_folder(&self, key: &str) -> bool {
         self.folder_access(key).can_write()
+    }
+
+    /// Whether the principal may create a new document in this folder.
+    ///
+    /// Folder `editor` grants creation as well as editing, and the capability
+    /// is inherited by descendant folders. The dedicated check keeps creation
+    /// independent from document write access so callers do not have to infer
+    /// it from [`AccessLevel`].
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
+    )]
+    pub fn can_create_folder(&self, key: &str) -> bool {
+        let Some(key) = valid_folder_key(key) else {
+            return false;
+        };
+        self.check(
+            &principal(),
+            relation::CAN_CREATE,
+            &AuthzObject::new(object::FOLDER, folder_id(&key)),
+            &folder_parent_tuples(&key),
+        )
     }
 
     #[cfg_attr(
@@ -528,7 +571,7 @@ fn build_engine(
             folders.insert(normalize_folder(relation.object_id.as_str()));
         }
         let object_id = if relation.object_type == object::FOLDER {
-            folder_id(relation.object_id.as_str())
+            folder_id(&normalize_folder(relation.object_id.as_str()))
         } else {
             relation.object_id.to_string()
         };
@@ -716,6 +759,11 @@ mod wasm {
         #[wasm_bindgen(js_name = canWriteFolder)]
         pub fn can_write_folder(&self, key: &str) -> bool {
             self.inner.can_write_folder(key)
+        }
+
+        #[wasm_bindgen(js_name = canCreateFolder)]
+        pub fn can_create_folder(&self, key: &str) -> bool {
+            self.inner.can_create_folder(key)
         }
     }
 

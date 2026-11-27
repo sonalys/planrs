@@ -221,6 +221,10 @@ impl WorkspaceCore {
         self.access.can_write_folder(key)
     }
 
+    pub fn can_create_folder(&self, key: &str) -> bool {
+        self.access.can_create_folder(key)
+    }
+
     fn rebuild_access(&mut self) -> Result<(), String> {
         let documents = self.graphql.all_documents()?;
         let mut metas = Vec::with_capacity(documents.len());
@@ -383,6 +387,11 @@ mod wasm {
         pub fn can_write_folder(&self, key: &str) -> bool {
             self.inner.can_write_folder(key)
         }
+
+        #[wasm_bindgen(js_name = canCreateFolder)]
+        pub fn can_create_folder(&self, key: &str) -> bool {
+            self.inner.can_create_folder(key)
+        }
     }
 }
 
@@ -391,6 +400,12 @@ mod tests {
     use super::*;
     use planrs_api::{SubjectId, UserId};
     use serde_json::json;
+
+    const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
+    const PROJECTS_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000002"
+    );
 
     fn document(id: DocumentId, content_type: &str) -> ApiDocumentSummary {
         ApiDocumentSummary {
@@ -402,9 +417,32 @@ mod tests {
             properties: json!({
                 "title": format!("Title {id}"),
                 "content_type": content_type,
-                "folder": "workspace"
+                "folder": ROOT_FOLDER
             }),
         }
+    }
+
+    #[test]
+    fn core_exposes_folder_create_permission() {
+        let mut core = WorkspaceCore::new();
+        let documents = vec![document(DocumentId::new(), "page")];
+        let relations = vec![ApiAccessRelation {
+            subject_id: SubjectId::user(UserId::new()),
+            object_type: "folder".to_string(),
+            object_id: ROOT_FOLDER.into(),
+            relation: "editor".to_string(),
+        }];
+        core.import_workspace(
+            &serde_json::to_string(&documents).unwrap(),
+            &serde_json::to_string(&relations).unwrap(),
+            "member",
+            "[]",
+        )
+        .unwrap();
+
+        assert!(core.can_create_folder(ROOT_FOLDER));
+        assert!(core.can_create_folder(PROJECTS_FOLDER));
+        assert!(!core.can_create_folder(""));
     }
 
     #[test]

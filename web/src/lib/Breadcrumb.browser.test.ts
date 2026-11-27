@@ -31,12 +31,12 @@ describe('Breadcrumb document menu in a real browser', () => {
     render(Breadcrumb, {
       items: [
         {
-          id: 'workspace/projects',
+          id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002',
           label: 'Projects',
           icon: '🚀',
           documents,
         },
-        { id: 'workspace/projects/current', label: 'Roadmap' },
+        { id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003', label: 'Roadmap' },
       ],
       onopenpage,
     })

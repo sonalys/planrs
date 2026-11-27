@@ -11,10 +11,22 @@
     { value: 'editor', label: 'Anyone with link can edit' },
   ]
 
+  const FOLDER_PUBLIC_OPTIONS = [
+    { value: '', label: 'Restricted' },
+    { value: 'viewer', label: 'Anyone with link can view' },
+    { value: 'editor', label: 'Anyone with link can create and edit' },
+  ]
+
   const ROLE_OPTIONS = [
     { value: '', label: 'No role access' },
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can edit' },
+  ]
+
+  const FOLDER_ROLE_OPTIONS = [
+    { value: '', label: 'No role access' },
+    { value: 'viewer', label: 'Can view' },
+    { value: 'editor', label: 'Can create and edit' },
   ]
 
   const USER_OPTIONS = [
@@ -23,15 +35,27 @@
     { value: 'editor', label: 'Can edit' },
   ]
 
+  const FOLDER_USER_OPTIONS = [
+    { value: '', label: 'Remove access' },
+    { value: 'viewer', label: 'Can view' },
+    { value: 'editor', label: 'Can create and edit' },
+  ]
+
   const NEW_USER_OPTIONS = [
     { value: 'viewer', label: 'Can view' },
     { value: 'editor', label: 'Can edit' },
+  ]
+
+  const FOLDER_NEW_USER_OPTIONS = [
+    { value: 'viewer', label: 'Can view' },
+    { value: 'editor', label: 'Can create and edit' },
   ]
 
   interface Props {
     publicRelation: string
     users: UserSummary[]
     relations: Record<string, string>
+    targetKind?: 'document' | 'folder'
     roles?: string[]
     currentUserId?: UserId | null
     saving: boolean
@@ -47,6 +71,7 @@
     publicRelation,
     users,
     relations,
+    targetKind = 'document',
     roles = [],
     currentUserId = null,
     saving,
@@ -57,6 +82,19 @@
     onUserChange,
     onOpenUser,
   }: Props = $props()
+
+  const publicOptions = $derived(
+    targetKind === 'folder' ? FOLDER_PUBLIC_OPTIONS : PUBLIC_OPTIONS,
+  )
+  const roleOptions = $derived(
+    targetKind === 'folder' ? FOLDER_ROLE_OPTIONS : ROLE_OPTIONS,
+  )
+  const userOptions = $derived(
+    targetKind === 'folder' ? FOLDER_USER_OPTIONS : USER_OPTIONS,
+  )
+  const newUserOptions = $derived(
+    targetKind === 'folder' ? FOLDER_NEW_USER_OPTIONS : NEW_USER_OPTIONS,
+  )
 
   let newRole = $state('viewer')
   let newRoleGrant = $state('viewer')
@@ -176,7 +214,7 @@
     <Select
       ariaLabel="General access"
       value={publicRelation}
-      options={PUBLIC_OPTIONS}
+      options={publicOptions}
       disabled={saving}
       onchange={onPublicChange}
     />
@@ -202,7 +240,7 @@
           <Select
             ariaLabel={`Access for ${grant.role}`}
             value={grant.relation}
-            options={ROLE_OPTIONS}
+            options={roleOptions}
             disabled={saving}
             onchange={(value) => onRoleChange(grant.role, value)}
           />
@@ -228,7 +266,7 @@
     <Select
       ariaLabel="Access for new role"
       value={newRoleGrant}
-      options={NEW_USER_OPTIONS}
+      options={newUserOptions}
       disabled={saving}
       onchange={(value) => (newRoleGrant = value)}
     />
@@ -260,7 +298,7 @@
           <Select
             ariaLabel={`Role for ${grant.username}`}
             value={grant.relation}
-            options={USER_OPTIONS}
+            options={userOptions}
             disabled={saving}
             onchange={(value) => onUserChange(grant.id, value)}
           />
@@ -286,7 +324,7 @@
     <Select
       ariaLabel="Role for new people"
       value={newRole}
-      options={NEW_USER_OPTIONS}
+      options={newUserOptions}
       disabled={saving}
       onchange={(value) => (newRole = value)}
     />

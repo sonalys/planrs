@@ -7,6 +7,14 @@ import { folderKey, userId } from './ids'
 const alice = userId('0190a000-0000-7000-8000-000000000601')
 const bob = userId('0190a000-0000-7000-8000-000000000602')
 
+const WORKSPACE = folderKey('0190a000-0000-7000-8000-000000000001')
+const PROJECTS = folderKey(
+  '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002',
+)
+const PARENT = folderKey(
+  '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-00000000000c',
+)
+
 const users = [
   { id: alice, username: 'alice', role: 'admin' },
   { id: bob, username: 'bob', role: 'member' },
@@ -42,6 +50,29 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ShareDialog', () => {
+  it('labels folder editors as able to create and edit pages', () => {
+    setup({
+      shareTarget: {
+        kind: 'folder',
+        id: WORKSPACE,
+        label: 'Workspace',
+      },
+      relations: { [bob]: 'editor' },
+    })
+
+    const bobSelect = screen.getByRole('combobox', {
+      name: 'Role for bob',
+    })
+    expect(
+      within(bobSelect).getByRole('option', {
+        name: 'Can create and edit',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Editors can create new pages and edit existing ones/),
+    ).toBeInTheDocument()
+  })
+
   it('shows general access and the people with direct grants', () => {
     setup({ relations: { [bob]: 'editor' } })
 
@@ -132,21 +163,21 @@ describe('ShareDialog', () => {
         {
           subject_id: bob,
           relation: 'viewer',
-          folder: folderKey('workspace'),
+          folder: WORKSPACE,
         },
         {
           subject_id: 'role:member',
           relation: 'editor',
-          folder: folderKey('workspace/projects'),
+          folder: PROJECTS,
         },
       ],
     })
 
     expect(screen.getByText('Inherited from folders')).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
-    expect(screen.getByText('From workspace')).toBeInTheDocument()
+    expect(screen.getByText(`From ${WORKSPACE}`)).toBeInTheDocument()
     expect(screen.getByText('Members')).toBeInTheDocument()
-    expect(screen.getByText('From workspace/projects')).toBeInTheDocument()
+    expect(screen.getByText(`From ${PROJECTS}`)).toBeInTheDocument()
   })
 
   it('hides inherited access overridden by a direct grant', () => {
@@ -156,7 +187,7 @@ describe('ShareDialog', () => {
         {
           subject_id: bob,
           relation: 'editor',
-          folder: folderKey('workspace'),
+          folder: WORKSPACE,
         },
       ],
     })
@@ -164,7 +195,7 @@ describe('ShareDialog', () => {
     expect(
       screen.queryByText('Inherited from folders'),
     ).not.toBeInTheDocument()
-    expect(screen.queryByText('From workspace')).not.toBeInTheDocument()
+    expect(screen.queryByText(`From ${WORKSPACE}`)).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Role for bob' })).toHaveValue(
       'viewer',
     )
@@ -172,19 +203,24 @@ describe('ShareDialog', () => {
 
   it('keeps inherited parent folder grants on folders', () => {
     setup({
-      shareTarget: { kind: 'folder', id: 'workspace', label: 'Workspace' },
+      shareTarget: { kind: 'folder', id: WORKSPACE, label: 'Workspace' },
       relations: { [bob]: 'viewer' },
       inherited: [
         {
           subject_id: bob,
           relation: 'editor',
-          folder: folderKey('parent'),
+          folder: PARENT,
         },
       ],
     })
 
     expect(screen.getByText('Inherited from folders')).toBeInTheDocument()
-    expect(screen.getByText('From parent')).toBeInTheDocument()
+    expect(screen.getByText(`From ${PARENT}`)).toBeInTheDocument()
+    const inheritedRow = screen.getByText(`From ${PARENT}`).closest('li')
+    expect(inheritedRow).not.toBeNull()
+    expect(
+      within(inheritedRow as HTMLElement).getByText('Can create and edit'),
+    ).toBeInTheDocument()
   })
 
   it('saves, closes, and reports access changes', async () => {

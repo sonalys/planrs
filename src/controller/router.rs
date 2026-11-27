@@ -36,6 +36,7 @@ use crate::{
         DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, SubjectId, UserId,
     },
     ports::{self, repository::UserSummary},
+    seed::WORKSPACE_FOLDER,
 };
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput, DocumentFilter,
@@ -46,7 +47,6 @@ use uuid::Uuid;
 
 const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 100;
-const WORKSPACE_FOLDER: &str = "workspace";
 const INDEX_TREE_SECTION: &str = "tree";
 const WS_CHUNK_SIZE: usize = 256 * 1024;
 const WS_CHUNK_HEADER_SIZE: usize = 40;
@@ -689,12 +689,32 @@ fn valid_object_type(object_type: &str) -> bool {
     matches!(object_type, "document" | "folder")
 }
 
+/// Folder keys are stable paths of UUID segments. The fixed workspace root is
+/// the first segment; descendants append UUID segments.
+fn valid_folder_key(key: &str) -> bool {
+    let trimmed = key.trim_matches('/');
+    !trimmed.is_empty()
+        && trimmed
+            .split('/')
+            .all(|segment| DocumentId::parse(segment).is_ok())
+}
+
 fn folder_access(
     principal: &AccessPrincipal,
     relations: &[crate::auth::AccessRelation],
     key: &str,
 ) -> AccessLevel {
     AccessControl::new(principal.role, relations.to_vec(), []).folder_access(key)
+}
+
+/// Folder `editor` is the create permission: it allows adding documents to the
+/// folder and is inherited by descendant folder keys.
+fn can_create_in_folder(
+    principal: &AccessPrincipal,
+    relations: &[crate::auth::AccessRelation],
+    key: &str,
+) -> bool {
+    AccessControl::new(principal.role, relations.to_vec(), []).can_create_folder(key)
 }
 
 /// Builds the principal's relation snapshot without document metadata. Used
@@ -1005,13 +1025,19 @@ async fn create_document_service(
             return Err(ServiceError::Forbidden);
         }
     } else if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
+        if !valid_folder_key(folder) {
+            return Err(ServiceError::BadRequest("Invalid folder key".to_string()));
+        }
         let relations = effective_relations(state, principal)
             .await
             .map_err(service_backend)?;
-        if !folder_access(principal, &relations, folder).can_write() {
+        if !can_create_in_folder(principal, &relations, folder) {
             return Err(ServiceError::Forbidden);
         }
     } else if let Some(parent) = properties.get("parent").and_then(Value::as_str) {
+        // Checklist items and table rows are child documents created under a
+        // writable parent page instead of a folder, so write access to the
+        // parent is the creation grant for that path.
         let parent_id = DocumentId::parse(parent)
             .map_err(|_| ServiceError::BadRequest("Invalid parent".to_string()))?;
         match document_access_by_id(state, principal, parent_id).await {
@@ -1107,6 +1133,9 @@ async fn update_document_properties_service(
         Err(error) => return Err(service_backend(error)),
     }
     if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
+        if !valid_folder_key(folder) {
+            return Err(ServiceError::BadRequest("Invalid folder key".to_string()));
+        }
         let relations = effective_relations(state, principal)
             .await
             .map_err(service_backend)?;
@@ -1496,6 +1525,9 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         }
         if input.object_id.as_str().trim().is_empty() {
             return Err(workspace_invalid("Invalid object id"));
+        }
+        if input.object_type == "folder" && !valid_folder_key(input.object_id.as_str()) {
+            return Err(workspace_invalid("Invalid folder key"));
         }
         if !matches!(input.relation.as_str(), "viewer" | "editor" | "owner") {
             return Err(workspace_invalid("Invalid relation"));
@@ -3876,6 +3908,43 @@ async fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PROJECTS_FOLDER: &str = crate::seed::PROJECTS_FOLDER;
+    const RESOURCES_FOLDER: &str = crate::seed::RESOURCES_FOLDER;
+    const PROJECTS_ARCHIVE_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000002",
+        "/0190a000-0000-7000-8000-000000000011"
+    );
+    const PRIVATE_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000004"
+    );
+    const OTHER_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000005"
+    );
+    const PUBLIC_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000006"
+    );
+    const SECRET_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000007"
+    );
+    const READABLE_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000008"
+    );
+    const HIDDEN_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000009"
+    );
+    const TEAM_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-00000000000a"
+    );
+
     use crate::crdt::{CrdtDocument, SetSection};
     use crate::{
         adapters::repository::{
@@ -4172,7 +4241,7 @@ mod tests {
     async fn grant_admin_relations(state: &AppState) {
         for (object_type, object_id, relation) in [
             ("system", crate::auth::WORKSPACE_SYSTEM, "admin"),
-            ("folder", "workspace", "editor"),
+            ("folder", WORKSPACE_FOLDER, "editor"),
         ] {
             state
                 .dependencies
@@ -4591,7 +4660,12 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::user(bob_id), "folder", "workspace", "editor")
+            .set_relation(
+                &SubjectId::user(bob_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "editor",
+            )
             .await
             .unwrap();
         state
@@ -4605,7 +4679,7 @@ mod tests {
             &member_principal(bob_id),
             json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Bob's page"
             }),
         )
@@ -4751,7 +4825,7 @@ mod tests {
             .document_repository
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Contract page"
             }))
             .await
@@ -4866,7 +4940,7 @@ mod tests {
             State(state.clone()),
             user.clone(),
             Json(GraphqlRequest {
-                query: r#"mutation { createDocument(propertiesJson: "{\"content_type\":\"page\",\"folder\":\"workspace\",\"title\":\"Lifecycle\"}") { id title properties } }"#.to_string(),
+                query: r#"mutation { createDocument(propertiesJson: "{\"content_type\":\"page\",\"folder\":\"0190a000-0000-7000-8000-000000000001\",\"title\":\"Lifecycle\"}") { id title properties } }"#.to_string(),
                 variables: None,
                 operation_name: None,
             }),
@@ -4987,7 +5061,7 @@ mod tests {
             .document_repository
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace/projects"
+                "folder": PROJECTS_FOLDER
             }))
             .await
             .unwrap();
@@ -5015,7 +5089,7 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&member.subject_id, "folder", "workspace", "viewer")
+            .set_relation(&member.subject_id, "folder", WORKSPACE_FOLDER, "viewer")
             .await
             .unwrap();
         assert_eq!(
@@ -5026,7 +5100,7 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&member.subject_id, "folder", "workspace/projects", "editor")
+            .set_relation(&member.subject_id, "folder", PROJECTS_FOLDER, "editor")
             .await
             .unwrap();
         assert_eq!(
@@ -5048,7 +5122,7 @@ mod tests {
             .set_relation(
                 &SubjectId::user(author_id),
                 "folder",
-                "workspace/projects",
+                PROJECTS_FOLDER,
                 "editor",
             )
             .await
@@ -5056,7 +5130,12 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::user(viewer_id), "folder", "workspace", "viewer")
+            .set_relation(
+                &SubjectId::user(viewer_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "viewer",
+            )
             .await
             .unwrap();
 
@@ -5065,7 +5144,7 @@ mod tests {
             &author,
             json!({
                 "content_type": "page",
-                "folder": "workspace/projects",
+                "folder": PROJECTS_FOLDER,
                 "title": "New project page"
             }),
         )
@@ -5082,7 +5161,12 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::user(viewer_id), "folder", "workspace", "editor")
+            .set_relation(
+                &SubjectId::user(viewer_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "editor",
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -5093,7 +5177,7 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .delete_relation(&SubjectId::user(viewer_id), "folder", "workspace")
+            .delete_relation(&SubjectId::user(viewer_id), "folder", WORKSPACE_FOLDER)
             .await
             .unwrap();
         assert_eq!(
@@ -5110,7 +5194,7 @@ mod tests {
             .document_repository
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace/projects"
+                "folder": PROJECTS_FOLDER
             }))
             .await
             .unwrap();
@@ -5128,7 +5212,12 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::role("auditor"), "folder", "workspace", "viewer")
+            .set_relation(
+                &SubjectId::role("auditor"),
+                "folder",
+                WORKSPACE_FOLDER,
+                "viewer",
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -5142,7 +5231,7 @@ mod tests {
             .set_relation(
                 &SubjectId::role("auditor"),
                 "folder",
-                "workspace/projects",
+                PROJECTS_FOLDER,
                 "editor",
             )
             .await
@@ -5156,7 +5245,7 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&member.subject_id, "folder", "workspace/projects", "viewer")
+            .set_relation(&member.subject_id, "folder", PROJECTS_FOLDER, "viewer")
             .await
             .unwrap();
         assert_eq!(
@@ -5173,7 +5262,7 @@ mod tests {
             .document_repository
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace/public"
+                "folder": PUBLIC_FOLDER
             }))
             .await
             .unwrap();
@@ -5187,7 +5276,7 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::public(), "folder", "workspace", "viewer")
+            .set_relation(&SubjectId::public(), "folder", WORKSPACE_FOLDER, "viewer")
             .await
             .unwrap();
         assert_eq!(
@@ -5198,7 +5287,7 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::public(), "folder", "workspace/public", "editor")
+            .set_relation(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
             .await
             .unwrap();
         assert_eq!(
@@ -5215,7 +5304,7 @@ mod tests {
             .document_repository
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace"
+                "folder": WORKSPACE_FOLDER
             }))
             .await
             .unwrap();
@@ -5313,7 +5402,7 @@ mod tests {
             .document_repository
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace"
+                "folder": WORKSPACE_FOLDER
             }))
             .await
             .unwrap();
@@ -5440,7 +5529,7 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Shared page"
             }))
             .await;
@@ -5634,7 +5723,7 @@ mod tests {
         let document = documents
             .create_document(&serde_json::json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Shared page"
             }))
             .await
@@ -5876,7 +5965,7 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace/private",
+                "folder": PRIVATE_FOLDER,
                 "title": "Private page"
             }))
             .await;
@@ -5996,7 +6085,7 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Shared page"
             }))
             .await;
@@ -6070,7 +6159,7 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Shared page"
             }))
             .await;
@@ -6164,7 +6253,7 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Shared page"
             }))
             .await;
@@ -6223,7 +6312,7 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Shared page"
             }))
             .await;
@@ -6336,18 +6425,13 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace/team",
+                "folder": TEAM_FOLDER,
                 "title": "Team page"
             }))
             .await;
         seed_page_shape(&server.state, page.id, "Original").await;
         server
-            .grant(
-                &SubjectId::user(bob_id),
-                "folder",
-                "workspace/team",
-                "editor",
-            )
+            .grant(&SubjectId::user(bob_id), "folder", TEAM_FOLDER, "editor")
             .await;
 
         let mut socket = server.connect(&bob_token).await;
@@ -6366,7 +6450,7 @@ mod tests {
             .set_relation(SetRelationInput {
                 subject_id: SubjectId::user(bob_id),
                 object_type: "folder".to_string(),
-                object_id: ObjectId::folder("workspace/team"),
+                object_id: ObjectId::folder(TEAM_FOLDER),
                 relation: "viewer".to_string(),
             })
             .await
@@ -6401,7 +6485,7 @@ mod tests {
             .delete_relation(DeleteRelationInput {
                 subject_id: SubjectId::user(bob_id),
                 object_type: "folder".to_string(),
-                object_id: ObjectId::folder("workspace/team"),
+                object_id: ObjectId::folder(TEAM_FOLDER),
             })
             .await
             .unwrap();
@@ -6423,17 +6507,12 @@ mod tests {
         let (bob_id, bob_token) = server.session("bob", "member").await;
         let (admin_id, _) = server.session("admin", "admin").await;
         server
-            .grant(
-                &SubjectId::user(bob_id),
-                "folder",
-                "workspace/public",
-                "editor",
-            )
+            .grant(&SubjectId::user(bob_id), "folder", PUBLIC_FOLDER, "editor")
             .await;
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace/secret",
+                "folder": SECRET_FOLDER,
                 "title": "Moving page"
             }))
             .await;
@@ -6451,7 +6530,7 @@ mod tests {
             &server.state,
             &admin,
             page.id,
-            json!({ "folder": "workspace/public" }),
+            json!({ "folder": PUBLIC_FOLDER }),
         )
         .await
         .unwrap();
@@ -6479,7 +6558,7 @@ mod tests {
             &server.state,
             &admin,
             page.id,
-            json!({ "folder": "workspace/secret" }),
+            json!({ "folder": SECRET_FOLDER }),
         )
         .await
         .unwrap();
@@ -6503,13 +6582,13 @@ mod tests {
         let page = server
             .document(json!({
                 "content_type": "page",
-                "folder": "workspace/public",
+                "folder": PUBLIC_FOLDER,
                 "title": "Public page"
             }))
             .await;
         seed_page_shape(&server.state, page.id, "Original").await;
         server
-            .grant(&SubjectId::public(), "folder", "workspace/public", "viewer")
+            .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
             .await;
 
         let mut socket = server.connect_anonymous().await;
@@ -6533,7 +6612,7 @@ mod tests {
 
         // Even an editor grant cannot be used without an authenticated actor.
         server
-            .grant(&SubjectId::public(), "folder", "workspace/public", "editor")
+            .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
             .await;
         let upgraded = next_text_of_type(&mut socket, "access_changed").await;
         assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
@@ -6562,7 +6641,7 @@ mod tests {
             .document_repository
             .create_document(&json!({
                 "content_type": "page",
-                "folder": "workspace/private",
+                "folder": PRIVATE_FOLDER,
                 "title": "Secret"
             }))
             .await
@@ -6596,7 +6675,7 @@ mod tests {
             create_document_service(
                 &state,
                 &member,
-                json!({ "content_type": "page", "folder": "workspace/private" })
+                json!({ "content_type": "page", "folder": PRIVATE_FOLDER })
             )
             .await,
             Err(ServiceError::Forbidden)
@@ -6613,7 +6692,7 @@ mod tests {
             .set_relation(
                 &SubjectId::user(member_id),
                 "folder",
-                "workspace/private",
+                PRIVATE_FOLDER,
                 "viewer",
             )
             .await
@@ -6636,7 +6715,7 @@ mod tests {
             create_document_service(
                 &state,
                 &member,
-                json!({ "content_type": "page", "folder": "workspace/private" })
+                json!({ "content_type": "page", "folder": PRIVATE_FOLDER })
             )
             .await,
             Err(ServiceError::Forbidden)
@@ -6684,7 +6763,7 @@ mod tests {
             .set_relation(
                 &SubjectId::user(member_id),
                 "folder",
-                "workspace/private",
+                PRIVATE_FOLDER,
                 "editor",
             )
             .await
@@ -6708,7 +6787,7 @@ mod tests {
             create_document_service(
                 &state,
                 &member,
-                json!({ "content_type": "page", "folder": "workspace/private" })
+                json!({ "content_type": "page", "folder": PRIVATE_FOLDER })
             )
             .await
             .is_ok()
@@ -6729,7 +6808,7 @@ mod tests {
                 &state,
                 &member,
                 page.id,
-                json!({ "folder": "workspace/other" })
+                json!({ "folder": OTHER_FOLDER })
             )
             .await,
             Err(ServiceError::Forbidden)
@@ -6740,7 +6819,7 @@ mod tests {
             create_document_service(
                 &state,
                 &member,
-                json!({ "content_type": "workspace-index", "folder": "workspace/private" })
+                json!({ "content_type": "workspace-index", "folder": PRIVATE_FOLDER })
             )
             .await,
             Err(ServiceError::Forbidden)
@@ -6749,10 +6828,197 @@ mod tests {
             create_document_service(
                 &state,
                 &admin,
-                json!({ "content_type": "workspace-index", "folder": "workspace/private" })
+                json!({ "content_type": "workspace-index", "folder": PRIVATE_FOLDER })
             )
             .await
             .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn folder_editors_can_create_pages_in_root_and_subfolders() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let root_editor_id = UserId::new();
+        let nested_editor_id = UserId::new();
+        let viewer_id = UserId::new();
+        let root_editor = member_principal(root_editor_id);
+        let nested_editor = member_principal(nested_editor_id);
+        let viewer = member_principal(viewer_id);
+
+        // `editor` on the workspace root is the create permission for the root
+        // folder and every descendant folder.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(root_editor_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+
+        for properties in [
+            json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }),
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+            json!({ "content_type": "page", "folder": PROJECTS_ARCHIVE_FOLDER }),
+        ] {
+            assert!(
+                create_document_service(&state, &root_editor, properties)
+                    .await
+                    .is_ok()
+            );
+        }
+
+        // An editor on one folder can create there and below it, but not in
+        // the root or a sibling folder.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(nested_editor_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+        assert!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": PROJECTS_FOLDER })
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": PROJECTS_ARCHIVE_FOLDER })
+            )
+            .await
+            .is_ok()
+        );
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": WORKSPACE_FOLDER })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": RESOURCES_FOLDER })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // Read access alone never allows creation.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(viewer_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "viewer",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &viewer,
+                json!({ "content_type": "page", "folder": WORKSPACE_FOLDER })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+    }
+
+    #[tokio::test]
+    async fn folder_keys_must_be_uuid_paths() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let admin_id = UserId::new();
+        let admin = admin_principal(admin_id);
+
+        for folder in [
+            "workspace".to_string(),
+            "workspace/projects".to_string(),
+            format!("{WORKSPACE_FOLDER}/not-a-uuid"),
+        ] {
+            assert!(matches!(
+                create_document_service(
+                    &state,
+                    &admin,
+                    json!({ "content_type": "page", "folder": folder })
+                )
+                .await,
+                Err(ServiceError::BadRequest(_))
+            ));
+        }
+        let document = create_document_service(
+            &state,
+            &admin,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &admin,
+                document.id,
+                json!({ "folder": "workspace" })
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        // Relation grants are validated at the same boundary so an old
+        // name-based key cannot become a new folder permission.
+        let backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &admin,
+        };
+        let member_id = UserId::new();
+        for folder in [
+            "workspace".to_string(),
+            "workspace/projects".to_string(),
+            format!("{WORKSPACE_FOLDER}/not-a-uuid"),
+        ] {
+            assert!(matches!(
+                backend
+                    .set_relation(SetRelationInput {
+                        subject_id: SubjectId::user(member_id),
+                        object_type: "folder".to_string(),
+                        object_id: ObjectId::folder(&folder),
+                        relation: "viewer".to_string(),
+                    })
+                    .await,
+                Err(WorkspaceError::Invalid { .. })
+            ));
+        }
+        assert!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(PROJECTS_FOLDER),
+                    relation: "viewer".to_string(),
+                })
+                .await
+                .is_ok()
         );
     }
 
@@ -6767,7 +7033,12 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::user(author_id), "folder", "workspace", "editor")
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "editor",
+            )
             .await
             .unwrap();
 
@@ -6776,7 +7047,7 @@ mod tests {
             &author,
             json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Owned notes"
             }),
         )
@@ -6881,7 +7152,12 @@ mod tests {
         state
             .dependencies
             .access_repository
-            .set_relation(&SubjectId::user(author_id), "folder", "workspace", "editor")
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                WORKSPACE_FOLDER,
+                "editor",
+            )
             .await
             .unwrap();
         let document = create_document_service(
@@ -6889,7 +7165,7 @@ mod tests {
             &author,
             json!({
                 "content_type": "page",
-                "folder": "workspace",
+                "folder": WORKSPACE_FOLDER,
                 "title": "Owned page"
             }),
         )
@@ -6968,7 +7244,7 @@ mod tests {
             .document_repository
             .create_document(&json!({
                 "content_type": "page",
-                "folder": "workspace/readable",
+                "folder": READABLE_FOLDER,
                 "title": "Readable"
             }))
             .await
@@ -6978,7 +7254,7 @@ mod tests {
             .document_repository
             .create_document(&json!({
                 "content_type": "page",
-                "folder": "workspace/hidden",
+                "folder": HIDDEN_FOLDER,
                 "title": "Hidden"
             }))
             .await
@@ -6989,7 +7265,7 @@ mod tests {
             .set_relation(
                 &SubjectId::user(member_id),
                 "folder",
-                "workspace/readable",
+                READABLE_FOLDER,
                 "viewer",
             )
             .await
@@ -7035,7 +7311,7 @@ mod tests {
                 .set_relation(SetRelationInput {
                     subject_id: SubjectId::user(member_id),
                     object_type: "folder".to_string(),
-                    object_id: ObjectId::folder("workspace/hidden"),
+                    object_id: ObjectId::folder(HIDDEN_FOLDER),
                     relation: "viewer".to_string(),
                 })
                 .await,
@@ -7056,7 +7332,7 @@ mod tests {
                 .delete_relation(DeleteRelationInput {
                     subject_id: SubjectId::user(member_id),
                     object_type: "folder".to_string(),
-                    object_id: ObjectId::folder("workspace/readable"),
+                    object_id: ObjectId::folder(READABLE_FOLDER),
                 })
                 .await,
             Err(WorkspaceError::Unauthorized)
@@ -7093,7 +7369,7 @@ mod tests {
                 .set_relation(SetRelationInput {
                     subject_id: SubjectId::user(member_id),
                     object_type: "user".to_string(),
-                    object_id: ObjectId::folder("workspace/hidden"),
+                    object_id: ObjectId::folder(HIDDEN_FOLDER),
                     relation: "viewer".to_string(),
                 })
                 .await,
@@ -7104,7 +7380,7 @@ mod tests {
                 .set_relation(SetRelationInput {
                     subject_id: SubjectId::user(member_id),
                     object_type: "folder".to_string(),
-                    object_id: ObjectId::folder("workspace/hidden"),
+                    object_id: ObjectId::folder(HIDDEN_FOLDER),
                     relation: "owner".to_string(),
                 })
                 .await,
@@ -7261,8 +7537,8 @@ mod tests {
             &state,
             member_caller.clone(),
             format!(
-                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"workspace/hidden\", relation: \"viewer\") }}",
-                member.id
+                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"{}\", relation: \"viewer\") }}",
+                member.id, HIDDEN_FOLDER
             ),
         )
         .await;
@@ -7275,8 +7551,10 @@ mod tests {
         let denied = graphql_call(
             &state,
             member_caller.clone(),
-            "{ objectRelations(objectType: \"folder\", objectId: \"workspace\") { relation } }"
-                .to_string(),
+            format!(
+                "{{ objectRelations(objectType: \"folder\", objectId: \"{}\") {{ relation }} }}",
+                WORKSPACE_FOLDER
+            ),
         )
         .await;
         assert_eq!(
@@ -7288,8 +7566,8 @@ mod tests {
             &state,
             admin_caller.clone(),
             format!(
-                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"workspace/hidden\", relation: \"viewer\") }}",
-                member.id
+                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"{}\", relation: \"viewer\") }}",
+                member.id, HIDDEN_FOLDER
             ),
         )
         .await;
@@ -7299,8 +7577,10 @@ mod tests {
         let allowed = graphql_call(
             &state,
             admin_caller,
-            "{ objectRelations(objectType: \"folder\", objectId: \"workspace/hidden\") { relation } }"
-                .to_string(),
+            format!(
+                "{{ objectRelations(objectType: \"folder\", objectId: \"{}\") {{ relation }} }}",
+                HIDDEN_FOLDER
+            ),
         )
         .await;
         assert!(allowed["errors"].as_array().unwrap().is_empty());

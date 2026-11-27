@@ -282,7 +282,12 @@ Users have one of two roles:
 - `member` — access is resolved from relationship grants.
 
 Access relations are stored as `(subject, relation, object)` tuples where the
-object is a `document` (UUID) or `folder` (folder filter key):
+object is a `document` (UUID) or a `folder` key. A folder key is a path of UUID
+segments, for example
+`0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002`.
+The workspace root folder has the fixed root UUID; folders created by the app
+append a new UUID segment under the root or parent folder, so renaming a folder
+never changes its permission path.
 
 ```graphql
 query {
@@ -304,16 +309,17 @@ mutation {
   deleteRelation(
     subjectId: "<user-id>"
     objectType: "folder"
-    objectId: "workspace/projects"
+    objectId: "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002"
   )
 }
 ```
 
-Relations are grants: `viewer` (read), `editor` (read + write), `owner` (write
-plus sharing control), and `admin` on the workspace system resource. A subject
-can also be a workspace role: `role:member` applies a grant to every member,
-and `role:admin` carries the workspace admin grants. Role and user grants are
-combined; there is no deny relation. To remove access, remove the grant.
+Relations are grants: `viewer` (read), `editor` (read, write, and create
+documents in a folder), `owner` (write plus sharing control), and `admin` on the
+workspace system resource. A subject can also be a workspace role:
+`role:member` applies a grant to every member, and `role:admin` carries the
+workspace admin grants. Role and user grants are combined; there is no deny
+relation. To remove access, remove the grant.
 
 Public link access uses the wildcard subject `*`:
 
@@ -347,8 +353,11 @@ Resolution rules:
    document takes precedence over access inherited from its folder or parent,
    even when the inherited grant is stronger. With no direct grant, folder and
    parent grants combine. There is no explicit deny.
-2. Folder access is inherited by descendants using the `folder` property key
-   path (`workspace/projects` inherits from `workspace`).
+2. Folder access is inherited by descendants using the UUID folder path
+   (`<root-uuid>/<folder-uuid>` inherits from `<root-uuid>`). Folder `editor` is
+   also the create capability: it allows creating documents in that folder and
+   every descendant folder, including the workspace root folder. `viewer`
+   grants read access without creation.
 3. The `owner` relation always grants write access to the author. Every
    document has exactly one owner, and that owner can transfer ownership to
    another user; deleting the owner relation is rejected.
@@ -379,10 +388,13 @@ Document list responses are filtered to readable documents. Property updates,
 trash/restore, document events, and WebSocket subscriptions enforce the same
 rules. A WebSocket re-checks write access at most every two seconds and revalidates
 active subscriptions when access relations change, so revoked readers/writers
-are dropped promptly without polling every subscription. Creating a page requires write access to its folder or
-parent page; creating a checklist page requires write access to the page that
-owns the checklist. Folder creation, renaming, deletion, and index changes
-require admin.
+are dropped promptly without polling every subscription. Creating a page
+requires folder `editor` access to its folder (inherited by descendant folders
+and the workspace root folder) or write access to its parent page; creating a
+checklist page requires write access to the page that owns the checklist. The
+web client uses the same `can_create` capability to disable creation controls
+where the caller cannot add pages. Folder creation, renaming, deletion, and
+index changes require admin.
 
 New user management endpoints require admin. A user may still update their
 own username/password from Settings.
@@ -466,7 +478,7 @@ checks remain server-authoritative. Change it with the GraphQL
 mutation {
   updateDocumentProperties(
     id: "<document-uuid>"
-    propertiesJson: "{\"folder\":\"workspace/projects\"}"
+    propertiesJson: "{\"folder\":\"0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002\"}"
   ) {
     id
     properties
@@ -646,7 +658,8 @@ the sidebar is driven by a separate `workspace-index` document:
 
 - The index document holds a JSON tree of folders and sub-folders.
 - A unique partial index in PostgreSQL allows exactly one active index document.
-- Every folder is a property filter such as `{"folder":"workspace/projects"}`.
+- Every folder is a property filter such as
+  `{"folder":"0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002"}`.
 - The client fetches active pages once and evaluates folder filters client-side;
   the API also supports server-side property filters for the same values.
 - Folders can be created, renamed, and deleted from the sidebar.

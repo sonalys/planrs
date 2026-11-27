@@ -719,10 +719,30 @@ mod tests {
         assert!(reset.contains("\"reset\":true"), "{reset}");
 
         let documents = vec![
-            document("doc-a", "page", "workspace", false),
-            document("doc-b", "page", "workspace/projects", false),
-            document("doc-c", "table", "workspace", false),
-            document("doc-d", "page", "workspace", true),
+            document(
+                "doc-a",
+                "page",
+                "0190a000-0000-7000-8000-000000000001",
+                false,
+            ),
+            document(
+                "doc-b",
+                "page",
+                "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002",
+                false,
+            ),
+            document(
+                "doc-c",
+                "table",
+                "0190a000-0000-7000-8000-000000000001",
+                false,
+            ),
+            document(
+                "doc-d",
+                "page",
+                "0190a000-0000-7000-8000-000000000001",
+                true,
+            ),
         ];
         let upsert = execute(
             "mutation($documents: [DocumentInput!]!) { replaceDocuments(documents: $documents) }",
@@ -759,7 +779,10 @@ mod tests {
         assert!(trashed.contains("doc-d"), "{trashed}");
 
         let single = execute("{ document(id: \"doc-a\") { id title folder } }", "", None);
-        assert!(single.contains("\"folder\":\"workspace\""), "{single}");
+        assert!(
+            single.contains("\"folder\":\"0190a000-0000-7000-8000-000000000001\""),
+            "{single}"
+        );
 
         let set = execute(
             "mutation { setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"viewer\") }",

@@ -1,4 +1,5 @@
-import { parseIndexTree, type IndexTree } from '../lib/indexTree'
+import { parseIndexTree, type IndexTree, PROJECTS_FOLDER_KEY } from '../lib/indexTree'
+import { WORKSPACE_FOLDER_KEY } from '../lib/ids'
 import { initWasm, WasmCrdtDocument } from '../lib/wasm'
 
 const INDEX_SHAPE = { title: 'string', tree: 'string', scratch: 'string' }
@@ -9,12 +10,12 @@ function indexTree(name: string): IndexTree {
       {
         name: 'Workspace',
         icon: '🏠',
-        filter: { folder: 'workspace' },
+        filter: { folder: WORKSPACE_FOLDER_KEY },
         children: [
           {
             name,
             icon: '🚀',
-            filter: { folder: 'workspace/projects' },
+            filter: { folder: PROJECTS_FOLDER_KEY },
             children: [],
           },
         ],
