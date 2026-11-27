@@ -16,22 +16,27 @@
 
   interface Props {
     items: BreadcrumbItem[]
-    maxVisible?: number
     onselect?: (item: BreadcrumbItem) => void
     onopenpage?: (pageId: DocumentId) => void
   }
 
-  let { items, maxVisible = 4, onselect, onopenpage }: Props = $props()
+  let { items, onselect, onopenpage }: Props = $props()
 
-  let expandedKey = $state('')
   let menu = $state<{
     item: BreadcrumbItem
     x: number
     y: number
     maxHeight: number
   } | null>(null)
+  let pathMenu = $state<{
+    x: number
+    y: number
+    maxHeight: number
+  } | null>(null)
+  let root = $state<HTMLElement | null>(null)
+  let measure = $state<HTMLElement | null>(null)
+  let visibleCount = $state(0)
   let itemsKey = $derived(items.map((item) => item.id).join('\u0000'))
-  let expanded = $derived(expandedKey === itemsKey)
 
   type Segment =
     | { kind: 'item'; key: string; item: BreadcrumbItem; leaf: boolean }
@@ -42,7 +47,8 @@
       }
 
   let segments = $derived.by<Segment[]>(() => {
-    if (items.length <= maxVisible || expanded) {
+    const count = Math.min(Math.max(visibleCount, 0), items.length)
+    if (count >= items.length || count <= 0) {
       return items.map((item, index) => ({
         kind: 'item',
         key: `${item.id}:${index}`,
@@ -50,23 +56,53 @@
         leaf: index === items.length - 1,
       }))
     }
-    const tailCount = Math.max(1, maxVisible - 2)
-    const tail = items.slice(items.length - tailCount)
-    const hidden = items.slice(1, items.length - tailCount)
+    const tail = items.slice(items.length - count)
     return [
-      { kind: 'item', key: `${items[0]!.id}:0`, item: items[0]!, leaf: false },
-      { kind: 'ellipsis', key: 'ellipsis', hidden },
-      ...tail.map((item, index) => ({
-        kind: 'item' as const,
-        key: `${item.id}:${items.length - tailCount + index}`,
-        item,
-        leaf: index === tail.length - 1,
-      })),
+      {
+        kind: 'ellipsis',
+        key: 'ellipsis',
+        hidden: items.slice(0, items.length - count),
+      },
+      ...tail.map((item, index) => {
+        const absoluteIndex = items.length - count + index
+        return {
+          kind: 'item' as const,
+          key: `${item.id}:${absoluteIndex}`,
+          item,
+          leaf: index === tail.length - 1,
+        }
+      }),
     ]
   })
 
-  function toggleExpanded(): void {
-    expandedKey = expanded ? '' : itemsKey
+  function menuPosition(event: MouseEvent): {
+    x: number
+    y: number
+    maxHeight: number
+  } {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    const width = 280
+    const y = rect.bottom + 6
+    return {
+      x: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      y,
+      maxHeight: Math.max(80, Math.min(320, window.innerHeight - y - 12)),
+    }
+  }
+
+  function togglePathMenu(event: MouseEvent): void {
+    event.stopPropagation()
+    if (pathMenu) {
+      pathMenu = null
+      return
+    }
+    menu = null
+    pathMenu = menuPosition(event)
+  }
+
+  function openPathItem(item: BreadcrumbItem): void {
+    onselect?.(item)
+    pathMenu = null
   }
 
   function toggleMenu(event: MouseEvent, item: BreadcrumbItem): void {
@@ -75,14 +111,10 @@
       menu = null
       return
     }
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    const width = 280
-    const y = rect.bottom + 6
+    pathMenu = null
     menu = {
       item,
-      x: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      y,
-      maxHeight: Math.max(80, Math.min(320, window.innerHeight - y - 12)),
+      ...menuPosition(event),
     }
   }
 
@@ -102,36 +134,85 @@
   }
 
   function handleWindowClick(event: MouseEvent): void {
-    if (!menu) return
+    if (!menu && !pathMenu) return
     const target = event.target
     if (
       target instanceof Element &&
-      target.closest('.breadcrumb-menu, .breadcrumb-menu-trigger')
+      target.closest(
+        '.breadcrumb-menu, .breadcrumb-menu-trigger, .breadcrumb-path-menu, .breadcrumb-ellipsis',
+      )
     ) {
       return
     }
     menu = null
+    pathMenu = null
   }
 
   function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !menu) return
+    if (event.key !== 'Escape' || (!menu && !pathMenu)) return
     event.preventDefault()
     menu = null
+    pathMenu = null
   }
 
   $effect(() => {
     itemsKey
     menu = null
+    pathMenu = null
+  })
+
+  // Collapse only when the full path does not fit. The hidden mirror always
+  // lays out every crumb, so a resize can expand the breadcrumb again. When
+  // space is tight, keep the deepest crumbs and hide the shallow ancestors.
+  $effect(() => {
+    itemsKey
+    const nav = root
+    const mirror = measure
+    if (!nav || !mirror) return
+    const update = () => {
+      if (items.length === 0) {
+        visibleCount = 0
+        return
+      }
+      if (mirror.scrollWidth <= nav.clientWidth) {
+        visibleCount = items.length
+        return
+      }
+      const nodes = mirror.querySelectorAll<HTMLElement>(
+        '[data-breadcrumb-item]',
+      )
+      const gap = 6
+      // Ellipsis button plus the gap before the first visible crumb.
+      let used = 30
+      let count = 0
+      for (let index = nodes.length - 1; index >= 1; index -= 1) {
+        const node = nodes[index]
+        if (!node) break
+        const addition = gap + node.getBoundingClientRect().width
+        if (used + addition > nav.clientWidth) break
+        used += addition
+        count += 1
+      }
+      visibleCount = Math.max(1, count)
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(nav)
+    return () => observer.disconnect()
   })
 </script>
 
 <svelte:window
   onclick={handleWindowClick}
   onkeydown={handleWindowKeydown}
-  onresize={() => (menu = null)}
+  onresize={() => {
+    menu = null
+    pathMenu = null
+  }}
 />
 
-<nav class="breadcrumb" aria-label="Breadcrumb">
+<nav class="breadcrumb" aria-label="Breadcrumb" bind:this={root}>
   <ol class="breadcrumb-list">
     {#each segments as segment, index (segment.key)}
       <li class="breadcrumb-node">
@@ -142,14 +223,13 @@
           <button
             type="button"
             class="breadcrumb-ellipsis"
-            title={`Show full path: ${segment.hidden
-              .map((item) => item.label)
-              .join(' / ')}`}
-            aria-label={`Show ${segment.hidden.length} hidden path ${
+            title="Show full path"
+            aria-label={`Show full path (${segment.hidden.length} hidden ${
               segment.hidden.length === 1 ? 'item' : 'items'
-            }`}
-            aria-expanded={expanded}
-            onclick={toggleExpanded}
+            })`}
+            aria-haspopup="menu"
+            aria-expanded={pathMenu !== null}
+            onclick={togglePathMenu}
           >
             …
           </button>
@@ -223,6 +303,30 @@
       </li>
     {/each}
   </ol>
+  <div class="breadcrumb-measure" aria-hidden="true" bind:this={measure}>
+    <ol class="breadcrumb-list">
+      {#each items as item, index (item.id)}
+        <li class="breadcrumb-node" data-breadcrumb-item={index}>
+          {#if index > 0}
+            <span class="breadcrumb-separator">/</span>
+          {/if}
+          <span
+            class="breadcrumb-folder"
+            class:breadcrumb-root={index === 0}
+            class:breadcrumb-leaf={index === items.length - 1}
+          >
+            {#if item.icon}
+              <span class="breadcrumb-icon">{item.icon}</span>
+            {/if}
+            {item.label}
+          </span>
+          {#if item.documents}
+            <span class="breadcrumb-menu-trigger"></span>
+          {/if}
+        </li>
+      {/each}
+    </ol>
+  </div>
   {#if menu}
     <div
       class="breadcrumb-menu"
@@ -254,14 +358,59 @@
       {/if}
     </div>
   {/if}
+  {#if pathMenu}
+    <div
+      class="breadcrumb-menu breadcrumb-path-menu"
+      role="menu"
+      aria-label="Full path"
+      style={`left: ${pathMenu.x}px; top: ${pathMenu.y}px; max-height: ${pathMenu.maxHeight}px`}
+      use:portal
+    >
+      <p class="breadcrumb-menu-heading">Full path</p>
+      <ul class="breadcrumb-menu-list">
+        {#each items as item, index (item.id)}
+          <li>
+            <button
+              type="button"
+              role="menuitem"
+              class="breadcrumb-menu-document breadcrumb-path-option"
+              class:current={index === items.length - 1}
+              aria-current={index === items.length - 1 ? 'page' : undefined}
+              title={`Go to ${item.label}`}
+              onclick={() => openPathItem(item)}
+            >
+              {#if item.icon}
+                <span class="breadcrumb-icon" aria-hidden="true"
+                  >{item.icon}</span
+                >
+              {/if}
+              {item.label}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 </nav>
 
 <style>
   .breadcrumb {
+    position: relative;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     color: var(--muted);
     font-size: 13px;
+  }
+
+  /* Invisible copy of the full path used to decide whether it fits. */
+  .breadcrumb-measure {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    visibility: hidden;
+    pointer-events: none;
   }
 
   .breadcrumb-list {
@@ -439,6 +588,10 @@
   .breadcrumb-menu-document:hover,
   .breadcrumb-menu-document:focus-visible {
     background: var(--hover);
+  }
+
+  .breadcrumb-path-option.current {
+    color: var(--muted);
   }
 
   .breadcrumb-menu-empty {

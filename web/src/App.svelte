@@ -1248,13 +1248,7 @@
       label: string
       icon?: string
       documents?: Array<{ id: DocumentId; label: string }>
-    }> = [
-      {
-        id: 'workspace',
-        label: workspaceTitle,
-        ...(pageTree[0] ? { documents: folderDocuments(pageTree[0]) } : {}),
-      },
-    ]
+    }> = []
     if (profileUserId) {
       items.push({
         id: `profile:${profileUserId}`,
@@ -1276,7 +1270,7 @@
     }
     if (pageId) {
       items.push({ id: `page:${pageId}`, label: pageTitle(pageId) })
-    } else if (items.length === 1) {
+    } else if (items.length === 0) {
       items.push({ id: 'pages', label: 'Pages' })
     }
     return items
@@ -2172,7 +2166,13 @@
     const index = checklistItems.findIndex((entry) => entry.key === item.key)
     const target = checklistItems[index + direction]
     if (!target) {
-      focusAdjacentPageSection(sectionId, direction)
+      if (focusAdjacentPageSection(sectionId, direction)) return
+      if (
+        direction > 0 &&
+        !pageSections[pageSectionIndex(sectionId) + direction]
+      ) {
+        void addSectionAfter(sectionId)
+      }
       return
     }
     const wrapper = document.querySelector<HTMLElement>(
@@ -3985,6 +3985,27 @@
   }
 
   function addChecklistItem(): void {
+    beginChecklistDraft(null)
+  }
+
+  function addChecklistItemAfter(item: ChecklistItemState): void {
+    beginChecklistDraft(item.targetId)
+  }
+
+  function handleChecklistDraftEnter(
+    sectionId: PageSectionKey,
+    html: string,
+  ): void {
+    if (!isRichTextEmpty(html)) return
+    const draft = checklistDraft
+    const last = checklistItems[checklistItems.length - 1]
+    const isLast =
+      !draft?.afterTargetId || draft.afterTargetId === last?.targetId
+    checklistDraft = null
+    if (isLast) void addSectionAfter(sectionId)
+  }
+
+  function beginChecklistDraft(afterTargetId: DocumentId | null): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
       showNotice('You have read-only access to this checklist.')
@@ -4000,6 +4021,7 @@
       key: `draft:${uuidv7()}`,
       label: '',
       creating: false,
+      afterTargetId,
     }
   }
 
@@ -4036,15 +4058,24 @@
         checklistSourceId || selectedId || undefined,
       )
       if (checklistSourceId) {
-        await updateLinkedChecklistArray([
-          ...linkedChecklistAnnotations,
+        const annotations = [...linkedChecklistAnnotations]
+        const index = draft.afterTargetId
+          ? annotations.findIndex(
+              (annotation) => annotation.$ref === draft.afterTargetId,
+            )
+          : -1
+        annotations.splice(
+          index >= 0 ? index + 1 : annotations.length,
+          0,
           reference,
-        ])
+        )
+        await updateLinkedChecklistArray(annotations)
       } else {
-        const items = [
-          ...checklistRefs.map((item) => item.annotation),
-          reference,
-        ]
+        const items = checklistRefs.map((item) => item.annotation)
+        const index = draft.afterTargetId
+          ? items.findIndex((item) => item.$ref === draft.afterTargetId)
+          : -1
+        items.splice(index >= 0 ? index + 1 : items.length, 0, reference)
         applySectionValues([['checklist', items]])
       }
       if (checklistDraft === draft) checklistDraft = null
@@ -6551,12 +6582,24 @@
     )
   }
 
+  /** Drop an empty last text/heading section when its editor loses focus. */
+  function discardEmptyLastSection(id: string): boolean {
+    if (!pageCanWrite) return false
+    const section = findPageSection(id)
+    if (!section) return false
+    if (section.type !== 'text' && section.type !== 'heading') return false
+    if (pageSections[pageSections.length - 1]?.id !== id) return false
+    void removeSection(section)
+    return true
+  }
+
   function saveSection(id: string, html: string): void {
     const timer = sectionSaveTimers.get(id)
     if (timer) {
       clearTimeout(timer)
       sectionSaveTimers.delete(id)
     }
+    if (isRichTextEmpty(html) && discardEmptyLastSection(id)) return
     void persistSection(id, html)
   }
 
@@ -6594,6 +6637,7 @@
       clearTimeout(timer)
       sectionSaveTimers.delete(id)
     }
+    if (value.trim() === '' && discardEmptyLastSection(id)) return
     persistHeadingSection(id, value)
   }
 
@@ -11896,6 +11940,9 @@
                       onRemove={(item) => void removeChecklistItem(item)}
                       onAdd={() => void addChecklistItem()}
                       onOpenNewEntry={openNewChecklistEntryEditor}
+                      onEnterItem={(item) => addChecklistItemAfter(item)}
+                      onDraftEnter={(html) =>
+                        handleChecklistDraftEnter(section.id, html)}
                       onDraftLabel={(html) => {
                         if (checklistDraft) checklistDraft.label = html
                       }}

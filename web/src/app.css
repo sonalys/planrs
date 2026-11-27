@@ -910,6 +910,7 @@ button.folder-icon {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   background: var(--page);
 }
@@ -919,6 +920,7 @@ button.folder-icon {
   top: 0;
   z-index: 5;
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -2930,6 +2932,11 @@ tr.property-editing td {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+}
+
+/* An open menu must paint above the action triggers of later sections. */
+.page-block-actions.open {
+  z-index: 10;
 }
 
 .page-block-actions-trigger {
@@ -5818,7 +5825,7 @@ th {
   }
 
   .page {
-    padding: 36px 22px 100px;
+    padding: 36px 42px 100px 34px;
   }
 
   .page-shell.toc-visible,
@@ -5865,10 +5872,6 @@ th {
     padding: 0 12px;
   }
 
-  .breadcrumb-list > .breadcrumb-node:not(:last-child) {
-    display: none;
-  }
-
   .folder-view {
     width: calc(100% - 32px);
     padding: 26px 0 80px;
@@ -5883,7 +5886,7 @@ th {
   }
 
   .page {
-    padding: 26px 16px 90px;
+    padding: 26px 40px 90px 30px;
   }
 
   .page-title-input {

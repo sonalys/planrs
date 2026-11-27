@@ -47,6 +47,8 @@
     onRemove: (item: ChecklistItemState) => void
     onAdd: () => void
     onOpenNewEntry: () => void
+    onEnterItem: (item: ChecklistItemState) => void
+    onDraftEnter: (html: string) => void
     onDraftLabel: (html: string) => void
     onDraftBlur: (html: string) => void
     onReferencesChange: (
@@ -91,6 +93,8 @@
     onRemove,
     onAdd,
     onOpenNewEntry,
+    onEnterItem,
+    onDraftEnter,
     onDraftLabel,
     onDraftBlur,
     onReferencesChange,
@@ -102,10 +106,55 @@
     onHandleKeydown,
     editorPanel,
   }: Props = $props()
+
+  let draftAnchored = $derived(
+    draft?.afterTargetId
+      ? items.some((entry) => entry.targetId === draft?.afterTargetId)
+      : false,
+  )
 </script>
 
 {#if supported}
   <div class="checklist" role="list">
+    {#snippet draftRow()}
+      {#if draft && canWriteSource()}
+        <div
+          class="check-row checklist-draft"
+          role="listitem"
+          data-checklist-key={draft.key}
+          data-focus-key="checklist:draft"
+        >
+          <input type="checkbox" disabled aria-label={labelName} />
+          <div class="check-label-editor">
+            {#await import('./RichTextEditor.svelte')}
+              <div class="rich-text-loading" aria-hidden="true"></div>
+            {:then { default: RichTextEditor }}
+              <RichTextEditor
+                value={draft.label}
+                collaboration={null}
+                compact
+                inlineOnly
+                singleLine
+                placeholder={labelName}
+                ariaLabel={labelName}
+                referenceOptions={linkOptions}
+                users={users}
+                currentUser={currentUser}
+                referenceValueResolver={resolveReferenceValue}
+                referencePropertyValueResolver={resolveReferencePropertyValue}
+                onOpenReference={openDocumentReference}
+                onOpenUser={openUser}
+                loadReferenceTarget={loadReferenceTarget}
+                referenceValues={referenceValues}
+                onchange={onDraftLabel}
+                onEnter={onDraftEnter}
+                onblur={onDraftBlur}
+              />
+            {/await}
+          </div>
+        </div>
+      {/if}
+    {/snippet}
     {#each items as item (item.key)}
       {@const itemLabel = richTextToPlainText(item.label)}
       {@const selectionKey = item.labelIsProperty
@@ -193,6 +242,7 @@
                     direction === 'previous' ? -1 : 1,
                   )}
                 onchange={() => {}}
+                onEnter={() => onEnterItem(item)}
                 onblur={(html) =>
                   onSaveLabel(item, isRichTextEmpty(html) ? '' : html)}
               />
@@ -225,42 +275,12 @@
       {#if editor?.mode === 'edit' && editor.key === item.key}
         {@render editorPanel()}
       {/if}
+      {#if draft && draft.afterTargetId === item.targetId}
+        {@render draftRow()}
+      {/if}
     {/each}
-    {#if draft && canWriteSource()}
-      <div
-        class="check-row checklist-draft"
-        role="listitem"
-        data-checklist-key={draft.key}
-        data-focus-key="checklist:draft"
-      >
-        <input type="checkbox" disabled aria-label={labelName} />
-        <div class="check-label-editor">
-          {#await import('./RichTextEditor.svelte')}
-            <div class="rich-text-loading" aria-hidden="true"></div>
-          {:then { default: RichTextEditor }}
-            <RichTextEditor
-              value={draft.label}
-              collaboration={null}
-              compact
-              inlineOnly
-              singleLine
-              placeholder={labelName}
-              ariaLabel={labelName}
-              referenceOptions={linkOptions}
-              users={users}
-              currentUser={currentUser}
-              referenceValueResolver={resolveReferenceValue}
-              referencePropertyValueResolver={resolveReferencePropertyValue}
-              onOpenReference={openDocumentReference}
-              onOpenUser={openUser}
-              loadReferenceTarget={loadReferenceTarget}
-              referenceValues={referenceValues}
-              onchange={onDraftLabel}
-              onblur={onDraftBlur}
-            />
-          {/await}
-        </div>
-      </div>
+    {#if draft && !draftAnchored}
+      {@render draftRow()}
     {/if}
   </div>
   {#if canWriteSource()}

@@ -23,7 +23,6 @@ const meta = {
   component: Breadcrumb,
   args: {
     items: [
-      { id: 'workspace', label: 'planrs', icon: '🏠' },
       {
         id: 'workspace/projects',
         label: 'Projects',
@@ -85,5 +84,25 @@ export const ClosesWhenClickingOutside: Story = {
     await expect(
       screen.queryByRole('menu', { name: 'Documents in Projects' }),
     ).not.toBeInTheDocument()
+  },
+}
+
+export const CollapsedPath: Story = {
+  args: {
+    items: [
+      { id: 'folder:workspace', label: 'Workspace' },
+      { id: 'folder:team', label: 'Team' },
+      { id: 'folder:resources', label: 'Resources' },
+      { id: 'page:notes', label: 'Private notes' },
+    ],
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await userEvent.click(
+      canvas.getByRole('button', { name: /Show full path/ }),
+    )
+    const menu = screen.getByRole('menu', { name: 'Full path' })
+    await expect(within(menu).getAllByRole('menuitem')).toHaveLength(4)
   },
 }

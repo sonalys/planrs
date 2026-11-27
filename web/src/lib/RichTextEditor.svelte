@@ -641,6 +641,7 @@
     referenceValues?: Record<string, string>
     onreferenceschange?: (references: ReferenceSelection[]) => void
     onEnterAtEnd?: () => void
+    onEnter?: (html: string) => void
     onNavigateSection?: (direction: 'previous' | 'next') => void
     onchange: (html: string) => void
     onfocus?: () => void
@@ -668,6 +669,7 @@
     referenceValues = {},
     onreferenceschange,
     onEnterAtEnd,
+    onEnter,
     onNavigateSection,
     onchange,
     onfocus,
@@ -1693,6 +1695,8 @@
           }
           if (singleLine && event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault()
+            const html = editor?.getHTML() ?? view.dom.innerHTML
+            onEnter?.(html)
             view.dom.blur()
             return true
           }

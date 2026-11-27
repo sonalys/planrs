@@ -20,7 +20,6 @@ function setup(overrides: Record<string, unknown> = {}) {
   const onopenpage = vi.fn()
   render(Breadcrumb, {
     items: [
-      { id: 'workspace', label: 'planrs', icon: '🏠' },
       {
         id: 'workspace/projects',
         label: 'Projects',

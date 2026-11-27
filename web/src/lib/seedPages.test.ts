@@ -217,6 +217,8 @@ describe('seed page rendering', () => {
       onRemove: vi.fn(),
       onAdd: vi.fn(),
       onOpenNewEntry: vi.fn(),
+      onEnterItem: vi.fn(),
+      onDraftEnter: vi.fn(),
       onDraftLabel: vi.fn(),
       onDraftBlur: vi.fn(),
       onReferencesChange: vi.fn(),

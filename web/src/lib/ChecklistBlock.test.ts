@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import ChecklistBlock from './ChecklistBlock.svelte'
 import type { AwarenessSelection } from './awareness'
-import type { ChecklistItemState } from './checklist'
+import type { ChecklistDraft, ChecklistItemState } from './checklist'
 import { newDocumentId } from './ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 
@@ -28,6 +28,7 @@ function item(
 function setup(
   options: {
     items?: ChecklistItemState[]
+    draft?: ChecklistDraft | null
     supported?: boolean
     canWriteSource?: boolean
     itemCanWrite?: boolean
@@ -41,12 +42,15 @@ function setup(
   const onRemove = vi.fn()
   const onAdd = vi.fn()
   const onOpenNewEntry = vi.fn()
+  const onEnterItem = vi.fn()
+  const onDraftEnter = vi.fn()
+  const onDraftBlur = vi.fn()
   const onHandleKeydown = vi.fn()
   const editorPanel = vi.fn()
 
   render(ChecklistBlock, {
     items,
-    draft: null,
+    draft: options.draft ?? null,
     supported: options.supported ?? true,
     labelName: 'Checklist item',
     editor: null,
@@ -71,8 +75,10 @@ function setup(
     onRemove,
     onAdd,
     onOpenNewEntry,
+    onEnterItem,
+    onDraftEnter,
     onDraftLabel: vi.fn(),
-    onDraftBlur: vi.fn(),
+    onDraftBlur,
     onReferencesChange: vi.fn(),
     onFocusAdjacent: vi.fn(),
     onDragStart: vi.fn(),
@@ -86,10 +92,14 @@ function setup(
   return {
     items,
     onToggle,
+    onSaveLabel,
     onEdit,
     onRemove,
     onAdd,
     onOpenNewEntry,
+    onEnterItem,
+    onDraftEnter,
+    onDraftBlur,
     onHandleKeydown,
     editorPanel,
   }
@@ -167,6 +177,65 @@ describe('ChecklistBlock', () => {
       screen.getByRole('button', { name: 'Add from an existing page' }),
     )
     expect(onOpenNewEntry).toHaveBeenCalledOnce()
+  })
+
+  it('submits the label on blur and adds the next entry on Enter', async () => {
+    const { items, onEnterItem, onSaveLabel } = setup({
+      items: [item({ loaded: true })],
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{Enter}')
+
+    await vi.waitFor(() => expect(onSaveLabel).toHaveBeenCalled())
+    expect(onSaveLabel.mock.calls.at(-1)?.[0]).toBe(items[0])
+    expect(onEnterItem).toHaveBeenCalledWith(items[0])
+  })
+
+  it('discards an empty draft on blur', async () => {
+    const { onDraftBlur } = setup({
+      items: [],
+      draft: {
+        key: 'draft:1',
+        label: '',
+        creating: false,
+        afterTargetId: null,
+      },
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    editor.blur()
+
+    await vi.waitFor(() => expect(onDraftBlur).toHaveBeenCalled())
+  })
+
+  it('exits the checklist from an empty draft on Enter', async () => {
+    const items = [item()]
+    const { onDraftEnter, onDraftBlur } = setup({
+      items,
+      draft: {
+        key: 'draft:1',
+        label: '',
+        creating: false,
+        afterTargetId: items[0]!.targetId,
+      },
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{Enter}')
+
+    await vi.waitFor(() => expect(onDraftEnter).toHaveBeenCalled())
+    expect(onDraftEnter).toHaveBeenCalledWith(expect.any(String))
+    expect(onDraftBlur).toHaveBeenCalled()
   })
 
   it('sends reorder keyboard shortcuts from the drag handle', async () => {
