@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'svelte'
@@ -96,6 +96,42 @@ describe('RichTextEditor', () => {
 
     editor.blur()
     await waitFor(() => expect(editor).toHaveTextContent('External change'))
+  })
+
+  it('keeps the bubble menu hidden until the mouse is released', async () => {
+    const { editor } = await setup({ value: 'Hello world' })
+    const toolbar = document.querySelector<HTMLElement>(
+      '.rich-text-toolbar',
+    )
+    if (!toolbar) throw new Error('toolbar missing')
+
+    const selectText = () => {
+      const text = editor.querySelector('p')?.firstChild
+      if (!text) throw new Error('editor text missing')
+      const range = document.createRange()
+      range.setStart(text, 0)
+      range.setEnd(text, 5)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+    }
+
+    selectText()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(toolbar.style.visibility).toBe('visible')
+
+    fireEvent.pointerDown(editor, { button: 0 })
+    expect(toolbar.style.visibility).toBe('hidden')
+
+    selectText()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(toolbar.style.visibility).toBe('hidden')
+
+    fireEvent.pointerUp(document, { button: 0 })
+    await waitFor(() =>
+      expect(toolbar.style.visibility).toBe('visible'),
+    )
   })
 
   it('selects its own content when the page asks for a contained select all', async () => {

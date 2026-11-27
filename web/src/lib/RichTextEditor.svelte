@@ -54,6 +54,8 @@
     type SectionCommandId,
   } from './sectionCommands'
 
+  const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
+
   const PENCIL_ICON =
     '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>'
 
@@ -772,6 +774,7 @@
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
+  let bubblePointerDown = false
 
   function isActive(name: string): boolean {
     revision
@@ -1113,6 +1116,21 @@
       },
     )
     return found
+  }
+
+  function shouldShowBubbleMenu(
+    state: EditorState,
+    editable: boolean,
+  ): boolean {
+    return (
+      editable &&
+      !bubblePointerDown &&
+      !referenceOpen &&
+      !mentionOpen &&
+      !slashOpen &&
+      !state.selection.empty &&
+      !selectionTouchesReference(state)
+    )
   }
 
   function currentReferenceOptions(): ReferenceDocumentOption[] {
@@ -1715,13 +1733,9 @@
         Placeholder.configure({ placeholder }),
         BubbleMenu.configure({
           element: toolbarElement,
+          pluginKey: BUBBLE_MENU_KEY,
           shouldShow: ({ editor: current, state }) =>
-            current.isEditable &&
-            !referenceOpen &&
-            !mentionOpen &&
-            !slashOpen &&
-            !state.selection.empty &&
-            !selectionTouchesReference(state),
+            shouldShowBubbleMenu(state, current.isEditable),
           options: {
             placement: 'top',
             offset: 8,
@@ -2175,6 +2189,34 @@
       if (!editor) return
       editor.chain().focus().selectAll().run()
     }
+    const handleBubblePointerDown = (event: PointerEvent): void => {
+      if (event.button > 0 || !editor) return
+      const target = event.target as HTMLElement | null
+      if (!target || typeof target.nodeType !== 'number') return
+      if (!editor.view.dom.contains(target)) return
+      bubblePointerDown = true
+      if (!editor.state.selection.empty) {
+        editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'))
+      }
+    }
+    const handleBubblePointerUp = (): void => {
+      if (!bubblePointerDown) return
+      bubblePointerDown = false
+      if (
+        !editor ||
+        !shouldShowBubbleMenu(editor.state, editor.isEditable)
+      ) {
+        return
+      }
+      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'show'))
+    }
+    const handleBubblePointerCancel = (): void => {
+      bubblePointerDown = false
+    }
+    document.addEventListener('pointerdown', handleBubblePointerDown, true)
+    document.addEventListener('pointerup', handleBubblePointerUp, true)
+    document.addEventListener('pointercancel', handleBubblePointerCancel, true)
+    window.addEventListener('blur', handleBubblePointerCancel)
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
@@ -2186,6 +2228,15 @@
     return () => {
       ready = false
       colorOpen = false
+      bubblePointerDown = false
+      document.removeEventListener('pointerdown', handleBubblePointerDown, true)
+      document.removeEventListener('pointerup', handleBubblePointerUp, true)
+      document.removeEventListener(
+        'pointercancel',
+        handleBubblePointerCancel,
+        true,
+      )
+      window.removeEventListener('blur', handleBubblePointerCancel)
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
