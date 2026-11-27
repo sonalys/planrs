@@ -1,5 +1,11 @@
 import { sameValue } from './equality'
-import type { ColumnId, DocumentId, TableRowKey } from './ids'
+import {
+  tryColumnId,
+  tryTableRowKey,
+  type ColumnId,
+  type DocumentId,
+  type TableRowKey,
+} from './ids'
 import { propertyInputValue } from './properties'
 import type {
   TableCellConfig,
@@ -33,6 +39,29 @@ export type TableCellDirection = 'up' | 'down' | 'left' | 'right'
 export interface TableCellPosition {
   rowRef: TableRowKey
   columnId: ColumnId
+}
+
+/** Prefix for a table-cell focus target in a deep link. */
+export const TABLE_CELL_FOCUS_PREFIX = 'cell:'
+
+/** Stable deep-link focus key for a table cell. */
+export function tableCellFocusKey(
+  rowRef: TableRowKey,
+  columnId: ColumnId,
+): string {
+  return `${TABLE_CELL_FOCUS_PREFIX}${tableCellKey(rowRef, columnId)}`
+}
+
+/** Parse a `cell:<row>|<column>` deep-link focus key. */
+export function parseTableCellFocusKey(key: string): TableCellPosition | null {
+  if (!key.startsWith(TABLE_CELL_FOCUS_PREFIX)) return null
+  const raw = key.slice(TABLE_CELL_FOCUS_PREFIX.length)
+  const separator = raw.indexOf('|')
+  if (separator < 0) return null
+  const rowRef = tryTableRowKey(raw.slice(0, separator))
+  const columnId = tryColumnId(raw.slice(separator + 1))
+  if (!rowRef || !columnId) return null
+  return { rowRef, columnId }
 }
 
 /**

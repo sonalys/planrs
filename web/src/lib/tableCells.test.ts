@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   adjacentTableCell,
+  parseTableCellFocusKey,
+  TABLE_CELL_FOCUS_PREFIX,
   tableCellCanWrite,
   tableCellClipboardText,
   tableCellConfig,
+  tableCellFocusKey,
   tableCellKey,
   tableCellNextValue,
   tableCellRedacted,
@@ -243,6 +246,33 @@ describe('table cell navigation', () => {
       adjacentTableCell(config, newDocumentId(), column.id, 'down'),
     ).toBeNull()
     expect(adjacentTableCell(config, row, newColumnId(), 'right')).toBeNull()
+  })
+})
+
+describe('table cell focus keys', () => {
+  it('round-trips a document row and column', () => {
+    const row = newDocumentId()
+    const column = newColumnId()
+    const key = tableCellFocusKey(row, column)
+
+    expect(key).toBe(`${TABLE_CELL_FOCUS_PREFIX}${row}|${column}`)
+    expect(parseTableCellFocusKey(key)).toEqual({
+      rowRef: row,
+      columnId: column,
+    })
+  })
+
+  it('round-trips local rows and rejects malformed keys', () => {
+    const localRow = newLocalRowId()
+    const column = newColumnId()
+    const documentRow = newDocumentId()
+
+    expect(parseTableCellFocusKey(tableCellFocusKey(localRow, column))).toEqual(
+      { rowRef: localRow, columnId: column },
+    )
+    expect(parseTableCellFocusKey('cell:nope|invalid')).toBeNull()
+    expect(parseTableCellFocusKey(`cell:${documentRow}`)).toBeNull()
+    expect(parseTableCellFocusKey('section-1')).toBeNull()
   })
 })
 

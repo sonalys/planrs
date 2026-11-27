@@ -164,15 +164,19 @@
   import { positionFloatingPanel } from './lib/floatingPanel'
   import {
     adjacentTableCell,
+    parseTableCellFocusKey,
+    TABLE_CELL_FOCUS_PREFIX,
     tableCellCanWrite as linkedTableCellCanWrite,
     tableCellClipboardText,
     tableCellConfig as linkedTableCellConfig,
+    tableCellFocusKey,
     tableCellKey,
     tableCellNextValue,
     tableCellRedacted as linkedTableCellRedacted,
     tableCellSelectionText,
     tableCellValueUnchanged,
     type TableCellDirection,
+    type TableCellPosition,
   } from './lib/tableCells'
   import { avatarColor } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
@@ -2196,6 +2200,7 @@
       key === 'title' ||
       key.startsWith('toc:') ||
       key.startsWith('checklist:') ||
+      key.startsWith(TABLE_CELL_FOCUS_PREFIX) ||
       isPageSectionKey(key)
     )
   }
@@ -2597,20 +2602,32 @@
   }
 
   /**
-   * Cell focus is reported separately from text selections. The key is built
-   * from the row and column UUIDs, never from their current order, so a remote
-   * marker follows the logical cell when the table is reordered. While a
-   * cell's editor has focus, the normal caret/selection awareness represents
-   * it instead.
+   * Resolve the table cell behind a focus target. The identity is built from
+   * the row and column UUIDs, never their current order, so deep links and
+   * awareness markers follow the logical cell when the table is reordered.
    */
-  function cellFocusKeyFromTarget(target: EventTarget | null): string | null {
+  function tableCellPositionFromTarget(
+    target: EventTarget | null,
+    includeEditor = false,
+  ): TableCellPosition | null {
     if (!(target instanceof Element)) return null
     const cell = target.closest<HTMLElement>('[data-table-cell]')
-    if (!cell || target.closest('.table-cell-editor')) return null
+    if (!cell) return null
+    if (!includeEditor && target.closest('.table-cell-editor')) return null
     const rowRef = tryTableRowKey(cell.dataset.tableRowRef)
     const columnId = tryColumnId(cell.dataset.tableColumnId)
     if (!rowRef || !columnId) return null
-    return tableCellKey(rowRef, columnId)
+    return { rowRef, columnId }
+  }
+
+  /**
+   * Cell focus is reported separately from text selections. While a cell's
+   * editor has focus, the normal caret/selection awareness represents it
+   * instead.
+   */
+  function cellFocusKeyFromTarget(target: EventTarget | null): string | null {
+    const position = tableCellPositionFromTarget(target)
+    return position ? tableCellKey(position.rowRef, position.columnId) : null
   }
 
   function keepsSectionFocus(target: EventTarget | null): boolean {
@@ -2625,6 +2642,14 @@
   function focusElementForKey(key: string): HTMLElement | null {
     if (key === 'title') {
       return document.querySelector<HTMLElement>('.page-title-input')
+    }
+    const cellPosition = parseTableCellFocusKey(key)
+    if (cellPosition) {
+      return document.querySelector<HTMLElement>(
+        `[data-table-cell="${CSS.escape(
+          tableCellKey(cellPosition.rowRef, cellPosition.columnId),
+        )}"]`,
+      )
     }
     const wrapper = document.querySelector<HTMLElement>(
       `[data-focus-key="${CSS.escape(key)}"]`,
@@ -2703,7 +2728,11 @@
       return
     }
     scrollToTarget(element)
-    flashTarget(element.closest<HTMLElement>('[data-focus-key]') ?? element)
+    flashTarget(
+      parseTableCellFocusKey(key)
+        ? element
+        : (element.closest<HTMLElement>('[data-focus-key]') ?? element),
+    )
     if (!focusEditor || document.activeElement === element) return
     element.focus()
     suppressFocusClearUntil = Date.now() + 250
@@ -2887,10 +2916,16 @@
 
   function handleSectionFocusIn(event: FocusEvent): void {
     const key = focusKeyFromTarget(event.target)
-    if (key !== null) {
+    const cellPosition = tableCellPositionFromTarget(event.target, true)
+    if (cellPosition) {
+      focusedSectionKey = tableCellFocusKey(
+        cellPosition.rowRef,
+        cellPosition.columnId,
+      )
+    } else if (key !== null) {
       focusedSectionKey = key
-      publishCollabFocus(key)
     }
+    if (key !== null) publishCollabFocus(key)
     publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
     refreshCollabSelection()
   }
