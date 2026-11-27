@@ -648,7 +648,17 @@ async fn delete_user(
             {
                 Ok(0) => {}
                 Ok(count) => {
-                    tracing::info!(user_id = %user_id, count, "Invalidated user sessions");
+                    tracing::info!(
+                        target: "session",
+                        event = "session.closed",
+                        kind = "auth",
+                        actor_id = %actor_id,
+                        user_id = %user_id,
+                        username = %username,
+                        count,
+                        reason = "user_deleted",
+                        "Auth sessions closed"
+                    );
                 }
                 Err(error) => tracing::error!(%error, %user_id, "Failed to invalidate sessions"),
             }
@@ -2301,11 +2311,51 @@ async fn websocket(
     fields(actor_id = ?actor_id)
 )]
 async fn websocket_session(
-    mut socket: WebSocket,
+    socket: WebSocket,
     state: Arc<AppState>,
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
 ) {
+    let started = Instant::now();
+    tracing::info!(
+        target: "session",
+        event = "session.opened",
+        kind = "websocket",
+        actor_id = ?actor_id,
+        subject_id = %principal.subject_id,
+        "WebSocket session opened"
+    );
+    let result = run_websocket_session(socket, state, principal.clone(), actor_id).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match result {
+        Ok(()) => tracing::info!(
+            target: "session",
+            event = "session.closed",
+            kind = "websocket",
+            actor_id = ?actor_id,
+            subject_id = %principal.subject_id,
+            duration_ms,
+            "WebSocket session closed"
+        ),
+        Err(error) => tracing::error!(
+            target: "session",
+            event = "session.closed",
+            kind = "websocket",
+            actor_id = ?actor_id,
+            subject_id = %principal.subject_id,
+            duration_ms,
+            %error,
+            "WebSocket session closed with error"
+        ),
+    }
+}
+
+async fn run_websocket_session(
+    mut socket: WebSocket,
+    state: Arc<AppState>,
+    principal: AccessPrincipal,
+    actor_id: Option<UserId>,
+) -> Result<(), String> {
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
     let mut subscriptions: HashMap<(DocumentId, WsSubscriptionMode), Subscription> = HashMap::new();
     let mut assemblers: HashMap<DocumentId, UpdateAssembler> = HashMap::new();
@@ -2317,28 +2367,20 @@ async fn websocket_session(
         match subscribe_access_events(&state, access_subject_key(&principal.subject_id)) {
             Ok(receiver) => receiver,
             Err(error) => {
-                tracing::error!(%error, "Failed to subscribe to access changes");
-                return;
+                return Err(format!("Failed to subscribe to access changes: {error}"));
             }
         };
     let initial_relations = match effective_relations(&state, &principal).await {
         Ok(relations) => relations,
-        Err(error) => {
-            tracing::error!(%error, "Failed to load access relations");
-            return;
-        }
+        Err(error) => return Err(format!("Failed to load access relations: {error}")),
     };
-    if send_ws_message(
+    send_ws_message(
         &mut socket,
         &WsServerMessage::AccessChanged {
             relations: initial_relations,
         },
     )
-    .await
-    .is_err()
-    {
-        return;
-    }
+    .await?;
     let access_events_tx = events_tx.clone();
     let access_state = state.clone();
     let access_subject = principal.subject_id.clone();
@@ -2588,9 +2630,7 @@ async fn websocket_session(
     for subscription in subscriptions.values() {
         subscription.task.abort();
     }
-    if let Err(error) = result {
-        tracing::debug!(%error, "WebSocket session ended");
-    }
+    result
 }
 
 async fn activate_subscription(
@@ -3147,6 +3187,11 @@ async fn process_ws_message(
     Ok(WsReply::BroadcastUpdate)
 }
 
+#[tracing::instrument(
+    name = "crdt.persist_update",
+    skip_all,
+    fields(document_id = %document_id, actor_id = %actor_id, update_bytes = update.len())
+)]
 async fn persist_update(
     state: &AppState,
     document_id: DocumentId,
@@ -3640,6 +3685,14 @@ async fn login(
                 format!("Failed to create session: {error}"),
             )
         })?;
+    tracing::info!(
+        target: "session",
+        event = "session.opened",
+        kind = "auth",
+        actor_id = %user.id,
+        username = %user.username,
+        "Auth session opened"
+    );
     tracing::info!(
         target: "audit",
         event = "auth.login_succeeded",

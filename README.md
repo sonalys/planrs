@@ -85,7 +85,10 @@ SQLx default threshold. Override the filter with `RUST_LOG`.
 
 Repository, access-check, GraphQL, HTTP handler, onboarding, seeding, maintenance,
 and WebSocket functions are instrumented as nested spans, so traces show the
-server work below each request rather than only the outer HTTP span.
+server work below each request rather than only the outer HTTP span. Time-consuming
+CRDT work is instrumented too: restoring snapshot plus update tails, applying
+updates, validating and encoding state, taking snapshots, and page-section reads
+and writes each produce a `crdt.*` span below the request or repository span.
 
 Domain mutations emit structured audit events on the `audit` target, including
 the acting user and the affected document, user, or access relation:
@@ -108,6 +111,17 @@ audit event=auth.login_failed reason=unknown_user|invalid_password username=...
 These events are emitted at info level (failed login and failed access grants at
 warn), so the default `info` filter includes them and they can be filtered in
 Loki or Alloy with `target="audit"`.
+
+Session lifecycle events are emitted on the `session` target when an auth
+session is created or invalidated, and when a WebSocket connection opens or
+closes:
+
+```text
+session event=session.opened kind=auth actor_id=... username=...
+session event=session.closed kind=auth actor_id=... user_id=... username=... count=... reason=user_deleted
+session event=session.opened kind=websocket actor_id=... subject_id=...
+session event=session.closed kind=websocket actor_id=... subject_id=... duration_ms=...
+```
 
 OTLP export uses gRPC and is enabled when an endpoint is configured through the
 standard OpenTelemetry variables:
