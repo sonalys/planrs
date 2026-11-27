@@ -223,6 +223,7 @@
     tableCellRedacted as linkedTableCellRedacted,
     tableCellSelectionText,
     tableCellValueUnchanged,
+    tableOwnedPageIds,
     serializeTableCellClipboard,
     type TableCellDirection,
     type TableCellPosition,
@@ -1043,6 +1044,11 @@
     error: string
   } | null>(null)
   const ownedTablePages = new Set<DocumentId>()
+  // References to pages created only to back table rows are table data, not
+  // links to user pages.
+  let tablePlainReferenceIds = $derived(
+    tableOwnedPageIds(documents, tableDocValues),
+  )
   let isTemplatePage = $derived(
     snapshot.shape !== null && 'checklist' in snapshot.shape.sections,
   )
@@ -11801,6 +11807,7 @@
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           redacted={cellRedacted}
+          plainReferences={tablePlainReferenceIds}
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />
@@ -11873,6 +11880,7 @@
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           redacted={cellRedacted}
+          plainReferences={tablePlainReferenceIds}
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />
