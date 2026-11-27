@@ -1331,6 +1331,15 @@ button.folder-icon {
   color: var(--text);
 }
 
+.page-properties td:first-child input {
+  font-family: var(--mono);
+  font-size: 0.88em;
+}
+
+.page-properties td:nth-child(2) select {
+  font-size: 12px;
+}
+
 .page-properties input:hover,
 .page-properties input:focus,
 .page-properties select:hover,
