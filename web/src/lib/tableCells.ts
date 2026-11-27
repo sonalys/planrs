@@ -1,5 +1,6 @@
 import { sameValue } from './equality'
 import type { ColumnId, DocumentId, TableRowKey } from './ids'
+import { propertyInputValue } from './properties'
 import type {
   TableCellConfig,
   TableColumnConfig,
@@ -121,6 +122,19 @@ export function tableCellSelectionText(
       : null
   }
   return null
+}
+
+/**
+ * Text to put on the clipboard when the whole cell is copied. It mirrors the
+ * rendered value for simple properties, and falls back to the editor form for
+ * structured values such as lists and dictionaries.
+ */
+export function tableCellClipboardText(
+  value: unknown,
+  lookups: SelectionTextLookups = {},
+): string {
+  const text = tableCellSelectionText(value, lookups)
+  return text ?? propertyInputValue(value)
 }
 
 export function tableCellSourceId(

@@ -165,6 +165,7 @@
   import {
     adjacentTableCell,
     tableCellCanWrite as linkedTableCellCanWrite,
+    tableCellClipboardText,
     tableCellConfig as linkedTableCellConfig,
     tableCellKey,
     tableCellNextValue,
@@ -1350,6 +1351,25 @@
     const copied = document.execCommand('copy')
     textarea.remove()
     if (!copied) throw new Error('Copy failed')
+  }
+
+  async function writeClipboardText(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      } else {
+        copyTextFallback(text)
+      }
+      return true
+    } catch {
+      try {
+        copyTextFallback(text)
+        return true
+      } catch {
+        editorError = 'Could not copy the cell value.'
+        return false
+      }
+    }
   }
 
   async function copyLinkHash(hash: string, label: string): Promise<void> {
@@ -4518,6 +4538,30 @@
     )
   }
 
+  function tableCellCanEnterEdit(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): boolean {
+    if (!pageCanWrite) return false
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) return true
+    if (cell.path === '' || cell.path === 'title') return false
+    return tableCellCanWrite(rowRef, column)
+  }
+
+  function tableCellValueEditable(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): boolean {
+    const cell = tableCellConfig(rowRef, column)
+    return (
+      !!cell &&
+      cell.path !== '' &&
+      cell.path !== 'title' &&
+      tableCellCanWrite(rowRef, column)
+    )
+  }
+
   function startTableCellEdit(
     rowRef: TableRowKey,
     column: TableColumnConfig,
@@ -4607,7 +4651,7 @@
     tableCellPointerTarget = null
     if (event.button !== 0) return
     const target = event.target as HTMLElement | null
-    if (target?.closest('a, button, input, select, textarea')) return
+    if (target?.closest('button, input, select, textarea')) return
     const cell = event.currentTarget as HTMLElement
     if (!cell.contains(document.activeElement)) {
       tableCellPointerTarget = cell
@@ -4619,10 +4663,12 @@
     rowRef: TableRowKey,
     column: TableColumnConfig,
     editing: boolean,
+    allowAnchor = false,
   ): void {
     if (!pageCanWrite || editing) return
     const target = event.target as HTMLElement | null
-    if (target?.closest('a, button, input, select, textarea')) return
+    if (target?.closest('button, input, select, textarea')) return
+    if (!allowAnchor && target?.closest('a')) return
     const cell = event.currentTarget as HTMLElement
     const firstClick = tableCellPointerTarget === cell
     tableCellPointerTarget = null
@@ -4633,13 +4679,47 @@
     startTableCellEdit(rowRef, column)
   }
 
+  function handleTableCellClickCapture(
+    event: MouseEvent,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+    editing: boolean,
+  ): void {
+    // Keyboard activation and modified clicks still follow the reference link.
+    if (event.detail === 0) return
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!tableCellCanEnterEdit(rowRef, column)) return
+    const target = event.target as HTMLElement | null
+    if (!target?.closest('a')) return
+    event.preventDefault()
+    event.stopPropagation()
+    handleTableCellClick(event, rowRef, column, editing, true)
+  }
+
   function handleTableCellKeydown(
     event: KeyboardEvent,
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): void {
     if (event.target !== event.currentTarget) return
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.altKey) return
+
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key === 'c' || event.key === 'C') {
+        event.preventDefault()
+        void copyTableCellValue(rowRef, column)
+      } else if (event.key === 'x' || event.key === 'X') {
+        event.preventDefault()
+        void cutTableCellValue(rowRef, column)
+      }
+      return
+    }
+
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault()
+      void deleteTableCellValue(rowRef, column)
+      return
+    }
 
     if (event.key === 'ArrowUp') {
       event.preventDefault()
@@ -4665,6 +4745,57 @@
       event.preventDefault()
       startTableCellEdit(rowRef, column)
     }
+  }
+
+  function tableCellEmptyValue(value: unknown): unknown {
+    const type = propertyEntry(value).type
+    if (type === 'integer' || type === 'float') return { type, value: null }
+    return defaultTablePropertyValue(type)
+  }
+
+  function tableCellCopyText(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): string {
+    if (tableCellRedacted(tableConfig, rowRef, column)) return ''
+    return tableCellClipboardText(tableCellValue(rowRef, column), {
+      documents: propertyDocumentOptions,
+      users: propertyUserOptions,
+    })
+  }
+
+  async function copyTableCellValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): Promise<void> {
+    await writeClipboardText(tableCellCopyText(rowRef, column))
+  }
+
+  async function clearTableCellValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): Promise<void> {
+    if (!tableCellValueEditable(rowRef, column)) return
+    const value = tableCellValue(rowRef, column)
+    if (value === undefined) return
+    await saveTableCell(rowRef, column, tableCellEmptyValue(value))
+  }
+
+  async function cutTableCellValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): Promise<void> {
+    const copied = await writeClipboardText(
+      tableCellCopyText(rowRef, column),
+    )
+    if (copied) await clearTableCellValue(rowRef, column)
+  }
+
+  async function deleteTableCellValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): Promise<void> {
+    await clearTableCellValue(rowRef, column)
   }
 
   async function saveTableCell(
@@ -10419,6 +10550,8 @@
       role={pageCanWrite && !editing ? 'button' : undefined}
       tabindex={editing ? -1 : 0}
       onpointerdown={handleTableCellPointerDown}
+      onclickcapture={(event) =>
+        handleTableCellClickCapture(event, row.$ref, column, editing)}
       onclick={(event) =>
         handleTableCellClick(event, row.$ref, column, editing)}
       onkeydown={(event) => {
@@ -10445,20 +10578,6 @@
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />
-      {/if}
-      {#if hasLinkAction}
-        <button
-          type="button"
-          class="table-cell-link-action"
-          title="Change linked property"
-          aria-label="Change linked property"
-          onclick={(event) => {
-            event.stopPropagation()
-            openTableCellSetup(row.$ref, column)
-          }}
-        >
-          {@render clipIcon()}
-        </button>
       {/if}
       {#if editing}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -10491,6 +10610,21 @@
               focusAdjacentTableCell(row.$ref, column, direction)}
             onchange={(next) => void saveTableCell(row.$ref, column, next)}
           />
+          {#if hasLinkAction}
+            <button
+              type="button"
+              class="table-cell-link-action"
+              title="Change linked property"
+              aria-label="Change linked property"
+              onpointerdown={(event) => event.preventDefault()}
+              onclick={(event) => {
+                event.stopPropagation()
+                openTableCellSetup(row.$ref, column)
+              }}
+            >
+              {@render clipIcon()}
+            </button>
+          {/if}
         </div>
       {/if}
     </div>

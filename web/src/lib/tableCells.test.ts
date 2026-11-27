@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   adjacentTableCell,
   tableCellCanWrite,
+  tableCellClipboardText,
   tableCellConfig,
   tableCellKey,
   tableCellNextValue,
@@ -299,5 +300,20 @@ describe('table cell selection text', () => {
     expect(
       tableCellSelectionText({ type: 'dict', value: { key: 'value' } }),
     ).toBeNull()
+  })
+})
+
+describe('table cell clipboard text', () => {
+  it('uses display text for simple values and fallbacks for structured ones', () => {
+    expect(tableCellClipboardText('Roadmap')).toBe('Roadmap')
+    expect(
+      tableCellClipboardText({ type: 'integer', value: 12 }),
+    ).toBe('12')
+    expect(
+      tableCellClipboardText({ type: 'list', value: ['one', 'two'] }),
+    ).toBe('["one","two"]')
+    expect(
+      tableCellClipboardText({ type: 'dict', value: { key: 'value' } }),
+    ).toBe('{"key":"value"}')
   })
 })

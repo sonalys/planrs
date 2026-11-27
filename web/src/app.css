@@ -3698,6 +3698,7 @@ tr.property-editing td {
   position: absolute;
   top: 50%;
   right: 6px;
+  z-index: 3;
   display: grid;
   place-items: center;
   width: 20px;
@@ -3716,8 +3717,13 @@ tr.property-editing td {
 }
 
 .table-cell:hover .table-cell-link-action,
-.table-cell:focus-within .table-cell-link-action {
+.table-cell:focus-within .table-cell-link-action,
+.table-cell.is-editing.has-link-action .table-cell-link-action {
   opacity: 1;
+}
+
+.table-cell.is-editing.has-link-action .table-cell-editor {
+  padding-right: 28px;
 }
 
 .table-cell-link-action:hover {
