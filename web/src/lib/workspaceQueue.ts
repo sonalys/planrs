@@ -122,7 +122,8 @@ export function readObjectRelationsCache(
   )
 }
 
-function cacheObjectRelations(
+/** Persist the server snapshot so sharing state survives an offline reload. */
+export function cacheObjectRelations(
   objectType: string,
   objectId: DocumentId | FolderKey,
   relations: AccessRelation[],

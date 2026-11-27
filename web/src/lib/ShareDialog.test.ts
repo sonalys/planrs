@@ -53,6 +53,17 @@ describe('ShareDialog', () => {
     expect(bobSelect).toHaveValue('editor')
   })
 
+  it('lists members even when no direct relation exists yet', () => {
+    setup({ relations: {} })
+
+    expect(screen.getByText('alice')).toBeInTheDocument()
+    expect(screen.getByText('bob')).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Access for bob' }),
+    ).toHaveValue('')
+    expect(screen.queryByText('No members loaded.')).toBeNull()
+  })
+
   it('keeps members visible while refreshing', () => {
     setup({ loading: true })
 

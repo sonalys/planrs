@@ -9,6 +9,7 @@ import { cacheJson, isNetworkError, readJson } from './offline'
 import { subscribeAccess as subscribeAccessTransport } from './socket'
 import {
   applyRelationMutation,
+  cacheObjectRelations,
   enqueueMutation,
   mergeQueuedMutations,
   pendingMutationCount,
@@ -445,7 +446,9 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
       }`,
       { objectType, objectId },
     )
-    return data.objectRelations.map(fromGraphqlRelation)
+    const relations = data.objectRelations.map(fromGraphqlRelation)
+    cacheObjectRelations(objectType, objectId, relations)
+    return relations
   }
 
   async setRelation(
@@ -658,8 +661,10 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]> {
     const cached = readObjectRelationsCache(objectType, objectId)
-    if (cached.length === 0) return cached
     try {
+      // Seed from the full cached relation list too: an object-specific
+      // snapshot may be missing on a client that has never opened this share
+      // dialog, while the workspace cache already knows the grants.
       await seedWorkspaceCore(cachedDocuments(), [
         ...cachedRelations(),
         ...cached,

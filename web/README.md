@@ -605,7 +605,11 @@ The app is local-first:
   stored in a last-writer-wins outbox (`workspaceMutations`), coalesced per
   `subject/object` tuple, then replayed through the same socket on reconnect.
   The server validates each edit; rejected edits are dropped and the
-  authoritative relation snapshot replaces the optimistic state.
+  authoritative relation snapshot replaces the optimistic state. The last
+  server snapshot for each shared object is cached, and the member list is
+  cached too, so an offline share dialog still lists the people and grants it
+  last saw. If there is no cached snapshot yet, the dialog says so instead of
+  presenting an empty list as if every grant had been removed.
 - A salted device-local credential verifier is created by the WASM core after
   an online login. If the network is unavailable, the cached user can sign
   in with the last verified password and open the cached workspace. The API

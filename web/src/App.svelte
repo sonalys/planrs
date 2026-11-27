@@ -520,7 +520,10 @@
 
   let settingsOpen = $state(false)
   let settingsTab = $state<'user' | 'users'>('user')
-  let managedUsers = $state<UserSummary[]>([])
+  // Keep the last member list so the share dialog still lists people offline.
+  let managedUsers = $state<UserSummary[]>(
+    readJson<UserSummary[]>('userSummaries', []),
+  )
   let userDirectory = $state<UserDirectoryEntry[]>(
     readJson<UserDirectoryEntry[]>('users', []),
   )
@@ -8139,10 +8142,15 @@
     return (name.slice(0, 1) || '?').toUpperCase()
   }
 
+  function setManagedUsers(next: UserSummary[]): void {
+    managedUsers = next
+    cacheJson('userSummaries', next)
+  }
+
   /// Keep every cached representation of the user in sync after a rename so the
   /// profile route, mentions, and management list update without a reload.
   function applyUserSummary(updated: UserSummary): void {
-    managedUsers = replaceManagedUser(managedUsers, updated)
+    setManagedUsers(replaceManagedUser(managedUsers, updated))
     userDirectory = replaceDirectoryUser(userDirectory, updated)
     cacheJson('users', userDirectory)
     if (session?.user_id === updated.id) {
@@ -8162,7 +8170,7 @@
     usersLoading = true
     usersError = ''
     try {
-      managedUsers = await api.listUsers()
+      setManagedUsers(await api.listUsers())
       if (!managedUsers.some((user) => user.id === session?.user_id)) {
         const fresh = await graphqlMe()
         if (fresh) {
@@ -8205,8 +8213,10 @@
         newPassword,
         newUserRole,
       )
-      managedUsers = [...managedUsers, created].sort((left, right) =>
-        left.username.localeCompare(right.username),
+      setManagedUsers(
+        [...managedUsers, created].sort((left, right) =>
+          left.username.localeCompare(right.username),
+        ),
       )
       newUsername = ''
       newPassword = ''
@@ -8302,7 +8312,9 @@
       action: async () => {
         try {
           await api.deleteUser(user.id)
-          managedUsers = managedUsers.filter((entry) => entry.id !== user.id)
+          setManagedUsers(
+            managedUsers.filter((entry) => entry.id !== user.id),
+          )
           if (editingUser?.id === user.id) editingUser = null
           showNotice(`Removed ${user.username}.`)
           void refreshUserDirectory()
@@ -8357,8 +8369,6 @@
     if (networkOnline) void loadUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
-      // TODO(share): check whether an empty objectRelations response can make
-      // the dialog look empty in a cached or older client.
       const relations = await workspace.objectRelations(
         target.kind,
         target.id,
@@ -8370,6 +8380,14 @@
       }
       shareRelations = map
       shareDraft.publish({ ...map })
+      if (!networkOnline) {
+        // An empty cache is not the same as an empty share list, so say which
+        // one the dialog is showing instead of looking silently inaccessible.
+        shareNotice =
+          relations.length === 0
+            ? 'Offline — no sharing details cached for this item yet. Changes are saved on this device.'
+            : 'Offline — showing cached sharing state. Changes are saved on this device.'
+      }
     } catch (error) {
       if (handleUnauthorized(error)) {
         closeShare()
