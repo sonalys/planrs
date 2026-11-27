@@ -736,9 +736,15 @@ button.folder-icon {
 }
 
 .trash-chevron {
+  display: inline-block;
   margin-left: 4px;
   color: var(--muted);
   font-size: 10px;
+  transition: transform 150ms ease;
+}
+
+.sidebar-trash.expanded .trash-chevron {
+  transform: rotate(90deg);
 }
 
 .sidebar-trash-panel {
@@ -1316,7 +1322,8 @@ button.folder-icon {
 }
 
 .page-properties td:first-child {
-  width: 24%;
+  width: 1%;
+  white-space: nowrap;
 }
 
 .page-properties td:first-child code {
@@ -1326,7 +1333,22 @@ button.folder-icon {
 }
 
 .page-properties td:nth-child(2) {
-  width: 18%;
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Name and type size to their content; the value takes what is left and
+   scrolls horizontally instead of forcing the table wider. */
+.page-properties td.property-value-cell {
+  width: 100%;
+  max-width: 0;
+}
+
+.page-properties td.property-value-cell .property-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
 }
 
 .page-properties input,
@@ -1504,9 +1526,15 @@ button.folder-icon {
 
 .reference-value-chevron {
   flex: none;
+  display: inline-block;
   color: var(--muted);
   font-size: 10px;
   line-height: 1;
+  transition: transform 150ms ease;
+}
+
+.reference-value-trigger[aria-expanded='true'] .reference-value-chevron {
+  transform: rotate(180deg);
 }
 
 .reference-value-clear {

@@ -49,6 +49,55 @@ describe('Property table', () => {
     section.remove()
   })
 
+  it('sizes name and type to content and scrolls long values', async () => {
+    await page.viewport(1024, 768)
+    const section = document.createElement('section')
+    section.className = 'page-properties'
+    section.style.width = '640px'
+    const table = document.createElement('table')
+    const body = document.createElement('tbody')
+    const row = document.createElement('tr')
+
+    const nameCell = document.createElement('td')
+    const name = document.createElement('code')
+    name.textContent =
+      'a rather long property name that should stay on one line'
+    nameCell.append(name)
+
+    const typeCell = document.createElement('td')
+    const type = document.createElement('span')
+    type.className = 'property-type-label'
+    type.textContent = 'coordinates'
+    typeCell.append(type)
+
+    const valueCell = document.createElement('td')
+    valueCell.className = 'property-value-cell'
+    const value = document.createElement('span')
+    value.className = 'property-display'
+    const valueText = document.createElement('span')
+    valueText.textContent = 'a very long property value '.repeat(20)
+    value.append(valueText)
+    valueCell.append(value)
+
+    row.append(nameCell, typeCell, valueCell, document.createElement('td'))
+    body.append(row)
+    table.append(body)
+    section.append(table)
+    document.body.append(section)
+
+    expect(table.getBoundingClientRect().width).toBeLessThanOrEqual(
+      section.getBoundingClientRect().width + 1,
+    )
+    expect(nameCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(
+      name.getBoundingClientRect().width,
+    )
+    expect(getComputedStyle(value).overflowX).toBe('auto')
+    expect(value.scrollWidth).toBeGreaterThan(value.clientWidth)
+    expect(row.getBoundingClientRect().height).toBeLessThan(50)
+
+    section.remove()
+  })
+
   it('keeps display and edit rows the same height', async () => {
     await page.viewport(1024, 768)
     const section = document.createElement('section')

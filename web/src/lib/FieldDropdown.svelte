@@ -151,6 +151,11 @@
     color: var(--muted);
     pointer-events: none;
     transform: translateY(-50%);
+    transition: transform 150ms ease;
+  }
+
+  .field-dropdown:has(select:open) .field-dropdown-chevron {
+    transform: translateY(-50%) rotate(180deg);
   }
 
   .field-dropdown-native {

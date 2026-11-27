@@ -93,5 +93,10 @@
     color: var(--muted);
     pointer-events: none;
     transform: translateY(-50%);
+    transition: transform 150ms ease;
+  }
+
+  .select-control select:open + .select-chevron {
+    transform: translateY(-50%) rotate(180deg);
   }
 </style>

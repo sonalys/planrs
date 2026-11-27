@@ -21,6 +21,20 @@ function topElementAt(element: Element): Element | null {
 }
 
 describe('SearchPicker in a real browser', () => {
+  it('keeps the chevron area clickable through the trigger', async () => {
+    render(SearchPicker, {
+      value: null,
+      options: pages,
+      ariaLabel: 'Search pages',
+      onchange: vi.fn(),
+    })
+
+    const trigger = screen.getByRole('button', { name: 'Search pages' })
+    const chevron = document.querySelector('.search-picker-chevron') as Element
+
+    expect(topElementAt(chevron)?.closest('button')).toBe(trigger)
+  })
+
   it('opens the listbox and reaches the clicked option', async () => {
     const onchange = vi.fn()
     render(SearchPicker, {

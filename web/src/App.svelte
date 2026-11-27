@@ -13513,9 +13513,7 @@
           {:else if trashDocuments.length > 0}
             <span class="trash-count">{trashDocuments.length}</span>
           {/if}
-          <span class="trash-chevron" aria-hidden="true">
-            {trashOpen ? '▾' : '▸'}
-          </span>
+          <span class="trash-chevron" aria-hidden="true">▸</span>
         </button>
         {#if trashOpen}
           <div class="sidebar-trash-panel" id="sidebar-trash-panel">
@@ -14410,7 +14408,7 @@
                             <span class="property-type-label">{entry.type}</span>
                           {/if}
                         </td>
-                        <td>
+                        <td class="property-value-cell">
                           {#if editingProperty === name && pageCanWrite}
                             <div
                               class="property-editor-shell"
@@ -14491,7 +14489,7 @@
                               (newPropertyType = value as PropertyType)}
                           />
                         </td>
-                        <td>
+                        <td class="property-value-cell">
                           {#if newPropertyType === 'reference'}
                             <PropertyValueEditor
                               value={{
