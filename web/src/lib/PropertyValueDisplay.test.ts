@@ -7,6 +7,7 @@ import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 
 const READABLE = documentId('0190a000-0000-7000-8000-000000000101')
 const UNREADABLE = documentId('0190a000-0000-7000-8000-000000000102')
+const ROW_PAGE = documentId('0190a000-0000-7000-8000-000000000103')
 
 describe('PropertyValueDisplay references', () => {
   it('renders readable document references as links', async () => {
@@ -19,6 +20,28 @@ describe('PropertyValueDisplay references', () => {
 
     await userEvent.click(screen.getByRole('link', { name: 'Readable page' }))
     expect(onOpenDocument).toHaveBeenCalledWith(READABLE)
+  })
+
+  it('renders references to table-owned row pages as plain text', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'list',
+        item_type: 'reference',
+        value: [{ $ref: ROW_PAGE }, { $ref: READABLE }],
+      },
+      documents: [
+        { id: ROW_PAGE, title: 'Row page' },
+        { id: READABLE, title: 'Readable page' },
+      ],
+      plainReferences: new Set<string>([ROW_PAGE]),
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText('Row page')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Row page' })).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'Readable page' }),
+    ).toHaveAttribute('data-doc-ref', READABLE)
   })
 
   it('redacts references to documents outside the readable set', async () => {

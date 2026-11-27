@@ -19,6 +19,12 @@
     users?: UserOption[]
     onOpenDocument: (id: DocumentId) => void
     onOpenUser?: (id: UserId) => void
+    /**
+     * Documents whose titles render as plain text instead of links. Tables use
+     * this for row pages created only to back a table row, which are table data
+     * rather than pages someone navigates to.
+     */
+    plainReferences?: ReadonlySet<string>
     /** Hide the value entirely, for example when its source page is unreadable. */
     redacted?: boolean
   }
@@ -29,6 +35,7 @@
     users = [],
     onOpenDocument,
     onOpenUser,
+    plainReferences = new Set<string>(),
     redacted = false,
   }: Props = $props()
 
@@ -179,6 +186,8 @@
       <span class="property-reference-redacted" title={REDACTED_REASON}>
         {REDACTED_REFERENCE}
       </span>
+    {:else if id && plainReferences.has(id)}
+      <span>{documentTitle(id)}</span>
     {:else if id}
       <a
         class="property-display-link"
