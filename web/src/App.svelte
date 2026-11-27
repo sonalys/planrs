@@ -178,6 +178,7 @@
     parseTableCellFocusKey,
     TABLE_CELL_FOCUS_PREFIX,
     tableCellCanWrite as linkedTableCellCanWrite,
+    tableCellClipboardHtml,
     tableCellClipboardText,
     tableCellConfig as linkedTableCellConfig,
     tableCellFocusKey,
@@ -1337,22 +1338,67 @@
     if (!copied) throw new Error('Copy failed')
   }
 
-  async function writeClipboardText(text: string): Promise<boolean> {
+  function copyRichFallback(html: string): void {
+    const host = document.createElement('div')
+    host.contentEditable = 'true'
+    host.style.position = 'fixed'
+    host.style.top = '0'
+    host.style.left = '-10000px'
+    host.innerHTML = html
+    document.body.appendChild(host)
+    const selection = window.getSelection()
+    const previous =
+      selection && selection.rangeCount > 0
+        ? selection.getRangeAt(0).cloneRange()
+        : null
+    const range = document.createRange()
+    range.selectNodeContents(host)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    const copied = document.execCommand('copy')
+    selection?.removeAllRanges()
+    if (previous) selection?.addRange(previous)
+    host.remove()
+    if (!copied) throw new Error('Copy failed')
+  }
+
+  interface ClipboardContents {
+    text: string
+    html?: string
+  }
+
+  async function writeClipboardContents(
+    contents: ClipboardContents,
+  ): Promise<boolean> {
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text)
-      } else {
-        copyTextFallback(text)
+      if (
+        contents.html &&
+        navigator.clipboard?.write &&
+        typeof ClipboardItem !== 'undefined'
+      ) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/plain': new Blob([contents.text], { type: 'text/plain' }),
+            'text/html': new Blob([contents.html], { type: 'text/html' }),
+          }),
+        ])
+        return true
       }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(contents.text)
+        return true
+      }
+    } catch {
+      // Fall through to the legacy path when the async clipboard API is
+      // unavailable or denied.
+    }
+    try {
+      if (contents.html) copyRichFallback(contents.html)
+      else copyTextFallback(contents.text)
       return true
     } catch {
-      try {
-        copyTextFallback(text)
-        return true
-      } catch {
-        editorError = 'Could not copy the cell value.'
-        return false
-      }
+      editorError = 'Could not copy the cell value.'
+      return false
     }
   }
 
@@ -4793,11 +4839,25 @@
     })
   }
 
+  function tableCellCopyHtml(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): string {
+    if (tableCellRedacted(tableConfig, rowRef, column)) return ''
+    return tableCellClipboardHtml(tableCellValue(rowRef, column), {
+      documents: propertyDocumentOptions,
+      users: propertyUserOptions,
+    })
+  }
+
   async function copyTableCellValue(
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): Promise<void> {
-    await writeClipboardText(tableCellCopyText(rowRef, column))
+    await writeClipboardContents({
+      text: tableCellCopyText(rowRef, column),
+      html: tableCellCopyHtml(rowRef, column),
+    })
   }
 
   async function clearTableCellValue(
@@ -4814,9 +4874,10 @@
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): Promise<void> {
-    const copied = await writeClipboardText(
-      tableCellCopyText(rowRef, column),
-    )
+    const copied = await writeClipboardContents({
+      text: tableCellCopyText(rowRef, column),
+      html: tableCellCopyHtml(rowRef, column),
+    })
     if (copied) await clearTableCellValue(rowRef, column)
   }
 

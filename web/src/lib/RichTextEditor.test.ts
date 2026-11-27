@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'svelte'
-import { documentId } from './ids'
+import { documentId, userId } from './ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 import RichTextEditor from './RichTextEditor.svelte'
 
@@ -20,6 +20,17 @@ async function setup(
   const editor = await screen.findByRole('textbox', { name: 'Rich text' })
   await userEvent.click(editor)
   return { ...rendered, editor, onchange, onEnterAtEnd }
+}
+
+function clipboardEvent(type: string, data: Record<string, string>): Event {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      types: Object.keys(data),
+      getData: (format: string) => data[format] ?? '',
+    },
+  })
+  return event
 }
 
 describe('RichTextEditor', () => {
@@ -69,7 +80,6 @@ describe('RichTextEditor', () => {
       referenceValues: { [`${referenceId}||title`]: 'Resolved title' },
       onchange,
     })
-
 
     await waitFor(() => {
       const latest = onchange.mock.calls.at(-1)?.[0] ?? ''
@@ -194,6 +204,103 @@ describe('RichTextEditor', () => {
     })
   })
 
+  it('parses references and user tags copied from property displays', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000090')
+    const mentionUserId = userId('0190a000-0000-7000-8000-000000000091')
+    render(RichTextEditor, {
+      value: `<p>See <a data-doc-ref="${referenceId}" data-doc-property="title">Roadmap</a> by <button data-user-id="${mentionUserId}">@alice</button></p>`,
+      users: [{ id: mentionUserId, username: 'alice' }],
+      onchange: vi.fn(),
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+
+    await waitFor(() => {
+      expect(
+        editor.querySelector(`[data-doc-ref="${referenceId}"]`),
+      ).toBeTruthy()
+      expect(
+        editor.querySelector(`[data-user-id="${mentionUserId}"]`),
+      ).toBeTruthy()
+    })
+    expect(
+      editor.querySelector(`[data-user-id="${mentionUserId}"]`),
+    ).toHaveTextContent('@alice')
+  })
+
+  it('pastes the Planrs clipboard flavour with references and user tags', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000090')
+    const mentionUserId = userId('0190a000-0000-7000-8000-000000000091')
+    const onchange = vi.fn()
+    const { editor } = await setup({
+      value: '',
+      onchange,
+      users: [{ id: mentionUserId, username: 'alice' }],
+    })
+    const payload = JSON.stringify({
+      version: 1,
+      slice: {
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'See ' },
+              {
+                type: 'documentReference',
+                attrs: {
+                  docId: referenceId,
+                  docSection: null,
+                  docProperty: 'title',
+                  label: 'Roadmap',
+                },
+              },
+              { type: 'text', text: ' with ' },
+              {
+                type: 'userMention',
+                attrs: { userId: mentionUserId, label: 'alice' },
+              },
+            ],
+          },
+        ],
+        openStart: 0,
+        openEnd: 0,
+      },
+    })
+
+    editor.dispatchEvent(
+      clipboardEvent('paste', {
+        'text/plain': 'See Roadmap with @alice',
+        'text/html': '<p>See Roadmap with @alice</p>',
+        'application/x-planrs-rich-text+json': payload,
+      }),
+    )
+
+    await waitFor(() => {
+      const html = onchange.mock.calls.at(-1)?.[0] ?? ''
+      expect(html).toContain(`data-doc-ref="${referenceId}"`)
+      expect(html).toContain(`data-user-id="${mentionUserId}"`)
+    })
+  })
+
+  it('turns plain-text @names into user tags on paste', async () => {
+    const mentionUserId = userId('0190a000-0000-7000-8000-000000000092')
+    const onchange = vi.fn()
+    const { editor } = await setup({
+      value: '',
+      onchange,
+      users: [{ id: mentionUserId, username: 'alice' }],
+    })
+
+    editor.dispatchEvent(
+      clipboardEvent('paste', { 'text/plain': 'Hi @alice!' }),
+    )
+
+    await waitFor(() => {
+      expect(onchange.mock.calls.at(-1)?.[0] ?? '').toContain(
+        `data-user-id="${mentionUserId}"`,
+      )
+    })
+  })
+
   it('closes the reference picker when a compact checklist label blurs', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000096')
     const onblur = vi.fn()
@@ -216,7 +323,9 @@ describe('RichTextEditor', () => {
 
     await waitFor(() => expect(onblur).toHaveBeenCalled())
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Insert reference' })).toBeNull(),
+      expect(
+        screen.queryByRole('dialog', { name: 'Insert reference' }),
+      ).toBeNull(),
     )
     outside.remove()
   })
@@ -237,7 +346,9 @@ describe('RichTextEditor', () => {
     await userEvent.keyboard('{Escape}')
 
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Insert reference' })).toBeNull(),
+      expect(
+        screen.queryByRole('dialog', { name: 'Insert reference' }),
+      ).toBeNull(),
     )
   })
 
@@ -256,20 +367,30 @@ describe('RichTextEditor', () => {
     await userEvent.keyboard('{Enter}')
 
     await screen.findByRole('button', { name: '← Change' })
-    expect(screen.getByRole('dialog', { name: 'Insert reference' })).toBeTruthy()
-    expect(screen.queryByRole('textbox', { name: 'Search documents' })).toBeNull()
+    expect(
+      screen.getByRole('dialog', { name: 'Insert reference' }),
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('textbox', { name: 'Search documents' }),
+    ).toBeNull()
 
     await userEvent.keyboard('{Escape}')
 
     await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: 'Search documents' })).toBeTruthy(),
+      expect(
+        screen.getByRole('textbox', { name: 'Search documents' }),
+      ).toBeTruthy(),
     )
-    expect(screen.getByRole('dialog', { name: 'Insert reference' })).toBeTruthy()
+    expect(
+      screen.getByRole('dialog', { name: 'Insert reference' }),
+    ).toBeTruthy()
 
     await userEvent.keyboard('{Escape}')
 
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Insert reference' })).toBeNull(),
+      expect(
+        screen.queryByRole('dialog', { name: 'Insert reference' }),
+      ).toBeNull(),
     )
   })
 })

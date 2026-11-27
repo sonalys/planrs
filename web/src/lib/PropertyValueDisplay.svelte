@@ -183,6 +183,8 @@
       <a
         class="property-display-link"
         href={`#/p/${id}`}
+        data-doc-ref={id}
+        data-doc-property="title"
         onclick={(event) => {
           openReference(event, id)
         }}
@@ -196,18 +198,21 @@
     {#if userId(input) === ''}
       <span class="muted">—</span>
     {:else if onOpenUser}
+      {@const id = userId(input)}
       <button
         type="button"
         class="property-user property-user-link"
+        data-user-id={id ?? undefined}
         onclick={(event) => {
-          const id = userId(input)
           if (id) openUser(event, id)
         }}
       >
-        @{userName(userId(input))}
+        @{userName(id)}
       </button>
     {:else}
-      <span class="property-user">@{userName(userId(input))}</span>
+      <span class="property-user" data-user-id={userId(input) ?? undefined}>
+        @{userName(userId(input))}
+      </span>
     {/if}
   {:else if type === 'url' && urlValue(input) !== ''}
     <a

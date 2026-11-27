@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest'
+import { propertyValueHtml } from './properties'
+
+describe('propertyValueHtml', () => {
+  const lookups = {
+    documents: [{ id: 'doc-1', title: 'Roadmap & Plan' }],
+    users: [{ id: 'user-1', username: 'alice' }],
+  }
+
+  it('renders references as semantic document atoms', () => {
+    expect(
+      propertyValueHtml(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        lookups,
+      ),
+    ).toBe(
+      '<span data-doc-ref="doc-1" data-doc-property="title" class="document-reference">Roadmap &amp; Plan</span>',
+    )
+  })
+
+  it('renders users as mention atoms', () => {
+    expect(
+      propertyValueHtml({ type: 'user', value: { $user: 'user-1' } }, lookups),
+    ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
+  })
+
+  it('renders URLs as links and escapes plain strings', () => {
+    expect(
+      propertyValueHtml({
+        type: 'url',
+        value: 'https://example.com/?a=1&b=2',
+      }),
+    ).toBe(
+      '<a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">https://example.com/?a=1&amp;b=2</a>',
+    )
+    expect(propertyValueHtml('<unsafe>')).toBe('&lt;unsafe&gt;')
+  })
+
+  it('keeps unsafe URL schemes as text', () => {
+    expect(
+      propertyValueHtml({ type: 'url', value: 'javascript:alert(1)' }),
+    ).toBe('javascript:alert(1)')
+  })
+
+  it('formats dates like the plain text flavour', () => {
+    expect(propertyValueHtml({ type: 'date', value: '2026-11-26' })).toBe(
+      new Date('2026-11-26T00:00:00').toLocaleDateString(),
+    )
+  })
+
+  it('renders lists and dictionaries with nested references', () => {
+    expect(
+      propertyValueHtml(
+        {
+          type: 'list',
+          item_type: 'reference',
+          value: [{ $ref: 'doc-1' }, { $ref: 'missing' }],
+        },
+        lookups,
+      ),
+    ).toBe(
+      '<ul><li><span data-doc-ref="doc-1" data-doc-property="title" class="document-reference">Roadmap &amp; Plan</span></li><li><span data-doc-ref="missing" data-doc-property="title" class="document-reference">Untitled</span></li></ul>',
+    )
+    expect(
+      propertyValueHtml(
+        {
+          type: 'dict',
+          value: {
+            owner: { type: 'user', value: { $user: 'user-1' } },
+            status: 'active',
+          },
+        },
+        lookups,
+      ),
+    ).toBe(
+      '<ul><li><strong>owner</strong>: <span data-user-id="user-1" class="user-mention">@alice</span></li><li><strong>status</strong>: active</li></ul>',
+    )
+  })
+})

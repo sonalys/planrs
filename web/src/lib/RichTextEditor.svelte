@@ -18,9 +18,13 @@
   import Placeholder from '@tiptap/extension-placeholder'
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
-  import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+  import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
   import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
-  import { Decoration, DecorationSet } from '@tiptap/pm/view'
+  import {
+    Decoration,
+    DecorationSet,
+    type EditorView,
+  } from '@tiptap/pm/view'
   import StarterKit from '@tiptap/starter-kit'
   import { yCursorPlugin } from '@tiptap/y-tiptap'
   import type { Awareness } from 'y-protocols/awareness'
@@ -31,6 +35,13 @@
     isRichTextEmpty,
     normalizeRichText,
   } from './richText'
+  import {
+    clipboardTextFromSlice,
+    mentionifySlice,
+    parsePlanrsClipboard,
+    PLANRS_CLIPBOARD_MIME,
+    serializePlanrsClipboard,
+  } from './richTextClipboard'
   import {
     CIRCULAR_REFERENCE,
     REDACTED_REASON,
@@ -95,7 +106,7 @@
       }
     },
     parseHTML() {
-      return [{ tag: 'span[data-doc-ref]' }]
+      return [{ tag: '[data-doc-ref]' }]
     },
     renderHTML({ node, HTMLAttributes }) {
       const label =
@@ -326,7 +337,7 @@
       }
     },
     parseHTML() {
-      return [{ tag: 'span[data-user-id]' }]
+      return [{ tag: '[data-user-id]' }]
     },
     renderHTML({ HTMLAttributes }) {
       const label =
@@ -807,6 +818,68 @@
       return `https://${text}`
     }
     return null
+  }
+
+  /**
+   * Copy/cut with every clipboard flavour the current platform accepts:
+   * text/html for rich destinations, text/plain for plain destinations, and a
+   * lossless Planrs flavour for pasting between editors without losing
+   * references or user tags.
+   */
+  function copySelectionToClipboard(
+    view: EditorView,
+    event: ClipboardEvent,
+    cut: boolean,
+  ): boolean {
+    if (cut && !view.editable) return false
+    const { selection } = view.state
+    if (selection.empty) return false
+    const data = event.clipboardData
+    if (!data) return false
+    let serialized: ReturnType<EditorView['serializeForClipboard']>
+    try {
+      serialized = view.serializeForClipboard(selection.content())
+    } catch {
+      return false
+    }
+    event.preventDefault()
+    data.clearData()
+    data.setData('text/html', serialized.dom.innerHTML)
+    data.setData('text/plain', serialized.text)
+    try {
+      data.setData(
+        PLANRS_CLIPBOARD_MIME,
+        serializePlanrsClipboard(serialized.slice),
+      )
+    } catch {
+      // Some browsers refuse custom clipboard types. The HTML flavour still
+      // carries references and user tags, so copying keeps working.
+    }
+    if (cut) {
+      view.dispatch(
+        view.state.tr
+          .deleteSelection()
+          .scrollIntoView()
+          .setMeta('uiEvent', 'cut'),
+      )
+    }
+    return true
+  }
+
+  /**
+   * Insert a parsed clipboard slice when it fits the current selection. A
+   * block slice pasted into an inline-only editor is not always valid, so
+   * report failure and let ProseMirror fall back to the HTML flavour.
+   */
+  function insertClipboardSlice(view: EditorView, slice: Slice): boolean {
+    try {
+      const transaction = view.state.tr.replaceSelection(slice)
+      if (!transaction.docChanged) return false
+      view.dispatch(transaction.scrollIntoView())
+      return true
+    } catch {
+      return false
+    }
   }
 
   function openLinkEditor(): void {
@@ -1543,26 +1616,67 @@
       ],
       content: collaboration ? '' : normalizeRichText(value),
       editorProps: {
-        handlePaste: (view, event) => {
-          const text = event.clipboardData?.getData('text/plain') ?? ''
+        clipboardTextSerializer: (slice) =>
+          clipboardTextFromSlice(
+            slice,
+            (userId, label) =>
+              users.find((user) => user.id === userId)?.username || label,
+          ),
+        handleDOMEvents: {
+          copy: (view, event) =>
+            copySelectionToClipboard(
+              view,
+              event as ClipboardEvent,
+              false,
+            ),
+          cut: (view, event) =>
+            copySelectionToClipboard(
+              view,
+              event as ClipboardEvent,
+              true,
+            ),
+        },
+        handlePaste: (view, event, slice) => {
+          const data = event.clipboardData
+          if (!data) return false
+          const planrsSlice = parsePlanrsClipboard(
+            data.getData(PLANRS_CLIPBOARD_MIME),
+            view.state.schema,
+          )
+          if (planrsSlice && insertClipboardSlice(view, planrsSlice)) {
+            event.preventDefault()
+            return true
+          }
+          const text = data.getData('text/plain') ?? ''
+          // Rich HTML already parses into references and user tags through the
+          // node schemas, so leave it to ProseMirror.
+          if (data.getData('text/html')) return false
           const href = pastedLinkHref(text)
           const linkType = view.state.schema.marks.link
-          if (!href || !linkType) return false
-          event.preventDefault()
-          const { from, to } = view.state.selection
-          const trimmed = text.trim()
-          const transaction = view.state.tr.insertText(trimmed, from, to)
-          transaction.addMark(
-            from,
-            from + trimmed.length,
-            linkType.create({
-              href,
-              target: '_blank',
-              rel: 'noopener noreferrer nofollow',
-            }),
-          )
-          view.dispatch(transaction.scrollIntoView())
-          return true
+          if (href && linkType) {
+            event.preventDefault()
+            const { from, to } = view.state.selection
+            const trimmed = text.trim()
+            const transaction = view.state.tr.insertText(trimmed, from, to)
+            transaction.addMark(
+              from,
+              from + trimmed.length,
+              linkType.create({
+                href,
+                target: '_blank',
+                rel: 'noopener noreferrer nofollow',
+              }),
+            )
+            view.dispatch(transaction.scrollIntoView())
+            return true
+          }
+          if (view.state.selection.$from.parent.type.spec.code) return false
+          const mentionSlice = slice ? mentionifySlice(slice, users) : null
+          if (mentionSlice && insertClipboardSlice(view, mentionSlice)) {
+            event.preventDefault()
+            return true
+          }
+          return false
         },
         handleKeyDown: (view, event) => {
           if (

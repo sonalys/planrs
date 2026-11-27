@@ -6,7 +6,7 @@ import {
   type DocumentId,
   type TableRowKey,
 } from './ids'
-import { propertyInputValue } from './properties'
+import { propertyInputValue, propertyValueHtml } from './properties'
 import type {
   TableCellConfig,
   TableColumnConfig,
@@ -164,6 +164,14 @@ export function tableCellClipboardText(
 ): string {
   const text = tableCellSelectionText(value, lookups)
   return text ?? propertyInputValue(value)
+}
+
+/** Rich HTML flavour for the same cell value, keeping references and users. */
+export function tableCellClipboardHtml(
+  value: unknown,
+  lookups: SelectionTextLookups = {},
+): string {
+  return propertyValueHtml(value, lookups)
 }
 
 export function tableCellSourceId(
