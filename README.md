@@ -83,9 +83,10 @@ query summary, statement, and row counts. The same query events also include
 with `sqlx::query=debug`. Slow statements are also logged at warn level after the
 SQLx default threshold. Override the filter with `RUST_LOG`.
 
-Repository, access-check, GraphQL, HTTP handler, onboarding, seeding, maintenance,
-and WebSocket functions are instrumented as nested spans, so traces show the
-server work below each request rather than only the outer HTTP span. Time-consuming
+Repository, access-check, GraphQL, HTTP handler, onboarding, seeding, and
+maintenance functions are instrumented as nested spans, so traces show the
+server work below each request rather than only the outer HTTP span. WebSocket
+per-message and per-event spans are roots, as described below. Time-consuming
 CRDT work is instrumented too: restoring snapshot plus update tails, applying
 updates, validating and encoding state, taking snapshots, and page-section reads
 and writes each produce a `crdt.*` span below the request or repository span.
@@ -93,6 +94,17 @@ ReBAC checks produce `rebac.*` spans (engine build, access check, document and
 folder access) wrapping the underlying `authz.check` resolver span. The engine
 also emits `authz.list_objects` and `authz.list_subjects` spans from its list
 APIs.
+
+WebSocket traffic is traced per operation instead of nesting everything under
+the long-lived connection span. Each inbound client text or binary message
+produces a `ws.message` root span and starts a new trace, except awareness
+frames, which stay on the session span. Resync and access-change events produce
+a `ws.event` root span; outbound update and awareness relay stays on the
+session span and is intentionally not traced per frame. The `websocket.session`
+span covers the connection lifecycle, and its `session_id` attribute correlates
+the per-operation traces with the connection. Clients batch binary CRDT frames,
+but continuous typing still produces one trace per batch; configure sampling at
+the OTLP collector if that volume matters in production.
 
 Domain mutations emit structured audit events on the `audit` target, including
 the acting user and the affected document, user, or access relation:
@@ -123,8 +135,8 @@ closes:
 ```text
 session event=session.opened kind=auth actor_id=... username=...
 session event=session.closed kind=auth actor_id=... user_id=... username=... count=... reason=user_deleted
-session event=session.opened kind=websocket actor_id=... subject_id=...
-session event=session.closed kind=websocket actor_id=... subject_id=... duration_ms=...
+session event=session.opened kind=websocket session_id=... actor_id=... subject_id=...
+session event=session.closed kind=websocket session_id=... actor_id=... subject_id=... duration_ms=...
 ```
 
 OTLP export uses gRPC and is enabled when an endpoint is configured through the
