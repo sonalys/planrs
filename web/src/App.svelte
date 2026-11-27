@@ -221,6 +221,7 @@
     tableCellNextValue,
     tableCellPastedValue,
     tableCellRedacted as linkedTableCellRedacted,
+    tableCellReferenceDisplay,
     tableCellSelectionText,
     tableCellValueUnchanged,
     tableOwnedPageIds,
@@ -1044,9 +1045,9 @@
     error: string
   } | null>(null)
   const ownedTablePages = new Set<DocumentId>()
-  // References to pages created only to back table rows are table data, not
-  // links to user pages.
-  let tablePlainReferenceIds = $derived(
+  // Pages created only to back table rows keep normal value rendering. Every
+  // field pulled from any other page renders as a reference to that page.
+  let tableRowPageIds = $derived(
     tableOwnedPageIds(documents, tableDocValues),
   )
   let isTemplatePage = $derived(
@@ -11778,6 +11779,12 @@
   {#if config && column}
     {@const cellValue = viewTableCellValue(config, row.$ref, column)}
     {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
+    {@const cellReference = tableCellReferenceDisplay(
+      config,
+      row.$ref,
+      column,
+      tableRowPageIds,
+    )}
     {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
     {@const cellSelections = cellRedacted
       ? []
@@ -11807,7 +11814,8 @@
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           redacted={cellRedacted}
-          plainReferences={tablePlainReferenceIds}
+          referenceTarget={cellReference?.$ref ?? null}
+          referenceProperty={cellReference?.path}
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />
@@ -11824,6 +11832,12 @@
   {#if column}
     {@const cellValue = tableCellValue(row.$ref, column)}
     {@const cellRedacted = tableCellRedacted(tableConfig, row.$ref, column)}
+    {@const cellReference = tableCellReferenceDisplay(
+      tableConfig,
+      row.$ref,
+      column,
+      tableRowPageIds,
+    )}
     {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
     {@const cellSelections = cellRedacted
       ? []
@@ -11880,7 +11894,8 @@
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           redacted={cellRedacted}
-          plainReferences={tablePlainReferenceIds}
+          referenceTarget={cellReference?.$ref ?? null}
+          referenceProperty={cellReference?.path}
           onOpenDocument={(id) => void openDocumentReference(id)}
           onOpenUser={openUserProfile}
         />

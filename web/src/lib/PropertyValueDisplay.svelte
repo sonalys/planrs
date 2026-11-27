@@ -20,11 +20,14 @@
     onOpenDocument: (id: DocumentId) => void
     onOpenUser?: (id: UserId) => void
     /**
-     * Documents whose titles render as plain text instead of links. Tables use
-     * this for row pages created only to back a table row, which are table data
-     * rather than pages someone navigates to.
+     * Render the whole value as a reference to this page, with the value as its
+     * label. Tables use it for fields pulled from an existing page so every
+     * field looks navigable, whatever the column type. Pages created only to
+     * back a table row leave this unset and keep normal value rendering.
      */
-    plainReferences?: ReadonlySet<string>
+    referenceTarget?: DocumentId | null
+    /** Property path shown on the reference atom; `title` covers the page. */
+    referenceProperty?: string
     /** Hide the value entirely, for example when its source page is unreadable. */
     redacted?: boolean
   }
@@ -35,9 +38,12 @@
     users = [],
     onOpenDocument,
     onOpenUser,
-    plainReferences = new Set<string>(),
+    referenceTarget = null,
+    referenceProperty = 'title',
     redacted = false,
   }: Props = $props()
+
+  let reference = $derived(redacted ? null : referenceTarget)
 
   type PropertyType =
     | 'string'
@@ -186,7 +192,7 @@
       <span class="property-reference-redacted" title={REDACTED_REASON}>
         {REDACTED_REFERENCE}
       </span>
-    {:else if id && plainReferences.has(id)}
+    {:else if id && reference}
       <span>{documentTitle(id)}</span>
     {:else if id}
       <a
@@ -206,6 +212,11 @@
   {:else if type === 'user'}
     {#if userId(input) === ''}
       <span class="muted">—</span>
+    {:else if reference}
+      {@const id = userId(input)}
+      <span class="property-user" data-user-id={id ?? undefined}>
+        @{userName(id)}
+      </span>
     {:else if onOpenUser}
       {@const id = userId(input)}
       <button
@@ -224,15 +235,19 @@
       </span>
     {/if}
   {:else if type === 'url' && urlValue(input) !== ''}
-    <a
-      class="property-display-link"
-      href={urlValue(input)}
-      target="_blank"
-      rel="noopener noreferrer"
-      onclick={(event) => event.stopPropagation()}
-    >
-      {urlValue(input)}
-    </a>
+    {#if reference}
+      <span>{urlValue(input)}</span>
+    {:else}
+      <a
+        class="property-display-link"
+        href={urlValue(input)}
+        target="_blank"
+        rel="noopener noreferrer"
+        onclick={(event) => event.stopPropagation()}
+      >
+        {urlValue(input)}
+      </a>
+    {/if}
   {:else}
     <span class:muted={isEmpty(input)}>{scalarText(type, input) || '—'}</span>
   {/if}
@@ -280,6 +295,21 @@
   {/if}
 {/snippet}
 
-<span class="property-display">
-  {@render content()}
+<span
+  class="property-display"
+  class:property-display-reference={reference !== null}
+>
+  {#if reference}
+    <a
+      class="property-display-link"
+      href={`#/p/${reference}`}
+      data-doc-ref={reference}
+      data-doc-property={referenceProperty}
+      onclick={(event) => openReference(event, reference)}
+    >
+      {@render content()}
+    </a>
+  {:else}
+    {@render content()}
+  {/if}
 </span>

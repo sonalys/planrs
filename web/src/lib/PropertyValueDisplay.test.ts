@@ -22,19 +22,24 @@ describe('PropertyValueDisplay references', () => {
     expect(onOpenDocument).toHaveBeenCalledWith(READABLE)
   })
 
-  it('renders a scalar reference to a table-owned row page as plain text', () => {
+  it('renders any field from an existing page as a reference to it', async () => {
+    const onOpenDocument = vi.fn()
     render(PropertyValueDisplay, {
-      value: { type: 'reference', value: { $ref: ROW_PAGE } },
-      documents: [{ id: ROW_PAGE, title: 'Row page' }],
-      plainReferences: new Set<string>([ROW_PAGE]),
-      onOpenDocument: vi.fn(),
+      value: { type: 'string', value: 'Alice' },
+      documents: [{ id: READABLE, title: 'Roadmap' }],
+      referenceTarget: READABLE,
+      referenceProperty: 'owner',
+      onOpenDocument,
     })
 
-    expect(screen.getByText('Row page')).toBeInTheDocument()
-    expect(screen.queryByRole('link')).toBeNull()
+    const link = screen.getByRole('link', { name: 'Alice' })
+    expect(link).toHaveAttribute('data-doc-ref', READABLE)
+    expect(link).toHaveAttribute('data-doc-property', 'owner')
+    await userEvent.click(link)
+    expect(onOpenDocument).toHaveBeenCalledWith(READABLE)
   })
 
-  it('renders references to table-owned row pages as plain text', () => {
+  it('keeps nested values plain inside the page reference', () => {
     render(PropertyValueDisplay, {
       value: {
         type: 'list',
@@ -45,15 +50,16 @@ describe('PropertyValueDisplay references', () => {
         { id: ROW_PAGE, title: 'Row page' },
         { id: READABLE, title: 'Readable page' },
       ],
-      plainReferences: new Set<string>([ROW_PAGE]),
+      referenceTarget: READABLE,
+      referenceProperty: 'links',
       onOpenDocument: vi.fn(),
     })
 
-    expect(screen.getByText('Row page')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Row page' })).toBeNull()
-    expect(
-      screen.getByRole('link', { name: 'Readable page' }),
-    ).toHaveAttribute('data-doc-ref', READABLE)
+    const links = screen.getAllByRole('link')
+    expect(links).toHaveLength(1)
+    expect(links[0]).toHaveAttribute('data-doc-ref', READABLE)
+    expect(links[0]).toHaveTextContent('Row page')
+    expect(links[0]).toHaveTextContent('Readable page')
   })
 
   it('redacts references to documents outside the readable set', async () => {
