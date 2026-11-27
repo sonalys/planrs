@@ -61,8 +61,10 @@ fn model_declares_the_expected_relations() {
         "define admin: [user]",
         "define can_read:",
         "define can_write:",
+        "define can_create:",
         "parent->can_read",
         "parent->can_write",
+        "parent->can_create",
         "but not direct",
     ] {
         assert!(
@@ -128,6 +130,36 @@ fn folder_relations_inherit_to_descendants() {
     );
     assert!(editor.can_read_document(&doc));
     assert!(editor.can_write_document(&doc));
+}
+
+#[test]
+fn folder_editor_can_create_and_create_inherits_to_descendants() {
+    // The workspace root folder is an ordinary folder key.
+    let root_editor = member(vec![relation("editor", "folder", "workspace")], vec![]);
+    assert!(root_editor.can_create_folder("workspace"));
+    assert!(root_editor.can_create_folder("workspace/projects"));
+    assert!(root_editor.can_create_folder("workspace/projects/archive"));
+
+    // A folder editor also inherits create into child folders.
+    let nested_editor = member(
+        vec![relation("editor", "folder", "workspace/projects")],
+        vec![],
+    );
+    assert!(nested_editor.can_create_folder("workspace/projects"));
+    assert!(nested_editor.can_create_folder("workspace/projects/archive"));
+    assert!(!nested_editor.can_create_folder("workspace"));
+    assert!(!nested_editor.can_create_folder("workspace/resources"));
+
+    // Viewers read but cannot create.
+    let viewer = member(vec![relation("viewer", "folder", "workspace")], vec![]);
+    assert!(viewer.can_read_folder("workspace/projects"));
+    assert!(!viewer.can_create_folder("workspace/projects"));
+
+    // The role label alone and public mode grant nothing.
+    let role_only = AccessControl::new(Role::Admin, vec![], []);
+    assert!(!role_only.can_create_folder("workspace"));
+    let public = AccessControl::new(Role::Public, vec![], []);
+    assert!(!public.can_create_folder("workspace"));
 }
 
 #[test]

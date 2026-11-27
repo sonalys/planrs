@@ -42,6 +42,29 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ShareDialog', () => {
+  it('labels folder editors as able to create and edit pages', () => {
+    setup({
+      shareTarget: {
+        kind: 'folder',
+        id: folderKey('workspace'),
+        label: 'Workspace',
+      },
+      relations: { [bob]: 'editor' },
+    })
+
+    const bobSelect = screen.getByRole('combobox', {
+      name: 'Role for bob',
+    })
+    expect(
+      within(bobSelect).getByRole('option', {
+        name: 'Can create and edit',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Editors can create new pages and edit existing ones/),
+    ).toBeInTheDocument()
+  })
+
   it('shows general access and the people with direct grants', () => {
     setup({ relations: { [bob]: 'editor' } })
 

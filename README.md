@@ -297,11 +297,12 @@ mutation {
 }
 ```
 
-Relations are grants: `viewer` (read), `editor` (read + write), `owner` (write
-plus sharing control), and `admin` on the workspace system resource. A subject
-can also be a workspace role: `role:member` applies a grant to every member,
-and `role:admin` carries the workspace admin grants. Role and user grants are
-combined; there is no deny relation. To remove access, remove the grant.
+Relations are grants: `viewer` (read), `editor` (read, write, and create
+documents in a folder), `owner` (write plus sharing control), and `admin` on the
+workspace system resource. A subject can also be a workspace role:
+`role:member` applies a grant to every member, and `role:admin` carries the
+workspace admin grants. Role and user grants are combined; there is no deny
+relation. To remove access, remove the grant.
 
 Public link access uses the wildcard subject `*`:
 
@@ -336,7 +337,10 @@ Resolution rules:
    even when the inherited grant is stronger. With no direct grant, folder and
    parent grants combine. There is no explicit deny.
 2. Folder access is inherited by descendants using the `folder` property key
-   path (`workspace/projects` inherits from `workspace`).
+   path (`workspace/projects` inherits from `workspace`). Folder `editor` is
+   also the create capability: it allows creating documents in that folder and
+   every descendant folder, including the workspace root folder. `viewer`
+   grants read access without creation.
 3. The `owner` relation always grants write access to the author. Every
    document has exactly one owner, and that owner can transfer ownership to
    another user; deleting the owner relation is rejected.
@@ -367,10 +371,13 @@ Document list responses are filtered to readable documents. Property updates,
 trash/restore, document events, and WebSocket subscriptions enforce the same
 rules. A WebSocket re-checks write access at most every two seconds and revalidates
 active subscriptions when access relations change, so revoked readers/writers
-are dropped promptly without polling every subscription. Creating a page requires write access to its folder or
-parent page; creating a checklist page requires write access to the page that
-owns the checklist. Folder creation, renaming, deletion, and index changes
-require admin.
+are dropped promptly without polling every subscription. Creating a page
+requires folder `editor` access to its folder (inherited by descendant folders
+and the workspace root folder) or write access to its parent page; creating a
+checklist page requires write access to the page that owns the checklist. The
+web client uses the same `can_create` capability to disable creation controls
+where the caller cannot add pages. Folder creation, renaming, deletion, and
+index changes require admin.
 
 New user management endpoints require admin. A user may still update their
 own username/password from Settings.

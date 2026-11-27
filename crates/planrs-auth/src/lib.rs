@@ -22,6 +22,7 @@ pub mod relation {
     pub const ADMIN: &str = "admin";
     pub const CAN_READ: &str = "can_read";
     pub const CAN_WRITE: &str = "can_write";
+    pub const CAN_CREATE: &str = "can_create";
     pub const PARENT: &str = "parent";
     pub const FOLDER: &str = "folder";
 }
@@ -55,6 +56,11 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// is reserved for parentless checklist documents that authenticated users can
 /// still edit. Workspace-wide management capabilities live on the system
 /// resource, so admins also need relation grants rather than code bypasses.
+///
+/// Folder `editor` carries both capabilities: it can create new documents in
+/// the folder and edit existing ones. The separate `can_create` relation keeps
+/// the creation capability explicit so the server and the client can gate
+/// creation without implying folder write access for future grant types.
 pub const AUTH_MODEL: &str = r#"model
   schema 1.1
 
@@ -71,6 +77,7 @@ type folder
     define editor: [user]
     define can_read: viewer or editor or parent->can_read
     define can_write: editor or parent->can_write
+    define can_create: editor or parent->can_create
 
 type document
   relations
@@ -368,6 +375,29 @@ impl AccessControl {
 
     pub fn can_write_folder(&self, key: &str) -> bool {
         self.folder_access(key).can_write()
+    }
+
+    /// Whether the principal may create a new document in this folder.
+    ///
+    /// Folder `editor` grants creation as well as editing, and the capability
+    /// is inherited by descendant folders. The dedicated check keeps creation
+    /// independent from document write access so callers do not have to infer
+    /// it from [`AccessLevel`].
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
+    )]
+    pub fn can_create_folder(&self, key: &str) -> bool {
+        let key = normalize_folder(key);
+        if key.is_empty() {
+            return false;
+        }
+        self.check(
+            &principal(),
+            relation::CAN_CREATE,
+            &AuthzObject::new(object::FOLDER, folder_id(&key)),
+            &folder_parent_tuples(&key),
+        )
     }
 
     #[cfg_attr(
@@ -716,6 +746,11 @@ mod wasm {
         #[wasm_bindgen(js_name = canWriteFolder)]
         pub fn can_write_folder(&self, key: &str) -> bool {
             self.inner.can_write_folder(key)
+        }
+
+        #[wasm_bindgen(js_name = canCreateFolder)]
+        pub fn can_create_folder(&self, key: &str) -> bool {
+            self.inner.can_create_folder(key)
         }
     }
 

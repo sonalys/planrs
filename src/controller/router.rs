@@ -692,6 +692,16 @@ fn folder_access(
     AccessControl::new(principal.role, relations.to_vec(), []).folder_access(key)
 }
 
+/// Folder `editor` is the create permission: it allows adding documents to the
+/// folder and is inherited by descendant folder keys.
+fn can_create_in_folder(
+    principal: &AccessPrincipal,
+    relations: &[crate::auth::AccessRelation],
+    key: &str,
+) -> bool {
+    AccessControl::new(principal.role, relations.to_vec(), []).can_create_folder(key)
+}
+
 /// Builds the principal's relation snapshot without document metadata. Used
 /// for workspace-wide capabilities so checks go through the same ReBAC engine
 /// as document access.
@@ -1003,7 +1013,7 @@ async fn create_document_service(
         let relations = effective_relations(state, principal)
             .await
             .map_err(service_backend)?;
-        if !folder_access(principal, &relations, folder).can_write() {
+        if !can_create_in_folder(principal, &relations, folder) {
             return Err(ServiceError::Forbidden);
         }
     } else if let Some(parent) = properties.get("parent").and_then(Value::as_str) {
@@ -6465,6 +6475,111 @@ mod tests {
             .await
             .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn folder_editors_can_create_pages_in_root_and_subfolders() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let root_editor_id = UserId::new();
+        let nested_editor_id = UserId::new();
+        let viewer_id = UserId::new();
+        let root_editor = member_principal(root_editor_id);
+        let nested_editor = member_principal(nested_editor_id);
+        let viewer = member_principal(viewer_id);
+
+        // `editor` on the workspace root is the create permission for the root
+        // folder and every descendant folder.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(root_editor_id),
+                "folder",
+                "workspace",
+                "editor",
+            )
+            .await
+            .unwrap();
+
+        for properties in [
+            json!({ "content_type": "page", "folder": "workspace" }),
+            json!({ "content_type": "page", "folder": "workspace/projects" }),
+            json!({ "content_type": "page", "folder": "workspace/projects/archive" }),
+        ] {
+            assert!(
+                create_document_service(&state, &root_editor, properties)
+                    .await
+                    .is_ok()
+            );
+        }
+
+        // An editor on one folder can create there and below it, but not in
+        // the root or a sibling folder.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(nested_editor_id),
+                "folder",
+                "workspace/projects",
+                "editor",
+            )
+            .await
+            .unwrap();
+        assert!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": "workspace/projects" })
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": "workspace/projects/archive" })
+            )
+            .await
+            .is_ok()
+        );
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": "workspace" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &nested_editor,
+                json!({ "content_type": "page", "folder": "workspace/resources" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // Read access alone never allows creation.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(viewer_id), "folder", "workspace", "viewer")
+            .await
+            .unwrap();
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &viewer,
+                json!({ "content_type": "page", "folder": "workspace" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
     }
 
     #[tokio::test]

@@ -130,7 +130,7 @@
       <h2>Share “{shareTarget.label}”</h2>
       <p class="muted small">
         {shareTarget.kind === 'folder'
-          ? 'Folder access is inherited by subfolders and pages.'
+          ? 'Folder access is inherited by subfolders and pages. Editors can create new pages and edit existing ones.'
           : 'Access comes from relations. Authors always keep write access.'}
       </p>
     </div>
@@ -193,6 +193,7 @@
     <ShareOptions
       {users}
       {relations}
+      targetKind={shareTarget.kind}
       {roles}
       {currentUserId}
       {saving}

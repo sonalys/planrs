@@ -153,4 +153,47 @@ describe('resolved folder tree visibility', () => {
     expect(readable).toEqual([])
     expect(resolveFolderTree(TREE, readable).resolvedPageIds).toEqual([])
   })
+
+  it('allows folder editors to create pages in that folder and below', async () => {
+    await initWasm()
+    const control = createDocumentAccessControl('member', RELATIONS, [])
+    expect(control).not.toBeNull()
+    expect(control?.canCreateFolder('workspace/public')).toBe(true)
+    expect(control?.canCreateFolder('workspace/public/archive')).toBe(true)
+    expect(control?.canCreateFolder('workspace')).toBe(false)
+    expect(control?.canCreateFolder('workspace/restricted')).toBe(false)
+
+    const rootEditor = createDocumentAccessControl(
+      'member',
+      [
+        {
+          subject_id: MEMBER,
+          object_type: 'folder',
+          object_id: folderKey('workspace'),
+          relation: 'editor',
+        },
+      ],
+      [],
+    )
+    expect(rootEditor?.canCreateFolder('workspace')).toBe(true)
+    expect(rootEditor?.canCreateFolder('workspace/restricted/child')).toBe(true)
+  })
+
+  it('never grants creation to viewers', async () => {
+    await initWasm()
+    const control = createDocumentAccessControl(
+      'member',
+      [
+        {
+          subject_id: MEMBER,
+          object_type: 'folder',
+          object_id: folderKey('workspace'),
+          relation: 'viewer',
+        },
+      ],
+      [],
+    )
+    expect(control?.canCreateFolder('workspace')).toBe(false)
+    expect(control?.canCreateFolder('workspace/public')).toBe(false)
+  })
 })

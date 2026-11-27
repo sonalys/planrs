@@ -2649,12 +2649,12 @@
       : pageCanWrite
   }
 
-  function canWriteFolderKey(key: string | null | undefined): boolean {
+  function canCreateFolderKey(key: string | null | undefined): boolean {
     if (!key) return false
     const control = createAccessControl()
     if (!control) return false
     try {
-      return control.canWriteFolder(key)
+      return control.canCreateFolder(key)
     } catch {
       return false
     }
@@ -10308,7 +10308,7 @@
       writable: isAdmin || canWriteReference(pageId),
       canCreatePage:
         !!folder &&
-        canWriteFolderKey(folder.filter.folder) &&
+        canCreateFolderKey(folder.filter.folder) &&
         !creatingPage,
     })
   }
@@ -10317,7 +10317,7 @@
     return folderMenuAvailable({
       admin: isAdmin,
       canCreatePage:
-        canWriteFolderKey(folder.filter.folder) && !creatingPage,
+        canCreateFolderKey(folder.filter.folder) && !creatingPage,
     })
   }
 
@@ -10353,6 +10353,21 @@
   ): Promise<void> {
     const source = documents.find((document) => document.id === id)
     if (!source) throw new Error('The source page is not loaded')
+    const sourceFolder =
+      typeof source.properties?.folder === 'string'
+        ? source.properties.folder
+        : null
+    const targetFolder =
+      typeof propertiesOverride?.folder === 'string'
+        ? propertiesOverride.folder
+        : sourceFolder
+    if (targetFolder ? !canCreateFolderKey(targetFolder) : !isAdmin) {
+      throw new Error(
+        targetFolder
+          ? `You do not have permission to create pages in ${targetFolder}.`
+          : 'You do not have permission to create pages at the workspace root.',
+      )
+    }
     const state = await readPageState(id)
     const sourceDocument = new WasmCrdtDocument()
     sourceDocument.loadSnapshot(state)
@@ -10876,6 +10891,10 @@
       targetFolder ?? selectedFolder ?? firstFolderWithFilter(pageTree)
     if (!folder) {
       editorError = 'The page index has no folder with a filter'
+      return
+    }
+    if (!canCreateFolderKey(folder.filter.folder)) {
+      editorError = `You do not have permission to create pages in ${folder.name}.`
       return
     }
     creatingPage = true
@@ -12313,7 +12332,7 @@
           onclick={() => void newPage()}
           disabled={creatingPage ||
             !selectedFolder ||
-            !canWriteFolderKey(selectedFolder.filter.folder)}
+            !canCreateFolderKey(selectedFolder.filter.folder)}
         >
           <span class="plus">+</span>
           <span>{creatingPage ? 'Creating page…' : 'New page'}</span>
@@ -12963,7 +12982,8 @@
                 <button
                   class="folder-view-new"
                   onclick={() => void newPage()}
-                  disabled={creatingPage}
+                  disabled={creatingPage ||
+                    !canCreateFolderKey(selectedFolder.filter.folder)}
                 >
                   + New page
                 </button>
@@ -13854,7 +13874,7 @@
         pageWritable && renamingPageId !== target.pageId}
       {@const canCreatePageHere =
         !!pageFolder &&
-        canWriteFolderKey(pageFolder.filter.folder) &&
+        canCreateFolderKey(pageFolder.filter.folder) &&
         !creatingPage}
       {#if canRenamePage}
         <button
@@ -14034,7 +14054,7 @@
       {@const folder = findFolderById(pageTree, target.folderId)}
       {@const canNewPage =
         !!folder &&
-        canWriteFolderKey(folder.filter.folder) &&
+        canCreateFolderKey(folder.filter.folder) &&
         !creatingPage}
       {@const canNewSubfolder =
         isAdmin && !!folder &&
@@ -14136,7 +14156,7 @@
     {:else}
       {@const canNewPage =
         !!selectedFolder &&
-        canWriteFolderKey(selectedFolder.filter.folder) &&
+        canCreateFolderKey(selectedFolder.filter.folder) &&
         !creatingPage}
       {@const canNewFolder = isAdmin && indexReady}
       {@const canSelectAll = sidebarRows.length > 0}
@@ -14902,7 +14922,9 @@ bun run dev</pre>
           <p class="muted small">{orphanStatus}</p>
         {/if}
         <div class="row wrap">
-          <button onclick={() => void newPage()} disabled={creatingPage}>
+          <button onclick={() => void newPage()} disabled={creatingPage ||
+            !selectedFolder ||
+            !canCreateFolderKey(selectedFolder.filter.folder)}>
             New page
           </button>
           <button
