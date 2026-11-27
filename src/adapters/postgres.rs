@@ -490,17 +490,23 @@ impl InvitationRepository for PostgresRepository {
         id: InvitationId,
         code_hash: &str,
         role: &str,
+        username: Option<&str>,
+        username_pinned: bool,
         created_by: UserId,
         expires_at: DateTime<Utc>,
     ) -> Result<Invitation, String> {
         let row = sqlx::query(
-            "INSERT INTO invitations (id, code_hash, role, created_by, expires_at) \
-             VALUES ($1, $2, $3, $4, $5) \
-             RETURNING id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at",
+            "INSERT INTO invitations \
+                (id, code_hash, role, username, username_pinned, created_by, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             RETURNING id, role, username, username_pinned, created_by, created_at, expires_at, \
+                       used_at, used_by, revoked_at, archived_at",
         )
         .bind(id.as_uuid())
         .bind(code_hash)
         .bind(role)
+        .bind(username)
+        .bind(username_pinned)
         .bind(created_by.as_uuid())
         .bind(expires_at)
         .fetch_one(&self.pool)
@@ -512,8 +518,9 @@ impl InvitationRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_invitations(&self) -> Result<Vec<Invitation>, String> {
         let rows = sqlx::query(
-            "SELECT id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at \
-             FROM invitations ORDER BY created_at DESC",
+            "SELECT id, role, username, username_pinned, created_by, created_at, expires_at, \
+                    used_at, used_by, revoked_at, archived_at \
+             FROM invitations WHERE archived_at IS NULL ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
         .await
@@ -524,7 +531,8 @@ impl InvitationRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn find_invitation_by_code(&self, code_hash: &str) -> Result<Option<Invitation>, String> {
         let row = sqlx::query(
-            "SELECT id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at \
+            "SELECT id, role, username, username_pinned, created_by, created_at, expires_at, \
+                    used_at, used_by, revoked_at, archived_at \
              FROM invitations WHERE code_hash = $1",
         )
         .bind(code_hash)
@@ -544,7 +552,8 @@ impl InvitationRepository for PostgresRepository {
             "UPDATE invitations SET used_at = now(), used_by = $2 \
              WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL \
                AND expires_at > now() \
-             RETURNING id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at",
+             RETURNING id, role, username, username_pinned, created_by, created_at, expires_at, \
+                       used_at, used_by, revoked_at, archived_at",
         )
         .bind(code_hash)
         .bind(user_id.as_uuid())
@@ -554,7 +563,6 @@ impl InvitationRepository for PostgresRepository {
         row.as_ref().map(invitation_from_row).transpose()
     }
 
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String> {
         sqlx::query(
@@ -568,18 +576,34 @@ impl InvitationRepository for PostgresRepository {
         .map(|result| result.rows_affected() > 0)
         .map_err(|error| format!("Failed to revoke invitation: {error}"))
     }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn archive_invitation(&self, id: InvitationId) -> Result<bool, String> {
+        sqlx::query(
+            "UPDATE invitations SET archived_at = now() \
+             WHERE id = $1 AND archived_at IS NULL",
+        )
+        .bind(id.as_uuid())
+        .execute(&self.pool)
+        .await
+        .map(|result| result.rows_affected() > 0)
+        .map_err(|error| format!("Failed to archive invitation: {error}"))
+    }
 }
 
 fn invitation_from_row(row: &PgRow) -> Result<Invitation, String> {
     Ok(Invitation {
         id: InvitationId::from(row.get::<Uuid, _>("id")),
         role: row.get("role"),
+        username: row.get("username"),
+        username_pinned: row.get("username_pinned"),
         created_by: user_id_from_row(row, "created_by")?,
         created_at: row.get("created_at"),
         expires_at: row.get("expires_at"),
         used_at: row.get("used_at"),
         used_by: optional_user_id_from_row(row, "used_by")?,
         revoked_at: row.get("revoked_at"),
+        archived_at: row.get("archived_at"),
     })
 }
 

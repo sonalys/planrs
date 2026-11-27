@@ -168,7 +168,11 @@ export const api = {
     return invitations.map(parseInvitation)
   },
 
-  async createInvitation(role: string): Promise<CreatedInvitation> {
+  async createInvitation(
+    role: string,
+    username: string | null = null,
+    pinUsername = false,
+  ): Promise<CreatedInvitation> {
     const created = await jsonRequest<{
       invitation: Omit<InvitationSummary, 'created_by' | 'used_by'> & {
         created_by: string
@@ -177,7 +181,11 @@ export const api = {
       code: string
     }>('/api/invitations', {
       method: 'POST',
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({
+        role,
+        username: username?.trim() || null,
+        pin_username: pinUsername,
+      }),
     })
     return parseCreatedInvitation(created)
   },
@@ -187,6 +195,20 @@ export const api = {
       `/api/invitations/${encodeURIComponent(id)}`,
       {
         method: 'DELETE',
+        credentials: 'include',
+      },
+    )
+    if (!response.ok) {
+      const text = await response.text()
+      throw new ApiError(response.status, text || response.statusText)
+    }
+  },
+
+  async archiveInvitation(id: string): Promise<void> {
+    const response = await fetch(
+      `/api/invitations/${encodeURIComponent(id)}/archive`,
+      {
+        method: 'POST',
         credentials: 'include',
       },
     )

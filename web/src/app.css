@@ -4719,6 +4719,29 @@ tr.property-editing td {
   border-color: var(--bad);
 }
 
+.login-card input:disabled {
+  color: var(--muted);
+  background: var(--hover);
+  border-color: var(--border);
+  -webkit-text-fill-color: var(--muted);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .app-shell.auth-mode .login-card {
+    width: 100%;
+    min-height: 100%;
+    margin: 0;
+    padding: 32px 20px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    justify-content: center;
+  }
+}
+
 .field-error {
   min-height: 13px;
   color: var(--bad);
@@ -5866,10 +5889,11 @@ button:disabled {
   min-width: 0;
 }
 
-.settings-content input,
+.settings-content input:not([type='checkbox']):not([type='radio']),
 .settings-content select {
   width: 100%;
-  padding: 7px 9px;
+  height: 35px;
+  padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg);
@@ -5910,6 +5934,24 @@ button:disabled {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.settings-password-form label.settings-checkbox {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.settings-checkbox input {
+  width: auto;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .invitation-created {
@@ -6212,6 +6254,11 @@ button:disabled {
   font-size: 11px;
 }
 
+.invitation-meta strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .invitation-meta-dot {
   opacity: 0.6;
 }
@@ -6221,6 +6268,52 @@ button:disabled {
   align-items: center;
   flex: none;
   gap: 6px;
+}
+
+.invitation-group + .invitation-group {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.invitation-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.invitation-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.invitation-group > summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+
+.invitation-group[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.invitation-group > summary:hover {
+  color: var(--text);
+}
+
+.invitation-group > .invitation-list {
+  margin-top: 8px;
 }
 
 .user-main {

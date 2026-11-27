@@ -115,6 +115,10 @@ fn app_with_state(state: Arc<AppState>) -> Router {
             get(list_invitations).post(create_invitation),
         )
         .route("/invitations/{invitation_id}", delete(revoke_invitation))
+        .route(
+            "/invitations/{invitation_id}/archive",
+            post(archive_invitation),
+        )
         .route("/invitations/code/{code}", get(get_invitation))
         .route("/invitations/code/{code}/accept", post(accept_invitation))
         .route("/graphql", post(execute_graphql))
@@ -407,6 +411,9 @@ async fn create_user(
     if username.is_empty() {
         return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
     }
+    if !valid_username(&username) {
+        return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
+    }
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
@@ -523,6 +530,9 @@ async fn update_user(
             let username = username.trim().to_string();
             if username.is_empty() {
                 return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
+            }
+            if !valid_username(&username) {
+                return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
             }
             username
         }
@@ -707,6 +717,14 @@ async fn delete_user(
 }
 
 const INVITATION_LIFETIME_DAYS: i64 = 7;
+const USERNAME_RULE: &str = "Use only letters, numbers, hyphens, and underscores";
+
+fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
 
 #[derive(serde::Serialize)]
 struct SetupStatus {
@@ -749,6 +767,9 @@ async fn create_initial_admin(
     let username = payload.username.trim().to_string();
     if username.is_empty() {
         return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
+    }
+    if !valid_username(&username) {
+        return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
     }
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
@@ -855,6 +876,10 @@ async fn create_initial_admin(
 #[derive(serde::Deserialize)]
 struct CreateInvitationRequest {
     role: String,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    pin_username: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -904,6 +929,19 @@ async fn create_invitation(
         }
     }
 
+    let username = payload
+        .username
+        .map(|username| username.trim().to_string())
+        .filter(|username| !username.is_empty());
+    if payload.pin_username && username.is_none() {
+        return (StatusCode::BAD_REQUEST, "A pinned username is required").into_response();
+    }
+    if let Some(username) = username.as_deref()
+        && !valid_username(username)
+    {
+        return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
+    }
+
     let code = Alphanumeric.sample_string(&mut rand::rng(), 32);
     let expires_at = chrono::Utc::now() + chrono::Duration::days(INVITATION_LIFETIME_DAYS);
     let invitation = match state
@@ -913,6 +951,8 @@ async fn create_invitation(
             InvitationId::new(),
             &hash_invitation_code(&code),
             &role,
+            username.as_deref(),
+            payload.pin_username,
             user.user_id,
             expires_at,
         )
@@ -930,6 +970,8 @@ async fn create_invitation(
         actor_id = %user.user_id,
         invitation_id = %invitation.id,
         role = %role,
+        username = invitation.username.as_deref().unwrap_or(""),
+        username_pinned = invitation.username_pinned,
         expires_at = %invitation.expires_at,
         "Created invitation"
     );
@@ -1005,6 +1047,44 @@ async fn revoke_invitation(
     }
 }
 
+#[tracing::instrument(name = "http.archive_invitation", skip_all)]
+async fn archive_invitation(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path(invitation_id): Path<InvitationId>,
+) -> Response {
+    let Some(Extension(user)) = user else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
+    }
+    match state
+        .dependencies
+        .invitation_repository
+        .archive_invitation(invitation_id)
+        .await
+    {
+        Ok(true) => {
+            tracing::info!(
+                target: "audit",
+                event = "invitation.archived",
+                actor_id = %user.user_id,
+                invitation_id = %invitation_id,
+                "Archived invitation"
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to archive invitation");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 #[tracing::instrument(name = "http.get_invitation", skip_all)]
 async fn get_invitation(State(state): State<Arc<AppState>>, Path(code): Path<String>) -> Response {
     let invitation = match state
@@ -1024,6 +1104,8 @@ async fn get_invitation(State(state): State<Arc<AppState>>, Path(code): Path<Str
     };
     Json(serde_json::json!({
         "role": invitation.role,
+        "username": invitation.username,
+        "username_pinned": invitation.username_pinned,
         "expires_at": invitation.expires_at,
     }))
     .into_response()
@@ -1041,10 +1123,6 @@ async fn accept_invitation(
     Path(code): Path<String>,
     Json(payload): Json<AcceptInvitationRequest>,
 ) -> Response {
-    let username = payload.username.trim().to_string();
-    if username.is_empty() {
-        return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
-    }
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
@@ -1064,6 +1142,18 @@ async fn accept_invitation(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+
+    let username = if invitation.username_pinned {
+        invitation.username.clone().unwrap_or_default()
+    } else {
+        payload.username.trim().to_string()
+    };
+    if username.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
+    }
+    if !valid_username(&username) {
+        return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
+    }
 
     let user = ports::repository::User::builder()
         .username(username.clone())
@@ -5270,6 +5360,8 @@ mod tests {
             caller.clone(),
             Json(CreateInvitationRequest {
                 role: "member".to_string(),
+                username: None,
+                pin_username: false,
             }),
         )
         .await;
@@ -5328,6 +5420,8 @@ mod tests {
             caller.clone(),
             Json(CreateInvitationRequest {
                 role: "admin".to_string(),
+                username: None,
+                pin_username: false,
             }),
         )
         .await;
@@ -5359,6 +5453,8 @@ mod tests {
                 InvitationId::new(),
                 &hash_invitation_code(expired_code),
                 "member",
+                None,
+                false,
                 admin_id,
                 chrono::Utc::now() - chrono::Duration::days(1),
             )
@@ -5384,6 +5480,8 @@ mod tests {
             caller.clone(),
             Json(CreateInvitationRequest {
                 role: "member".to_string(),
+                username: None,
+                pin_username: false,
             }),
         )
         .await;
@@ -5411,13 +5509,54 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::CREATED);
 
+        // A pinned username is carried by the invitation and wins over any
+        // username submitted by the visitor.
+        let response = create_invitation(
+            State(state.clone()),
+            caller.clone(),
+            Json(CreateInvitationRequest {
+                role: "member".to_string(),
+                username: Some("pinned_user".to_string()),
+                pin_username: true,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(created["invitation"]["username"], "pinned_user");
+        assert_eq!(created["invitation"]["username_pinned"], true);
+        let pinned_code = created["code"].as_str().unwrap().to_string();
+        let response = get_invitation(State(state.clone()), Path(pinned_code.clone())).await;
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let details: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(details["username"], "pinned_user");
+        assert_eq!(details["username_pinned"], true);
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(pinned_code),
+            Json(AcceptInvitationRequest {
+                username: "ignored_name".to_string(),
+                password: "pinned-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created_user: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(created_user["username"], "pinned_user");
+
+        let response =
+            archive_invitation(State(state.clone()), caller.clone(), Path(invitation_id)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
         let response = list_invitations(State(state.clone()), caller).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let invitations: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(invitations.as_array().unwrap().len(), 4);
         assert!(
-            invitations
+            !invitations
                 .as_array()
                 .unwrap()
                 .iter()
@@ -5441,6 +5580,8 @@ mod tests {
             authenticated(member_id, "member", "member"),
             Json(CreateInvitationRequest {
                 role: "admin".to_string(),
+                username: None,
+                pin_username: false,
             }),
         )
         .await;

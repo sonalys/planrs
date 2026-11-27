@@ -347,18 +347,23 @@ impl InvitationRepository for InMemoryInvitationRepository {
         id: InvitationId,
         code_hash: &str,
         role: &str,
+        username: Option<&str>,
+        username_pinned: bool,
         created_by: UserId,
         expires_at: DateTime<Utc>,
     ) -> Result<Invitation, String> {
         let invitation = Invitation {
             id,
             role: role.to_string(),
+            username: username.map(str::to_string),
+            username_pinned,
             created_by,
             created_at: Utc::now(),
             expires_at,
             used_at: None,
             used_by: None,
             revoked_at: None,
+            archived_at: None,
         };
         self.invitations.lock().await.push(StoredInvitation {
             code_hash: code_hash.to_string(),
@@ -373,6 +378,7 @@ impl InvitationRepository for InMemoryInvitationRepository {
             .lock()
             .await
             .iter()
+            .filter(|stored| stored.invitation.archived_at.is_none())
             .map(|stored| stored.invitation.clone())
             .collect::<Vec<_>>();
         invitations.sort_by_key(|invitation| std::cmp::Reverse(invitation.created_at));
@@ -423,6 +429,21 @@ impl InvitationRepository for InMemoryInvitationRepository {
             return Ok(false);
         }
         stored.invitation.revoked_at = Some(now);
+        Ok(true)
+    }
+
+    async fn archive_invitation(&self, id: InvitationId) -> Result<bool, String> {
+        let mut invitations = self.invitations.lock().await;
+        let Some(stored) = invitations
+            .iter_mut()
+            .find(|stored| stored.invitation.id == id)
+        else {
+            return Ok(false);
+        };
+        if stored.invitation.archived_at.is_some() {
+            return Ok(false);
+        }
+        stored.invitation.archived_at = Some(Utc::now());
         Ok(true)
     }
 }

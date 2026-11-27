@@ -439,6 +439,7 @@
   let invitationLoading = $state(false)
   let invitationError = $state('')
   let invitationUsername = $state('')
+  let invitationUsernamePinned = $state(false)
   let invitationPassword = $state('')
   let invitationPasswordConfirm = $state('')
   let invitationUsernameError = $state('')
@@ -652,11 +653,24 @@
     })
   })
   let inviteRoleDraft = $state('member')
+  let inviteUsernameDraft = $state('')
+  let pinInviteUsername = $state(false)
   let creatingInvitation = $state(false)
   let invitations = $state<InvitationSummary[]>([])
+  let activeInvitations = $derived(
+    invitations.filter(
+      (invitation) => invitationStatus(invitation) === 'Active',
+    ),
+  )
+  let pastInvitations = $derived(
+    invitations.filter(
+      (invitation) => invitationStatus(invitation) !== 'Active',
+    ),
+  )
   let invitationsLoading = $state(false)
   let invitationsError = $state('')
   let invitationNotice = $state('')
+  let archivingInvitationId = $state<string | null>(null)
   let createdInvitation = $state<CreatedInvitation | null>(null)
   let createdInvitationLink = $state('')
   let editingUser = $state<{
@@ -3809,6 +3823,7 @@
     if (invite) {
       invitationCode = invite
       invitationUsername = ''
+      invitationUsernamePinned = false
       invitationPassword = ''
       invitationPasswordConfirm = ''
       invitationUsernameError = ''
@@ -9827,6 +9842,13 @@
     return label === '' ? 'Member' : label.charAt(0).toUpperCase() + label.slice(1)
   }
 
+  const USERNAME_RULE =
+    'Use only letters, numbers, hyphens, and underscores'
+
+  function validUsername(value: string): boolean {
+    return /^[A-Za-z0-9_-]+$/.test(value)
+  }
+
   function setManagedUsers(next: UserSummary[]): void {
     managedUsers = next
     cacheJson('userSummaries', next)
@@ -9935,16 +9957,33 @@
       invitationsError = 'Creating an invitation needs a connection.'
       return
     }
+    const username = inviteUsernameDraft.trim()
+    if (pinInviteUsername && username === '') {
+      invitationsError = 'Enter a username before pinning it.'
+      return
+    }
+    if (username !== '' && !validUsername(username)) {
+      invitationsError = USERNAME_RULE
+      return
+    }
     creatingInvitation = true
     invitationsError = ''
     invitationNotice = ''
     createdInvitation = null
     createdInvitationLink = ''
     try {
-      const created = await api.createInvitation(inviteRoleDraft)
+      const created = await api.createInvitation(
+        inviteRoleDraft,
+        username === '' ? null : username,
+        pinInviteUsername,
+      )
+      inviteUsernameDraft = ''
+      pinInviteUsername = false
       createdInvitation = created
       createdInvitationLink = invitationLink(created.code, location.origin)
-      invitationNotice = `Invitation link ready for the ${created.invitation.role} role.`
+      invitationNotice = created.invitation.username
+        ? `Invitation link ready with username ${created.invitation.username}.`
+        : `Invitation link ready for the ${created.invitation.role} role.`
       await loadInvitations()
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -10001,6 +10040,33 @@
             return
           }
           invitationsError = errorText(error)
+        }
+      },
+    })
+  }
+
+  function archiveInvitation(invitation: InvitationSummary): void {
+    requestConfirm({
+      title: 'Archive this invitation?',
+      message:
+        'It will be hidden from this list. The member and their history stay untouched.',
+      confirmLabel: 'Archive',
+      action: async () => {
+        archivingInvitationId = invitation.id
+        try {
+          await api.archiveInvitation(invitation.id)
+          invitations = invitations.filter(
+            (entry) => entry.id !== invitation.id,
+          )
+          invitationNotice = 'Invitation archived.'
+        } catch (error) {
+          if (handleUnauthorized(error)) {
+            closeSettings()
+            return
+          }
+          invitationsError = errorText(error)
+        } finally {
+          archivingInvitationId = null
         }
       },
     })
@@ -11628,8 +11694,13 @@
   }
 
   function validateSetupFields(): boolean {
+    const username = setupUsername.trim()
     setupUsernameError =
-      setupUsername.trim() === '' ? 'Enter a username.' : ''
+      username === ''
+        ? 'Enter a username.'
+        : !validUsername(username)
+          ? USERNAME_RULE
+          : ''
     setupPasswordError =
       setupPassword.length < 8 ? 'Use at least 8 characters.' : ''
     setupPasswordConfirmError =
@@ -11673,7 +11744,9 @@
     invitationLoading = true
     invitationError = ''
     try {
-      await api.getInvitation(code)
+      const details = await api.getInvitation(code)
+      invitationUsername = details.username ?? ''
+      invitationUsernamePinned = details.username_pinned
     } catch (error) {
       invitationError =
         error instanceof ApiError && (error.status === 404 || error.status === 410)
@@ -11687,8 +11760,13 @@
   }
 
   function validateInvitationFields(): boolean {
+    const username = invitationUsername.trim()
     invitationUsernameError =
-      invitationUsername.trim() === '' ? 'Enter a username.' : ''
+      username === ''
+        ? 'Enter a username.'
+        : !validUsername(username)
+          ? USERNAME_RULE
+          : ''
     invitationPasswordError =
       invitationPassword.length < 8 ? 'Use at least 8 characters.' : ''
     invitationPasswordConfirmError =
@@ -11717,6 +11795,7 @@
       const user = await api.acceptInvitation(code, username, password)
       invitationCode = null
       invitationUsername = ''
+      invitationUsernamePinned = false
       invitationPassword = ''
       invitationPasswordConfirm = ''
       invitationUsernameError = ''
@@ -11745,6 +11824,7 @@
     invitationCode = null
     invitationError = ''
     invitationUsername = ''
+    invitationUsernamePinned = false
     invitationPassword = ''
     invitationPasswordConfirm = ''
     invitationUsernameError = ''
@@ -13044,6 +13124,77 @@
   }}
 />
 
+{#snippet invitationRow(invitation: InvitationSummary, status: string)}
+  <li class="invitation-row">
+    <span class="invitation-icon" aria-hidden="true">
+      <svg
+        viewBox="0 0 24 24"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
+        <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
+      </svg>
+    </span>
+    <div class="invitation-info">
+      <div class="invitation-title">
+        <strong>{roleLabel(invitation.role)} invitation</strong>
+        <span
+          class="invitation-status"
+          class:active={status === 'Active'}
+          class:used={status === 'Used'}
+          class:cancelled={status === 'Cancelled'}
+          class:expired={status === 'Expired'}
+        >
+          {status}
+        </span>
+      </div>
+      <div class="invitation-meta">
+        {#if invitation.username}
+          <span>
+            {invitation.username_pinned
+              ? 'Pinned username'
+              : 'Suggested username'}:
+            <strong>{invitation.username}</strong>
+          </span>
+          <span class="invitation-meta-dot">·</span>
+        {/if}
+        <span>Created {formatTime(invitation.created_at)}</span>
+        {#if status === 'Active'}
+          <span class="invitation-meta-dot">·</span>
+          <span>Expires {formatTime(invitation.expires_at)}</span>
+        {:else if invitation.used_at}
+          <span class="invitation-meta-dot">·</span>
+          <span>Used {formatTime(invitation.used_at)}</span>
+        {/if}
+      </div>
+    </div>
+    <div class="invitation-actions">
+      {#if status === 'Active'}
+        <button
+          class="secondary small danger-text"
+          onclick={() => cancelInvitation(invitation)}
+        >
+          Cancel
+        </button>
+      {:else}
+        <button
+          class="secondary small"
+          onclick={() => archiveInvitation(invitation)}
+          disabled={archivingInvitationId === invitation.id}
+        >
+          {archivingInvitationId === invitation.id ? 'Archiving…' : 'Archive'}
+        </button>
+      {/if}
+    </div>
+  </li>
+{/snippet}
+
 <div
   class="app-shell"
   class:auth-mode={authMode}
@@ -13680,9 +13831,8 @@
         <div class="splash-mark">p</div>
         <h1>Create your admin account</h1>
         <p class="muted">
-          This workspace is brand new. The first account becomes the
-          administrator and unlocks the starter workspace for everyone you
-          invite.
+          This workspace is brand new. The first account becomes its
+          administrator and can invite everyone else.
         </p>
         <form
           novalidate
@@ -13772,14 +13922,14 @@
           </label>
           <button type="submit" class="button-spinner" disabled={setupBusy}>
             {#if setupBusy}<span class="spinner" aria-hidden="true"></span>{/if}
-            {setupBusy ? 'Creating workspace…' : 'Create workspace'}
+            {setupBusy ? 'Creating account…' : 'Create admin account'}
           </button>
         </form>
       </section>
     {:else if invitationCode}
       <section class="login-card">
         <div class="splash-mark">p</div>
-        <h1>Join the workspace</h1>
+        <h1>Join planrs</h1>
         {#if invitationLoading}
           <p class="muted">Checking your invitation…</p>
         {:else if invitationError}
@@ -13788,7 +13938,7 @@
             Back to sign in
           </button>
         {:else}
-          <p class="muted">Create your account to join the workspace.</p>
+          <p class="muted">Create your account to accept the invitation.</p>
           <form
             novalidate
             onsubmit={(event) => {
@@ -13802,6 +13952,10 @@
                 bind:value={invitationUsername}
                 autocomplete="username"
                 placeholder="your-name"
+                disabled={invitationUsernamePinned}
+                title={invitationUsernamePinned
+                  ? 'Username is fixed by this invitation'
+                  : undefined}
                 class:invalid={invitationUsernameError !== ''}
                 aria-invalid={invitationUsernameError !== ''}
                 aria-describedby={invitationUsernameError
@@ -13893,8 +14047,7 @@
         <div class="splash-mark">p</div>
         <h1>Sign in to planrs</h1>
         <p class="muted">
-          Use your workspace account, or ask an administrator for an invitation
-          link.
+          Use your account, or ask an administrator for an invitation link.
         </p>
         {#if offlineLoginAvailable && localAuth}
           <p class="offline-login-note">
@@ -15700,17 +15853,32 @@
             <div class="settings-form-grid">
               <label>
                 Role
-                <select bind:value={inviteRoleDraft}>
-                  {#each roleOptions as role (role.name)}
-                    <option value={role.name}>
-                      {role.name}{role.is_admin && role.name !== 'admin'
-                        ? ' (admin)'
-                        : ''}
-                    </option>
-                  {/each}
-                </select>
+                <Select
+                  ariaLabel="Invitation role"
+                  value={inviteRoleDraft}
+                  options={roleOptions.map((role) => ({
+                    value: role.name,
+                    label:
+                      role.is_admin && role.name !== 'admin'
+                        ? `${role.name} (admin)`
+                        : role.name,
+                  }))}
+                  onchange={(value) => (inviteRoleDraft = value)}
+                />
+              </label>
+              <label>
+                Username
+                <input
+                  bind:value={inviteUsernameDraft}
+                  autocomplete="off"
+                  placeholder="Suggest a username (optional)"
+                />
               </label>
             </div>
+            <label class="settings-checkbox">
+              <input type="checkbox" bind:checked={pinInviteUsername} />
+              <span>Pin username (cannot be changed when they register)</span>
+            </label>
             <div class="settings-form-actions">
               <button type="submit" disabled={creatingInvitation}>
                 {creatingInvitation ? 'Creating…' : 'Create invitation link'}
@@ -15761,63 +15929,39 @@
           </div>
           {#if !invitationsLoading && invitations.length === 0}
             <p class="settings-empty">No invitations yet.</p>
+          {:else if activeInvitations.length === 0}
+            <p class="settings-empty">No active invitations.</p>
           {:else}
-            <ul class="invitation-list">
-              {#each invitations as invitation (invitation.id)}
-                {@const status = invitationStatus(invitation)}
-                <li class="invitation-row">
-                  <span class="invitation-icon" aria-hidden="true">
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="15"
-                      height="15"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    >
-                      <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
-                      <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
-                    </svg>
-                  </span>
-                  <div class="invitation-info">
-                    <div class="invitation-title">
-                      <strong>{roleLabel(invitation.role)} invitation</strong>
-                      <span
-                        class="invitation-status"
-                        class:active={status === 'Active'}
-                        class:used={status === 'Used'}
-                        class:cancelled={status === 'Cancelled'}
-                        class:expired={status === 'Expired'}
-                      >
-                        {status}
-                      </span>
-                    </div>
-                    <div class="invitation-meta">
-                      <span>Created {formatTime(invitation.created_at)}</span>
-                      {#if status === 'Active'}
-                        <span class="invitation-meta-dot">·</span>
-                        <span>Expires {formatTime(invitation.expires_at)}</span>
-                      {:else if invitation.used_at}
-                        <span class="invitation-meta-dot">·</span>
-                        <span>Used {formatTime(invitation.used_at)}</span>
-                      {/if}
-                    </div>
-                  </div>
-                  {#if status === 'Active'}
-                    <div class="invitation-actions">
-                      <button
-                        class="secondary small danger-text"
-                        onclick={() => cancelInvitation(invitation)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
+            <details class="invitation-group">
+              <summary>
+                <span>Active invitations</span>
+                <span class="count-pill">{activeInvitations.length}</span>
+              </summary>
+              <ul class="invitation-list">
+                {#each activeInvitations as invitation (invitation.id)}
+                  {@render invitationRow(
+                    invitation,
+                    invitationStatus(invitation),
+                  )}
+                {/each}
+              </ul>
+            </details>
+          {/if}
+          {#if pastInvitations.length > 0}
+            <details class="invitation-group">
+              <summary>
+                <span>Past invitations</span>
+                <span class="count-pill">{pastInvitations.length}</span>
+              </summary>
+              <ul class="invitation-list">
+                {#each pastInvitations as invitation (invitation.id)}
+                  {@render invitationRow(
+                    invitation,
+                    invitationStatus(invitation),
+                  )}
+                {/each}
+              </ul>
+            </details>
           {/if}
         </section>
 
