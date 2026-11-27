@@ -1291,6 +1291,12 @@ button.folder-icon {
   width: 24%;
 }
 
+.page-properties td:first-child code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 .page-properties td:nth-child(2) {
   width: 18%;
 }
