@@ -73,10 +73,18 @@
   import ViewTableBlock from './lib/ViewTableBlock.svelte'
   import SearchPicker from './lib/SearchPicker.svelte'
   import { createDraft, sameRecord } from './lib/draft.svelte'
-  import Breadcrumb from './lib/Breadcrumb.svelte'
-  import PresenceAvatars from './lib/PresenceAvatars.svelte'
   import PageToc from './lib/PageToc.svelte'
   import UserProfile from './lib/UserProfile.svelte'
+  import Banners from './lib/Banners.svelte'
+  import ConfirmDialog from './lib/ConfirmDialog.svelte'
+  import EmojiPickerHost from './lib/EmojiPickerHost.svelte'
+  import FolderView from './lib/FolderView.svelte'
+  import InvitationScreen from './lib/InvitationScreen.svelte'
+  import SelectionToolbar from './lib/SelectionToolbar.svelte'
+  import SetupScreen from './lib/SetupScreen.svelte'
+  import SignInScreen from './lib/SignInScreen.svelte'
+  import Topbar from './lib/Topbar.svelte'
+  import type { ConfirmOptions } from './lib/confirm'
   import {
     createTable,
     renderSnippet,
@@ -369,12 +377,6 @@
     | { kind: 'folders'; folderIds: string[] }
     | { kind: 'root' }
 
-  interface ConfirmOptions {
-    title: string
-    message: string
-    confirmLabel: string
-    action: () => void | Promise<void>
-  }
 
   const PAGE_CONTENT_TYPE = 'page'
   const INDEX_CONTENT_TYPE = 'workspace-index'
@@ -13017,12 +13019,6 @@
 
 {#snippet closeIcon()}<Icon name="close" />{/snippet}
 
-{#snippet shareIcon()}<Icon name="share" />{/snippet}
-
-{#snippet copyIcon()}<Icon name="copy" />{/snippet}
-
-{#snippet offlineIcon(saved: boolean)}<Icon name="offline" saved={saved} />{/snippet}
-
 {#snippet offlinePolicyItems(pageId: DocumentId)}
   {@const policy = offlinePolicyFor(pageId)}
   {#if pageId === indexId}
@@ -13763,158 +13759,43 @@
   {/if}
 
   <main class="main">
-    <header class="topbar">
-      <div class="topbar-left">
-        <button
-          type="button"
-          class="icon-button mobile-sidebar-toggle"
-          aria-label={mobileSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
-          aria-expanded={mobileSidebarOpen}
-          aria-controls="primary-sidebar"
-          onclick={() => (mobileSidebarOpen = !mobileSidebarOpen)}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <path d="M4 7h16M4 12h16M4 17h16" />
-          </svg>
-        </button>
-        <Breadcrumb
-          items={breadcrumbItems}
-          onselect={navigateBreadcrumb}
-          onopenpage={openBreadcrumbPage}
-        />
-        {#if awarenessUsers.length > 0}
-          <PresenceAvatars users={awarenessUsers} onopenuser={openUserProfile} />
-        {/if}
-      </div>
-      <div class="topbar-actions">
-        {#if selectedId && !profileUserId && !settingsOpen}
-          {#if selectedId && canSharePage(selectedId)}
-            <button
-              class="icon-button borderless"
-              title="Share page"
-              aria-label="Share page"
-              onclick={shareCurrentPage}
-            >
-              {@render shareIcon()}
-            </button>
-          {/if}
-          <button
-            class="icon-button borderless"
-            title="Copy link to page"
-            aria-label="Copy link to page"
-            onmousedown={(event) => event.preventDefault()}
-            onclick={copyPageLink}
-          >
-            {@render copyIcon()}
-          </button>
-          {#if !selectedDeletedAt}
-            <button
-              class="icon-button borderless offline-toggle"
-              class:active={selectedOffline}
-              class:error={selectedOffline && selectedOfflineStatus === 'error'}
-              class:caching={selectedOfflineStatus === 'caching'}
-              title={selectedOfflineLabel}
-              aria-label={selectedOfflineLabel}
-              aria-haspopup="menu"
-              aria-expanded={contextMenu?.target.kind === 'offline-page'}
-              disabled={!session}
-              onclick={(event) => {
-                if (!selectedId) return
-                openContextMenu(event, {
-                  kind: 'offline-page',
-                  pageId: selectedId,
-                })
-              }}
-            >
-              {@render offlineIcon(selectedOffline)}
-            </button>
-          {/if}
-          {#if session && pageCanWrite}
-          <button
-            class="icon-button danger"
-            title="Move to trash"
-            aria-label="Move to trash"
-            disabled={bulkBusy}
-            onclick={() => void trashCurrentPage()}
-          >
-            {@render trashIcon()}
-          </button>
-          {/if}
-        {:else if selectedFolder && !profileUserId && !settingsOpen}
-          {#if isAdmin}
-            <button
-              class="icon-button borderless"
-              title="Share folder"
-              aria-label="Share folder"
-              onclick={() => shareFolder(selectedFolder)}
-            >
-              {@render shareIcon()}
-            </button>
-          {/if}
-          <button
-            class="icon-button borderless"
-            title="Copy link to folder"
-            aria-label="Copy link to folder"
-            onmousedown={(event) => event.preventDefault()}
-            onclick={() => copyFolderLink(selectedFolder)}
-          >
-            {@render copyIcon()}
-          </button>
-          {#if isAdmin}
-            <button
-              class="icon-button danger"
-              title="Delete folder"
-              aria-label="Delete folder"
-              onclick={() => confirmDeleteFolder(selectedFolder)}
-            >
-              {@render trashIcon()}
-            </button>
-          {/if}
-        {/if}
-        {#if DEV_TOOLS_ENABLED}
-          <button class="topbar-button" onclick={openDevTools}>
-            Dev tools
-          </button>
-        {/if}
-      </div>
-    </header>
+    <Topbar
+      {mobileSidebarOpen}
+      {breadcrumbItems}
+      {awarenessUsers}
+      {selectedId}
+      {profileUserId}
+      {settingsOpen}
+      canSharePage={selectedId ? canSharePage(selectedId) : false}
+      {selectedDeletedAt}
+      {selectedOffline}
+      {selectedOfflineLabel}
+      {selectedOfflineStatus}
+      offlineMenuOpen={contextMenu?.target.kind === 'offline-page'}
+      {session}
+      {pageCanWrite}
+      {bulkBusy}
+      folder={selectedFolder ?? null}
+      {isAdmin}
+      devToolsEnabled={DEV_TOOLS_ENABLED}
+      onmobiletoggle={() => (mobileSidebarOpen = !mobileSidebarOpen)}
+      onnavigatebreadcrumb={navigateBreadcrumb}
+      onopenbreadcrumbpage={openBreadcrumbPage}
+      onopenuserprofile={openUserProfile}
+      onsharepage={shareCurrentPage}
+      oncopypagelink={copyPageLink}
+      onopenofflinemenu={(event) => {
+        if (!selectedId) return
+        openContextMenu(event, { kind: 'offline-page', pageId: selectedId })
+      }}
+      ontrashpage={trashCurrentPage}
+      onsharefolder={shareFolder}
+      oncopyfolderlink={copyFolderLink}
+      ondeletefolder={confirmDeleteFolder}
+      onopendevtools={openDevTools}
+    />
 
-    <div class="banner-stack" aria-live="polite">
-      {#if bootError}
-        <div class="banner error-banner">
-          {bootError}
-          <button class="banner-close" onclick={() => (bootError = '')}>
-            ×
-          </button>
-        </div>
-      {/if}
-      {#if editorError}
-        <div class="banner error-banner">
-          {editorError}
-          <button class="banner-close" onclick={() => (editorError = '')}>
-            ×
-          </button>
-        </div>
-      {/if}
-      {#if editorNotice}
-        <div
-          class="banner notice-banner"
-          class:warning={noticeTone === 'warning'}
-          class:error={noticeTone === 'error'}
-        >
-          {editorNotice}
-        </div>
-      {/if}
-    </div>
+    <Banners bind:bootError bind:editorError {editorNotice} {noticeTone} />
 
     {#if booting}
       <div class="splash">
@@ -13922,257 +13803,41 @@
         <p>Loading your workspace…</p>
       </div>
     {:else if setupRequired}
-      <section class="login-card">
-        <div class="splash-mark">p</div>
-        <h1>Create your admin account</h1>
-        <p class="muted">
-          This workspace is brand new. The first account becomes its
-          administrator and can invite everyone else.
-        </p>
-        <form
-          novalidate
-          onsubmit={(event) => {
-            event.preventDefault()
-            void submitSetup()
-          }}
-        >
-          <label>
-            Username
-            <input
-              bind:value={setupUsername}
-              autocomplete="username"
-              placeholder="admin"
-              class:invalid={setupUsernameError !== ''}
-              aria-invalid={setupUsernameError !== ''}
-              aria-describedby={setupUsernameError
-                ? 'setup-username-error'
-                : undefined}
-              oninput={() => (setupUsernameError = '')}
-            />
-            <span class="field-error" id="setup-username-error">
-              {setupUsernameError}
-            </span>
-          </label>
-          <label>
-            Password
-            <input
-              bind:value={setupPassword}
-              type="password"
-              autocomplete="new-password"
-              class:invalid={setupPasswordError !== ''}
-              aria-invalid={setupPasswordError !== ''}
-              aria-describedby={setupPasswordError
-                ? 'setup-password-error'
-                : undefined}
-              oninput={(event) => {
-                const value = event.currentTarget.value
-                setupPasswordError = ''
-                if (setupPasswordConfirm !== '') {
-                  setupPasswordConfirmError =
-                    value !== setupPasswordConfirm
-                      ? 'Passwords do not match.'
-                      : ''
-                }
-              }}
-            />
-            <div
-              class="password-progress"
-              role="progressbar"
-              aria-label="Password length"
-              aria-valuemin={0}
-              aria-valuemax={8}
-              aria-valuenow={Math.min(setupPassword.length, 8)}
-            >
-              <span
-                class:ready={setupPassword.length >= 8}
-                style={`width: ${Math.min(100, (setupPassword.length / 8) * 100)}%`}
-              ></span>
-            </div>
-            <span class="field-error" id="setup-password-error">
-              {setupPasswordError}
-            </span>
-          </label>
-          <label>
-            Confirm password
-            <input
-              bind:value={setupPasswordConfirm}
-              type="password"
-              autocomplete="new-password"
-              class:invalid={setupPasswordConfirmError !== ''}
-              aria-invalid={setupPasswordConfirmError !== ''}
-              aria-describedby={setupPasswordConfirmError
-                ? 'setup-password-confirm-error'
-                : undefined}
-              oninput={(event) => {
-                const value = event.currentTarget.value
-                setupPasswordConfirmError =
-                  value !== '' && value !== setupPassword
-                    ? 'Passwords do not match.'
-                    : ''
-              }}
-            />
-            <span class="field-error" id="setup-password-confirm-error">
-              {setupPasswordConfirmError}
-            </span>
-          </label>
-          <button type="submit" class="button-spinner" disabled={setupBusy}>
-            {#if setupBusy}<span class="spinner" aria-hidden="true"></span>{/if}
-            {setupBusy ? 'Creating account…' : 'Create admin account'}
-          </button>
-        </form>
-      </section>
+      <SetupScreen
+        bind:setupUsername
+        bind:setupPassword
+        bind:setupPasswordConfirm
+        bind:setupUsernameError
+        bind:setupPasswordError
+        bind:setupPasswordConfirmError
+        {setupBusy}
+        onsubmit={() => void submitSetup()}
+      />
     {:else if invitationCode}
-      <section class="login-card">
-        <div class="splash-mark">p</div>
-        <h1>Join planrs</h1>
-        {#if invitationLoading}
-          <p class="muted">Checking your invitation…</p>
-        {:else if invitationError}
-          <p class="error">{invitationError}</p>
-          <button class="secondary" onclick={leaveInvitation}>
-            Back to sign in
-          </button>
-        {:else}
-          <p class="muted">Create your account to accept the invitation.</p>
-          <form
-            novalidate
-            onsubmit={(event) => {
-              event.preventDefault()
-              void joinWithInvitation()
-            }}
-          >
-            <label>
-              Username
-              <input
-                bind:value={invitationUsername}
-                autocomplete="username"
-                placeholder="your-name"
-                disabled={invitationUsernamePinned}
-                title={invitationUsernamePinned
-                  ? 'Username is fixed by this invitation'
-                  : undefined}
-                class:invalid={invitationUsernameError !== ''}
-                aria-invalid={invitationUsernameError !== ''}
-                aria-describedby={invitationUsernameError
-                  ? 'invitation-username-error'
-                  : undefined}
-                oninput={() => (invitationUsernameError = '')}
-              />
-              <span class="field-error" id="invitation-username-error">
-                {invitationUsernameError}
-              </span>
-            </label>
-            <label>
-              Password
-              <input
-                bind:value={invitationPassword}
-                type="password"
-                autocomplete="new-password"
-                class:invalid={invitationPasswordError !== ''}
-                aria-invalid={invitationPasswordError !== ''}
-                aria-describedby={invitationPasswordError
-                  ? 'invitation-password-error'
-                  : undefined}
-                oninput={(event) => {
-                  const value = event.currentTarget.value
-                  invitationPasswordError = ''
-                  if (invitationPasswordConfirm !== '') {
-                    invitationPasswordConfirmError =
-                      value !== invitationPasswordConfirm
-                        ? 'Passwords do not match.'
-                        : ''
-                  }
-                }}
-              />
-              <div
-                class="password-progress"
-                role="progressbar"
-                aria-label="Password length"
-                aria-valuemin={0}
-                aria-valuemax={8}
-                aria-valuenow={Math.min(invitationPassword.length, 8)}
-              >
-                <span
-                  class:ready={invitationPassword.length >= 8}
-                  style={`width: ${Math.min(100, (invitationPassword.length / 8) * 100)}%`}
-                ></span>
-              </div>
-              <span class="field-error" id="invitation-password-error">
-                {invitationPasswordError}
-              </span>
-            </label>
-            <label>
-              Confirm password
-              <input
-                bind:value={invitationPasswordConfirm}
-                type="password"
-                autocomplete="new-password"
-                class:invalid={invitationPasswordConfirmError !== ''}
-                aria-invalid={invitationPasswordConfirmError !== ''}
-                aria-describedby={invitationPasswordConfirmError
-                  ? 'invitation-password-confirm-error'
-                  : undefined}
-                oninput={(event) => {
-                  const value = event.currentTarget.value
-                  invitationPasswordConfirmError =
-                    value !== '' && value !== invitationPassword
-                      ? 'Passwords do not match.'
-                      : ''
-                }}
-              />
-              <span class="field-error" id="invitation-password-confirm-error">
-                {invitationPasswordConfirmError}
-              </span>
-            </label>
-            <button
-              type="submit"
-              class="button-spinner"
-              disabled={invitationBusy}
-            >
-              {#if invitationBusy}
-                <span class="spinner" aria-hidden="true"></span>
-              {/if}
-              {invitationBusy ? 'Registering…' : 'Register'}
-            </button>
-          </form>
-        {/if}
-      </section>
+      <InvitationScreen
+        bind:invitationUsername
+        bind:invitationPassword
+        bind:invitationPasswordConfirm
+        bind:invitationUsernameError
+        bind:invitationPasswordError
+        bind:invitationPasswordConfirmError
+        {invitationUsernamePinned}
+        {invitationLoading}
+        {invitationError}
+        {invitationBusy}
+        onjoin={() => void joinWithInvitation()}
+        onleave={leaveInvitation}
+      />
     {:else if !session && !publicMode}
-      <section class="login-card">
-        <div class="splash-mark">p</div>
-        <h1>Sign in to planrs</h1>
-        <p class="muted">
-          Use your account, or ask an administrator for an invitation link.
-        </p>
-        {#if offlineLoginAvailable && localAuth}
-          <p class="offline-login-note">
-            Offline sign-in for <strong>{localAuth.username}</strong> uses the
-            password last verified on this device. The API revalidates the
-            session when the connection returns.
-          </p>
-        {/if}
-        <form onsubmit={(event) => { event.preventDefault(); void login() }}>
-          <label>
-            Username
-            <input bind:value={loginUsername} autocomplete="username" required />
-          </label>
-          <label>
-            Password
-            <input
-              bind:value={loginPassword}
-              type="password"
-              autocomplete="current-password"
-              required
-            />
-          </label>
-          <button type="submit" disabled={loggingIn}>
-            {loggingIn ? 'Signing in…' : 'Continue'}
-          </button>
-        </form>
-        {#if loginError}
-          <p class="error">{loginError}</p>
-        {/if}
-      </section>
+      <SignInScreen
+        bind:loginUsername
+        bind:loginPassword
+        {loginError}
+        {loggingIn}
+        {offlineLoginAvailable}
+        {localAuth}
+        onsubmit={() => void login()}
+      />
     {:else if settingsOpen}
       {@render settingsPage()}
     {:else if profileUserId}
@@ -14186,134 +13851,23 @@
         />
       {/key}
     {:else if !selectedId}
-      {#if selectedFolder}
-        <section class="folder-view">
-          <header class="folder-view-header">
-            <span class="folder-view-icon" aria-hidden="true"
-              >{selectedFolder.icon}</span
-            >
-            <div class="folder-view-heading">
-              <h2>{selectedFolder.name}</h2>
-              <p class="muted">
-                {selectedFolder.pages.length}
-                {selectedFolder.pages.length === 1 ? 'document' : 'documents'}
-              </p>
-            </div>
-            <div class="folder-view-toolbar">
-              {#if session}
-                <button
-                  class="folder-view-new"
-                  onclick={() => void newPage()}
-                  disabled={creatingPage ||
-                    !canCreateFolderKey(selectedFolder.filter.folder)}
-                >
-                  + New page
-                </button>
-              {/if}
-            </div>
-          </header>
-          {#if selectedFolder.children.length > 0}
-            <section class="folder-section">
-              <h3 class="folder-section-title">Subfolders</h3>
-              <div class="folder-card-grid">
-                {#each selectedFolder.children as child (child.id)}
-                  <button
-                    type="button"
-                    class="folder-card"
-                    onclick={() => openFolder(child)}
-                  >
-                    <span class="folder-card-icon" aria-hidden="true"
-                      >{child.icon}</span
-                    >
-                    <span class="folder-card-body">
-                      <span class="folder-card-name">{child.name}</span>
-                      <span class="folder-card-count">
-                        {child.pages.length}
-                        {child.pages.length === 1
-                          ? 'document'
-                          : 'documents'}
-                      </span>
-                    </span>
-                  </button>
-                {/each}
-              </div>
-            </section>
-          {/if}
-          <section class="folder-section">
-            <h3 class="folder-section-title">Documents</h3>
-            {#if selectedFolder.pages.length === 0}
-              <p class="folder-view-empty muted">
-                No documents in this folder yet.
-              </p>
-            {:else}
-              <ul class="folder-document-list">
-                {#each selectedFolder.pages as page, index (page.id)}
-                  <li>
-                    <button
-                      type="button"
-                      class="folder-document"
-                      data-page-id={page.id}
-                      onclick={() => void openDocumentReference(page.id)}
-                      onkeydown={(event) =>
-                        handleFolderDocumentKeydown(event, index)}
-                    >
-                      <span class="folder-document-title"
-                        >{pageTitle(page.id)}</span
-                      >
-                      <span class="folder-document-meta"
-                        >{formatTime(page.updated_at)}</span
-                      >
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
-          {#if indexError}
-            <p class="error">{indexError}</p>
-          {/if}
-          {#if treeError}
-            <p class="error">{treeError}</p>
-          {/if}
-          {#if DEV_TOOLS_ENABLED}
-            <div class="folder-view-actions">
-              <button
-                class="secondary button-with-icon"
-                onclick={openDevTools}
-              >
-                {@render pencilIcon()}
-                Edit page index
-              </button>
-            </div>
-          {/if}
-        </section>
-      {:else}
-        <div class="empty-workspace">
-          <div class="empty-icon">📁</div>
-          <h2>No folders yet</h2>
-          <p class="muted">
-            The page index has no folders yet. Create a folder from the sidebar
-            to get started.
-          </p>
-          {#if indexError}
-            <p class="error">{indexError}</p>
-          {/if}
-          {#if treeError}
-            <p class="error">{treeError}</p>
-          {/if}
-          {#if DEV_TOOLS_ENABLED}
-            <div class="row">
-              <button
-                class="secondary button-with-icon"
-                onclick={openDevTools}
-              >
-                {@render pencilIcon()}
-                Edit page index
-              </button>
-            </div>
-          {/if}
-        </div>
-      {/if}
+      <FolderView
+        folder={selectedFolder ?? null}
+        showNewPage={session !== null}
+        {creatingPage}
+        canCreatePage={selectedFolder
+          ? canCreateFolderKey(selectedFolder.filter.folder)
+          : false}
+        {indexError}
+        {treeError}
+        devToolsEnabled={DEV_TOOLS_ENABLED}
+        {pageTitle}
+        onnewpage={() => void newPage()}
+        onopenfolder={openFolder}
+        onopenpage={(id) => void openDocumentReference(id)}
+        onkeydown={handleFolderDocumentKeydown}
+        onopendevtools={openDevTools}
+      />
     {:else}
       {#key selectedId}
       <div
@@ -15148,29 +14702,15 @@
 </div>
 
 {#if session && (selectedPageIds.length > 0 || selectedFolderIds.length > 0)}
-  <div class="selection-toolbar" role="toolbar" aria-label="Selected items">
-    <span class="selection-count">{selectionCountLabel()}</span>
-    <button
-      class="danger"
-      onclick={confirmDeleteSelection}
-      disabled={bulkBusy}
-    >
-      {bulkBusy
-        ? 'Working…'
-        : selectedFolderIds.length > 0
-          ? 'Delete'
-          : 'Move to trash'}
-    </button>
-    <button
-      onclick={() => void duplicateSelection()}
-      disabled={bulkBusy || !canDuplicateSelection()}
-    >
-      Duplicate
-    </button>
-    <button class="secondary" onclick={clearSelection} disabled={bulkBusy}>
-      Clear
-    </button>
-  </div>
+  <SelectionToolbar
+    countLabel={selectionCountLabel()}
+    folderSelection={selectedFolderIds.length > 0}
+    busy={bulkBusy}
+    canDuplicate={canDuplicateSelection()}
+    ondelete={confirmDeleteSelection}
+    onduplicate={() => void duplicateSelection()}
+    onclear={clearSelection}
+  />
 {/if}
 
 {#if contextMenu}
@@ -15534,53 +15074,19 @@
 {/if}
 
 {#if emojiDrawer.open}
-  {#await import('./lib/EmojiPicker.svelte') then { default: EmojiPicker }}
-    <EmojiPicker
-      x={emojiDrawer.open.x}
-      y={emojiDrawer.open.y}
-      onpick={(emoji) => void chooseEmoji(emoji)}
-      onclose={() => emojiDrawer.close()}
-    />
-  {/await}
+  <EmojiPickerHost
+    drawer={emojiDrawer}
+    onpick={(emoji) => void chooseEmoji(emoji)}
+  />
 {/if}
 
 {#if confirmDialog}
-  <button
-    type="button"
-    class="modal-backdrop"
-    aria-label="Cancel"
-    onclick={closeConfirm}
-  ></button>
-  <div
-    class="confirm-dialog"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="confirm-dialog-title"
-  >
-    <h2 id="confirm-dialog-title" class="confirm-title">
-      {confirmDialog.title}
-    </h2>
-    <p class="confirm-message">{confirmDialog.message}</p>
-    <div class="confirm-actions">
-      <button
-        type="button"
-        class="secondary"
-        onclick={closeConfirm}
-        disabled={confirmBusy}
-        use:focusOnMount
-      >
-        Cancel
-      </button>
-      <button
-        type="button"
-        class="danger"
-        onclick={() => void runConfirm()}
-        disabled={confirmBusy}
-      >
-        {confirmBusy ? 'Working…' : confirmDialog.confirmLabel}
-      </button>
-    </div>
-  </div>
+  <ConfirmDialog
+    dialog={confirmDialog}
+    busy={confirmBusy}
+    onclose={closeConfirm}
+    onconfirm={() => void runConfirm()}
+  />
 {/if}
 
 {#snippet settingsPage()}
