@@ -50,7 +50,9 @@
     profileRouteHash,
     readCachedRoute,
     routeHash,
+    settingsRouteHash,
     type AppRoute,
+    type SettingsTab,
   } from './lib/router'
   import PropertyValueEditor from './lib/PropertyValueEditor.svelte'
   import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
@@ -604,7 +606,7 @@
   let documentSearchQuery = $state('')
 
   let settingsOpen = $state(false)
-  let settingsTab = $state<'user' | 'users' | 'offline'>('user')
+  let settingsTab = $state<SettingsTab>('user')
   let offlineStorage = $state<OfflineDocumentUsage[]>([])
   let offlineStorageLoading = $state(false)
   let offlineStorageError = $state('')
@@ -1421,6 +1423,14 @@
       icon?: string
       documents?: Array<{ id: DocumentId; label: string }>
     }> = []
+    if (settingsOpen) {
+      items.push({
+        id: 'settings',
+        label: 'Settings',
+        icon: '⚙️',
+      })
+      return items
+    }
     if (profileUserId) {
       items.push({
         id: `profile:${profileUserId}`,
@@ -3274,6 +3284,7 @@
   }
 
   function currentRouteHash(): string {
+    if (settingsOpen) return settingsRouteHash(settingsTab)
     if (profileUserId) return profileRouteHash(profileUserId)
     const folder = findFolderById(pageTree, selectedFolderId)
     return routeHash(
@@ -3288,6 +3299,7 @@
     folderId: string | null,
     focus: string | null = null,
   ): void {
+    settingsOpen = false
     profileUserId = null
     const folder = findFolderById(pageTree, folderId)
     const hash = routeHash(folderRouteKey(folder), pageId, focus)
@@ -3662,6 +3674,12 @@
   async function applyRoute(route: AppRoute | null): Promise<boolean> {
     if (!route) return false
     tableCellClipboardSnapshot = null
+    if (route.settingsTab) {
+      if (!session) return false
+      openSettings(route.settingsTab)
+      return true
+    }
+    settingsOpen = false
     if (publicMode && !session) {
       if (route.profileId) {
         leavePublicMode()
@@ -3793,7 +3811,7 @@
       const fallback = currentRouteHash()
       window.history.replaceState(null, '', fallback)
       lastAppliedHash = fallback
-      cacheRoute(fallback)
+      if (!settingsOpen) cacheRoute(fallback)
       return
     }
     routeApplying = true
@@ -3804,7 +3822,7 @@
         window.history.replaceState(null, '', nextHash)
       }
       lastAppliedHash = nextHash
-      cacheRoute(nextHash)
+      if (!settingsOpen) cacheRoute(nextHash)
     } finally {
       routeApplying = false
     }
@@ -3819,7 +3837,13 @@
   })
 
   $effect(() => {
-    if (!initialRouteDone || routeApplying || invitationCode || setupRequired)
+    if (
+      !initialRouteDone ||
+      routeApplying ||
+      invitationCode ||
+      setupRequired ||
+      settingsOpen
+    )
       return
     const focus = focusedSectionKey
     if (
@@ -8982,7 +9006,7 @@
             window.history.replaceState(null, '', hash)
           }
           lastAppliedHash = hash
-          cacheRoute(hash)
+          if (!settingsOpen) cacheRoute(hash)
           return
         }
       }
@@ -9665,12 +9689,7 @@
     await loadTrash()
   }
 
-  function openSettings(tab: 'user' | 'users' | 'offline' = 'user'): void {
-    if (!session) return
-    mobileSidebarOpen = false
-    trashOpen = false
-    devToolsOpen = false
-    settingsOpen = true
+  function setSettingsTab(tab: SettingsTab): void {
     settingsTab = tab === 'users' && !isAdmin ? 'user' : tab
     profileError = ''
     passwordError = ''
@@ -9685,6 +9704,22 @@
     } else {
       loadMembers()
     }
+    // Tabs are deep links: keep the address bar in sync without adding a
+    // history entry per tab when settings is embedded in a larger navigation.
+    const hash = settingsRouteHash(settingsTab)
+    if (settingsOpen && location.hash !== hash) {
+      window.history.pushState(null, '', hash)
+    }
+    lastAppliedHash = hash
+  }
+
+  function openSettings(tab: SettingsTab = 'user'): void {
+    if (!session) return
+    mobileSidebarOpen = false
+    trashOpen = false
+    devToolsOpen = false
+    settingsOpen = true
+    setSettingsTab(tab)
   }
 
   function closeSettings(): void {
@@ -13436,7 +13471,7 @@
         {/if}
       </div>
       <div class="topbar-actions">
-        {#if selectedId && !profileUserId}
+        {#if selectedId && !profileUserId && !settingsOpen}
           {#if selectedId && canSharePage(selectedId)}
             <button
               class="icon-button borderless"
@@ -13489,7 +13524,7 @@
             {@render trashIcon()}
           </button>
           {/if}
-        {:else if selectedFolder && !profileUserId}
+        {:else if selectedFolder && !profileUserId && !settingsOpen}
           {#if isAdmin}
             <button
               class="icon-button borderless"
@@ -13712,6 +13747,8 @@
           <p class="error">{loginError}</p>
         {/if}
       </section>
+    {:else if settingsOpen}
+      {@render settingsPage()}
     {:else if profileUserId}
       {#key profileUserId}
         <UserProfile
@@ -15079,20 +15116,15 @@
   </div>
 {/if}
 
-{#if settingsOpen}
-  <div
-    class="drawer-backdrop"
-    role="presentation"
-    onclick={closeSettings}
-  ></div>
-  <aside class="dev-drawer settings-drawer" aria-label="Settings">
+{#snippet settingsPage()}
+  <section class="settings-page" aria-label="Settings">
     <header class="settings-header">
       <div>
         <h2>Settings</h2>
         <p class="muted small">Your user and workspace members.</p>
       </div>
       <button
-        class="drawer-close"
+        class="settings-close"
         onclick={closeSettings}
         aria-label="Close settings"
       >
@@ -15105,12 +15137,7 @@
         role="tab"
         aria-selected={settingsTab === 'user'}
         class:active={settingsTab === 'user'}
-        onclick={() => {
-          settingsTab = 'user'
-          profileUsername = session?.username ?? ''
-          profileError = ''
-          passwordError = ''
-        }}
+        onclick={() => setSettingsTab('user')}
       >
         User
       </button>
@@ -15119,12 +15146,7 @@
         role="tab"
         aria-selected={settingsTab === 'offline'}
         class:active={settingsTab === 'offline'}
-        onclick={() => {
-          settingsTab = 'offline'
-          offlineStorageError = ''
-          offlineStorageNotice = ''
-          void loadOfflineStorage()
-        }}
+        onclick={() => setSettingsTab('offline')}
       >
         Offline
       </button>
@@ -15134,16 +15156,13 @@
           role="tab"
           aria-selected={settingsTab === 'users'}
           class:active={settingsTab === 'users'}
-          onclick={() => {
-            settingsTab = 'users'
-            loadMembers()
-          }}
+          onclick={() => setSettingsTab('users')}
         >
           Members
         </button>
       {/if}
     </div>
-    <div class="drawer-content settings-content">
+    <div class="settings-content settings-page-content">
       {#if settingsTab === 'user' && session}
         <section class="settings-profile">
           <span
@@ -15261,10 +15280,7 @@
             {#if isAdmin}
               <button
                 class="secondary small"
-                onclick={() => {
-                  settingsTab = 'users'
-                  loadMembers()
-                }}
+                onclick={() => setSettingsTab('users')}
               >
                 Manage members
               </button>
@@ -15715,8 +15731,8 @@
         </section>
       {/if}
     </div>
-  </aside>
-{/if}
+  </section>
+{/snippet}
 
 {#if shareTarget}
   <ShareDialog

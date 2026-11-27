@@ -9,9 +9,18 @@
  *   #/p/<page-id>                       page selected without a folder key
  *   .../p/<page-id>/s/<section-key>       the focused page section
  *   #/join/<invitation-code>            redeem an invitation link
+ *   #/settings/<tab>                    settings page (user|users|offline)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from './ids'
 import type { DocumentId, FolderKey, UserId } from './ids'
+
+export type SettingsTab = 'user' | 'users' | 'offline'
+
+export const SETTINGS_TABS: readonly SettingsTab[] = [
+  'user',
+  'users',
+  'offline',
+]
 
 export interface AppRoute {
   folderKey: FolderKey | null
@@ -19,6 +28,7 @@ export interface AppRoute {
   focus: string | null
   profileId?: UserId | null
   inviteCode?: string | null
+  settingsTab?: SettingsTab | null
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -56,6 +66,20 @@ export function parseRoute(hash: string): AppRoute | null {
     const inviteCode = safeDecode(raw.slice('/join/'.length))
     return inviteCode
       ? { folderKey: null, pageId: null, focus: null, inviteCode }
+      : null
+  }
+  if (raw === '/settings' || raw.startsWith('/settings/')) {
+    const tab = safeDecode(raw.slice('/settings'.length)).replace(/^\//, '')
+    const settingsTab: SettingsTab | null =
+      tab === '' || tab === 'user'
+        ? 'user'
+        : tab === 'users' || tab === 'members'
+          ? 'users'
+          : tab === 'offline'
+            ? 'offline'
+            : null
+    return settingsTab
+      ? { folderKey: null, pageId: null, focus: null, settingsTab }
       : null
   }
   if (raw.startsWith('/u/')) {
@@ -104,6 +128,10 @@ function parsePageAndFocus(value: string): {
 
 export function profileRouteHash(userId: UserId): string {
   return `#/u/${encodeURIComponent(userId)}`
+}
+
+export function settingsRouteHash(tab: SettingsTab): string {
+  return `#/settings/${tab}`
 }
 
 /** Invitation codes travel URL-encoded so links survive copy/paste intact. */

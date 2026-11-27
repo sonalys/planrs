@@ -5390,10 +5390,6 @@ button:disabled {
   box-shadow: var(--shadow);
 }
 
-.settings-drawer {
-  width: min(580px, 100vw);
-}
-
 /* Activity drawer */
 
 .activity-drawer {
@@ -5575,6 +5571,49 @@ button:disabled {
 .settings-content {
   gap: 14px;
   padding: 18px 20px 24px;
+}
+
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, 100%);
+  margin: 0 auto;
+  padding: 28px 28px 90px;
+}
+
+.settings-page .settings-header {
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  background: var(--page);
+}
+
+.settings-page .settings-tabs {
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.settings-page-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 0 0;
+  overflow: visible;
+  background: transparent;
+}
+
+.settings-close {
+  padding: 2px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.settings-close:hover {
+  color: var(--text);
 }
 
 .settings-profile {

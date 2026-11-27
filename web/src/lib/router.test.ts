@@ -3,6 +3,7 @@ import {
   invitationLink,
   invitationRouteHash,
   parseRoute,
+  settingsRouteHash,
 } from './router'
 
 describe('invitation routes', () => {
@@ -26,5 +27,28 @@ describe('invitation routes', () => {
 
   it('ignores an empty invitation route', () => {
     expect(parseRoute('#/join/')).toBeNull()
+  })
+})
+
+describe('settings routes', () => {
+  it('parses every settings tab from the deep link', () => {
+    for (const tab of ['user', 'users', 'offline'] as const) {
+      expect(parseRoute(settingsRouteHash(tab))).toEqual({
+        folderKey: null,
+        pageId: null,
+        focus: null,
+        settingsTab: tab,
+      })
+    }
+  })
+
+  it('defaults bare settings links to the user tab', () => {
+    expect(parseRoute('#/settings')?.settingsTab).toBe('user')
+    expect(parseRoute('#/settings/')?.settingsTab).toBe('user')
+  })
+
+  it('accepts the members alias and rejects unknown tabs', () => {
+    expect(parseRoute('#/settings/members')?.settingsTab).toBe('users')
+    expect(parseRoute('#/settings/unknown')).toBeNull()
   })
 })
