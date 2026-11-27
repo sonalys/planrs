@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   adjacentTableCell,
+  parseTableCellClipboard,
   parseTableCellFocusKey,
+  serializeTableCellClipboard,
+  TABLE_CELL_CLIPBOARD_MIME,
   TABLE_CELL_FOCUS_PREFIX,
   tableCellCanWrite,
   tableCellClipboardHtml,
@@ -10,6 +13,7 @@ import {
   tableCellFocusKey,
   tableCellKey,
   tableCellNextValue,
+  tableCellPastedValue,
   tableCellRedacted,
   tableCellSelectionText,
   tableCellSourceId,
@@ -357,5 +361,123 @@ describe('table cell clipboard text', () => {
         { users: [{ id: 'user-1', username: 'alice' }] },
       ),
     ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
+  })
+})
+
+describe('table cell clipboard value', () => {
+  const lookups = {
+    documents: [{ id: 'doc-1', title: 'Roadmap' }],
+    users: [{ id: 'user-1', username: 'alice' }],
+  }
+
+  it('round-trips typed values through the custom flavour', () => {
+    const value = { type: 'user', value: { $user: 'user-1' } }
+    const raw = serializeTableCellClipboard(value)
+
+    expect(TABLE_CELL_CLIPBOARD_MIME).toBe('application/x-planrs-property+json')
+    expect(parseTableCellClipboard(raw)).toEqual(value)
+    expect(parseTableCellClipboard('')).toBeUndefined()
+    expect(parseTableCellClipboard('{"version":0}')).toBeUndefined()
+    expect(parseTableCellClipboard('not json')).toBeUndefined()
+  })
+
+  it('keeps matching types and converts compatible ones', () => {
+    expect(
+      tableCellPastedValue(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        'reference',
+        lookups,
+      ),
+    ).toEqual({ type: 'reference', value: { $ref: 'doc-1' } })
+    expect(
+      tableCellPastedValue(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        'string',
+        lookups,
+      ),
+    ).toEqual({ type: 'string', value: 'Roadmap' })
+    expect(
+      tableCellPastedValue(
+        { type: 'user', value: { $user: 'user-1' } },
+        'string',
+        lookups,
+      ),
+    ).toEqual({ type: 'string', value: '@alice' })
+    expect(tableCellPastedValue('Roadmap', 'reference', lookups)).toEqual({
+      type: 'reference',
+      value: { $ref: 'doc-1' },
+    })
+    const documentId = newDocumentId()
+    expect(tableCellPastedValue(documentId, 'reference')).toEqual({
+      type: 'reference',
+      value: { $ref: documentId },
+    })
+    expect(tableCellPastedValue('@alice', 'user', lookups)).toEqual({
+      type: 'user',
+      value: { $user: 'user-1' },
+    })
+    expect(
+      tableCellPastedValue({ type: 'list', value: ['one', 'two'] }, 'string'),
+    ).toEqual({ type: 'string', value: '["one","two"]' })
+    expect(tableCellPastedValue('12', 'integer', lookups)).toEqual({
+      type: 'integer',
+      value: 12,
+    })
+    expect(tableCellPastedValue('2026-11-26', 'date', lookups)).toEqual({
+      type: 'date',
+      value: '2026-11-26',
+    })
+    expect(tableCellPastedValue('1.5', 'float', lookups)).toEqual({
+      type: 'float',
+      value: 1.5,
+    })
+    expect(tableCellPastedValue('1, 2', 'coordinates', lookups)).toEqual({
+      type: 'coordinates',
+      value: { lat: 1, lng: 2 },
+    })
+    expect(tableCellPastedValue('["one","two"]', 'list', lookups)).toEqual({
+      type: 'list',
+      value: ['one', 'two'],
+    })
+  })
+
+  it('refuses incompatible source and target types', () => {
+    expect(
+      tableCellPastedValue(
+        { type: 'user', value: { $user: 'user-1' } },
+        'integer',
+        lookups,
+      ),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue('not a number', 'integer', lookups),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue('missing page', 'reference', lookups),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue({ type: 'list', value: ['one'] }, 'dict', lookups),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue('javascript:alert(1)', 'url', lookups),
+    ).toBeUndefined()
+  })
+
+  it('never reinterprets user ids as document refs or vice versa', () => {
+    const userRef = newDocumentId()
+    const documentRef = newDocumentId()
+
+    expect(
+      tableCellPastedValue(
+        { type: 'user', value: { $user: userRef } },
+        'reference',
+      ),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue(
+        { type: 'reference', value: { $ref: documentRef } },
+        'user',
+      ),
+    ).toBeUndefined()
   })
 })

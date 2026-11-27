@@ -186,7 +186,9 @@
   import { positionFloatingPanel } from './lib/floatingPanel'
   import {
     adjacentTableCell,
+    parseTableCellClipboard,
     parseTableCellFocusKey,
+    TABLE_CELL_CLIPBOARD_MIME,
     TABLE_CELL_FOCUS_PREFIX,
     tableCellCanWrite as linkedTableCellCanWrite,
     tableCellClipboardHtml,
@@ -195,9 +197,11 @@
     tableCellFocusKey,
     tableCellKey,
     tableCellNextValue,
+    tableCellPastedValue,
     tableCellRedacted as linkedTableCellRedacted,
     tableCellSelectionText,
     tableCellValueUnchanged,
+    serializeTableCellClipboard,
     type TableCellDirection,
     type TableCellPosition,
   } from './lib/tableCells'
@@ -952,6 +956,12 @@
     columnId: ColumnId
   } | null>(null)
   let tableCellPointerTarget: HTMLElement | null = null
+  let tableCellClipboardSnapshot: {
+    text: string
+    html: string
+    value: unknown
+    at: number
+  } | null = null
   let tableColumnEditor = $state<{
     mode: 'new' | 'edit'
     columnId: ColumnId | null
@@ -1428,23 +1438,55 @@
   interface ClipboardContents {
     text: string
     html?: string
+    custom?: Record<string, string>
+  }
+
+  interface ClipboardReadResult {
+    text: string
+    html: string
+    custom: Record<string, string>
+  }
+
+  function clipboardItemEntries(
+    contents: ClipboardContents,
+    includeCustom: boolean,
+  ): Record<string, Blob> {
+    const entries: Record<string, Blob> = {
+      'text/plain': new Blob([contents.text], { type: 'text/plain' }),
+    }
+    if (contents.html) {
+      entries['text/html'] = new Blob([contents.html], { type: 'text/html' })
+    }
+    if (includeCustom) {
+      for (const [type, value] of Object.entries(contents.custom ?? {})) {
+        entries[type] = new Blob([value], { type })
+      }
+    }
+    return entries
   }
 
   async function writeClipboardContents(
     contents: ClipboardContents,
   ): Promise<boolean> {
+    const hasCustom = Object.keys(contents.custom ?? {}).length > 0
     try {
       if (
-        contents.html &&
+        (contents.html || hasCustom) &&
         navigator.clipboard?.write &&
         typeof ClipboardItem !== 'undefined'
       ) {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            'text/plain': new Blob([contents.text], { type: 'text/plain' }),
-            'text/html': new Blob([contents.html], { type: 'text/html' }),
-          }),
-        ])
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem(clipboardItemEntries(contents, true)),
+          ])
+        } catch (error) {
+          if (!hasCustom) throw error
+          // Some browsers reject unknown MIME types. Keep the standard
+          // flavours and fall back to the in-memory cell snapshot.
+          await navigator.clipboard.write([
+            new ClipboardItem(clipboardItemEntries(contents, false)),
+          ])
+        }
         return true
       }
       if (navigator.clipboard?.writeText) {
@@ -1463,6 +1505,54 @@
       editorError = 'Could not copy the cell value.'
       return false
     }
+  }
+
+  async function readClipboardContents(): Promise<ClipboardReadResult | null> {
+    const clipboard = navigator.clipboard
+    if (clipboard?.read) {
+      try {
+        const items = await clipboard.read()
+        for (const item of items) {
+          const result: ClipboardReadResult = {
+            text: '',
+            html: '',
+            custom: {},
+          }
+          for (const type of item.types) {
+            const custom = type.startsWith('application/x-planrs')
+            if (!type.startsWith('text/') && !custom) continue
+            try {
+              const text = await (await item.getType(type)).text()
+              if (type === 'text/plain') result.text = text
+              else if (type === 'text/html') result.html = text
+              else result.custom[type] = text
+            } catch {
+              // Ignore flavours the browser cannot materialize.
+            }
+          }
+          if (
+            result.text !== '' ||
+            result.html !== '' ||
+            Object.keys(result.custom).length > 0
+          ) {
+            return result
+          }
+        }
+        // The clipboard was readable but held no text-like content. Do not
+        // fall back to a stale in-memory snapshot in that case.
+        return { text: '', html: '', custom: {} }
+      } catch {
+        // Permission denied or unavailable; try the text-only read below.
+      }
+    }
+    if (clipboard?.readText) {
+      try {
+        return { text: await clipboard.readText(), html: '', custom: {} }
+      } catch {
+        // Clipboard access is blocked.
+      }
+    }
+    return null
   }
 
   async function copyLinkHash(hash: string, label: string): Promise<void> {
@@ -3167,6 +3257,7 @@
 
   async function applyRoute(route: AppRoute | null): Promise<boolean> {
     if (!route) return false
+    tableCellClipboardSnapshot = null
     if (publicMode && !session) {
       if (route.profileId) {
         leavePublicMode()
@@ -4983,6 +5074,9 @@
       } else if (event.key === 'x' || event.key === 'X') {
         event.preventDefault()
         void cutTableCellValue(rowRef, column)
+      } else if (event.key === 'v' || event.key === 'V') {
+        event.preventDefault()
+        void pasteTableCellValue(rowRef, column)
       }
       return
     }
@@ -5047,14 +5141,111 @@
     })
   }
 
+  function tableCellCopyValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): unknown | undefined {
+    if (tableCellRedacted(tableConfig, rowRef, column)) return undefined
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) return undefined
+    if (cell.path === 'title') {
+      return { type: 'string', value: tableRowLabel(rowRef) }
+    }
+    return tableCellValue(rowRef, column)
+  }
+
+  async function writeTableCellClipboard(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): Promise<boolean> {
+    const value = tableCellCopyValue(rowRef, column)
+    const text = tableCellCopyText(rowRef, column)
+    const html = tableCellCopyHtml(rowRef, column)
+    tableCellClipboardSnapshot = { text, html, value, at: Date.now() }
+    return writeClipboardContents({
+      text,
+      html,
+      custom:
+        value === undefined
+          ? undefined
+          : {
+              [TABLE_CELL_CLIPBOARD_MIME]: serializeTableCellClipboard(value),
+            },
+    })
+  }
+
   async function copyTableCellValue(
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): Promise<void> {
-    await writeClipboardContents({
-      text: tableCellCopyText(rowRef, column),
-      html: tableCellCopyHtml(rowRef, column),
+    await writeTableCellClipboard(rowRef, column)
+  }
+
+  function tableCellValueFromHtml(html: string): unknown | undefined {
+    if (html.trim() === '') return undefined
+    const container = document.createElement('div')
+    container.innerHTML = html
+    const reference = container.querySelector('[data-doc-ref]')
+    if (reference) {
+      const id = tryDocumentId(reference.getAttribute('data-doc-ref'))
+      if (id) return { type: 'reference', value: { $ref: id } }
+    }
+    const mention = container.querySelector('[data-user-id]')
+    if (mention) {
+      const id = tryUserId(mention.getAttribute('data-user-id'))
+      if (id) return { type: 'user', value: { $user: id } }
+    }
+    return undefined
+  }
+
+  async function pasteTableCellValue(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): Promise<void> {
+    if (!tableCellValueEditable(rowRef, column)) return
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) return
+    const clipboard = await readClipboardContents()
+    const snapshot = tableCellClipboardSnapshot
+    const freshSnapshot =
+      snapshot && Date.now() - snapshot.at < 60_000 ? snapshot : null
+    let source: unknown | undefined
+    if (clipboard) {
+      if (
+        freshSnapshot &&
+        freshSnapshot.text === clipboard.text &&
+        freshSnapshot.html === clipboard.html
+      ) {
+        source = freshSnapshot.value
+      }
+      if (source === undefined) {
+        const encoded = clipboard.custom[TABLE_CELL_CLIPBOARD_MIME]
+        if (encoded !== undefined) {
+          source = parseTableCellClipboard(encoded)
+        }
+      }
+      if (source === undefined) source = tableCellValueFromHtml(clipboard.html)
+      if (source === undefined) {
+        const text = clipboard.text.trim()
+        if (text !== '') source = text
+      }
+    }
+    if (source === undefined && clipboard === null && freshSnapshot) {
+      source = freshSnapshot.value
+    }
+    if (source === undefined) return
+    const targetType = cell.path === 'title' ? 'string' : column.type
+    const next = tableCellPastedValue(source, targetType, {
+      documents: propertyDocumentOptions,
+      users: propertyUserOptions,
     })
+    if (next === undefined) {
+      showNotice(
+        `That value is not compatible with the ${column.name} column.`,
+      )
+      return
+    }
+    await saveTableCell(rowRef, column, next)
   }
 
   async function clearTableCellValue(
@@ -5071,10 +5262,7 @@
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): Promise<void> {
-    const copied = await writeClipboardContents({
-      text: tableCellCopyText(rowRef, column),
-      html: tableCellCopyHtml(rowRef, column),
-    })
+    const copied = await writeTableCellClipboard(rowRef, column)
     if (copied) await clearTableCellValue(rowRef, column)
   }
 
