@@ -3003,29 +3003,35 @@
       paths.push(key)
       paths.push(...nestedPropertyPaths(value, key, seen))
     }
-    return paths.sort().map((path) => {
-      const segments = path.split('.')
-      const depth = Math.max(0, segments.length - 1)
-      const raw = propertyValueAtPath(properties, path)
-      return {
-        path,
-        label: propertyLabel(
-          depth === 0
-            ? (segments[0] ?? path)
-            : (segments[segments.length - 1] ?? path),
-        ),
-        depth,
-        value: propertyPathLabel(properties, path),
-        type:
-          typeof raw === 'boolean'
-            ? 'boolean'
-            : typeof raw === 'number'
-              ? Number.isInteger(raw)
-                ? 'integer'
-                : 'float'
-              : propertyEntry(raw).type,
-      }
-    })
+    return paths
+      .sort((left, right) => {
+        if (left === 'title') return -1
+        if (right === 'title') return 1
+        return left.localeCompare(right)
+      })
+      .map((path) => {
+        const segments = path.split('.')
+        const depth = Math.max(0, segments.length - 1)
+        const raw = propertyValueAtPath(properties, path)
+        return {
+          path,
+          label: propertyLabel(
+            depth === 0
+              ? (segments[0] ?? path)
+              : (segments[segments.length - 1] ?? path),
+          ),
+          depth,
+          value: propertyPathLabel(properties, path),
+          type:
+            typeof raw === 'boolean'
+              ? 'boolean'
+              : typeof raw === 'number'
+                ? Number.isInteger(raw)
+                  ? 'integer'
+                  : 'float'
+                : propertyEntry(raw).type,
+        }
+      })
   }
 
   function referenceProperties(id: DocumentId) {

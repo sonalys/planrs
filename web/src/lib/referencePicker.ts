@@ -35,8 +35,8 @@ export interface ReferenceValue {
 
 /**
  * Rows offered once a reference target page is chosen. Sections come first,
- * then the page title, then every property path. Missing fallbacks keep the
- * current selection visible while a target loads.
+ * then the page title, then every other property path. Missing fallbacks keep
+ * the current selection visible while a target loads.
  */
 export function referencePickerRows(
   details: ReferenceTargetDetails | null,
@@ -64,7 +64,12 @@ export function referencePickerRows(
       depth: 0,
     })
   }
-  for (const property of properties) {
+  const orderedProperties = [...properties].sort((left, right) => {
+    if (left.path === 'title') return -1
+    if (right.path === 'title') return 1
+    return 0
+  })
+  for (const property of orderedProperties) {
     rows.push({
       type: property.type ?? 'property',
       name: property.label,
