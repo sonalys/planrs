@@ -1,5 +1,6 @@
 import {
   readJson,
+  readOfflineDocumentIds,
   readWorkspaceCoreSnapshot,
   writeWorkspaceCoreSnapshot,
 } from './offline'
@@ -117,12 +118,15 @@ export async function seedWorkspaceCore(
   relations: AccessRelation[],
   force = false,
 ): Promise<void> {
-  const storedOfflineSet = readJson<unknown>('offlineDocuments', [])
-  const offlineSet = Array.isArray(storedOfflineSet)
-    ? storedOfflineSet.filter(
-        (id): id is string => typeof id === 'string',
-      )
-    : []
+  const storedOfflineSet = readOfflineDocumentIds()
+  // The core treats an empty set as "no filter", so a configured empty set
+  // needs an id that cannot belong to a real page.
+  const offlineSet =
+    storedOfflineSet === null
+      ? []
+      : storedOfflineSet.length > 0
+        ? storedOfflineSet
+        : ['00000000-0000-0000-0000-000000000000']
   // The rotation changes the offline set without touching document state, so
   // include it or the core keeps serving the previous page filter.
   const offlineSignature = [...offlineSet].sort().join(',')

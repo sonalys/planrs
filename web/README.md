@@ -614,15 +614,22 @@ The app is local-first:
   Opening a page moves it to the newest end of the rotation, and the oldest
   pages are evicted once the configured limit (default 30) is exceeded, so
   the pages you were just using stay available without an explicit download
-  step. Pages with unsynced edits are never evicted. While disconnected only
-  the rotation (and ancestors needed for inheritance) is exposed. The rotation,
+  step. Pages with unsynced edits are never evicted. Each page can override the
+  rotation with a per-page rule: **rotate** with recent pages (the default),
+  **always keep** (pin it into the offline set and download it even when it is
+  not recent), or **never cache** (exclude it and remove its cached copy once
+  unsynced edits have reached the server; structural metadata may remain when
+  an included descendant needs it to resolve inheritance). Rules can be set from the page
+  toolbar’s offline menu, the page context menu, or the cached-page list in
+  **Settings → Offline**. While disconnected only the effective offline set
+  (and ancestors needed for inheritance) is exposed. The rotation, rules,
   relation snapshot, and document/ancestor metadata are persisted in an
   `offlineAccess` record so the WASM model can authorize reads and writes
-  without a server. The page toolbar shows whether the current page is cached,
-  and **Settings → Offline** lists cached pages with their sizes, lets you
-  change the rotation limit, remove individual copies, prune pages outside the
-  rotation, or clear the offline cache. Clearing keeps pages with unsynced
-  edits and the workspace index.
+  without a server. **Settings → Offline** also lists cached pages with their
+  sizes, lets you change the rotation limit, remove individual copies, prune
+  pages outside the rotation, or clear the offline cache. Clearing resets the
+  per-page rules, keeps pages with unsynced edits, and keeps the workspace
+  index.
 - Workspace reads go through `WorkspaceClient` in
   `web/src/lib/workspaceSocket.ts`. The remote adapter posts GraphQL queries
   and mutations to `POST /api/graphql`; the local adapter executes the same schema

@@ -5,7 +5,12 @@ import {
   workspaceCoreRelations,
 } from './workspaceCore'
 import { graphqlRequest } from './graphql'
-import { cacheJson, isNetworkError, readJson } from './offline'
+import {
+  cacheJson,
+  isNetworkError,
+  readJson,
+  readOfflineDocumentIds,
+} from './offline'
 import { subscribeAccess as subscribeAccessTransport } from './socket'
 import {
   applyRelationMutation,
@@ -139,13 +144,12 @@ function cachedDocuments(): DocumentSummary[] {
 
 /**
  * Restrict cached pages to the user's offline set (plus ancestors needed to
- * resolve inheritance). An empty set preserves the pre-existing behavior of
- * making every cached page available.
+ * resolve inheritance). A missing set preserves the pre-existing behavior of
+ * making every cached page available; a configured empty set exposes none.
  */
 function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
-  const selected = readJson<string[]>('offlineDocuments', [])
-    .filter(isDocumentId)
-  if (selected.length === 0) return source
+  const selected = readOfflineDocumentIds()
+  if (selected === null) return source
   const keep = new Set<DocumentId>(selected)
   for (const id of [...keep]) {
     let current = source.find((document) => document.id === id)
