@@ -4,6 +4,24 @@ import { describe, expect, it, vi } from 'vitest'
 import ShareDialog from './ShareDialog.svelte'
 import { folderKey, userId } from './ids'
 
+/*
+ * Requirements: pages and folders are shared by admins. The dialog separates
+ * public and person-level grants:
+ * - Owner: the document author always keeps write access and can transfer
+ *   ownership to another member; a document always keeps an owner.
+ * - General access: Restricted, anyone with the link can view, or anyone with
+ *   the link can edit.
+ * - Role access: list only roles that already have a grant, each editable or
+ *   removable; add a role the same way as a person. Admins are ordinary roles
+ *   here, not a hardcoded override.
+ * - Inherited from folders: read-only grants from the parent folder chain.
+ *   A subject with a direct grant is not listed because the direct grant
+ *   overrides inheritance.
+ * - People with direct access: explicit user grants for this object, including
+ *   grants whose user is no longer in the cached member list.
+ * - Add people: search the directory, choose access, then add.
+ */
+
 const alice = userId('0190a000-0000-7000-8000-000000000601')
 const bob = userId('0190a000-0000-7000-8000-000000000602')
 

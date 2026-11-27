@@ -4,6 +4,15 @@ import { describe, expect, it, vi } from 'vitest'
 import Breadcrumb from './Breadcrumb.svelte'
 import { documentId } from './ids'
 
+/*
+ * Requirements: the topbar breadcrumb mirrors the resolved index path, for
+ * example `planrs / 🏠 Workspace / 🚀 Projects / 📊 Release tracker`. Folder
+ * crumbs are clickable and reopen the folder page. Every folder crumb has a
+ * chevron menu listing that folder's documents, anchored below the chevron
+ * with a viewport-limited height and scrolling. Deep paths collapse their
+ * middle into an ellipsis that expands inline.
+ */
+
 const documents = [
   {
     id: documentId('0190a000-0000-7000-8000-000000000201'),

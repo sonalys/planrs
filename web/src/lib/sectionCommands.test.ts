@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { SECTION_COMMANDS, filterSectionCommands } from './sectionCommands'
 
+/*
+ * Requirements: a page uses an immutable shape plus a generic section layout.
+ * Page layout lives outside the `properties` map: a `page_sections` map keyed by
+ * section id and a `page_section_order` array whose index is the visual
+ * position. Editing a section updates one map entry; reordering moves an id in
+ * the order array; adding or removing a section updates both. Section ids are
+ * client-generated UUIDv7 values, and user/document/section/column/local-row
+ * ids use distinct branded TypeScript types. Sections have no title metadata;
+ * the UI derives a generic label from the section kind. The CRDT layer does
+ * not enumerate kinds (`text`, `heading`, `checklist`, `view`, `table` are
+ * front-end interpretations). A page always keeps at least one section:
+ * clearing the last text section leaves it in place, and removing any other
+ * final section replaces it with an empty text section. Headings are their own
+ * plain-text `heading` sections with H1/H2/H3 levels, edited with a single-line
+ * field and a compact level menu. Enter at the end of a text or heading
+ * section creates a new text section below; Shift+Enter never does. Typing `/`
+ * at the start of a text section opens the same section-type menu in the block.
+ */
+
+
 describe('section commands', () => {
   it('lists every command when the query is empty', () => {
     expect(filterSectionCommands(SECTION_COMMANDS, '')).toHaveLength(

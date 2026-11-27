@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { propertyValueHtml } from './properties'
 
+/*
+ * Requirements: a page shows a table of CRDT-backed properties, including the
+ * title. Writable pages can add, type, edit, and delete properties. Types are
+ * `string`, `url`, `reference`, `user`, `integer`, `float`, `date`, `list`,
+ * `dict`, and `coordinates` (`lat, lng`). Reference values use a document
+ * picker, user values use the member directory, lists expand into child rows
+ * with one shared item type, and dictionaries nest typed values recursively.
+ * Structural metadata such as `folder` and `content_type` is not shown there.
+ * Reference labels use the target's title/property and redact unreadable
+ * targets.
+ */
+
 describe('propertyValueHtml', () => {
   const lookups = {
     documents: [{ id: 'doc-1', title: 'Roadmap & Plan' }],

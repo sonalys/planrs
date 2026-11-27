@@ -10,6 +10,19 @@ import { documentId, userId } from './ids'
 import { splitPageName } from './pageModel'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 
+/*
+ * Requirements: server onboarding seeds the demo workspace: **Welcome to
+ * planrs** in `workspace`, **Project hub**, **Feature tour**, **Launch
+ * checklist**, and **Release tracker** in `workspace/projects`, and **Shared
+ * resources** in `workspace/resources`. The project hub renders the launch
+ * checklist as a live view, the release tracker is a document-backed table
+ * with per-cell property links and user-defined Title/Status/Due columns, and
+ * the welcome page uses inline page and property references, all property
+ * types, and the Resources folder is public to anyone with the link. Guests
+ * can open the shared page but not workspace-only pages. The welcome page is
+ * selected on first load.
+ */
+
 const TOUR = documentId('0190a000-0000-7000-8000-000000000001')
 const PROJECT = documentId('0190a000-0000-7000-8000-000000000002')
 const LAUNCH = documentId('0190a000-0000-7000-8000-000000000003')

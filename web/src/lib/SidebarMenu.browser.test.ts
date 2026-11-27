@@ -3,6 +3,13 @@ import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
 import SidebarMenuDemo from '../stories/SidebarMenuDemo.svelte'
 
+/*
+ * Requirements: below 860 px the sidebar becomes an off-canvas drawer; the
+ * menu opens it, and the backdrop, Escape, the close button, or selecting a
+ * page/folder closes it. The row menu backdrop stays behind both the row and
+ * its menu so a real tap reaches the option.
+ */
+
 function topElementAt(element: Element): Element | null {
   const rect = element.getBoundingClientRect()
   return document.elementFromPoint(

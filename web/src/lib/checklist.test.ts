@@ -5,6 +5,13 @@ import {
 } from './checklist'
 import { newDocumentId } from './ids'
 
+/*
+ * Requirements: checklist values compare by value so unchanged entries keep
+ * subscriptions stable. A missing child section is treated as its zero value
+ * (`false` for `done`, `""` for `label`). Legacy checklist `view` sections
+ * remain readable, while new checklist pages use an `array` section.
+ */
+
 function item(values?: Record<string, unknown>): ChecklistItemState {
   const targetId = newDocumentId()
   return {

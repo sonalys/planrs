@@ -10,6 +10,20 @@ import {
 } from './ids'
 import type { TableSectionConfig } from './types'
 
+/*
+ * Requirements: a table is a generic `page_sections` entry. Columns are simple
+ * definitions without sources; rows are linked page documents or
+ * `local-row:<uuid>` keys. `/table` adds a ghost column header (`+`) and a
+ * ghost row (`+ New row`). Hovering a column header reveals a `+` handle on
+ * its right edge to insert a column there; the trailing ghost `+` appends one.
+ * The ghost header spans the whole header and its body cells hold the
+ * per-row delete action on hover. Clicking a column header edits only its
+ * label and type. **+ New row** appends a document-less row immediately, so no
+ * empty page is created while you decide what to put in it. Linked rows keep
+ * their existing pages when removed, and pages created for a row are deleted
+ * with it.
+ */
+
 function setup(
   options: {
     pageCanWrite?: boolean

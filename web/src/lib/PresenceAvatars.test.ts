@@ -4,6 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import PresenceAvatars from './PresenceAvatars.svelte'
 import { userId } from './ids'
 
+/*
+ * Requirements: the page byline shows who created the page and who last
+ * updated it from the document update history. Active collaborators report
+ * awareness and appear as round avatars in the top bar; their states expire
+ * automatically when they disconnect. Clicking an avatar opens user info and
+ * navigates to that member's profile; overflow collapses into a counter.
+ */
+
 const users = [
   {
     clientId: 1,

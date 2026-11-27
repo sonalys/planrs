@@ -361,6 +361,41 @@ type document
     }
 
     #[test]
+    fn unknown_types_and_relations_follow_the_sql_contract() {
+        // Requirement: unknown types and relations are not errors. Checks
+        // return 0 and list calls return no rows, matching the SQL contract.
+        let engine = engine();
+        let api = engine.sql();
+        assert_eq!(
+            api.check_permission("widget", "alice", "viewer", "document", "one")
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            api.check_permission("user", "alice", "unknown_relation", "document", "one")
+                .unwrap(),
+            0
+        );
+        assert!(
+            api.list_accessible_objects(
+                "user",
+                "alice",
+                "unknown_relation",
+                "document",
+                None,
+                None
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            api.list_accessible_subjects("document", "one", "unknown_relation", "user", None, None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn list_and_pagination_match_sql_contract() {
         let engine = engine();
         let api = engine.sql();

@@ -245,6 +245,10 @@ type document
 
 #[test]
 fn depth_limit_returns_code_2002() {
+    // Requirement: a check resolves 25 parent or userset hops and raises at 26.
+    // Lists use a one-step-smaller budget and raise instead of returning a
+    // partial list. Exclusions and computed relations do not add steps of
+    // their own, matching the model's resolution semantics.
     let model = Model::parse(
         r#"
 model

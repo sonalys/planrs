@@ -7,6 +7,22 @@ import type { ChecklistDraft, ChecklistItemState } from './checklist'
 import { newDocumentId } from './ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 
+/*
+ * Requirements: a checklist entry is a page reference with its own label and
+ * checked property mapping, for example
+ * `{"$ref":"<page-uuid>","properties":{"label":"title","done":"done"}}`.
+ * Property paths resolve in the referenced page's `properties` map first,
+ * then in its shaped sections for legacy checklist-item documents. **+ Add**
+ * shows an inline draft row and creates the page only when the draft label is
+ * non-empty; leaving it empty discards it without creating a page. The pencil
+ * opens the entry editor; the `#` action opens it for a new entry. Removing an
+ * entry added from an existing page does not delete that page. Drag by the
+ * handle or press Alt+↑/↓ to reorder, which writes only the page's reference
+ * array. Checklist checkboxes are disabled when the item is not writable.
+ * A View can source another page's checklist or table and route add/remove/
+ * reorder back to the source section, using each entry's own mapping.
+ */
+
 function item(
   overrides: Partial<ChecklistItemState> = {},
 ): ChecklistItemState {

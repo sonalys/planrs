@@ -70,3 +70,26 @@ describe('replaceDirectoryUser', () => {
     expect(updated).toEqual(users)
   })
 })
+
+/*
+ * Requirements: clicking a username in the sidebar, page byline, `@` mentions,
+ * presence list, share/user settings, or a `user` property opens that member's
+ * profile at `#/u/<user-id>`. The profile loads two paginated lists in
+ * parallel: **Recent activity** (documents they edited, newest touch, update
+ * count) and **Created** (pages whose first update they authored). Both only
+ * include pages that appear in the workspace index, respect the viewer's
+ * access relations, and load 20 rows at a time. Settings exposes User (change
+ * own username, updating the sidebar, session, and awareness identity) and
+ * Users (admins only: list/add users, choose roles, edit usernames, reset
+ * passwords, remove users). Removal is soft; you cannot remove yourself,
+ * change your own role, remove the last user, or demote/remove the last admin.
+ * The workspace `users` query resolves mentions and `user` values without
+ * exposing roles or password data.
+ */
+describe('member profiles and settings', () => {
+  it.todo('opens a profile from every username surface and routes to #/u/<user-id>')
+  it.todo('loads recent activity and created pages in parallel, 20 rows at a time')
+  it.todo('skips documents outside the workspace index and the viewer access set')
+  it.todo('updates the sidebar, session, and awareness identity after a self rename')
+  it.todo('hides the Users tab from members and blocks removing yourself or the last admin')
+})

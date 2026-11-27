@@ -6,6 +6,22 @@ import { documentId, userId } from './ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 import RichTextEditor from './RichTextEditor.svelte'
 
+/*
+ * Requirements: text sections use a lazily loaded TipTap editor, store HTML in
+ * the section value, and mirror edits into a Yjs `XmlFragment` keyed by the
+ * section id. Formatting controls appear as a floating bubble menu on
+ * selection: inline marks, lists, quotes, code, a text-color palette, and link
+ * editing with separate label and URL inputs. Headings are separate sections,
+ * so rich text does not offer heading formatting. Typing `#` opens a document
+ * picker and then a table picker for the chosen document's textual sections
+ * and properties; typing `@` opens the member picker and inserts a mention.
+ * Mentions store the user id and render the current username. Pasting a URL,
+ * email, or phone number creates a link (`https://`, `mailto:`, or `tel:`).
+ * Referenced sections keep live subscriptions, and nested references are
+ * resolved recursively with cycle and depth guards. References to unreadable
+ * documents render as a blue `[Redacted]` with an explanatory tooltip.
+ */
+
 async function setup(
   props: Partial<ComponentProps<typeof RichTextEditor>> = {},
 ) {

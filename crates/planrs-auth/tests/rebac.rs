@@ -1,3 +1,41 @@
+//! Requirements for the workspace authorization model.
+//!
+//! Roles: `admin` has full read/write plus user, folder, role, and sharing
+//! management. `member` access comes only from relationship grants.
+//!
+//! Relations are `(subject, relation, object)` tuples on a document or a folder
+//! key (a path of UUID segments). `viewer` grants read; `editor` adds write and
+//! create in a folder and its descendants; `owner` adds sharing control and is
+//! mandatory; `admin` on the workspace system resource carries workspace admin
+//! grants. Subjects may be users, workspace roles (`role:member`,
+//! `role:admin`), or the public wildcard `*`. Role and user grants combine and
+//! there is no deny relation; removing access means removing the grant.
+//!
+//! Resolution rules:
+//!
+//! 1. Relations only grant access. A direct user, role, or link grant on a
+//!    document takes precedence over access inherited from its folder or
+//!    parent, even when the inherited grant is stronger. With no direct grant,
+//!    folder and parent grants combine.
+//! 2. Folder access inherits to descendants through the UUID folder path
+//!    (`<root-uuid>/<folder-uuid>` inherits from `<root-uuid>`). Folder `editor`
+//!    is also the create capability for that folder and every descendant,
+//!    including the workspace root folder. `viewer` grants read without
+//!    creation.
+//! 3. The `owner` relation always grants write access. Every document has
+//!    exactly one owner, who can transfer ownership; deleting the owner
+//!    relation is rejected.
+//! 4. Admins are ordinary relation subjects: `role:admin` holds the workspace
+//!    system admin grant and an editor grant on the workspace tree.
+//! 5. Checklist pages with a `parent` document id inherit that page's access.
+//!    Legacy checklist documents without a parent stay readable/writable for
+//!    authenticated users.
+//! 6. The workspace index document is readable by every authenticated user;
+//!    writing it requires an explicit editor or owner grant.
+//!
+//! Lists and page filtering use this same engine offline and online; the server
+//! remains authoritative and reloads the tuples from PostgreSQL.
+
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role};
 

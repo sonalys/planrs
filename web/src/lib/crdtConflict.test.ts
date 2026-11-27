@@ -2,6 +2,15 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import type { Snapshot } from './types'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
 
+/*
+ * Requirements: concurrent, offline edits through the WASM document API merge
+ * at the property/section level without losing unrelated work. This includes
+ * checklist membership and checked state, table rows, columns, and cells, page
+ * section content and order, and repeated application of the same remote
+ * update. The split is deliberate: list membership/ordering lives in the page
+ * document while displayed values live in referenced documents.
+ */
+
 const ITEM_A = '0190a000-0000-7000-8000-000000000001'
 const ITEM_B = '0190a000-0000-7000-8000-000000000002'
 const ITEM_C = '0190a000-0000-7000-8000-000000000003'

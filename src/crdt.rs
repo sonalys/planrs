@@ -1085,6 +1085,28 @@ mod wasm {
 
 #[cfg(test)]
 mod tests {
+    //! CRDT document requirements.
+    //!
+    //! - Page title and custom properties live in the reserved `properties`
+    //!   map, outside shaped sections. Each property is its own map entry, so
+    //!   concurrent/offline edits merge per key. Structural keys
+    //!   (`content_type`, `folder`, `parent`) are rejected and never enter the
+    //!   CRDT.
+    //! - Page layout is a `page_sections` map keyed by section id and a
+    //!   `page_section_order` array of ids. Snapshots expose the combined
+    //!   ordered vector. A page always keeps at least one section.
+    //! - Section types are `string`, `number`, `boolean`, `array`, `reference`,
+    //!   `date`, `datetime_tz`, and `view`; `null` is not a type. Dates use
+    //!   `YYYY-MM-DD`, timezone-aware datetimes use RFC 3339.
+    //! - References use `{"$ref":"<document-uuid>"}` with an optional
+    //!   `section`/`sections`; the latest state is always referenced. Arrays
+    //!   contain scalars or reference annotations, not nested objects/arrays.
+    //!   Shape definitions are immutable.
+    //! - A `view` section declares a content type and the child sections it
+    //!   renders; its value is an array of reference annotations.
+    //! - Outgoing rich-text references are computed at runtime, not persisted as
+    //!   a page property.
+
     use super::*;
     use serde_json::json;
 
@@ -1263,6 +1285,9 @@ mod tests {
         );
     }
 
+    // Requirement: structural metadata (`content_type`, `folder`, `parent`) is
+    // deliberately not part of the CRDT properties map, so folder moves and
+    // permission checks stay server-authoritative.
     #[test]
     fn structural_properties_are_rejected_by_the_crdt() {
         let mut document = CrdtDocument::new();
@@ -1282,6 +1307,9 @@ mod tests {
         }
     }
 
+    // Requirement: a reference points at the latest state of a document. It
+    // may select one section or several; the server preserves the annotation
+    // without fetching or verifying the target.
     #[test]
     fn reference_sections_allow_a_document_or_section_target_only() {
         let mut document = CrdtDocument::new();
@@ -1371,6 +1399,8 @@ mod tests {
         }
     }
 
+    // Requirement: arrays contain scalar values or reference annotations, not
+    // nested objects or arrays.
     #[test]
     fn arrays_do_not_embed_objects_or_nested_arrays() {
         let mut document = CrdtDocument::new();
@@ -1398,6 +1428,10 @@ mod tests {
         ));
     }
 
+    // Requirement: a `view` section renders a list of referenced documents. It
+    // declares a content type for the front end and the child sections the view
+    // needs. A missing child section is treated as its zero value (`false` for
+    // booleans, `""` for strings) and may be set later.
     #[test]
     fn view_sections_reference_documents_with_selected_sections() {
         let view = SectionType::View {
@@ -1488,6 +1522,9 @@ mod tests {
         }
     }
 
+    // Requirement: dates use `YYYY-MM-DD`; timezone-aware datetimes use RFC
+    // 3339 (for example `2026-11-24T21:00:00+01:00`). `null` is not a section
+    // type.
     #[test]
     fn dates_require_calendar_dates_and_timezone_aware_datetimes() {
         let mut document = CrdtDocument::new();

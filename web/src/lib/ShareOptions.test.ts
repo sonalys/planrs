@@ -4,6 +4,16 @@ import { describe, expect, it, vi } from 'vitest'
 import ShareOptions from './ShareOptions.svelte'
 import { userId } from './ids'
 
+/*
+ * Requirements: each direct grant can be set to Remove access (fall back to
+ * inherited folder or parent access), Can view (read-only), or Can edit (read
+ * and write). Folder grants inherit to descendant folders and to pages with
+ * that folder property. A direct grant on a page takes precedence over
+ * inherited access, so it can reduce or raise the effective role. New pages in
+ * a folder and new subfolders inherit those folder relations. Checklist
+ * documents carry a `parent` document id and inherit the parent page.
+ */
+
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 const bob = userId('0190a000-0000-7000-8000-000000000302')
 const carol = userId('0190a000-0000-7000-8000-000000000303')

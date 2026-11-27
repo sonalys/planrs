@@ -28,6 +28,19 @@ import {
 } from './ids'
 import type { TableColumnConfig, TableSectionConfig } from './types'
 
+/*
+ * Requirements: each cell independently links the attribute it displays, so
+ * one row can surface properties from several documents. An empty `path` and
+ * the `title` property both render as a page reference to the source document;
+ * clicking the reference text opens the document, while clicking elsewhere in
+ * the cell does not navigate. Reference text opens the document; the chain
+ * icon re-links or unlinks the cell. Inline edits only apply when the source
+ * document is writable, and unreadable sources are redacted. Up/Down move to
+ * the cell above/below in the same column, falling back to the adjacent
+ * section at the first/last row. Shift+Enter inserts a hard break in multiline
+ * cells; plain Enter commits.
+ */
+
 function linkedTable() {
   const column: TableColumnConfig = {
     id: newColumnId(),

@@ -149,6 +149,9 @@ mod tests {
         ports::repository::{AccessRepository, DocumentRepository, UserRepository},
     };
 
+    // Requirement: on a fresh database, onboarding creates a bootstrap admin,
+    // seeds the demo workspace on the server, and logs the generated
+    // credentials once. The app logs must be protected.
     #[tokio::test]
     async fn onboarding_creates_an_admin_and_seeds_the_workspace() {
         let users = Arc::new(InMemoryUserRepository::new());

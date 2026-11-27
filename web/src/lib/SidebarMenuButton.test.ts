@@ -3,6 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import SidebarMenuButtonHarness from '../test/SidebarMenuButtonHarness.svelte'
 
+/*
+ * Requirements: opening the row menu must not select the row; the menu button
+ * stays visible on touch and narrow layouts.
+ */
+
 describe('SidebarMenuButton', () => {
   it('opens the row menu without selecting the row', async () => {
     const onopen = vi.fn()

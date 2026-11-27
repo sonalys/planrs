@@ -834,6 +834,25 @@ fn descendant_ids(
 
 #[cfg(test)]
 mod tests {
+    //! Document storage requirements.
+    //!
+    //! - Every CRDT update is appended to the update log. A full state snapshot
+    //!   is materialized periodically (every 32 updates in PostgreSQL), so the
+    //!   hot path is a small insert plus a projected-properties update rather
+    //!   than an `O(document size)` rewrite. Loading replays the bounded tail;
+    //!   the server keeps a small in-process cache of decoded documents.
+    //! - Update rows older than 30 days are compacted hourly, keeping the
+    //!   newest 100 events per document for history and diagnostics.
+    //! - Yrs garbage-collects deleted CRDT blocks on transaction commit, so
+    //!   stored snapshots are already compacted; compaction only bounds the
+    //!   persisted update log.
+    //! - Login sessions are hashed and expire after 30 days.
+    //! - Non-structural document properties are projected into the JSONB
+    //!   `properties` column for listings, filtering, and references.
+    //! - Trashed documents are hidden from ordinary reads, restorable, and
+    //!   permanently purged 30 days after `deleted_at`, including descendants
+    //!   and access relations.
+
     use super::*;
     use crate::crdt::{CrdtError, SectionType, SetSection};
     use serde_json::json;
@@ -953,6 +972,8 @@ mod tests {
         );
     }
 
+    // Requirement: property filtering matches string document properties, so
+    // the frontend can list only pages without opening each document.
     #[tokio::test]
     async fn documents_are_filtered_by_string_properties() {
         let repository = InMemoryDocumentRepository::default();
@@ -986,6 +1007,10 @@ mod tests {
         assert!(all.iter().any(|document| document.id == task.id));
     }
 
+    // Requirement: trashed documents disappear from ordinary lists and reject
+    // new updates, but remain visible in the trash until purged. A background
+    // task permanently deletes them 30 days after `deleted_at`, including
+    // descendant documents and every access relation attached to them.
     #[tokio::test]
     async fn trashed_documents_are_hidden_restorable_and_purgeable() {
         let repository = InMemoryDocumentRepository::default();
@@ -1199,6 +1224,10 @@ mod tests {
         );
     }
 
+    // Requirement: update events are retained for recent history; rows older
+    // than 30 days are compacted while keeping the newest 100 per document.
+    // Document reads use the latest stored state rather than replaying the
+    // event log, and compaction must not change a member's activity totals.
     #[tokio::test]
     async fn compacting_historical_updates_keeps_state_and_recent_events() {
         let repository = InMemoryDocumentRepository::default();

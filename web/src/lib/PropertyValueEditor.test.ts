@@ -2,6 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PropertyValueEditor from './PropertyValueEditor.svelte'
 
+/*
+ * Requirements: dates are edited as selectable text (`YYYY-MM-DD`) rather than
+ * a native date picker, including date values inside lists. The editor
+ * validates and saves the text.
+ */
+
 describe('PropertyValueEditor dates', () => {
   it('uses a selectable text field instead of a native date picker', () => {
     render(PropertyValueEditor, {

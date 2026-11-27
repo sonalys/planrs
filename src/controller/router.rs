@@ -3907,6 +3907,45 @@ async fn login(
 
 #[cfg(test)]
 mod tests {
+    //! Server behavior requirements.
+    //!
+    //! These tests are the specification for the HTTP, GraphQL, REST, and
+    //! WebSocket surfaces. Among other things they pin:
+    //!
+    //! - REST `/api/login` and `/api/users`; login sets the session cookie only
+    //!   after password verification. Passwords are bcrypt-hashed and never
+    //!   returned; user ids are UUIDv7. User deletion is soft: the row, grants,
+    //!   document ownership, and activity are retained, sessions are
+    //!   invalidated, and the user disappears from listings and login. A
+    //!   deleted username may be reused. A user cannot remove itself and the
+    //!   last remaining user cannot be removed.
+    //! - GraphQL `POST /api/graphql` covers documents, property filters,
+    //!   cursor-paginated events and member activity, access relations, `me`,
+    //!   and the workspace user directory. Login and user administration stay
+    //!   REST.
+    //! - Documents carry a JSONB `properties` object. `content_type`, `folder`,
+    //!   and `parent` are structural metadata outside the CRDT and change only
+    //!   through `updateDocumentProperties`. Deletes are soft, trashed
+    //!   documents are read-only but still visitable, and unreadable documents
+    //!   look missing (`404`) instead of revealing their existence.
+    //! - The WebSocket at `/api/ws` carries CRDT updates, awareness, document
+    //!   events, and access snapshots; it does not carry general API queries or
+    //!   mutations. Subscriptions support `stream`, `document`, and `sections`
+    //!   modes and are refcounted per document and mode. Writes require a
+    //!   subscription and a current write grant, rechecked at most every two
+    //!   seconds and revalidated when relations change. Persisted updates are
+    //!   acknowledged with `update_ack`; invalid messages produce a scoped
+    //!   `error`.
+    //!
+    //! Audit events are emitted on the `audit` target for domain mutations:
+    //! `user.created`, `user.updated`, `user.deleted`, `document.created`,
+    //! `document.updated`, `document.metadata_changed`, `document.deleted`,
+    //! `document.restored`, `access.relation_set`,
+    //! `access.relation_deleted`, `auth.login_succeeded`, and
+    //! `auth.login_failed`. Session lifecycle events are emitted on the
+    //! `session` target when an auth session opens or closes and when a
+    //! WebSocket connection opens or closes.
+
     use super::*;
 
     const PROJECTS_FOLDER: &str = crate::seed::PROJECTS_FOLDER;
@@ -4496,6 +4535,10 @@ mod tests {
         }
     }
 
+    // Requirement: log in with `POST /api/login` and JSON `{username,
+    // password}`. The returned session cookie is required for GraphQL and
+    // WebSocket routes, and the GraphQL `me` query returns `{id, username,
+    // role}`. The cookie is only persisted after the password verifies.
     #[tokio::test]
     async fn login_sets_persisted_session_only_after_password_verification() {
         let user_repository = Arc::new(InMemoryUserRepository::new());
@@ -4568,6 +4611,11 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
+    // Requirement: any signed-in user can list, create, rename, reset, or
+    // remove workspace users through `GET/POST/PATCH/DELETE /api/users`.
+    // Passwords are bcrypt-hashed and never returned; ids are UUIDv7. New
+    // user-management endpoints require admin, while a user may still update
+    // their own username/password from Settings.
     #[tokio::test]
     async fn users_can_be_managed() {
         let state = test_state();
@@ -4634,6 +4682,12 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
+    // Requirement: removing a user is a soft delete. The row, access
+    // relations, document ownership, and activity history are retained so the
+    // account can be restored later, but the user disappears from listings,
+    // lookups, and login. Existing sessions are invalidated immediately. A
+    // deleted username may be reused by a new account. A user cannot remove
+    // itself, and the last remaining user cannot be removed.
     #[tokio::test]
     async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
         let state = test_state();
@@ -4816,6 +4870,14 @@ mod tests {
         ));
     }
 
+    // Requirement: the public workspace API is `POST /api/graphql` (Juniper).
+    // Queries cover documents with property filters and pagination, trash,
+    // document activity and history, access relations, member activity and
+    // created pages, `me`, and the workspace user directory. `userActivity`
+    // and `userDocuments` are independent cursor-paginated fields. Activity is
+    // maintained per member/document, ordered by the newest event, filtered by
+    // the caller's access, and limited to workspace-indexed pages
+    // (`content_type: "page"` with a `folder` property).
     #[tokio::test]
     async fn graphql_serves_documents_and_relations() {
         let state = test_state();
@@ -4926,6 +4988,11 @@ mod tests {
         );
     }
 
+    // Requirement: create a document with properties (or no body for empty
+    // properties), and change structural metadata through
+    // `updateDocumentProperties`. Listing/reading is filtered to readable
+    // documents. Delete is a soft delete; trashed documents disappear from
+    // ordinary lists but remain in trash, and restore revives them.
     #[tokio::test]
     async fn graphql_documents_can_be_created_updated_trashed_and_restored() {
         let state = test_state();
@@ -5296,6 +5363,11 @@ mod tests {
         );
     }
 
+    // Requirement: trashed documents can still be fetched and read, so a stale
+    // link can show what was deleted, but every access check caps them at
+    // read-only until restored. Deleting a page also trashes table-row and
+    // checklist documents that declare it as `parent`; restoring the page
+    // revives descendants trashed in the same operation.
     #[tokio::test]
     async fn trashed_documents_are_read_only_but_visitable() {
         let state = test_state();
@@ -5394,6 +5466,9 @@ mod tests {
         );
     }
 
+    // Requirement: asking for a document the caller cannot read returns the
+    // same `404` as a missing document, so API responses do not reveal whether
+    // an unreadable page exists.
     #[tokio::test]
     async fn inaccessible_documents_look_missing() {
         let state = test_state();
@@ -5427,6 +5502,10 @@ mod tests {
         );
     }
 
+    // Requirement: after a binary update is persisted, the sending socket
+    // receives `{"type":"update_ack","document_id":...,"id":<event-id>}` so
+    // clients can clear queued offline updates. Invalid messages are returned
+    // as `{"type":"error","document_id":...,"message":"..."}`.
     #[tokio::test]
     async fn websocket_commands_are_persisted_as_incremental_updates() {
         let state = test_state();
@@ -5623,6 +5702,14 @@ mod tests {
         );
     }
 
+    // Requirement: open one authenticated WebSocket at `/api/ws` and subscribe
+    // with `mode`:
+    //   {"kind":"stream"}                       binary Yrs updates
+    //   {"kind":"document"}                     document_event before each delta
+    //   {"kind":"sections","sections":[...]}    section_event for those sections
+    // The server replies `{"type":"subscribed",...}` and then the initial state
+    // (full Yrs state, or the selected section values). Repeated subscriptions
+    // to the same document and mode are refcounted by the client hub.
     #[tokio::test]
     async fn websocket_subscriptions_emit_document_and_selected_section_events() {
         let state = test_state();
@@ -5869,6 +5956,12 @@ mod tests {
         );
     }
 
+    // Requirement: every binary frame starts with the 16-byte document UUID.
+    // The rest is a raw Yrs update or a `YRSCHNK1` chunk: 8-byte magic,
+    // 16-byte transfer UUID, zero-based chunk index (u32 big-endian), chunk
+    // count (u32), total update length (u64), then up to 256 KiB of payload.
+    // Transfers are limited to 256 MiB; the hub routes by document id and
+    // reassembles chunks per document.
     #[test]
     fn chunk_assembler_reassembles_large_yrs_updates() {
         let transfer_id = Uuid::now_v7();

@@ -3,6 +3,14 @@ import { documentId, newLocalRowId, newSectionId } from './ids'
 import { linkedDocumentIds } from './offlineLinks'
 import type { Snapshot } from './types'
 
+/*
+ * Requirements: linked documents stay in the offline cache even when they are
+ * not in the sidebar rotation. The app follows reference targets, inline
+ * rich-text links, view sources, checklist entries, and table rows/cells,
+ * downloads their state while online, and keeps them in the persisted access
+ * snapshot.
+ */
+
 const INLINE = documentId('0190a000-0000-7000-8000-000000000301')
 const SECTIONS = documentId('0190a000-0000-7000-8000-000000000302')
 const CHECKLIST = documentId('0190a000-0000-7000-8000-000000000303')

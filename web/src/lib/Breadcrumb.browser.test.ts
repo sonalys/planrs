@@ -4,6 +4,11 @@ import { describe, expect, it, vi } from 'vitest'
 import Breadcrumb from './Breadcrumb.svelte'
 import { documentId } from './ids'
 
+/*
+ * Requirements: crumb menus render above the page and are reachable with real
+ * hit testing; deep paths collapse their middle only when space is tight.
+ */
+
 const documents = [
   {
     id: documentId('0190a000-0000-7000-8000-000000000201'),
