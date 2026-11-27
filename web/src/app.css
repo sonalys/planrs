@@ -5576,49 +5576,79 @@ button:disabled {
 .settings-page {
   display: flex;
   flex-direction: column;
-  width: min(900px, 100%);
+  width: min(920px, 100%);
   margin: 0 auto;
-  padding: 28px 28px 90px;
+  padding: 40px 28px 100px;
 }
 
 .settings-page .settings-header {
-  border: 1px solid var(--border);
-  border-radius: 12px 12px 0 0;
-  background: var(--page);
+  align-items: flex-start;
+  padding: 0 0 18px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+}
+
+.settings-page .settings-header h2 {
+  font-size: 26px;
+}
+
+.settings-page .settings-header p {
+  margin-top: 6px;
+}
+
+.settings-back {
+  flex: none;
+  white-space: nowrap;
 }
 
 .settings-page .settings-tabs {
-  border-right: 1px solid var(--border);
+  gap: 22px;
+  padding: 0;
+  border: 0;
   border-bottom: 1px solid var(--border);
-  border-left: 1px solid var(--border);
+  background: transparent;
+}
+
+.settings-page .settings-tabs button {
+  position: relative;
+  padding: 11px 2px;
+  border: 0;
   border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-page .settings-tabs button:hover {
+  background: transparent;
+  color: var(--text);
+}
+
+.settings-page .settings-tabs button.active {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+}
+
+.settings-page .settings-tabs button.active::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
 }
 
 .settings-page-content {
   display: flex;
-  flex: 1;
   flex-direction: column;
-  gap: 14px;
-  min-height: 50vh;
-  padding: 20px;
+  gap: 18px;
+  padding: 24px 0 0;
   overflow: visible;
-  border: 1px solid var(--border);
-  border-top: 0;
-  border-radius: 0 0 12px 12px;
-  background: var(--bg);
-}
-
-.settings-close {
-  padding: 2px 8px;
-  border: 0;
   background: transparent;
-  color: var(--muted);
-  font-size: 24px;
-  line-height: 1;
-}
-
-.settings-close:hover {
-  color: var(--text);
 }
 
 .settings-profile {
