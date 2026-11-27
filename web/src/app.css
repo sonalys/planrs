@@ -2720,6 +2720,24 @@ tr.property-editing td {
   border-color: var(--accent);
 }
 
+.document-reference-tooltip-open {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.document-reference-tooltip-open:hover .document-reference-tooltip-doc {
+  text-decoration: underline;
+}
+
 .document-reference-tooltip-doc {
   overflow: hidden;
   min-width: 0;
@@ -2746,16 +2764,33 @@ tr.property-editing td {
   place-items: center;
   width: 22px;
   height: 22px;
+  padding: 0;
+  border: 0;
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 13px;
   line-height: 1;
+  cursor: pointer;
 }
 
+.document-reference-edit:hover,
 .document-reference-tooltip:hover .document-reference-edit {
   background: var(--accent);
   color: var(--bg);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .document-reference-tooltip {
+    gap: 9px;
+    padding: 6px 6px 6px 10px;
+  }
+
+  .document-reference-edit {
+    width: 30px;
+    height: 30px;
+    font-size: 15px;
+  }
 }
 
 .rich-text-content .user-mention {
