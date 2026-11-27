@@ -1322,7 +1322,8 @@ button.folder-icon {
 }
 
 .page-properties td:first-child {
-  width: 24%;
+  width: 1%;
+  white-space: nowrap;
 }
 
 .page-properties td:first-child code {
@@ -1332,7 +1333,22 @@ button.folder-icon {
 }
 
 .page-properties td:nth-child(2) {
-  width: 18%;
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Name and type size to their content; the value takes what is left and
+   scrolls horizontally instead of forcing the table wider. */
+.page-properties td.property-value-cell {
+  width: 100%;
+  max-width: 0;
+}
+
+.page-properties td.property-value-cell .property-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
 }
 
 .page-properties input,

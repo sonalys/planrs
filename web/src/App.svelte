@@ -14408,7 +14408,7 @@
                             <span class="property-type-label">{entry.type}</span>
                           {/if}
                         </td>
-                        <td>
+                        <td class="property-value-cell">
                           {#if editingProperty === name && pageCanWrite}
                             <div
                               class="property-editor-shell"
@@ -14489,7 +14489,7 @@
                               (newPropertyType = value as PropertyType)}
                           />
                         </td>
-                        <td>
+                        <td class="property-value-cell">
                           {#if newPropertyType === 'reference'}
                             <PropertyValueEditor
                               value={{
