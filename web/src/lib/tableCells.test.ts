@@ -20,6 +20,7 @@ import {
   tableCellSourceId,
   tableCellValueUnchanged,
   tableOwnedPageIds,
+  tableRowBinding,
 } from './tableCells'
 import {
   newColumnId,
@@ -36,6 +37,8 @@ import type { TableColumnConfig, TableSectionConfig } from './types'
  * page that exists on its own renders every field as a reference to that page,
  * whatever the column type. Cells linked to pages created just to back a table
  * row keep normal value rendering, so the column type decides how they look.
+ * Adding or first filling a draft row creates its page document, adds one
+ * property per column, and links every cell to the matching property.
  * Clicking a reference opens the document, while clicking elsewhere in the
  * cell does not navigate. Reference text opens the document; the chain
  * icon re-links or unlinks the cell. Inline edits only apply when the source
@@ -151,6 +154,72 @@ describe('table cell access', () => {
     expect(
       tableCellReferenceDisplay(config, row, column, new Set()),
     ).toBeNull()
+  })
+
+  it('binds a new row page to every column property', () => {
+    const row = newDocumentId()
+    const name: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const status: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'reference',
+    }
+    const title: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'title',
+      type: 'string',
+    }
+    const reserved: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'parent',
+      type: 'string',
+    }
+    const blank: TableColumnConfig = {
+      id: newColumnId(),
+      name: '   ',
+      type: 'string',
+    }
+    const duplicate: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'integer',
+    }
+
+    const binding = tableRowBinding(row, [
+      name,
+      status,
+      title,
+      reserved,
+      blank,
+      duplicate,
+    ])
+
+    expect(binding.properties).toEqual({
+      Name: { type: 'string', value: '' },
+      Status: { type: 'reference', value: null },
+    })
+    expect(binding.cells[tableCellKey(row, name.id)]).toEqual({
+      $ref: row,
+      path: 'Name',
+    })
+    expect(binding.cells[tableCellKey(row, status.id)]).toEqual({
+      $ref: row,
+      path: 'Status',
+    })
+    expect(binding.cells[tableCellKey(row, title.id)]).toEqual({
+      $ref: row,
+      path: 'title',
+    })
+    expect(binding.cells[tableCellKey(row, duplicate.id)]).toEqual({
+      $ref: row,
+      path: 'Status',
+    })
+    expect(binding.cells[tableCellKey(row, reserved.id)]).toBeUndefined()
+    expect(binding.cells[tableCellKey(row, blank.id)]).toBeUndefined()
   })
 
   it('detects inline cell edits that keep the same value', () => {

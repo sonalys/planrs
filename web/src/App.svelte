@@ -225,6 +225,7 @@
     tableCellSelectionText,
     tableCellValueUnchanged,
     tableOwnedPageIds,
+    tableRowBinding,
     serializeTableCellClipboard,
     type TableCellDirection,
     type TableCellPosition,
@@ -5300,13 +5301,21 @@
     return !!cell && cell.path !== '' && tableCellCanWrite(rowRef, column)
   }
 
-  function startTableCellEdit(
+  async function startTableCellEdit(
     rowRef: TableRowKey,
     column: TableColumnConfig,
-  ): void {
+  ): Promise<void> {
     if (!requirePageWrite()) return
     const cell = tableCellConfig(rowRef, column)
     if (!cell) {
+      if (isLocalTableRow(rowRef)) {
+        const id = await materializeTableRow(rowRef)
+        if (!id) return
+        await tick()
+        if (!tableCellConfig(id, column)) return
+        await startTableCellEdit(id, column)
+        return
+      }
       openTableCellSetup(rowRef, column)
       return
     }
@@ -5430,10 +5439,16 @@
     const firstClick = tableCellPointerTarget === cell
     tableCellPointerTarget = null
     if (firstClick) {
+      if (isLocalTableRow(rowRef) && !tableCellConfig(rowRef, column)) {
+        // A draft row has nothing to inspect, so the first click should start
+        // filling it instead of needing a second click.
+        void startTableCellEdit(rowRef, column)
+        return
+      }
       cell.focus()
       return
     }
-    startTableCellEdit(rowRef, column)
+    void startTableCellEdit(rowRef, column)
   }
 
   function handleTableCellClickCapture(
@@ -5503,7 +5518,7 @@
     }
     if ((event.key === 'Enter' || event.key === ' ') && pageCanWrite) {
       event.preventDefault()
-      startTableCellEdit(rowRef, column)
+      void startTableCellEdit(rowRef, column)
     }
   }
 
@@ -5947,24 +5962,25 @@
 
   async function createTableRowDocument(
     parentId?: DocumentId,
-  ): Promise<DocumentId> {
+    columns: TableColumnConfig[] = tableConfig.columns,
+  ): Promise<{ id: DocumentId; properties: Record<string, unknown> }> {
     const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
     })
+    const binding = tableRowBinding(document.id, columns)
+    const properties: Record<string, unknown> = {
+      title: '',
+      table_created: true,
+      ...binding.properties,
+    }
     await withDocumentSocket(
       document.id,
       (tableDocument, tableSocket) => {
-        const titleUpdate = tableDocument.setProperty(
-          'title',
-          JSON.stringify(''),
-        )
-        if (titleUpdate.length > 0) tableSocket.sendUpdate(titleUpdate)
-        const createdUpdate = tableDocument.setProperty(
-          'table_created',
-          JSON.stringify(true),
-        )
-        if (createdUpdate.length > 0) tableSocket.sendUpdate(createdUpdate)
+        for (const [path, value] of Object.entries(properties)) {
+          const update = tableDocument.setProperty(path, JSON.stringify(value))
+          if (update.length > 0) tableSocket.sendUpdate(update)
+        }
       },
       'properties',
     )
@@ -5974,49 +5990,70 @@
         ...document,
         properties: {
           ...document.properties,
-          title: '',
-          table_created: true,
+          ...properties,
         },
       },
       ...documents.filter((entry) => entry.id !== document.id),
     ]
     pageTitles = { ...pageTitles, [document.id]: '' }
-    return document.id
+    return { id: document.id, properties }
+  }
+
+  async function materializeTableRow(
+    rowRef: LocalRowId,
+  ): Promise<DocumentId | null> {
+    if (!requirePageWrite()) return null
+    if (!requireOnline('Creating a row page')) return null
+    try {
+      const { id, properties } = await createTableRowDocument(
+        selectedId ?? undefined,
+        tableConfig.columns,
+      )
+      const binding = tableRowBinding(id, tableConfig.columns)
+      const prefix = `${rowRef}|`
+      const cells: TableSectionConfig['cells'] = {}
+      for (const [key, cell] of Object.entries(tableConfig.cells)) {
+        cells[
+          key.startsWith(prefix) ? `${id}${key.slice(prefix.length)}` : key
+        ] = cell
+      }
+      for (const [key, cell] of Object.entries(binding.cells)) {
+        if (!(key in cells)) cells[key] = cell
+      }
+      const rows = tableConfig.rows.map((row) =>
+        row.$ref === rowRef ? { $ref: id } : row,
+      )
+      const saved = await saveTableConfig({ ...tableConfig, rows, cells })
+      if (!saved) return null
+      tableDocValues = {
+        ...tableDocValues,
+        [id]: { ...properties, ...(tableDocValues[id] ?? {}) },
+      }
+      if (tableCellSetup?.rowRef === rowRef) {
+        tableCellSetup.rowRef = id
+        tableCellSetup.docId = id
+        tableCellSetup.anchor = `[data-table-cell="${CSS.escape(
+          tableCellKey(id, tableCellSetup.columnId),
+        )}"]`
+      }
+      return id
+    } catch (error) {
+      showError(errorText(error))
+      return null
+    }
   }
 
   async function createTableRowPage(): Promise<void> {
     const setup = tableCellSetup
     if (!setup || !isLocalTableRow(setup.rowRef)) return
-    if (!requireOnline('Creating a row page')) return
     setup.error = ''
-    try {
-      const id = await createTableRowDocument(selectedId ?? undefined)
-      const sourceRef = setup.rowRef
-      const rows: TableRowConfig[] = tableConfig.rows.map((row) =>
-        row.$ref === sourceRef ? { $ref: id } : row,
-      )
-      const cells: TableSectionConfig['cells'] = {}
-      for (const [key, cell] of Object.entries(tableConfig.cells)) {
-        const separator = key.indexOf('|')
-        const rowRef = separator >= 0 ? key.slice(0, separator) : key
-        const suffix = separator >= 0 ? key.slice(separator) : ''
-        cells[rowRef === sourceRef ? `${id}${suffix}` : key] = cell
-      }
-      const saved = await saveTableConfig({ ...tableConfig, rows, cells })
-      if (!saved) {
-        setup.error = 'Could not create the page.'
-        return
-      }
-      if (tableCellSetup !== setup) return
-      setup.rowRef = id
-      setup.anchor = `[data-table-cell="${CSS.escape(
-        tableCellKey(id, setup.columnId),
-      )}"]`
-      setup.docId = id
-      await loadTableCellFields(id)
-    } catch (error) {
-      setup.error = errorText(error)
+    const id = await materializeTableRow(setup.rowRef)
+    if (!id) {
+      if (tableCellSetup === setup) setup.error = 'Could not create the page.'
+      return
     }
+    if (tableCellSetup !== setup) return
+    await loadTableCellFields(id)
   }
 
   function isTableRowDraftEmpty(rowRef: TableRowKey): boolean {
