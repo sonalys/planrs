@@ -346,7 +346,9 @@ button in the right gutter; the button is always visible on touch and narrow
 layouts, and opening it reveals a menu that stays put until an action is chosen,
 the button is tapped again, or the user clicks elsewhere. Deleting a built-in
 section removes it from the order after confirmation, while an empty text or
-heading section deletes immediately.
+heading section deletes immediately. A page always keeps at least one section:
+clearing the last text section leaves it in place as the page minimum, and
+removing any other final section replaces it with an empty text section.
 
 Headings are their own `heading` page sections with plain-text values and an
 H1/H2/H3 level. They are edited with a single-line field, not the rich-text
@@ -357,9 +359,9 @@ mandatory title: add a heading section above them when a visible title is
 wanted.
 
 Pressing Enter at the very end of a text or heading section creates a new text
-section below it; Shift+Enter never does. Text and heading blocks therefore show
-only the drag handle, while checklist, view, and table sections still expose the
-`+` action for inserting another section.
+section below it; Shift+Enter never does. Every block, including text and
+heading, also exposes the hover `+` action for inserting another section, which
+opens the slash-command draft.
 
 Up/Down arrows move to the previous/next section when the caret is on the first
 or last line of a text or heading section. Checklist labels move between
