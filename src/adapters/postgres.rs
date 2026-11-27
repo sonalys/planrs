@@ -19,8 +19,8 @@ use crate::{
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
         DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
-        OnboardingRepository, SessionRepository, SubjectId, User, UserDocumentActivity, UserId,
-        UserRepository, UserSummary,
+        OnboardingRepository, RoleSummary, SessionRepository, SubjectId, User,
+        UserDocumentActivity, UserId, UserRepository, UserSummary,
     },
 };
 
@@ -101,6 +101,36 @@ impl PostgresRepository {
 
 #[async_trait::async_trait]
 impl UserRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn ensure_role(&self, name: &str, is_admin: bool) -> Result<(), String> {
+        sqlx::query(
+            "INSERT INTO roles (name, is_admin) VALUES ($1, $2) \
+             ON CONFLICT (name) DO UPDATE SET is_admin = EXCLUDED.is_admin",
+        )
+        .bind(name)
+        .bind(is_admin)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("Failed to seed role: {error}"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_roles(&self) -> Result<Vec<RoleSummary>, String> {
+        let roles =
+            sqlx::query("SELECT name, is_admin FROM roles ORDER BY is_admin DESC, name ASC")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|error| format!("Failed to list roles: {error}"))?
+                .into_iter()
+                .map(|row| RoleSummary {
+                    name: row.get("name"),
+                    is_admin: row.get("is_admin"),
+                })
+                .collect();
+        Ok(roles)
+    }
+
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn create_user(&self, user: &User) -> Result<(), String> {
         sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)")
@@ -242,6 +272,25 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Option<String>, String> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT relation FROM access_relations \
+             WHERE subject_id = $1 AND object_type = $2 AND object_id = $3",
+        )
+        .bind(subject_id.as_str())
+        .bind(object_type)
+        .bind(object_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to load access relation: {error}"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
@@ -251,6 +300,7 @@ impl AccessRepository for PostgresRepository {
              WHERE object_type = 'folder' \
                AND (object_id = $1 OR object_id LIKE $1 || '/%') \
                AND subject_id <> '*' \
+               AND subject_id NOT LIKE 'role:%' \
                AND relation IN ('viewer', 'editor') \
                AND subject_id NOT IN ( \
                  SELECT subject_id FROM access_relations \
@@ -640,7 +690,8 @@ impl DocumentRepository for PostgresRepository {
                      $4::jsonb || jsonb_strip_nulls(jsonb_build_object( \
                          'content_type', properties->'content_type', \
                          'folder', properties->'folder', \
-                         'parent', properties->'parent' \
+                         'parent', properties->'parent', \
+                         'private', properties->'private' \
                      )), \
                      properties \
                  ) WHERE id = $1",
@@ -664,7 +715,8 @@ impl DocumentRepository for PostgresRepository {
                      $3::jsonb || jsonb_strip_nulls(jsonb_build_object( \
                          'content_type', properties->'content_type', \
                          'folder', properties->'folder', \
-                         'parent', properties->'parent' \
+                         'parent', properties->'parent', \
+                         'private', properties->'private' \
                      )), \
                      properties \
                  ) WHERE id = $1 AND snapshot_event_id = $2",

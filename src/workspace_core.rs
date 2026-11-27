@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DocumentId, DocumentSummary as ApiDocumentSummary,
-    SubjectId, UserId,
 };
 use planrs_auth::{AccessControl, DocumentMeta, Role};
 use planrs_local_graphql::{DocumentInput, LocalGraphql, RelationInput};
@@ -381,6 +380,7 @@ mod wasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use planrs_api::{SubjectId, UserId};
     use serde_json::json;
 
     fn document(id: DocumentId, content_type: &str) -> ApiDocumentSummary {

@@ -32,8 +32,11 @@ export type LocalRowId = `local-row:${Uuid}` & {
 /** A table row key: either a real document or a local draft row. */
 export type TableRowKey = DocumentId | LocalRowId
 
-/** Access relation subjects are user ids or the public wildcard. */
-export type SubjectId = UserId | '*'
+/** A workspace role grant applies to every user with that role. */
+export type RoleSubject = `role:${string}`
+
+/** Access relation subjects are user ids, workspace roles, or public. */
+export type SubjectId = UserId | RoleSubject | '*'
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -144,8 +147,18 @@ export function newLocalRowId(): LocalRowId {
   return `local-row:${uuidv7()}` as LocalRowId
 }
 
+const ROLE_SUBJECT_PATTERN = /^role:[a-z0-9_-]+$/
+
+export function roleSubject(role: string): RoleSubject {
+  return `role:${role}`
+}
+
+export function isRoleSubject(value: unknown): value is RoleSubject {
+  return typeof value === 'string' && ROLE_SUBJECT_PATTERN.test(value)
+}
+
 export function subjectId(value: string): SubjectId {
-  if (value === '*') return '*'
+  if (value === '*' || isRoleSubject(value)) return value
   return userId(value)
 }
 

@@ -1,6 +1,6 @@
 import { userId } from './ids'
 import type { UserId } from './ids'
-import type { UserSummary } from './types'
+import type { RoleSummary, UserSummary } from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -58,6 +58,10 @@ export const api = {
       '/api/users',
     )
     return users.map(parseUserSummary)
+  },
+
+  async listRoles(): Promise<RoleSummary[]> {
+    return jsonRequest<RoleSummary[]>('/api/roles')
   },
 
   async createUser(

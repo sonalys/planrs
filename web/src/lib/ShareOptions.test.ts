@@ -16,6 +16,7 @@ const users = [
 
 function setup(overrides: Record<string, unknown> = {}) {
   const onPublicChange = vi.fn()
+  const onRoleChange = vi.fn()
   const onUserChange = vi.fn()
   const onOpenUser = vi.fn()
   render(ShareOptions, {
@@ -27,11 +28,12 @@ function setup(overrides: Record<string, unknown> = {}) {
     loading: false,
     error: '',
     onPublicChange,
+    onRoleChange,
     onUserChange,
     onOpenUser,
     ...overrides,
   })
-  return { onPublicChange, onUserChange, onOpenUser }
+  return { onPublicChange, onRoleChange, onUserChange, onOpenUser }
 }
 
 describe('ShareOptions', () => {
@@ -51,6 +53,27 @@ describe('ShareOptions', () => {
 
     await fireEvent.change(publicSelect, { target: { value: 'editor' } })
     expect(onPublicChange).toHaveBeenCalledWith('editor')
+  })
+
+  it('chooses the member role permission and keeps role grants out of the people list', async () => {
+    const { onRoleChange } = setup({
+      relations: { 'role:member': 'viewer' },
+    })
+
+    expect(screen.getByText('Role permissions')).toBeInTheDocument()
+    expect(screen.getByText('Admins')).toBeInTheDocument()
+    expect(screen.getByText('Full access')).toBeInTheDocument()
+    expect(screen.queryByText('role:member')).toBeNull()
+
+    const memberSelect = screen.getByRole('combobox', {
+      name: 'Access for members',
+    })
+    expect(memberSelect).toHaveValue('viewer')
+    await fireEvent.change(memberSelect, { target: { value: 'editor' } })
+    expect(onRoleChange).toHaveBeenCalledWith('member', 'editor')
+
+    await fireEvent.change(memberSelect, { target: { value: '' } })
+    expect(onRoleChange).toHaveBeenCalledWith('member', '')
   })
 
   it('shows only the people with direct grants for the object', () => {
@@ -131,9 +154,11 @@ describe('ShareOptions', () => {
       },
     })
 
-    expect(screen.getByText('Unknown user')).toBeInTheDocument()
+    expect(screen.getByText('Unknown user 0190a000')).toBeInTheDocument()
     expect(
-      screen.getByRole('combobox', { name: 'Role for Unknown user' }),
+      screen.getByRole('combobox', {
+        name: 'Role for Unknown user 0190a000',
+      }),
     ).toHaveValue('viewer')
   })
 })

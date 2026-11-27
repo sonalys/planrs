@@ -275,7 +275,11 @@ mutation {
 ```
 
 Relations are `viewer` (read), `editor` (read + write), and `blocked` (deny).
-Admins can manage relations for every object.
+A subject can also be a workspace role: `role:member` applies a grant to every
+member, while `role:admin` is stored for completeness even though admins keep
+their implicit full access. Explicit user grants are applied before role grants,
+so a user block can override a member grant. Admins can manage relations for
+every object.
 
 Public link access uses the wildcard subject `*`:
 
@@ -315,6 +319,9 @@ Resolution rules:
    documents without a parent remain readable/writable for authenticated users.
 6. The workspace index document is readable by every authenticated user but
    writable only by admins.
+7. A document with `private: true` ignores folder and parent inheritance. Its
+   owner and any direct grants can still read it, and only the owner (or an
+   admin) can change its sharing.
 
 The GraphQL `relations` query returns the caller's own tuples; anonymous
 callers receive the public (`*`) tuples. The web client caches this plus its

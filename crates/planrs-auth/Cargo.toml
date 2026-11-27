@@ -8,6 +8,7 @@ rust-version = "1.100"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
+authz = { path = "../authz", default-features = false }
 planrs-api = { path = "../planrs-api" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

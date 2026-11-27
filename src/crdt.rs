@@ -27,7 +27,7 @@ pub const PROPERTIES_SECTION: &str = "properties";
 /// Structural properties remain REST-only so permission checks and folder
 /// moves stay server-authoritative. Every other property comes from the CRDT
 /// `properties` section.
-pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "parent"];
+pub const STRUCTURAL_PROPERTY_KEYS: [&str; 4] = ["content_type", "folder", "parent", "private"];
 
 /// Page sections are edited by id in a reserved root map. The visible order is
 /// a separate array of ids, so content updates and reordering are independent

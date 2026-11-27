@@ -87,6 +87,11 @@ export interface UserSummary {
   role: string
 }
 
+export interface RoleSummary {
+  name: string
+  is_admin: boolean
+}
+
 export interface UserDirectoryEntry {
   id: UserId
   username: string
@@ -112,11 +117,13 @@ export interface UserActivityEntry {
   activity_count: number
 }
 
+export type AccessGrant = 'viewer' | 'editor' | 'blocked'
+
 export interface AccessRelation {
   subject_id: SubjectId
   object_type: 'document' | 'folder'
   object_id: DocumentId | FolderKey
-  relation: 'viewer' | 'editor' | 'blocked'
+  relation: AccessGrant | 'owner'
 }
 
 interface Shape {

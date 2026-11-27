@@ -4628,6 +4628,12 @@ button:disabled {
   border-radius: 8px;
 }
 
+.share-role-fixed {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .share-row select {
   min-width: 190px;
   padding: 6px 8px;

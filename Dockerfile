@@ -1,7 +1,27 @@
 # syntax=docker/dockerfile:1
 
-# Build the web frontend. The WASM bindings in web/src/wasm are checked in, so
-# this stage only needs Bun and the locked frontend dependencies.
+# Build the server binary and the wasm-bindgen package from one Rust toolchain.
+FROM rust:1.100-bookworm AS builder
+
+WORKDIR /app
+
+# Copy the workspace manifests, crates, migrations, and server sources needed to
+# build the release binary and the WebAssembly module.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY migrations ./migrations
+COPY src ./src
+
+RUN cargo build --release --locked --bin planrs
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
+RUN cargo build --release --locked --target wasm32-unknown-unknown --lib \
+    && wasm-bindgen --target web --typescript \
+        target/wasm32-unknown-unknown/release/planrs.wasm \
+        --out-dir /wasm
+
+# Build the web frontend. The WASM bindings are generated above, so this stage
+# only needs Bun and the locked frontend dependencies.
 FROM oven/bun:1 AS web
 
 WORKDIR /web
@@ -10,20 +30,8 @@ COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 
 COPY web/ ./
+COPY --from=builder /wasm ./src/wasm
 RUN bun run build
-
-FROM rust:1.100-bookworm AS builder
-
-WORKDIR /app
-
-# Copy the workspace manifests, crates, migrations, and server sources needed to
-# build the release binary.
-COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
-COPY migrations ./migrations
-COPY src ./src
-
-RUN cargo build --release --locked --bin planrs
 
 FROM debian:bookworm-slim AS runtime
 

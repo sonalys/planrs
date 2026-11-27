@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-local-graphql"]
+members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-local-graphql"]
 
 [package]
 name = "planrs"

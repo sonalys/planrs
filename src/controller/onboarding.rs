@@ -43,6 +43,11 @@ impl Onboarding {
             Ok(false) => {
                 info!("Onboarding is not complete, proceeding with onboarding process");
 
+                if let Err(error) = seed::seed_roles(self.user_repository.as_ref()).await {
+                    error!("Failed to seed workspace roles: {}", error);
+                    return Err(format!("Failed to seed workspace roles: {error}"));
+                }
+
                 let random_username = Alphanumeric.sample_string(&mut rand::rng(), 5);
                 let random_password = Alphanumeric.sample_string(&mut rand::rng(), 5);
 

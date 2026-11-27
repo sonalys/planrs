@@ -1,6 +1,6 @@
 import { cacheJson, readJson } from './offline'
 import type { DocumentId, FolderKey, SubjectId } from './ids'
-import type { AccessRelation } from './types'
+import type { AccessGrant, AccessRelation } from './types'
 
 /**
  * Offline outbox for access relation mutations.
@@ -17,7 +17,7 @@ export type RelationMutation =
       subject_id: SubjectId
       object_type: 'document' | 'folder'
       object_id: DocumentId | FolderKey
-      relation: AccessRelation['relation']
+      relation: AccessGrant
     }
   | {
       kind: 'delete_relation'

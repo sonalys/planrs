@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tryUserId } from './ids'
+  import { isRoleSubject, roleSubject, tryUserId } from './ids'
   import type { UserId } from './ids'
   import type { UserSummary } from './types'
 
@@ -12,6 +12,7 @@
     loading: boolean
     error: string
     onPublicChange: (relation: string) => void
+    onRoleChange: (role: 'admin' | 'member', relation: string) => void
     onUserChange: (id: UserId, relation: string) => void
     onOpenUser: (id: UserId) => void
   }
@@ -25,6 +26,7 @@
     loading,
     error,
     onPublicChange,
+    onRoleChange,
     onUserChange,
     onOpenUser,
   }: Props = $props()
@@ -48,7 +50,7 @@
   // even when the cached member list is stale or a user was renamed elsewhere.
   const grants = $derived(
     Object.entries(relations)
-      .filter(([subject]) => subject !== '*')
+      .filter(([subject]) => subject !== '*' && !isRoleSubject(subject))
       .flatMap(([subject, relation]): DirectGrant[] => {
         const id = tryUserId(subject)
         if (!id) return []
@@ -57,7 +59,7 @@
           {
             id,
             relation,
-            username: user?.username ?? 'Unknown user',
+            username: user?.username ?? `Unknown user ${id.slice(0, 8)}`,
             workspaceRole: user?.role ?? '',
             isCurrent: id === currentUserId,
           },
@@ -80,6 +82,8 @@
       .sort((left, right) => left.username.localeCompare(right.username))
       .slice(0, 6)
   })
+
+  const memberRole = $derived(relations[roleSubject('member')] ?? '')
 
   const publicTitle = $derived(
     publicRelation === ''
@@ -126,6 +130,37 @@
       <option value="blocked">Blocked</option>
     </select>
   </div>
+</section>
+
+<section class="share-section" aria-labelledby="share-roles-title">
+  <h3 id="share-roles-title">Role permissions</h3>
+  <ul class="share-list">
+    <li class="share-row">
+      <div class="user-identity">
+        <strong>Admins</strong>
+        <span class="muted small">Always have full access</span>
+      </div>
+      <span class="share-role-fixed">Full access</span>
+    </li>
+    <li class="share-row">
+      <div class="user-identity">
+        <strong>Members</strong>
+        <span class="muted small">Everyone with the member role</span>
+      </div>
+      <select
+        aria-label="Access for members"
+        value={memberRole}
+        disabled={saving}
+        onchange={(event) =>
+          onRoleChange('member', event.currentTarget.value)}
+      >
+        <option value="">No role access</option>
+        <option value="viewer">Can view</option>
+        <option value="editor">Can edit</option>
+        <option value="blocked">Blocked</option>
+      </select>
+    </li>
+  </ul>
 </section>
 
 <section class="share-section" aria-labelledby="share-people-title">

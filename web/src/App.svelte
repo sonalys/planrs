@@ -61,6 +61,8 @@
     documentId,
     isDocumentId,
     isLocalRowId,
+    isRoleSubject,
+    roleSubject,
     newColumnId,
     newLocalRowId,
     newSectionId,
@@ -566,6 +568,11 @@
   let shareError = $state('')
   let shareNotice = $state('')
   let shareDirty = $derived(shareDraft.dirty)
+  let sharePrivate = $derived(
+    shareTarget?.kind === 'document'
+      ? isDocumentPrivate(shareTarget.id as DocumentId)
+      : false,
+  )
 
   let connectionStatus = $state<SocketStatus | 'idle'>('idle')
   let connectionDetail = $state('')
@@ -8329,13 +8336,33 @@
     })
   }
 
+  function isDocumentOwner(pageId: DocumentId): boolean {
+    const userId = session?.user_id
+    if (!userId) return false
+    return accessRelations.some(
+      (relation) =>
+        relation.object_type === 'document' &&
+        relation.object_id === pageId &&
+        relation.subject_id === userId &&
+        relation.relation === 'owner',
+    )
+  }
+
+  function canSharePage(pageId: DocumentId): boolean {
+    return isAdmin || isDocumentOwner(pageId)
+  }
+
+  function isDocumentPrivate(pageId: DocumentId): boolean {
+    return documentSummary(pageId)?.properties.private === true
+  }
+
   function shareCurrentPage(): void {
     if (!selectedId) return
     sharePageById(selectedId)
   }
 
   function sharePageById(pageId: DocumentId): void {
-    if (!isAdmin) return
+    if (!canSharePage(pageId)) return
     void openShare({
       kind: 'document',
       id: pageId,
@@ -8358,7 +8385,10 @@
     id: DocumentId | FolderKey
     label: string
   }): Promise<void> {
-    if (!isAdmin) return
+    if (target.kind === 'folder' && !isAdmin) return
+    if (target.kind === 'document' && !canSharePage(target.id as DocumentId)) {
+      return
+    }
     shareTarget = target
     shareError = ''
     shareNotice = networkOnline
@@ -8376,6 +8406,7 @@
       if (!shareTarget || shareTarget.id !== target.id) return
       const map: Record<string, string> = {}
       for (const relation of relations) {
+        if (relation.relation === 'owner') continue
         map[relation.subject_id] = relation.relation
       }
       shareRelations = map
@@ -8414,6 +8445,28 @@
     shareError = ''
   }
 
+  async function setSharePrivate(value: boolean): Promise<void> {
+    const target = shareTarget
+    if (!target || target.kind !== 'document' || shareSaving) return
+    const id = target.id as DocumentId
+    shareSaving = true
+    shareError = ''
+    try {
+      const updated = await updateDocumentProperties(id, { private: value })
+      if (!updated) return
+      rebuildAccessControl()
+      showNotice(
+        value
+          ? 'This document is private. Only you and people you share it with can open it.'
+          : 'This document now follows folder access.',
+      )
+    } catch (error) {
+      shareError = errorText(error)
+    } finally {
+      shareSaving = false
+    }
+  }
+
   async function saveShareChanges(): Promise<void> {
     const target = shareTarget
     if (!target || shareSaving) return
@@ -8433,7 +8486,10 @@
     shareError = ''
     try {
       for (const subject of changes) {
-        const subjectValue = subject === '*' ? '*' : tryUserId(subject)
+        const subjectValue =
+          subject === '*' || isRoleSubject(subject)
+            ? subject
+            : tryUserId(subject)
         if (!subjectValue) continue
         const relation = shareDraft.value[subject] ?? ''
         if (relation === '') {
@@ -11106,7 +11162,7 @@
       </div>
       <div class="topbar-actions">
         {#if selectedId && !profileUserId}
-          {#if isAdmin}
+          {#if selectedId && canSharePage(selectedId)}
             <button
               class="icon-button borderless"
               title="Share page"
@@ -12184,7 +12240,7 @@
           Change icon
         </button>
       {/if}
-      {#if isAdmin}
+      {#if canSharePage(target.pageId)}
         <button
           role="menuitem"
           onclick={() => {
@@ -12905,7 +12961,11 @@
     error={shareError}
     membersError={usersError}
     notice={shareNotice}
+    isPrivate={sharePrivate}
+    onPrivateChange={(value) => void setSharePrivate(value)}
     onPublicChange={(relation) => setShareDraft('*', relation)}
+    onRoleChange={(role, relation) =>
+      setShareDraft(roleSubject(role), relation)}
     onUserChange={(id, relation) => setShareDraft(id, relation)}
     onOpenUser={openUserProfile}
     onReloadUsers={() => void loadUsers()}

@@ -1,8 +1,17 @@
 use std::collections::BTreeMap;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RoleSummary {
+    pub name: String,
+    pub is_admin: bool,
+}
+
 #[async_trait::async_trait]
 pub trait UserRepository: Sync + Send {
     async fn create_user(&self, user: &User) -> Result<(), String>;
+    /// Idempotently make a workspace role available for assignment.
+    async fn ensure_role(&self, name: &str, is_admin: bool) -> Result<(), String>;
+    async fn list_roles(&self) -> Result<Vec<RoleSummary>, String>;
     async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String>;
     async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String>;
     async fn list_users(&self) -> Result<Vec<UserSummary>, String>;
@@ -24,6 +33,13 @@ pub trait AccessRepository: Sync + Send {
         &self,
         subject_id: &SubjectId,
     ) -> Result<Vec<AccessRelation>, String>;
+    /// The relation a subject holds directly on one object, if any.
+    async fn get_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Option<String>, String>;
     /// Subject ids that can access the workspace folder or any folder nested
     /// beneath it. Public subjects are excluded.
     async fn list_workspace_member_ids(

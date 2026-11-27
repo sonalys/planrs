@@ -11,10 +11,15 @@ use crate::{
     crdt::{CrdtDocument, SectionType, SetSection},
     ports::repository::{
         AccessRepository, DocumentId, DocumentRepository, DocumentSummary, SubjectId, UserId,
+        UserRepository,
     },
 };
 
 pub const WORKSPACE_FOLDER: &str = "workspace";
+
+/// Baseline roles created by the seed. New roles can be added here without
+/// touching the authorization or sharing code.
+const SEEDED_ROLES: &[(&str, bool)] = &[("admin", true), ("member", false)];
 const PROJECTS_FOLDER: &str = "workspace/projects";
 const RESOURCES_FOLDER: &str = "workspace/resources";
 const PAGE_CONTENT_TYPE: &str = "page";
@@ -46,6 +51,14 @@ struct PageSpec<'a> {
     sections: Vec<Value>,
     checklist: ChecklistSpec,
     user_properties: Map<String, Value>,
+}
+
+/// Idempotently creates the workspace roles before any user references them.
+pub async fn seed_roles(users: &dyn UserRepository) -> Result<(), String> {
+    for (name, is_admin) in SEEDED_ROLES {
+        users.ensure_role(name, *is_admin).await?;
+    }
+    Ok(())
 }
 
 /// Creates the demo workspace after the bootstrap admin exists.

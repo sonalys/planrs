@@ -21,6 +21,7 @@ const meta = {
     loading: false,
     error: '',
     onPublicChange: fn(),
+    onRoleChange: fn(),
     onUserChange: fn(),
     onOpenUser: fn(),
   },
@@ -41,6 +42,9 @@ export const ShowsAccessOptions: Story = {
     const bobSelect = canvas.getByRole('combobox', {
       name: 'Role for bob',
     })
+    const memberSelect = canvas.getByRole('combobox', {
+      name: 'Access for members',
+    })
 
     await expect(
       within(publicSelect)
@@ -57,6 +61,11 @@ export const ShowsAccessOptions: Story = {
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
     ).toEqual(['Remove access', 'Can view', 'Can edit', 'Blocked'])
+    await expect(
+      within(memberSelect)
+        .getAllByRole('option')
+        .map((option) => option.textContent?.trim()),
+    ).toEqual(['No role access', 'Can view', 'Can edit', 'Blocked'])
   },
 }
 
@@ -78,6 +87,12 @@ export const ChangesPublicAndMemberAccess: Story = {
       'viewer',
     )
     await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'viewer')
+
+    await userEvent.selectOptions(
+      canvas.getByRole('combobox', { name: 'Access for members' }),
+      'editor',
+    )
+    await expect(args.onRoleChange).toHaveBeenCalledWith('member', 'editor')
   },
 }
 

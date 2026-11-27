@@ -33,6 +33,7 @@ import type {
   UserId,
 } from './ids'
 import type {
+  AccessGrant,
   AccessRelation,
   DocumentActivity,
   DocumentSummary,
@@ -95,7 +96,7 @@ export interface WorkspaceSocket {
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
-    relation: AccessRelation['relation'],
+    relation: AccessGrant,
   ): Promise<void>
   deleteRelation(
     subjectId: SubjectId,
@@ -199,7 +200,7 @@ interface GraphqlRelation {
   subjectId: string
   objectType: 'document' | 'folder'
   objectId: string
-  relation: 'viewer' | 'editor' | 'blocked'
+  relation: AccessGrant | 'owner'
 }
 
 interface GraphqlUserActivityEntry {
@@ -455,7 +456,7 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
-    relation: AccessRelation['relation'],
+    relation: AccessGrant,
   ): Promise<void> {
     await graphqlRequest(
       `mutation SetRelation(
@@ -684,7 +685,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
-    relation: AccessRelation['relation'],
+    relation: AccessGrant,
   ): Promise<void> {
     updateObjectRelationsCache({
       kind: 'set_relation',
@@ -899,7 +900,7 @@ export class WorkspaceClient implements WorkspaceSocket {
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
-    relation: AccessRelation['relation'],
+    relation: AccessGrant,
   ): Promise<void> {
     await this.enqueueOrSend({
       kind: 'set_relation',

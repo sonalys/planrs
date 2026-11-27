@@ -497,7 +497,11 @@ context menu. The dialog separates public and person-level grants:
 
 - **General access** chooses the public role: Restricted, anyone with the link
   can view or edit, or Blocked.
-- **People with direct access** shows only the explicit grants for this object,
+- **Role permissions** shows the workspace roles: admins always have full
+  access, while the member role can be set to no role access, can view, can
+  edit, or blocked for this object.
+- **People with direct access** shows only the explicit user grants for this
+  object,
   including grants whose user is no longer in the cached member list, and lets
   each one be changed or removed.
 - **Add people** searches the member directory by name after choosing the role

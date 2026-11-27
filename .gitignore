@@ -1,1 +1,4 @@
 /target
+
+# Generated wasm-bindgen output (build with `bun run build:wasm`)
+web/src/wasm/

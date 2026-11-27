@@ -21,6 +21,7 @@ fn document(
         content_type: content_type.to_string(),
         folder: folder.map(ToString::to_string),
         parent: parent.map(|id| id.to_string()),
+        private: false,
     }
 }
 
@@ -259,6 +260,182 @@ fn document_metadata_is_read_from_properties() {
     assert_eq!(empty.content_type, "");
     assert_eq!(empty.folder, None);
     assert_eq!(empty.parent, None);
+}
+
+#[test]
+fn nearest_folder_relation_wins() {
+    let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
+
+    let viewer = member(
+        vec![
+            relation("editor", "folder", "workspace"),
+            relation("viewer", "folder", "workspace/projects"),
+        ],
+        vec![doc.clone()],
+    );
+    assert_eq!(viewer.document_access(&doc), AccessLevel::Read);
+
+    let editor = member(
+        vec![
+            relation("viewer", "folder", "workspace"),
+            relation("editor", "folder", "workspace/projects"),
+        ],
+        vec![doc.clone()],
+    );
+    assert_eq!(editor.document_access(&doc), AccessLevel::Write);
+}
+
+#[test]
+fn folder_access_precedes_parent_document_access() {
+    let parent_id = DocumentId::new();
+    let parent = document(parent_id, "page", None, None);
+    let child = document(
+        DocumentId::new(),
+        "page",
+        Some("workspace"),
+        Some(parent_id),
+    );
+
+    let read_only_folder = member(
+        vec![
+            relation("viewer", "folder", "workspace"),
+            relation("editor", "document", &parent_id.to_string()),
+        ],
+        vec![parent.clone(), child.clone()],
+    );
+    assert_eq!(read_only_folder.document_access(&child), AccessLevel::Read);
+
+    // A blocked folder has no access level, so it falls through to the parent
+    // document exactly as the previous resolver did.
+    let blocked_folder = member(
+        vec![
+            relation("blocked", "folder", "workspace"),
+            relation("editor", "document", &parent_id.to_string()),
+        ],
+        vec![parent, child.clone()],
+    );
+    assert_eq!(blocked_folder.document_access(&child), AccessLevel::Write);
+}
+
+#[test]
+fn legacy_checklists_do_not_override_folder_access() {
+    let item = document(DocumentId::new(), "checklist", Some("workspace"), None);
+
+    let viewer = member(
+        vec![relation("viewer", "folder", "workspace")],
+        vec![item.clone()],
+    );
+    assert_eq!(viewer.document_access(&item), AccessLevel::Read);
+
+    let blocked = member(
+        vec![relation("blocked", "folder", "workspace")],
+        vec![item.clone()],
+    );
+    assert_eq!(blocked.document_access(&item), AccessLevel::Write);
+}
+
+#[test]
+fn workspace_index_ignores_explicit_relations_for_public() {
+    let index = document(DocumentId::new(), "workspace-index", None, None);
+    let public = AccessControl::new(
+        Role::Public,
+        vec![AccessRelation {
+            subject_id: SubjectId::public(),
+            object_type: "document".to_string(),
+            object_id: ObjectId::from(index.id.to_string()),
+            relation: "editor".to_string(),
+        }],
+        vec![index.clone()],
+    );
+    assert_eq!(public.document_access(&index), AccessLevel::None);
+}
+
+#[test]
+fn folder_keys_with_reserved_characters_round_trip() {
+    let doc = document(DocumentId::new(), "page", Some("workspace/#notes*"), None);
+
+    let editor = member(
+        vec![relation("editor", "folder", "workspace/#notes*")],
+        vec![doc.clone()],
+    );
+    assert!(editor.can_write_document(&doc));
+    assert!(editor.can_write_folder("workspace/#notes*"));
+
+    let inherited = member(
+        vec![relation("viewer", "folder", "workspace")],
+        vec![doc.clone()],
+    );
+    assert!(inherited.can_read_document(&doc));
+}
+
+#[test]
+fn private_documents_only_allow_the_owner_and_explicit_shares() {
+    let id = DocumentId::new();
+    let mut doc = document(id, "page", Some("workspace"), None);
+    doc.private = true;
+
+    let owner = member(
+        vec![relation("owner", "document", &id.to_string())],
+        vec![doc.clone()],
+    );
+    assert_eq!(owner.document_access(&doc), AccessLevel::Write);
+
+    let inherited = member(
+        vec![relation("editor", "folder", "workspace")],
+        vec![doc.clone()],
+    );
+    assert_eq!(inherited.document_access(&doc), AccessLevel::None);
+
+    let shared = member(
+        vec![relation("viewer", "document", &id.to_string())],
+        vec![doc.clone()],
+    );
+    assert_eq!(shared.document_access(&doc), AccessLevel::Read);
+}
+
+#[test]
+fn private_owner_access_survives_a_blocked_folder() {
+    let id = DocumentId::new();
+    let mut doc = document(id, "page", Some("workspace"), None);
+    doc.private = true;
+
+    let owner = member(
+        vec![
+            relation("owner", "document", &id.to_string()),
+            relation("blocked", "folder", "workspace"),
+        ],
+        vec![doc.clone()],
+    );
+    assert_eq!(owner.document_access(&doc), AccessLevel::Write);
+}
+
+#[test]
+fn private_documents_do_not_inherit_from_parent_documents() {
+    let parent_id = DocumentId::new();
+    let parent = document(parent_id, "page", None, None);
+    let mut child = document(DocumentId::new(), "page", None, Some(parent_id));
+    child.private = true;
+
+    let control = member(
+        vec![relation("editor", "document", &parent_id.to_string())],
+        vec![parent, child.clone()],
+    );
+    assert_eq!(control.document_access(&child), AccessLevel::None);
+}
+
+#[test]
+fn document_metadata_reads_the_private_flag() {
+    let private = DocumentMeta::from_properties(
+        DocumentId::new(),
+        &serde_json::json!({ "content_type": "page", "private": true }),
+    );
+    assert!(private.private);
+
+    let public = DocumentMeta::from_properties(
+        DocumentId::new(),
+        &serde_json::json!({ "content_type": "page" }),
+    );
+    assert!(!public.private);
 }
 
 #[test]

@@ -6,6 +6,7 @@ export interface DocumentMetaJson {
   content_type: string
   folder: string | null
   parent: string | null
+  private: boolean
 }
 
 /** The document metadata shape the authorization model understands. */
@@ -21,6 +22,7 @@ export function documentMeta(
         : '',
     folder: typeof properties?.folder === 'string' ? properties.folder : null,
     parent: typeof properties?.parent === 'string' ? properties.parent : null,
+    private: properties?.private === true,
   }
 }
 

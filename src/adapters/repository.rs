@@ -9,19 +9,21 @@ use crate::{
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
         DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
-        OnboardingRepository, SessionRepository, SubjectId, User, UserDocumentActivity, UserId,
-        UserRepository, UserSummary,
+        OnboardingRepository, RoleSummary, SessionRepository, SubjectId, User,
+        UserDocumentActivity, UserId, UserRepository, UserSummary,
     },
 };
 
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
+    roles: std::sync::Mutex<BTreeMap<String, bool>>,
 }
 
 impl InMemoryUserRepository {
     pub fn new() -> Self {
         InMemoryUserRepository {
             users: std::sync::Mutex::new(Vec::new()),
+            roles: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -34,6 +36,25 @@ impl Default for InMemoryUserRepository {
 
 #[async_trait::async_trait]
 impl UserRepository for InMemoryUserRepository {
+    async fn ensure_role(&self, name: &str, is_admin: bool) -> Result<(), String> {
+        self.roles
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), is_admin);
+        Ok(())
+    }
+
+    async fn list_roles(&self) -> Result<Vec<RoleSummary>, String> {
+        let roles = self.roles.lock().unwrap();
+        Ok(roles
+            .iter()
+            .map(|(name, is_admin)| RoleSummary {
+                name: name.clone(),
+                is_admin: *is_admin,
+            })
+            .collect())
+    }
+
     async fn create_user(&self, user: &User) -> Result<(), String> {
         let mut users = self.users.lock().unwrap();
         if users.iter().any(|a| a.username == user.username) {
@@ -138,6 +159,22 @@ impl AccessRepository for InMemoryAccessRepository {
             (&left.object_type, &left.object_id).cmp(&(&right.object_type, &right.object_id))
         });
         Ok(results)
+    }
+
+    async fn get_relation(
+        &self,
+        subject_id: &SubjectId,
+        object_type: &str,
+        object_id: &str,
+    ) -> Result<Option<String>, String> {
+        let relations = self.relations.lock().await;
+        Ok(relations
+            .get(&(
+                subject_id.to_string(),
+                object_type.to_string(),
+                object_id.to_string(),
+            ))
+            .cloned())
     }
 
     async fn list_workspace_member_ids(

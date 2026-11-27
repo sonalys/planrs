@@ -20,7 +20,10 @@
     error: string
     membersError: string
     notice: string
+    isPrivate?: boolean
+    onPrivateChange?: (value: boolean) => void
     onPublicChange: (relation: string) => void
+    onRoleChange: (role: 'admin' | 'member', relation: string) => void
     onUserChange: (id: UserId, relation: string) => void
     onOpenUser: (id: UserId) => void
     onReloadUsers: () => void
@@ -39,7 +42,10 @@
     error,
     membersError,
     notice,
+    isPrivate = false,
+    onPrivateChange = () => {},
     onPublicChange,
+    onRoleChange,
     onUserChange,
     onOpenUser,
     onReloadUsers,
@@ -83,6 +89,30 @@
   {#if notice}
     <p class="muted small">{notice}</p>
   {/if}
+  {#if shareTarget.kind === 'document'}
+    <section class="share-section" aria-labelledby="share-privacy-title">
+      <h3 id="share-privacy-title">Privacy</h3>
+      <div class="share-row">
+        <div class="user-identity">
+          <strong>{isPrivate ? 'Private document' : 'Folder access'}</strong>
+          <span class="muted small">
+            {isPrivate
+              ? 'Only you and people you share it with can open it.'
+              : 'Make this document private to ignore inherited folder access.'}
+          </span>
+        </div>
+        <label class="share-private-toggle">
+          <input
+            type="checkbox"
+            checked={isPrivate}
+            disabled={saving}
+            onchange={(event) => onPrivateChange(event.currentTarget.checked)}
+          />
+          <span>Private</span>
+        </label>
+      </div>
+    </section>
+  {/if}
   <ShareOptions
     {users}
     {relations}
@@ -92,6 +122,7 @@
     error={membersError}
     publicRelation={relations['*'] ?? ''}
     {onPublicChange}
+    {onRoleChange}
     {onUserChange}
     {onOpenUser}
   />

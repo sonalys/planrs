@@ -7,5 +7,6 @@ target
 **/node_modules
 web/dist
 README.md
+web/src/wasm
 web/storybook-static
 web/.vitest

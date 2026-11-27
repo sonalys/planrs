@@ -108,13 +108,14 @@ uuid_id! {
     PageSectionId
 }
 
-/// Subject of an access relation: either a concrete user or the public
-/// wildcard used for link access.
+/// Subject of an access relation: a concrete user, a workspace role, or the
+/// public wildcard used for link access.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubjectId(String);
 
 impl SubjectId {
     pub const PUBLIC: &'static str = "*";
+    pub const ROLE_PREFIX: &'static str = "role:";
 
     pub fn public() -> Self {
         Self(Self::PUBLIC.to_string())
@@ -124,9 +125,24 @@ impl SubjectId {
         Self(id.to_string())
     }
 
+    /// A grant that applies to every user with the given workspace role.
+    pub fn role(name: &str) -> Self {
+        Self(format!("{}{name}", Self::ROLE_PREFIX))
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
         if value == Self::PUBLIC {
             return Ok(Self::public());
+        }
+        if let Some(role) = value.strip_prefix(Self::ROLE_PREFIX) {
+            if !role.is_empty()
+                && role.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'
+                })
+            {
+                return Ok(Self(value.to_string()));
+            }
+            return Err(format!("invalid subject role: {role}"));
         }
         UserId::parse(value)
             .map(Self::user)
@@ -139,6 +155,14 @@ impl SubjectId {
 
     pub fn user_id(&self) -> Option<UserId> {
         UserId::parse(&self.0).ok()
+    }
+
+    pub fn role_name(&self) -> Option<&str> {
+        self.0.strip_prefix(Self::ROLE_PREFIX)
+    }
+
+    pub fn is_role(&self) -> bool {
+        self.role_name().is_some()
     }
 
     pub fn is_public(&self) -> bool {
@@ -222,5 +246,26 @@ impl From<&str> for ObjectId {
 impl std::fmt::Display for ObjectId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_subjects_accept_dynamic_names() {
+        let role = SubjectId::parse("role:auditor").unwrap();
+        assert_eq!(role.as_str(), "role:auditor");
+        assert_eq!(role.role_name(), Some("auditor"));
+        assert!(role.is_role());
+        assert_eq!(role.user_id(), None);
+    }
+
+    #[test]
+    fn role_subjects_reject_empty_or_unsafe_names() {
+        assert!(SubjectId::parse("role:").is_err());
+        assert!(SubjectId::parse("role:Auditor").is_err());
+        assert!(SubjectId::parse("role:auditor/admin").is_err());
     }
 }

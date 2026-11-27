@@ -15,6 +15,7 @@ const users = [
 function setup(overrides: Record<string, unknown> = {}) {
   const callbacks = {
     onPublicChange: vi.fn(),
+    onRoleChange: vi.fn(),
     onUserChange: vi.fn(),
     onOpenUser: vi.fn(),
     onReloadUsers: vi.fn(),
@@ -100,6 +101,16 @@ describe('ShareDialog', () => {
       screen.getByText('Could not save sharing changes.'),
     ).toBeInTheDocument()
     expect(screen.getByText('Could not load members.')).toBeInTheDocument()
+  })
+
+  it('toggles the private flag for documents', async () => {
+    const onPrivateChange = vi.fn()
+    setup({ isPrivate: false, onPrivateChange })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Private' })
+    expect(checkbox).not.toBeChecked()
+    await fireEvent.click(checkbox)
+    expect(onPrivateChange).toHaveBeenCalledWith(true)
   })
 
   it('saves, closes, and reports access changes', async () => {
