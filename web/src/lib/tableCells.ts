@@ -1,12 +1,20 @@
 import { sameValue } from './equality'
 import {
   tryColumnId,
+  tryDocumentId,
   tryTableRowKey,
+  tryUserId,
   type ColumnId,
   type DocumentId,
   type TableRowKey,
 } from './ids'
-import { propertyInputValue, propertyValueHtml } from './properties'
+import {
+  parsePropertyValue,
+  propertyEntry,
+  propertyInputValue,
+  propertyValueHtml,
+  tableColumnType,
+} from './properties'
 import type {
   TableCellConfig,
   TableColumnConfig,
@@ -172,6 +180,138 @@ export function tableCellClipboardHtml(
   lookups: SelectionTextLookups = {},
 ): string {
   return propertyValueHtml(value, lookups)
+}
+
+/**
+ * Lossless flavour for copying a whole cell. Pasting this into another cell
+ * lets the caller write the exact typed value to that cell's target property
+ * instead of re-parsing the visible text.
+ */
+export const TABLE_CELL_CLIPBOARD_MIME = 'application/x-planrs-property+json'
+
+const TABLE_CELL_CLIPBOARD_VERSION = 1
+
+export function serializeTableCellClipboard(value: unknown): string {
+  return JSON.stringify({
+    version: TABLE_CELL_CLIPBOARD_VERSION,
+    value,
+  })
+}
+
+export function parseTableCellClipboard(raw: string): unknown | undefined {
+  if (raw === '') return undefined
+  try {
+    const payload = JSON.parse(raw) as {
+      version?: unknown
+      value?: unknown
+    } | null
+    if (!payload || payload.version !== TABLE_CELL_CLIPBOARD_VERSION) {
+      return undefined
+    }
+    return payload.value
+  } catch {
+    return undefined
+  }
+}
+
+function clipboardSourceText(
+  value: unknown,
+  lookups: SelectionTextLookups,
+): string {
+  return tableCellSelectionText(value, lookups) ?? propertyInputValue(value)
+}
+
+/**
+ * Convert a copied value into a typed value for the destination column. Same
+ * types pass through unchanged; textual values may convert when the target
+ * type can parse them or when a document/user name resolves. Returns undefined
+ * for incompatible combinations so a paste never writes the wrong shape.
+ */
+export function tableCellPastedValue(
+  source: unknown,
+  targetType: string,
+  lookups: SelectionTextLookups = {},
+): unknown | undefined {
+  const target = tableColumnType(targetType)
+  const entry = propertyEntry(source)
+  const text = clipboardSourceText(source, lookups)
+
+  if (target === 'string') {
+    return { type: 'string', value: text }
+  }
+
+  if (target === 'reference') {
+    if (entry.type === 'reference') {
+      const id = (entry.value as { $ref?: unknown } | null)?.$ref
+      const direct = tryDocumentId(id)
+      if (direct) return { type: 'reference', value: { $ref: direct } }
+    }
+    const raw = propertyInputValue(source).trim()
+    // A typed user carries a UUID too; never reinterpret it as a document.
+    if (entry.type !== 'user') {
+      const direct = tryDocumentId(raw)
+      if (direct) return { type: 'reference', value: { $ref: direct } }
+    }
+    const match = lookups.documents?.find(
+      (document) =>
+        document.id === raw ||
+        document.title.toLowerCase() === text.trim().toLowerCase(),
+    )
+    return match ? { type: 'reference', value: { $ref: match.id } } : undefined
+  }
+
+  if (target === 'user') {
+    if (entry.type === 'user') {
+      const id = (entry.value as { $user?: unknown } | null)?.$user
+      const direct = tryUserId(id)
+      if (direct) return { type: 'user', value: { $user: direct } }
+    }
+    const raw = text.replace(/^@/, '').trim().toLowerCase()
+    // A typed reference carries a UUID too; never reinterpret it as a user.
+    if (entry.type !== 'reference') {
+      const direct = tryUserId(raw)
+      if (direct) return { type: 'user', value: { $user: direct } }
+    }
+    const match = lookups.users?.find(
+      (user) =>
+        user.id.toLowerCase() === raw || user.username.toLowerCase() === raw,
+    )
+    return match ? { type: 'user', value: { $user: match.id } } : undefined
+  }
+
+  if (entry.type === target) return source
+
+  if (target === 'date') {
+    try {
+      return {
+        type: 'date',
+        value: parsePropertyValue('date', propertyInputValue(source)),
+      }
+    } catch {
+      // Locale-formatted dates such as "11/26/2026" or "Nov 26, 2026" are not
+      // ISO input. Only try the permissive parser for date-shaped text so a
+      // bare number is never reinterpreted as a date.
+      if (!/[/-]/.test(text) && !/\p{L}{3,}/u.test(text)) return undefined
+      const parsed = new Date(text)
+      if (Number.isNaN(parsed.getTime())) return undefined
+      const month = String(parsed.getMonth() + 1).padStart(2, '0')
+      const day = String(parsed.getDate()).padStart(2, '0')
+      return {
+        type: 'date',
+        value: `${parsed.getFullYear()}-${month}-${day}`,
+      }
+    }
+  }
+
+  try {
+    const raw =
+      entry.type === 'list' || entry.type === 'dict'
+        ? JSON.stringify(entry.value)
+        : propertyInputValue(source)
+    return { type: target, value: parsePropertyValue(target, raw) }
+  } catch {
+    return undefined
+  }
 }
 
 export function tableCellSourceId(
