@@ -5,6 +5,21 @@
 //! document, while the list/cell configuration lives in the page document.
 //! These tests exercise that split against Yrs so concurrent, offline edits
 //! either merge or resolve deterministically without losing unrelated work.
+//!
+//! Checklist requirements: new checklist pages use an `array` section whose
+//! entries carry their own label/checked property mapping
+//! (`{"$ref":...,"properties":{"label":"title","done":"done"}}`). Linked
+//! checklist labels live in `checklist:<item-id>` Yjs fragments. Legacy
+//! checklist pages use a `view` section with a `content_type` and typed child
+//! sections. Removing an entry added from an existing page does not delete that
+//! page.
+//!
+//! Table requirements: columns have no sources; a row is either a linked page
+//! document or a `local-row:<uuid>` key. Document-less rows are created
+//! immediately, and a page document is created only when **New page** is used
+//! from a cell's link panel. Each cell independently links the attribute it
+//! displays, so one row can surface properties from several documents. There is
+//! no implicit row-title column.
 
 use std::collections::BTreeMap;
 

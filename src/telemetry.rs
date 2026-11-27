@@ -352,6 +352,23 @@ where
 
 #[cfg(test)]
 mod tests {
+    //! Observability requirements.
+    //!
+    //! - Every HTTP request is a server span, incoming W3C `traceparent`
+    //!   headers continue an upstream trace, and onboarding/maintenance jobs run
+    //!   in named spans. Console logs carry the active `trace_id`/`span_id`.
+    //! - SQLx queries produce `db.query` client spans with execution duration,
+    //!   query summary, statement, and row counts. Logs include `elapsed` and
+    //!   `elapsed_secs`, and the default filter enables `sqlx::query=debug`.
+    //!   Slow statements are logged at warn level.
+    //! - Repository, access-check, GraphQL, handler, onboarding, seeding, and
+    //!   maintenance work is nested below the request span. CRDT work emits
+    //!   `crdt.*` spans; ReBAC emits `rebac.*`, `authz.check`,
+    //!   `authz.list_objects`, and `authz.list_subjects` spans.
+    //! - WebSocket traffic is traced per operation (`ws.message` and `ws.event`
+    //!   are roots, awareness frames stay on the session span, and
+    //!   `websocket.session` covers the connection lifecycle).
+
     use super::*;
 
     #[test]

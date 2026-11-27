@@ -21,6 +21,15 @@ import {
 } from './workspaceQueue'
 import type { AccessRelation } from './types'
 
+/*
+ * Requirements: the web client prunes cached document state, relation caches,
+ * title/access/property caches, and profile entries for documents that no
+ * longer exist in either the active or trashed lists. Deleted users lose their
+ * profile caches and relations while valid folder data and pending mutations
+ * survive. Offline rotation and page-policy mirrors are rewritten to match the
+ * pruned set.
+ */
+
 const WORKSPACE = WORKSPACE_FOLDER_KEY
 const PROJECTS = folderKey(
   `${WORKSPACE}/0190a000-0000-7000-8000-000000000002`,

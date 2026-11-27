@@ -13,6 +13,14 @@ import {
   WORKSPACE_FOLDER_KEY,
 } from './ids'
 
+/*
+ * Requirements: the index document holds a JSON tree of folders. Each folder
+ * node has a filter, a display name, an optional icon, and children. Folder
+ * keys are UUID paths under the fixed workspace root, so renaming a folder
+ * never changes its permission path and moving a folder writes one update to
+ * the index document.
+ */
+
 describe('folder keys', () => {
   it('roots generated folders at the fixed workspace UUID', () => {
     const key = nextFolderKey({ folder: WORKSPACE_FOLDER_KEY })

@@ -10,6 +10,18 @@ import {
 } from './awareness'
 import { userId } from './ids'
 
+/*
+ * Requirements: cursors and selections use the Yjs awareness protocol. Each
+ * editor writes to a section-specific awareness key (`cursor:<section-id>`,
+ * `cursor:checklist:<item-id>`, etc.) and reads the same key from every client,
+ * so several rich-text sections show independent remote cursors. Awareness
+ * labels use the signed-in username; the local client is skipped and users are
+ * deduplicated. Selections are mapped through edits when their text still
+ * exists, with coarse focus keys for table cells and non-text sections.
+ * Awareness is relayed by the server, never persisted, and discarded when a
+ * client disconnects or times out.
+ */
+
 const alice = userId('0190a000-0000-7000-8000-000000000401')
 const bob = userId('0190a000-0000-7000-8000-000000000402')
 

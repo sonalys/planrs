@@ -3,6 +3,18 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import PageToc from './PageToc.svelte'
 
+/*
+ * Requirements: a Contents tab on the top-right lists the page's heading
+ * sections. It is docked below the topbar, stays visible while scrolling, and
+ * scrolls internally. Opening it pulls the vertical tab left and reveals a
+ * full-height panel instead of leaving the tab at the viewport edge. On
+ * desktop the panel shrinks the page column; below the sidebar breakpoint it
+ * is an overlay with a backdrop and closes after choosing an entry. The
+ * open/closed preference is shared across documents. ToC entries update the
+ * URL with a section focus, and arriving from a section or ToC link briefly
+ * highlights the targeted block.
+ */
+
 const TOC_STORAGE_KEY = 'planrs:offline:tocOpen'
 
 interface HeadingSpec {

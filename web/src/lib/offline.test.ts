@@ -30,6 +30,22 @@ import {
   writeOfflinePagePolicies,
 } from './offline'
 
+/*
+ * Requirements: the app keeps an offline cache of recently opened documents.
+ * Opening a page moves it to the newest end of the rotation; the oldest pages
+ * are evicted past the configured limit (default 30). Pages with unsynced
+ * edits are never evicted. Each page can override the rotation with a policy:
+ * `auto` (rotate), `pinned` (always keep and download), or `never` (exclude and
+ * remove its cached copy once unsynced edits reach the server; structural
+ * metadata may remain when an included descendant needs it). **Settings →
+ * Offline** lists cached pages with sizes, changes the limit, removes copies,
+ * prunes pages outside the rotation, or clears the cache. Clearing resets
+ * per-page rules, keeps pages with unsynced edits, and keeps the workspace
+ * index. Incoming updates are applied to the UI first; full-state writes are
+ * coalesced in memory and flushed after a short delay or on page hide, while
+ * pending local updates are written eagerly.
+ */
+
 describe('pending document update count', () => {
   it('counts queued updates and drops them after they are acknowledged', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000213')

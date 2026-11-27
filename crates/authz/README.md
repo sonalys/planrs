@@ -92,10 +92,6 @@ The methods mirror `check_permission`, `check_permission_bulk`,
 same names to JavaScript and the server can call them from Rust; the engine
 behind them is identical.
 
-Unknown types and relations follow the SQL contract: checks return `0` and
-lists return no rows. A resolution past the depth limit returns
-`Error::ResolutionTooComplex` (code `2002`).
-
 ## Model storage
 
 The model is plain JSON (`Model::to_json_string` / `Model::from_json`) and the
@@ -126,13 +122,6 @@ an `Authz` class with `check_permission`, `check_subject`, `list_objects`,
 `list_subjects`, `model_json`, and `set_tuples`. Everything is synchronous and
 JSON-in/JSON-out at the boundary.
 
-## Depth limits
-
-Checks resolve 25 parent or userset hops and raise at 26. Lists resolve one
-step less and raise rather than returning a partial list. Exclusions and
-computed relations do not add steps of their own, matching the model's
-resolution semantics.
-
 ## Development
 
 ```sh
@@ -144,3 +133,17 @@ cargo build -p authz --target wasm32-unknown-unknown --features wasm
 The conformance suite under `tests/fixtures` exercises checks, object lists,
 subject lists, contextual tuples, wildcards, intersections, exclusions,
 recursive parent walks, userset subjects, and depth limits.
+
+## Behavior is specified by tests
+
+The SQL contract, depth limits, and model round-trips are encoded in the test
+suite rather than this README:
+
+- [Semantics tests](tests/semantics.rs) — subject/relation/resource checks,
+  usersets, wildcards, contextual tuples, depth limits, and model JSON
+  round-trips.
+- [Conformance fixtures](tests/fixtures) — shared cases run against the
+  in-memory, GlueSQL, and PostgreSQL stores.
+- [DSL tests](src/model/dsl.rs) — parsing, precedence, and invalid models.
+- [SQL API tests](src/sql.rs) — integer check results, bulk checks, list
+  shapes, and unknown types/relations returning `0` or no rows.

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { nextFolderDocumentIndex } from './folderNavigation'
 
+/*
+ * Requirements: opening a folder focuses its first document; Up/Down move
+ * between listed documents and Enter opens the focused one.
+ */
+
 describe('folder document navigation', () => {
   it('moves down and up through the list', () => {
     expect(nextFolderDocumentIndex(1, 3, 1)).toBe(2)

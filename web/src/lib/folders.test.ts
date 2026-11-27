@@ -10,6 +10,17 @@ import type { IndexNode } from './indexTree'
 import type { AccessRelation, DocumentSummary } from './types'
 import { initWasm } from './wasm'
 
+/*
+ * Requirements: the sidebar is driven by the workspace-index tree, not by
+ * listing every page. Each folder node has a filter such as
+ * `{ "folder": "<uuid-path>" }`; the client fetches active pages once and
+ * evaluates every filter locally. A page appears under every matching folder,
+ * and the sidebar deduplicates in tree order so the first match claims it.
+ * Pages that match no folder filter are orphaned and moved to the trash.
+ * Folder editor access is inherited by descendant folders and pages; readable
+ * pages only are shown.
+ */
+
 const MEMBER = userId('0190a000-0000-7000-8000-000000000401')
 const ADMIN = userId('0190a000-0000-7000-8000-000000000405')
 const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000000402')
@@ -202,4 +213,45 @@ describe('resolved folder tree visibility', () => {
     expect(control?.canCreateFolder(ROOT_FOLDER)).toBe(false)
     expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(false)
   })
+})
+
+describe('sidebar folder operations', () => {
+  it.todo('creates a sub-folder and derives a unique filter key from the parent')
+  it.todo('renames a folder inline and on double-click, cancelling on blur')
+  it.todo('changes a folder icon from its context menu')
+  it.todo('drags a page onto a folder and clears filter keys that no longer apply')
+  it.todo('drags a folder onto another folder and nests its subtree and pages')
+  it.todo('drops a folder on the Pages header to move it to the top level')
+  it.todo('moves a multi-selection together and treats a folder drop into its descendant as a no-op')
+  it.todo('deletes a folder subtree, trashing pages that match no folder filter')
+  it.todo('hides Delete folder for the last root folder')
+  it.todo('writes folder changes through the index tree so other tabs update live')
+})
+
+describe('sidebar selection and bulk actions', () => {
+  it.todo('toggles with Ctrl/Cmd+click, selects a range with Shift+click, and selects all with Ctrl/Cmd+A')
+  it.todo('keeps Ctrl/Cmd+A inside the sidebar tree instead of selecting the page body')
+  it.todo('moves selected pages to Trash, deletes selected folders, duplicates the selection, or clears it')
+  it.todo('duplicates a folder subtree and pages into a sibling with a new filter key')
+  it.todo('drags multiple selected items together onto a folder or the Pages header')
+  it.todo('uses an in-app confirmation dialog instead of the native browser prompt')
+})
+
+describe('sidebar search and trash', () => {
+  it.todo('filters the page tree fuzzily by page title and folder name as you type')
+  it.todo('keeps parent folders visible and only considers pages the session can read')
+  it.todo('searches the local tree, cache, and auth model so it works offline')
+  it.todo('groups trashed pages by folder, shows the deletion time, and offers one-click restore')
+  it.todo('opens trashed pages read-only from the trash panel')
+  it.todo('permanently purges trashed pages 30 days after deletion')
+})
+
+describe('workspace shell', () => {
+  it.todo('resizes the desktop sidebar between 200 and 520 px and restores the stored width')
+  it.todo('resets the sidebar width to 260 px on double-click or Home')
+  it.todo('turns the sidebar into an off-canvas drawer below 860 px')
+  it.todo('restores the last route from localStorage and moves through history')
+  it.todo('restores a focused page section and places the caret at its end')
+  it.todo('copies a page link or a section link from the clip buttons')
+  it.todo('opens the Dev tools drawer with the index tree editor, orphan cleanup, inspector, subscription modes, event history, stress checks, and protocol log')
 })

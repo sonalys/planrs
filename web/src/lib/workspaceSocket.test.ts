@@ -20,6 +20,22 @@ import { graphqlRequest } from './graphql'
 import { WorkspaceClient } from './workspaceSocket'
 import { workspaceCoreRelations } from './workspaceCore'
 
+/*
+ * Requirements: `WorkspaceClient` posts GraphQL to `/api/graphql` online and
+ * runs the same schema in the local WASM `WorkspaceCore` offline; UI code does
+ * not branch on connectivity. Share relation changes are applied
+ * optimistically and kept in a last-writer-wins outbox, coalesced per
+ * `subject/object` tuple, then replayed on reconnect. The server validates
+ * each edit; rejected edits are dropped and the authoritative relation
+ * snapshot replaces the optimistic state. The last server snapshot for each
+ * shared object and the member list are cached, so an offline share dialog
+ * lists the people and grants it last saw. With no cached snapshot yet the
+ * dialog says so instead of presenting an empty list. A salted device-local
+ * credential verifier lets the cached user unlock the cached workspace when
+ * the network is unavailable; the API still enforces the real session and
+ * ReBAC tuples when reachable.
+ */
+
 const doc = documentId('0190a000-0000-7000-8000-000000000701')
 const member = userId('0190a000-0000-7000-8000-000000000702')
 

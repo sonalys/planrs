@@ -664,6 +664,11 @@ mod tests {
             .collect()
     }
 
+    // Requirement: onboarding seeds a demo workspace with a welcome page, a
+    // feature tour, a project hub, a launch checklist, and a shared-resources
+    // folder. The project hub renders the launch checklist as a live view, the
+    // welcome page uses inline references and typed properties, and the
+    // Resources folder demonstrates folder-level public access.
     #[tokio::test]
     async fn seeds_index_pages_and_public_sharing() {
         let documents = InMemoryDocumentRepository::default();

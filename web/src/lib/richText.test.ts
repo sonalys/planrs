@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { isPlainEnter } from './richText'
 
+/*
+ * Requirements: plain Enter commits or creates the next section; Shift+Enter
+ * inserts a hard line break in checklist labels and multiline table text
+ * cells. Pressing Enter at the very end of a text or heading section creates a
+ * new text section below it, and Shift+Enter never does.
+ */
+
 function key(
   value: string,
   modifiers: Partial<

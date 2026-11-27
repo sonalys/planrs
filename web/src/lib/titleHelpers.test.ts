@@ -6,6 +6,12 @@ import {
   withoutShortcutColon,
 } from './pageTitle'
 
+/*
+ * Requirements: typing `:` at the start of an empty title or after whitespace
+ * opens the searchable emoji picker; a colon glued to preceding text stays
+ * literal. The chosen icon is always stored as the title prefix.
+ */
+
 describe('isEmojiShortcut', () => {
   it('opens at the start of an empty title', () => {
     expect(isEmojiShortcut(':', 1, ':')).toBe(true)

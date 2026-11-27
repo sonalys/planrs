@@ -3,6 +3,14 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import PageTitle from './PageTitle.svelte'
 
+/*
+ * Requirements: a page name is the `title` property, including its leading
+ * emoji; there is no separate icon section. Changing the icon replaces that
+ * prefix. Double-clicking a page row renames it inline, and a rename is
+ * written into the reserved `properties` CRDT map so the sidebar and any open
+ * tab update without opening the page. Leaving the rename input cancels.
+ */
+
 function setup(value = '📄 Hello', editable = true) {
   const onchange = vi.fn()
   const oncommit = vi.fn()

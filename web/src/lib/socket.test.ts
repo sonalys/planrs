@@ -12,6 +12,19 @@ import { indexTreeOf, indexStateWithFolder } from '../test/crdtFixtures'
 import { renameResolvedFolders, treeStructureKey } from './indexTree'
 import { resolveFolderTree } from './folders'
 
+/*
+ * Requirements: the client opens one physical WebSocket at `/api/ws` and
+ * multiplexes every document subscription over it: the open page, workspace
+ * index, checklist item documents, and reference labels. Subscriptions are
+ * refcounted per document and mode; the hub keeps a small Yjs replica so a new
+ * subscriber is served without another full-state transfer. Binary frames
+ * carry the 16-byte document id before the Yrs update or `YRSCHNK1` chunks.
+ * Local updates fan out to other subscriptions and tabs. Offline edits queue
+ * as pending Yrs updates and replay on reconnect; the server acknowledgement
+ * clears them. Writes require a current write grant, and revoked
+ * subscriptions are dropped.
+ */
+
 class FakeWebSocket {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
