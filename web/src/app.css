@@ -20,6 +20,7 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
   --toc-edge: 0px;
+  --section-gap: 0.3lh;
   color-scheme: light dark;
 }
 
@@ -1406,7 +1407,7 @@ tr.property-editing td {
 }
 
 .block {
-  margin: 0 0 0.3lh;
+  margin: 0 0 var(--section-gap);
 }
 
 .new-block-draft {
@@ -1526,6 +1527,10 @@ tr.property-editing td {
   display: flex;
   align-items: flex-start;
   gap: 6px;
+}
+
+.heading-block {
+  margin-top: calc(var(--section-gap) + 0.5lh);
 }
 
 .heading-field {
