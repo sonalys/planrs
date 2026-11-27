@@ -4719,6 +4719,12 @@ tr.property-editing td {
   border-color: var(--bad);
 }
 
+.login-card input.invalid:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .login-card input:disabled {
   color: var(--muted);
   background: var(--hover);
