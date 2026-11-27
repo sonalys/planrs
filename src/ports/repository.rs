@@ -85,12 +85,15 @@ pub trait OnboardingRepository: Sync + Send {
 pub struct Invitation {
     pub id: InvitationId,
     pub role: String,
+    pub username: Option<String>,
+    pub username_pinned: bool,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub used_at: Option<DateTime<Utc>>,
     pub used_by: Option<UserId>,
     pub revoked_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<DateTime<Utc>>,
 }
 
 impl Invitation {
@@ -103,11 +106,14 @@ impl Invitation {
 
 #[async_trait::async_trait]
 pub trait InvitationRepository: Sync + Send {
+    #[allow(clippy::too_many_arguments)]
     async fn create_invitation(
         &self,
         id: InvitationId,
         code_hash: &str,
         role: &str,
+        username: Option<&str>,
+        username_pinned: bool,
         created_by: UserId,
         expires_at: DateTime<Utc>,
     ) -> Result<Invitation, String>;
@@ -122,6 +128,8 @@ pub trait InvitationRepository: Sync + Send {
     ) -> Result<Option<Invitation>, String>;
     /// Cancels an active invite. Used or expired invites cannot be revoked.
     async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String>;
+    /// Hides an invitation from the admin list without deleting its history.
+    async fn archive_invitation(&self, id: InvitationId) -> Result<bool, String>;
 }
 
 #[async_trait::async_trait]

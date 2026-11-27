@@ -95,16 +95,21 @@ export interface RoleSummary {
 export interface InvitationSummary {
   id: string
   role: string
+  username: string | null
+  username_pinned: boolean
   created_by: UserId
   created_at: string
   expires_at: string
   used_at: string | null
   used_by: UserId | null
   revoked_at: string | null
+  archived_at: string | null
 }
 
 export interface InvitationDetails {
   role: string
+  username: string | null
+  username_pinned: boolean
   expires_at: string
 }
 
