@@ -4503,6 +4503,10 @@
     rowRef: TableRowKey,
     column: TableColumnConfig,
   ): unknown {
+    const cell = tableCellConfig(rowRef, column)
+    if (cell?.path === 'title') {
+      return { type: 'string', value: tableRowLabel(rowRef) }
+    }
     const value = tableCellValue(rowRef, column)
     return value === undefined
       ? defaultTablePropertyValue(column.type)
@@ -4545,7 +4549,7 @@
     if (!pageCanWrite) return false
     const cell = tableCellConfig(rowRef, column)
     if (!cell) return true
-    if (cell.path === '' || cell.path === 'title') return false
+    if (cell.path === '') return false
     return tableCellCanWrite(rowRef, column)
   }
 
@@ -4554,12 +4558,7 @@
     column: TableColumnConfig,
   ): boolean {
     const cell = tableCellConfig(rowRef, column)
-    return (
-      !!cell &&
-      cell.path !== '' &&
-      cell.path !== 'title' &&
-      tableCellCanWrite(rowRef, column)
-    )
+    return !!cell && cell.path !== '' && tableCellCanWrite(rowRef, column)
   }
 
   function startTableCellEdit(
@@ -4572,7 +4571,7 @@
       openTableCellSetup(rowRef, column)
       return
     }
-    if (cell.path === '' || cell.path === 'title') {
+    if (cell.path === '') {
       return
     }
     if (!tableCellCanWrite(rowRef, column)) {
