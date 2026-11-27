@@ -310,6 +310,9 @@
                 <button
                   type="button"
                   class:active={index === activeIndex}
+                  class:level-1={heading.level === 1}
+                  class:level-2={heading.level === 2}
+                  class:level-3={heading.level === 3}
                   style={`padding-left: ${8 + (heading.level - 1) * 12}px`}
                   onclick={() => goTo(index)}
                 >
@@ -480,12 +483,26 @@
 
   .page-toc-list button:hover {
     background: var(--hover);
+  }
+
+  /* Font color carries the heading level: H1 is strongest, then h2/h3 fade
+     towards the muted text, so the active entry still shows its depth. */
+  .page-toc-list button.level-1 {
     color: var(--text);
+    font-weight: 600;
+  }
+
+  .page-toc-list button.level-2 {
+    color: var(--muted);
+  }
+
+  .page-toc-list button.level-3 {
+    color: color-mix(in srgb, var(--muted) 78%, transparent);
   }
 
   .page-toc-list button.active {
     background: var(--accent-soft);
-    color: var(--accent);
+    box-shadow: inset 2px 0 0 var(--accent);
   }
 
   @media (max-width: 860px) {

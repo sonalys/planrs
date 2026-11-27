@@ -89,6 +89,9 @@ describe('PageToc', () => {
       '20px',
       '32px',
     ])
+    expect(items[0]).toHaveClass('level-1')
+    expect(items[1]).toHaveClass('level-2')
+    expect(items[2]).toHaveClass('level-3')
     expect(within(nav).queryByText('Stray')).not.toBeInTheDocument()
     await waitFor(() =>
       expect(onstatechange).toHaveBeenCalledWith({
