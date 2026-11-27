@@ -5954,7 +5954,7 @@ button:disabled {
 .user-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -5964,14 +5964,15 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--page);
+  padding: 12px 0;
+  background: transparent;
+}
+
+.user-row + .user-row {
+  border-top: 1px solid var(--border);
 }
 
 .user-row.editing {
-  border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent-soft);
 }
 
