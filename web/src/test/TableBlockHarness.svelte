@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
   import {
     createTable,
     tableFeatures,
@@ -20,9 +19,6 @@
     onColumnDrop: (event: DragEvent, columnId: string) => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
-    onAddRow: () => void
-    onOpenRowSearch: () => void
-    rowSearchPanel: Snippet
   }
 
   let {
@@ -36,9 +32,6 @@
     onColumnDrop,
     onRowDragOver,
     onRowDrop,
-    onAddRow,
-    onOpenRowSearch,
-    rowSearchPanel,
   }: Props = $props()
 
   const features = tableFeatures({})
@@ -62,7 +55,6 @@
 
 <TableBlock
   {table}
-  {config}
   {pageCanWrite}
   {columnDrag}
   {columnDrop}
@@ -72,7 +64,4 @@
   {onColumnDrop}
   {onRowDragOver}
   {onRowDrop}
-  {onAddRow}
-  {onOpenRowSearch}
-  {rowSearchPanel}
 />

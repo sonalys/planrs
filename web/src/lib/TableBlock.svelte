@@ -1,18 +1,16 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
   import { FlexRender } from '@tanstack/svelte-table'
   import type { Table_Core } from '@tanstack/table-core'
   import type {
     ColumnId,
     TableRowKey,
   } from './ids'
-  import type { TableRowConfig, TableSectionConfig } from './types'
+  import type { TableRowConfig } from './types'
 
   type WorkspaceTable = Table_Core<{}, TableRowConfig>
 
   interface Props {
     table: WorkspaceTable
-    config: TableSectionConfig
     pageCanWrite: boolean
     columnDrag: ColumnId | null
     columnDrop: { columnId: string; after: boolean } | null
@@ -22,14 +20,10 @@
     onColumnDrop: (event: DragEvent, columnId: string) => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
-    onAddRow: () => void
-    onOpenRowSearch: () => void
-    rowSearchPanel: Snippet
   }
 
   let {
     table,
-    config,
     pageCanWrite,
     columnDrag,
     columnDrop,
@@ -39,9 +33,6 @@
     onColumnDrop,
     onRowDragOver,
     onRowDrop,
-    onAddRow,
-    onOpenRowSearch,
-    rowSearchPanel,
   }: Props = $props()
 </script>
 
@@ -98,31 +89,7 @@
           {/if}
         </tr>
       {/each}
-      {#if pageCanWrite}
-        <tr class="table-ghost-row">
-          <td
-            class="table-ghost-row-cell"
-            colspan={Math.max(1, config.columns.length + 1)}
-          >
-            <div class="table-ghost-row-actions">
-              <button type="button" class="table-ghost-add" onclick={onAddRow}>
-                + New row
-              </button>
-              <button
-                type="button"
-                class="table-ghost-link"
-                data-table-link-row
-                title="Link an existing page as a row"
-                aria-label="Link an existing page as a row"
-                onclick={onOpenRowSearch}
-              >
-                # Link page
-              </button>
-            </div>
-          </td>
-        </tr>
-      {/if}
     </tbody>
   </table>
 </div>
-{@render rowSearchPanel()}
+

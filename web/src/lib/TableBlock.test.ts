@@ -1,6 +1,4 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
-import { createRawSnippet } from 'svelte'
-import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import TableBlockHarness from '../test/TableBlockHarness.svelte'
 import {
@@ -36,11 +34,6 @@ function setup(
   const onColumnDrop = vi.fn()
   const onRowDragOver = vi.fn()
   const onRowDrop = vi.fn()
-  const onAddRow = vi.fn()
-  const onOpenRowSearch = vi.fn()
-  const rowSearchPanel = createRawSnippet(() => ({
-    render: () => '<div>row search panel</div>',
-  }))
 
   render(TableBlockHarness, {
     config,
@@ -53,9 +46,6 @@ function setup(
     onColumnDrop,
     onRowDragOver,
     onRowDrop,
-    onAddRow,
-    onOpenRowSearch,
-    rowSearchPanel,
   })
 
   return {
@@ -66,9 +56,6 @@ function setup(
     onColumnDrop,
     onRowDragOver,
     onRowDrop,
-    onAddRow,
-    onOpenRowSearch,
-    rowSearchPanel,
   }
 }
 
@@ -81,29 +68,6 @@ describe('TableBlock', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Cell 1')).toBeInTheDocument()
     expect(screen.getByText('Cell 2')).toBeInTheDocument()
-  })
-
-  it('adds a blank row and opens row search from the ghost row', async () => {
-    const { onAddRow, onOpenRowSearch } = setup()
-
-    await userEvent.click(screen.getByRole('button', { name: '+ New row' }))
-    expect(onAddRow).toHaveBeenCalledOnce()
-
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Link an existing page as a row' }),
-    )
-    expect(onOpenRowSearch).toHaveBeenCalledOnce()
-  })
-
-  it('hides write-only row actions for read-only pages', () => {
-    setup({ pageCanWrite: false })
-
-    expect(
-      screen.queryByRole('button', { name: '+ New row' }),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: 'Link an existing page as a row' }),
-    ).not.toBeInTheDocument()
   })
 
   it('forwards column drag-over and drop events', async () => {
@@ -176,10 +140,5 @@ describe('TableBlock', () => {
 
     expect(row).toHaveClass('dragging')
     expect(row).toHaveClass('drop-after')
-  })
-
-  it('renders the row search panel', () => {
-    setup()
-    expect(screen.getByText('row search panel')).toBeInTheDocument()
   })
 })

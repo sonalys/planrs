@@ -3333,7 +3333,24 @@ tr.property-editing td {
 .data-table {
   width: 100%;
   border-collapse: collapse;
+  border-radius: 8px;
   font-size: 13px;
+}
+
+.data-table thead th:first-child {
+  border-top-left-radius: 8px;
+}
+
+.data-table thead th:last-child {
+  border-top-right-radius: 8px;
+}
+
+.data-table tbody tr:last-child td:first-child {
+  border-bottom-left-radius: 8px;
+}
+
+.data-table tbody tr:last-child td:last-child {
+  border-bottom-right-radius: 8px;
 }
 
 .data-table th,
@@ -3787,43 +3804,6 @@ tr.property-editing td {
 }
 
 .table-ghost-add:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.table-ghost-row-cell {
-  padding: 0;
-  border: 1px solid var(--border);
-}
-
-.table-ghost-row-actions {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
-  height: 100%;
-  padding: 0;
-}
-
-.table-ghost-row-actions .table-ghost-add {
-  flex: 1;
-  justify-content: flex-start;
-  padding-left: 8px;
-  text-align: left;
-}
-
-.table-ghost-link {
-  flex: none;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.table-ghost-link:hover {
   background: var(--hover);
   color: var(--text);
 }

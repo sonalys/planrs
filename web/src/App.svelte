@@ -896,9 +896,6 @@
     newPropertyType: PropertyType
     error: string
   } | null>(null)
-  let tableRowSearch = $state<{
-    query: string
-  } | null>(null)
   let tableColumnDrag = $state<ColumnId | null>(null)
   let tableColumnDrop = $state<{
     columnId: ColumnId
@@ -1181,37 +1178,6 @@
     get data() {
       return viewTableConfig?.rows ?? []
     },
-  })
-  let tableRowLinkOptions = $derived.by(() => {
-    if (!tableRowSearch) return []
-    const existing = new Set(tableConfig.rows.map((row) => row.$ref))
-    const query = tableRowSearch.query.trim()
-    const pages = sortedDocuments.filter(
-      (document) =>
-        document.id !== selectedId &&
-        !existing.has(document.id) &&
-        canReadReference(document.id),
-    )
-    if (query === '') {
-      return pages.slice(0, 12).map((document) => ({
-        id: document.id,
-        title: pageTitle(document.id),
-      }))
-    }
-    return pages
-      .map((document) => ({
-        id: document.id,
-        title: pageTitle(document.id),
-        score: fuzzyScore(pageTitle(document.id), query),
-      }))
-      .filter((option) => option.score !== null)
-      .sort(
-        (left, right) =>
-          (right.score ?? 0) - (left.score ?? 0) ||
-          left.title.localeCompare(right.title),
-      )
-      .slice(0, 12)
-      .map(({ id, title }) => ({ id, title }))
   })
   let tableCellDocOptions = $derived.by(() => {
     const setup = tableCellSetup
@@ -4678,12 +4644,25 @@
       focusTableCell(next.rowRef, next.columnId)
       return
     }
-    // Vertical edges continue into the neighbouring page section.
-    if (direction === 'up' || direction === 'down') {
-      const sectionId = tableSection?.id
-      if (sectionId) {
-        focusAdjacentPageSection(sectionId, direction === 'up' ? -1 : 1)
+    const sectionId = tableSection?.id
+    if (direction === 'up') {
+      if (sectionId) focusAdjacentPageSection(sectionId, -1)
+      return
+    }
+    if (direction === 'down') {
+      if (!pageCanWrite) {
+        if (sectionId) focusAdjacentPageSection(sectionId, 1)
+        return
       }
+      // A blank draft row at the end acts as the table's exit: moving past it
+      // continues into the next section instead of creating endless rows.
+      if (isTableRowDraftEmpty(rowRef)) {
+        if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
+          void addSectionAfter(sectionId)
+        }
+        return
+      }
+      void addTableRowAndFocus(column)
     }
   }
 
@@ -5190,42 +5169,27 @@
     }
   }
 
-  function addTableRow(): void {
+  function isTableRowDraftEmpty(rowRef: TableRowKey): boolean {
+    if (!isLocalTableRow(rowRef)) return false
+    const prefix = `${rowRef}|`
+    return !Object.keys(tableConfig.cells).some((key) =>
+      key.startsWith(prefix),
+    )
+  }
+
+  async function addTableRowAndFocus(
+    column: TableColumnConfig,
+  ): Promise<void> {
     if (!requirePageWrite()) return
     if (!tableSection) return
     const rowRef = newLocalRowId()
-    void saveTableConfig({
+    const saved = await saveTableConfig({
       ...tableConfig,
       rows: [...tableConfig.rows, { $ref: rowRef }],
     })
-    tableRowSearch = null
-  }
-
-  function openTableRowSearch(): void {
-    if (!requirePageWrite()) return
-    tableRowSearch = { query: '' }
-    void tick().then(() => {
-      document
-        .querySelector<HTMLInputElement>('.table-row-link-input')
-        ?.focus()
-    })
-  }
-
-  function closeTableRowSearch(): void {
-    tableRowSearch = null
-  }
-
-  function linkTableRow(id: DocumentId): void {
-    if (id === '') return
-    if (tableConfig.rows.some((row) => row.$ref === id)) {
-      closeTableRowSearch()
-      return
-    }
-    void saveTableConfig({
-      ...tableConfig,
-      rows: [...tableConfig.rows, { $ref: id }],
-    })
-    closeTableRowSearch()
+    if (!saved) return
+    await tick()
+    focusTableCell(rowRef, column.id)
   }
 
   async function removeTableRow(row: TableRowConfig): Promise<void> {
@@ -5235,9 +5199,15 @@
         ([key]) => !key.startsWith(`${row.$ref}|`),
       ),
     )
+    const remaining = tableConfig.rows.filter(
+      (entry) => entry.$ref !== row.$ref,
+    )
+    // Keep one blank draft so an emptied table can still be continued with
+    // the arrow-key row flow.
+    const rows = remaining.length > 0 ? remaining : [{ $ref: newLocalRowId() }]
     await saveTableConfig({
       ...tableConfig,
-      rows: tableConfig.rows.filter((entry) => entry.$ref !== row.$ref),
+      rows,
       cells,
     })
     if (tableCellEdit?.rowRef === row.$ref) tableCellEdit = null
@@ -6450,7 +6420,7 @@
             type: command.type,
             table: {
               columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
-              rows: [],
+              rows: [{ $ref: newLocalRowId() }],
               cells: {},
             },
           }
@@ -6979,7 +6949,6 @@
       tableCellEdit = null
       tableColumnEditor = null
       tableCellSetup = null
-      tableRowSearch = null
       tableColumnDrag = null
       tableColumnDrop = null
       tableRowDrag = null
@@ -9679,7 +9648,6 @@
     tableCellEdit = null
     tableColumnEditor = null
     tableCellSetup = null
-    tableRowSearch = null
     await connectDocument(id)
     await loadHistory(null, false)
   }
@@ -10957,51 +10925,6 @@
   {/if}
 {/snippet}
 
-{#snippet tableRowSearchPanel()}
-  {#if tableRowSearch}
-    <PopupForm
-      class="table-row-link"
-      ariaLabel="Link a row"
-      position={(node) => floatAnchoredPanel(node, '[data-table-link-row]')}
-      onclose={closeTableRowSearch}
-    >
-      <input
-        class="table-row-link-input"
-        bind:value={tableRowSearch.query}
-        placeholder="Search pages…"
-        aria-label="Search pages for a row"
-        autocomplete="off"
-        use:focusOnMount
-        onkeydown={(event) => {
-          if (event.key === 'Enter') {
-            const option = tableRowLinkOptions[0]
-            if (!option) return
-            event.preventDefault()
-            linkTableRow(option.id)
-          }
-        }}
-      />
-      <div class="table-row-link-list" role="listbox">
-        {#if tableRowLinkOptions.length === 0}
-          <p class="muted small">No pages found.</p>
-        {:else}
-          {#each tableRowLinkOptions as option (option.id)}
-            <button
-              type="button"
-              role="option"
-              aria-selected="false"
-              onmousedown={(event) => event.preventDefault()}
-              onclick={() => linkTableRow(option.id)}
-            >
-              {option.title}
-            </button>
-          {/each}
-        {/if}
-      </div>
-    </PopupForm>
-  {/if}
-{/snippet}
-
 {#snippet trashIcon()}<Icon name="trash" />{/snippet}
 
 {#snippet personLink(person: ActivityPerson | null | undefined)}
@@ -11070,6 +10993,7 @@
       section.type !== 'text' &&
       section.type !== 'heading' &&
       section.type !== 'checklist' &&
+      section.type !== 'table' &&
       section.view?.section !== 'checklist'}
         <button
           type="button"
@@ -11123,10 +11047,6 @@
       }
       if (tableCellSetup) {
         closeTableCellSetup()
-        return
-      }
-      if (tableRowSearch) {
-        closeTableRowSearch()
         return
       }
       if (tableCellEdit) {
@@ -12355,7 +12275,6 @@
                   <div class="page-block-content" data-focus-key={section.id}>
                     <TableBlock
                       table={dataTable}
-                      config={tableConfig}
                       pageCanWrite={pageCanWrite}
                       columnDrag={tableColumnDrag}
                       columnDrop={tableColumnDrop}
@@ -12368,9 +12287,6 @@
                       onRowDragOver={(event, rowRef) =>
                         dragOverTableRow(event, rowRef)}
                       onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
-                      onAddRow={() => void addTableRow()}
-                      onOpenRowSearch={openTableRowSearch}
-                      rowSearchPanel={tableRowSearchPanel}
                     />
                   </div>
                   {@render pageSectionActions(section.id)}
