@@ -587,6 +587,13 @@ The app is local-first:
   full-state writes are coalesced in memory and flushed after a short delay or
   on page hide, so typing does not perform an IndexedDB read/write per
   keystroke. Pending local updates are still written eagerly.
+- Linked documents are part of the offline cache even when they are not in the
+  sidebar rotation. The app follows reference targets, inline rich-text links,
+  view sources, checklist entries, and table rows/cells, downloads their state
+  while online, and keeps them in the persisted access snapshot. Section
+  subscriptions (reference labels, checklist items, and table cells) render
+  the cached value after a short grace period when the transport is unreachable,
+  then replace it with the server value when the socket reconnects.
 - Edits made while disconnected are applied to the local CRDT and stored as
   pending Yrs updates. When sockets reconnect, the server state is merged with
   the pending updates and the queue is replayed. The server acknowledges each

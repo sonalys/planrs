@@ -16,6 +16,7 @@ import {
   pruneSyncedOfflineDocuments,
   readCachedState,
   readJson,
+  readOfflineDependencyIds,
   readOfflineDocumentIds,
   readOfflineDocumentUsage,
   readOfflinePagePolicies,
@@ -24,6 +25,7 @@ import {
   removeJson,
   removePendingUpdates,
   touchRecentDocument,
+  writeOfflineDependencyIds,
   writeOfflineDocumentIds,
   writeOfflinePagePolicies,
 } from './offline'
@@ -255,6 +257,23 @@ describe('effective offline set', () => {
 
     expect(ids).toEqual(expect.arrayContaining([autoId, pinnedId]))
     expect(ids).not.toContain(excludedId)
+  })
+})
+
+describe('offline dependencies', () => {
+  it('stores valid, unique linked document ids', () => {
+    localStorage.clear()
+    const first = documentId('0190a000-0000-7000-8000-00000000022b')
+    const second = documentId('0190a000-0000-7000-8000-00000000022c')
+
+    writeOfflineDependencyIds([
+      first,
+      'not-a-document',
+      second,
+      first,
+    ])
+
+    expect(readOfflineDependencyIds()).toEqual([first, second])
   })
 })
 

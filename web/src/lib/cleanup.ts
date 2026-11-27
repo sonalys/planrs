@@ -239,6 +239,9 @@ function pruneRelationAndDocumentCaches(
     return id !== null && keepDocumentIds.has(id)
   })
   pruneOfflineRotation(options)
+  pruneList('offlineDependencies', (id) => {
+    return typeof id === 'string' && keepDocumentIds.has(id)
+  })
   pruneList('accessRelations', (relation) =>
     relationIsValid(relation, options),
   )
