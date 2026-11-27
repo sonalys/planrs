@@ -68,9 +68,11 @@
     newColumnId,
     newLocalRowId,
     newSectionId,
+    tryColumnId,
     tryDocumentId,
     tryFolderKey,
     trySectionId,
+    tryTableRowKey,
     tryUserId,
     uuidv7,
   } from './lib/ids'
@@ -95,6 +97,7 @@
     withoutRemoteOverlays,
   } from './lib/textSelection'
   import {
+    CELL_FOCUS_FIELD,
     collectAwarenessPresence,
     MAX_SELECTION_CONTEXT,
     MAX_SELECTION_TEXT,
@@ -160,6 +163,7 @@
   } from './lib/references'
   import { positionFloatingPanel } from './lib/floatingPanel'
   import {
+    adjacentTableCell,
     tableCellCanWrite as linkedTableCellCanWrite,
     tableCellConfig as linkedTableCellConfig,
     tableCellKey,
@@ -167,6 +171,7 @@
     tableCellRedacted as linkedTableCellRedacted,
     tableCellSelectionText,
     tableCellValueUnchanged,
+    type TableCellDirection,
   } from './lib/tableCells'
   import { avatarColor } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
@@ -407,8 +412,10 @@
   const COLLAB_SEND_DELAY = 40
   let awarenessUsers = $state<AwarenessPresence[]>([])
   let focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
+  let remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
   let remoteSelections = $state.raw<Record<string, AwarenessSelection[]>>({})
   let collabFocusKey: string | null = null
+  let collabCellFocusKey: string | null = null
   let collabSelectionKey: string | null = null
   let collabSelectionSignature = ''
   let pageActivity = $state<DocumentActivity | null>(null)
@@ -861,6 +868,7 @@
     rowRef: TableRowKey
     columnId: ColumnId
   } | null>(null)
+  let tableCellPointerTarget: HTMLElement | null = null
   let tableColumnEditor = $state<{
     mode: 'new' | 'edit'
     columnId: ColumnId | null
@@ -2568,6 +2576,23 @@
     return element?.dataset.focusKey ?? null
   }
 
+  /**
+   * Cell focus is reported separately from text selections. The key is built
+   * from the row and column UUIDs, never from their current order, so a remote
+   * marker follows the logical cell when the table is reordered. While a
+   * cell's editor has focus, the normal caret/selection awareness represents
+   * it instead.
+   */
+  function cellFocusKeyFromTarget(target: EventTarget | null): string | null {
+    if (!(target instanceof Element)) return null
+    const cell = target.closest<HTMLElement>('[data-table-cell]')
+    if (!cell || target.closest('.table-cell-editor')) return null
+    const rowRef = tryTableRowKey(cell.dataset.tableRowRef)
+    const columnId = tryColumnId(cell.dataset.tableColumnId)
+    if (!rowRef || !columnId) return null
+    return tableCellKey(rowRef, columnId)
+  }
+
   function keepsSectionFocus(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false
     return Boolean(
@@ -2680,6 +2705,15 @@
     collabFocusKey = key
     collabAwareness?.setLocalStateField(
       'focus',
+      key ? { key } : null,
+    )
+  }
+
+  function publishCollabCellFocus(key: string | null): void {
+    if (collabCellFocusKey === key) return
+    collabCellFocusKey = key
+    collabAwareness?.setLocalStateField(
+      CELL_FOCUS_FIELD,
       key ? { key } : null,
     )
   }
@@ -2837,17 +2871,19 @@
       focusedSectionKey = key
       publishCollabFocus(key)
     }
+    publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
     refreshCollabSelection()
   }
 
-  function handleSectionFocusOut(event: FocusEvent): void {
-    if (keepsSectionFocus(event.relatedTarget)) return
+  function handleSectionFocusOut(_event: FocusEvent): void {
     window.setTimeout(() => {
       if (Date.now() < suppressFocusClearUntil) return
-      if (!keepsSectionFocus(document.activeElement)) {
+      const active = document.activeElement
+      if (!keepsSectionFocus(active)) {
         focusedSectionKey = null
         publishCollabFocus(null)
       }
+      publishCollabCellFocus(cellFocusKeyFromTarget(active))
       refreshCollabSelection()
     }, 0)
   }
@@ -3149,6 +3185,7 @@
     )
     awarenessUsers = presence.users
     focusedSections = presence.focused
+    remoteCellFocus = presence.cells
     remoteSelections = presence.selections
   }
 
@@ -3243,10 +3280,12 @@
     collabDoc = null
     collabUser = null
     collabFocusKey = null
+    collabCellFocusKey = null
     collabSelectionKey = null
     collabSelectionSignature = ''
     awarenessUsers = []
     focusedSections = {}
+    remoteCellFocus = {}
     remoteSelections = {}
   }
 
@@ -3298,6 +3337,11 @@
     if (activeFocus !== null) {
       collabFocusKey = activeFocus
       awareness.setLocalStateField('focus', { key: activeFocus })
+    }
+    const activeCellFocus = cellFocusKeyFromTarget(document.activeElement)
+    if (activeCellFocus !== null) {
+      collabCellFocusKey = activeCellFocus
+      awareness.setLocalStateField(CELL_FOCUS_FIELD, { key: activeCellFocus })
     }
     collabUser = user
     collabDoc = doc
@@ -4403,6 +4447,10 @@
     return linkedTableCellConfig(tableConfig, rowRef, column)
   }
 
+  function isFirstTableColumn(column: TableColumnConfig): boolean {
+    return tableConfig.columns[0]?.id === column.id
+  }
+
   function tableCellValueFrom(
     config: TableSectionConfig,
     rowRef: TableRowKey,
@@ -4518,28 +4566,105 @@
   }
 
   function focusAdjacentTableCell(
-    rowRef: string,
+    rowRef: TableRowKey,
     column: TableColumnConfig,
     direction: -1 | 1,
   ): void {
-    const rowIndex = tableConfig.rows.findIndex(
-      (row) => row.$ref === rowRef,
+    moveTableCellFocus(rowRef, column, direction < 0 ? 'up' : 'down')
+  }
+
+  function focusTableCell(rowRef: TableRowKey, columnId: ColumnId): boolean {
+    const element = document.querySelector<HTMLElement>(
+      `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
     )
-    const targetRow = tableConfig.rows[rowIndex + direction]
-    if (!targetRow) {
-      finishTableCellEdit()
-      focusAdjacentPageSection('table', direction)
+    if (!element) return false
+    element.focus()
+    element.scrollIntoView?.({ block: 'nearest' })
+    return true
+  }
+
+  function moveTableCellFocus(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+    direction: TableCellDirection,
+  ): void {
+    finishTableCellEdit()
+    const next = adjacentTableCell(tableConfig, rowRef, column.id, direction)
+    if (next) {
+      focusTableCell(next.rowRef, next.columnId)
       return
     }
-    finishTableCellEdit()
-    const element = document.querySelector<HTMLElement>(
-      `[data-table-cell="${CSS.escape(
-        tableCellKey(targetRow.$ref, column.id),
-      )}"]`,
-    )
-    if (!element) return
-    scrollToTarget(element)
-    element.focus()
+    // Vertical edges continue into the neighbouring page section.
+    if (direction === 'up' || direction === 'down') {
+      const sectionId = tableSection?.id
+      if (sectionId) {
+        focusAdjacentPageSection(sectionId, direction === 'up' ? -1 : 1)
+      }
+    }
+  }
+
+  function handleTableCellPointerDown(event: PointerEvent): void {
+    tableCellPointerTarget = null
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('a, button, input, select, textarea')) return
+    const cell = event.currentTarget as HTMLElement
+    if (!cell.contains(document.activeElement)) {
+      tableCellPointerTarget = cell
+    }
+  }
+
+  function handleTableCellClick(
+    event: MouseEvent,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+    editing: boolean,
+  ): void {
+    if (!pageCanWrite || editing) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('a, button, input, select, textarea')) return
+    const cell = event.currentTarget as HTMLElement
+    const firstClick = tableCellPointerTarget === cell
+    tableCellPointerTarget = null
+    if (firstClick) {
+      cell.focus()
+      return
+    }
+    startTableCellEdit(rowRef, column)
+  }
+
+  function handleTableCellKeydown(
+    event: KeyboardEvent,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): void {
+    if (event.target !== event.currentTarget) return
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveTableCellFocus(rowRef, column, 'up')
+      return
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveTableCellFocus(rowRef, column, 'down')
+      return
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      moveTableCellFocus(rowRef, column, 'left')
+      return
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      moveTableCellFocus(rowRef, column, 'right')
+      return
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && pageCanWrite) {
+      event.preventDefault()
+      startTableCellEdit(rowRef, column)
+    }
   }
 
   async function saveTableCell(
@@ -10168,19 +10293,6 @@
     <div class="table-row-tools">
       <button
         type="button"
-        class="table-row-drag"
-        draggable="true"
-        data-table-row-drag={row.$ref}
-        title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
-        aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
-        ondragstart={(event) => beginTableRowDrag(event, row.$ref)}
-        ondragend={endTableRowDrag}
-        onkeydown={(event) => handleTableRowHandleKeydown(event, row.$ref)}
-      >
-        {@render gripIcon()}
-      </button>
-      <button
-        type="button"
         class="row-action table-row-delete"
         title="Remove row"
         aria-label="Remove table row"
@@ -10265,6 +10377,7 @@
     {@const cellSelections = cellRedacted
       ? []
       : (remoteSelections[cellSelectionKey] ?? [])}
+    {@const cellFocusUsers = remoteCellFocus[cellSelectionKey] ?? []}
     {@const cellSelectionText = tableCellSelectionText(cellValue, {
       documents: propertyDocumentOptions,
       users: propertyUserOptions,
@@ -10273,33 +10386,42 @@
       pageCanWrite &&
       tableCellEdit?.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
+    {#if pageCanWrite && !editing && isFirstTableColumn(column)}
+      <button
+        type="button"
+        class="table-row-drag table-row-drag-outside"
+        draggable="true"
+        data-table-row-drag={row.$ref}
+        title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
+        aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
+        ondragstart={(event) => beginTableRowDrag(event, row.$ref)}
+        ondragend={endTableRowDrag}
+        onkeydown={(event) => handleTableRowHandleKeydown(event, row.$ref)}
+      >
+        {@render gripIcon()}
+      </button>
+    {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
       class="table-cell"
       class:is-editing={editing}
+      class:remote-cell-focus={cellFocusUsers.length > 0}
       data-table-cell={cellSelectionKey}
+      data-table-row-ref={row.$ref}
+      data-table-column-id={column.id}
       data-selection-key={cellSelectionKey}
       data-selection-private="true"
+      style:--cell-focus-color={cellFocusUsers[0]?.color}
       role={pageCanWrite && !editing ? 'button' : undefined}
-      tabindex={pageCanWrite && !editing ? 0 : -1}
-      onclick={pageCanWrite
-        ? (event) => {
-            if (editing) return
-            const target = event.target as HTMLElement | null
-            if (target?.closest('a, button, input, select, textarea')) return
-            startTableCellEdit(row.$ref, column)
-          }
-        : undefined}
-      onkeydown={pageCanWrite
-        ? (event) => {
-            if (editing || event.target !== event.currentTarget) return
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault()
-              startTableCellEdit(row.$ref, column)
-            }
-          }
-        : undefined}
+      tabindex={editing ? -1 : 0}
+      onpointerdown={handleTableCellPointerDown}
+      onclick={(event) =>
+        handleTableCellClick(event, row.$ref, column, editing)}
+      onkeydown={(event) => {
+        if (editing) return
+        handleTableCellKeydown(event, row.$ref, column)
+      }}
     >
       {#if cellSelections.length > 0}
         <RemoteTextSelection

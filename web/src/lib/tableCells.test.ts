@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  adjacentTableCell,
   tableCellCanWrite,
   tableCellConfig,
   tableCellKey,
@@ -9,7 +10,13 @@ import {
   tableCellSourceId,
   tableCellValueUnchanged,
 } from './tableCells'
-import { newColumnId, newDocumentId } from './ids'
+import {
+  newColumnId,
+  newDocumentId,
+  newLocalRowId,
+  tryColumnId,
+  tryTableRowKey,
+} from './ids'
 import type { TableColumnConfig, TableSectionConfig } from './types'
 
 function linkedTable() {
@@ -29,6 +36,20 @@ function linkedTable() {
   }
   return { config, row, column, source }
 }
+
+describe('table cell identity', () => {
+  it('accepts document, local-row, and column UUIDs only', () => {
+    const documentRow = newDocumentId()
+    const localRow = newLocalRowId()
+    const columnId = newColumnId()
+
+    expect(tryTableRowKey(documentRow)).toBe(documentRow)
+    expect(tryTableRowKey(localRow)).toBe(localRow)
+    expect(tryTableRowKey('row-1')).toBeNull()
+    expect(tryColumnId(columnId)).toBe(columnId)
+    expect(tryColumnId('column-1')).toBeNull()
+  })
+})
 
 describe('table cell access', () => {
   it('resolves the linked source document for a cell', () => {
@@ -104,6 +125,123 @@ describe('table cell access', () => {
     expect(tableCellSourceId(config, row, column)).toBeNull()
     expect(tableCellCanWrite(config, row, column, () => true)).toBe(false)
     expect(tableCellRedacted(config, row, column, () => false, {})).toBe(false)
+  })
+})
+
+describe('table cell navigation', () => {
+  it('moves across columns and rows', () => {
+    const first: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Title',
+      type: 'text',
+    }
+    const second: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Owner',
+      type: 'reference',
+    }
+    const topRow = newDocumentId()
+    const bottomRow = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [first, second],
+      rows: [{ $ref: topRow }, { $ref: bottomRow }],
+      cells: {},
+    }
+
+    expect(adjacentTableCell(config, topRow, first.id, 'right')).toEqual({
+      rowRef: topRow,
+      columnId: second.id,
+    })
+    expect(adjacentTableCell(config, topRow, second.id, 'left')).toEqual({
+      rowRef: topRow,
+      columnId: first.id,
+    })
+    expect(adjacentTableCell(config, topRow, first.id, 'down')).toEqual({
+      rowRef: bottomRow,
+      columnId: first.id,
+    })
+    expect(adjacentTableCell(config, bottomRow, second.id, 'up')).toEqual({
+      rowRef: topRow,
+      columnId: second.id,
+    })
+  })
+
+  it('keys cells by row and column ids rather than their position', () => {
+    const first: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Title',
+      type: 'text',
+    }
+    const second: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'text',
+    }
+    const firstRow = newDocumentId()
+    const secondRow = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [first, second],
+      rows: [{ $ref: firstRow }, { $ref: secondRow }],
+      cells: {},
+    }
+    const originalKey = tableCellKey(firstRow, first.id)
+    const reordered: TableSectionConfig = {
+      ...config,
+      columns: [second, first],
+      rows: [{ $ref: secondRow }, { $ref: firstRow }],
+    }
+
+    expect(tableCellKey(firstRow, first.id)).toBe(originalKey)
+    expect(tableCellConfig(reordered, firstRow, first)).toBe(
+      tableCellConfig(config, firstRow, first),
+    )
+    // Navigation follows the new visual order while still returning stable ids.
+    expect(adjacentTableCell(reordered, firstRow, first.id, 'left')).toEqual({
+      rowRef: firstRow,
+      columnId: second.id,
+    })
+    expect(adjacentTableCell(reordered, firstRow, first.id, 'up')).toEqual({
+      rowRef: secondRow,
+      columnId: first.id,
+    })
+  })
+
+  it('returns null when a direction leaves the table', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'text',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: {},
+    }
+
+    expect(adjacentTableCell(config, row, column.id, 'left')).toBeNull()
+    expect(adjacentTableCell(config, row, column.id, 'right')).toBeNull()
+    expect(adjacentTableCell(config, row, column.id, 'up')).toBeNull()
+    expect(adjacentTableCell(config, row, column.id, 'down')).toBeNull()
+  })
+
+  it('ignores rows and columns that are not in the table', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'text',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: {},
+    }
+
+    expect(
+      adjacentTableCell(config, newDocumentId(), column.id, 'down'),
+    ).toBeNull()
+    expect(adjacentTableCell(config, row, newColumnId(), 'right')).toBeNull()
   })
 })
 

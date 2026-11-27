@@ -6,6 +6,12 @@ import type {
   TableSectionConfig,
 } from './types'
 
+/**
+ * Stable identity of a table cell: the row key (a document UUID or a
+ * `local-row:<UUID>`) plus the column UUID. It deliberately never uses row or
+ * column indexes, so reordering the table leaves selections, focus markers,
+ * and pending edits attached to the same logical cell.
+ */
 export function tableCellKey(
   rowRef: TableRowKey,
   columnId: ColumnId,
@@ -19,6 +25,40 @@ export function tableCellConfig(
   column: TableColumnConfig,
 ): TableCellConfig | null {
   return config.cells[tableCellKey(rowRef, column.id)] ?? null
+}
+
+export type TableCellDirection = 'up' | 'down' | 'left' | 'right'
+
+export interface TableCellPosition {
+  rowRef: TableRowKey
+  columnId: ColumnId
+}
+
+/**
+ * Find the cell next to the given one. Returns null when the direction leaves
+ * the table; vertical callers use that to move focus to the neighbouring page
+ * section, while horizontal callers simply stay put at the edge.
+ */
+export function adjacentTableCell(
+  config: TableSectionConfig,
+  rowRef: TableRowKey,
+  columnId: ColumnId,
+  direction: TableCellDirection,
+): TableCellPosition | null {
+  const rowIndex = config.rows.findIndex((row) => row.$ref === rowRef)
+  const columnIndex = config.columns.findIndex(
+    (column) => column.id === columnId,
+  )
+  if (rowIndex < 0 || columnIndex < 0) return null
+
+  if (direction === 'left' || direction === 'right') {
+    const column =
+      config.columns[columnIndex + (direction === 'right' ? 1 : -1)]
+    return column ? { rowRef, columnId: column.id } : null
+  }
+
+  const row = config.rows[rowIndex + (direction === 'down' ? 1 : -1)]
+  return row ? { rowRef: row.$ref, columnId } : null
 }
 
 /**

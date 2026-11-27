@@ -93,6 +93,14 @@ export function tryUserId(value: unknown): UserId | null {
   return isUserId(value) ? value : null
 }
 
+export function tryColumnId(value: unknown): ColumnId | null {
+  return isUuid(value) ? (value as ColumnId) : null
+}
+
+export function tryTableRowKey(value: unknown): TableRowKey | null {
+  return tryDocumentId(value) ?? (isLocalRowId(value) ? value : null)
+}
+
 export function tryDocumentId(value: unknown): DocumentId | null {
   return isDocumentId(value) ? value : null
 }

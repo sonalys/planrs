@@ -3320,8 +3320,10 @@ tr.property-editing td {
 }
 
 .data-table-wrap {
-  width: 100%;
-  margin: 6px 0;
+  --row-handle-gutter: 20px;
+  width: calc(100% + var(--row-handle-gutter));
+  margin: 6px 0 6px calc(-1 * var(--row-handle-gutter));
+  padding-left: var(--row-handle-gutter);
   overflow-x: auto;
 }
 
@@ -3495,13 +3497,26 @@ tr.property-editing td {
   visibility: hidden;
 }
 
-.table-cell:not(.is-editing):hover {
+.table-cell:not(.is-editing):hover,
+.table-cell:not(.is-editing):focus {
   background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
 }
 
 .table-cell:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/* Cell-level presence: a remote viewer has this cell focused without editing
+   it. Text selections inside the cell render their own overlays instead. */
+.table-cell.remote-cell-focus:not(.is-editing) {
+  background: color-mix(
+    in srgb,
+    var(--cell-focus-color, var(--accent)) 18%,
+    transparent
+  );
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--cell-focus-color, var(--accent)) 45%, transparent);
 }
 
 .table-cell-editor {
@@ -3614,7 +3629,31 @@ tr.property-editing td {
   pointer-events: none;
 }
 
+.table-row-drag-outside {
+  position: absolute;
+  top: 50%;
+  left: calc(-1 * var(--row-handle-gutter));
+  z-index: 3;
+  transform: translateY(-50%);
+  /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
+     even though the pointer is outside the table row. */
+  pointer-events: auto;
+}
+
+.table-row-drag-outside::before {
+  content: '';
+  position: absolute;
+  inset-block: -2px;
+  inset-inline: 0;
+}
+
+.table-row-drag-outside:hover {
+  opacity: 1;
+}
+
 .data-table tbody tr:hover .table-row-drag,
+.data-table tbody tr:focus-within .table-row-drag,
+.data-table tbody tr.dragging .table-row-drag,
 .table-row-drag:focus-visible {
   opacity: 1;
   pointer-events: auto;

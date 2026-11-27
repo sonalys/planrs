@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CELL_FOCUS_FIELD,
+  awarenessFocusKey,
   collectAwarenessPresence,
   MAX_SELECTION_TEXT,
   normalizeTextSelection,
@@ -88,6 +90,7 @@ describe('collectAwarenessPresence', () => {
       99,
     )
     expect(result.focused).toEqual({})
+    expect(result.cells).toEqual({})
     expect(result.selections['section-1']).toEqual([
       {
         clientId: 1,
@@ -104,6 +107,54 @@ describe('collectAwarenessPresence', () => {
     expect(result.selections['table|status']?.[0]?.anchor).toBe(0)
   })
 
+  it('maps focused table cells and hides the coarse section marker', () => {
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            focus: { key: 'section-1' },
+            [CELL_FOCUS_FIELD]: { key: 'row-1|status' },
+          }),
+        ],
+        [
+          2,
+          state('Bob', bob, {
+            focus: { key: 'section-1' },
+            [CELL_FOCUS_FIELD]: { key: 'row-1|status' },
+          }),
+        ],
+      ],
+      99,
+    )
+    expect(result.focused).toEqual({})
+    expect(result.cells['row-1|status']?.map((user) => user.name)).toEqual([
+      'Alice',
+      'Bob',
+    ])
+  })
+
+  it('prefers text awareness over a stale cell focus marker', () => {
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            [CELL_FOCUS_FIELD]: { key: 'row-1|status' },
+            [selectionField('row-1|status')]: {
+              anchor: 0,
+              head: 2,
+              text: '',
+            },
+          }),
+        ],
+      ],
+      99,
+    )
+    expect(result.cells).toEqual({})
+    expect(result.selections['row-1|status']).toBeDefined()
+  })
+
   it('ignores malformed and empty presence', () => {
     const result = collectAwarenessPresence(
       [
@@ -117,6 +168,15 @@ describe('collectAwarenessPresence', () => {
     expect(result.users).toHaveLength(3)
     expect(result.focused).toEqual({})
     expect(result.selections).toEqual({})
+  })
+})
+
+describe('awareness focus keys', () => {
+  it('accepts object and string payloads and trims them', () => {
+    expect(awarenessFocusKey({ key: '  row|status ' })).toBe('row|status')
+    expect(awarenessFocusKey(' row|status ')).toBe('row|status')
+    expect(awarenessFocusKey({ key: '   ' })).toBe('')
+    expect(awarenessFocusKey(null)).toBe('')
   })
 })
 

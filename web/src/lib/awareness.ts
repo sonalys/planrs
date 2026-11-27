@@ -25,15 +25,25 @@ export interface AwarenessPresenceResult {
   users: AwarenessPresence[]
   focused: Record<string, AwarenessPresence[]>
   selections: Record<string, AwarenessSelection[]>
+  cells: Record<string, AwarenessPresence[]>
 }
 
 const SELECTION_FIELD_PREFIX = 'selection:'
+export const CELL_FOCUS_FIELD = 'cellFocus'
 export const MAX_SELECTION_TEXT = 280
 export const MAX_SELECTION_CONTEXT = 48
 
 /** Awareness field used to publish a selection inside `key`. */
 export function selectionField(key: string): string {
   return `${SELECTION_FIELD_PREFIX}${key}`
+}
+
+/** Read the target key out of a `focus`/`cellFocus` awareness payload. */
+export function awarenessFocusKey(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (!value || typeof value !== 'object') return ''
+  const key = (value as { key?: unknown }).key
+  return typeof key === 'string' ? key.trim() : ''
 }
 
 function integerOrNull(value: unknown): number | null {
@@ -219,9 +229,9 @@ export function resolveTextSelection(
 
 /**
  * Split remote awareness states into the topbar presence list, the
- * section-level focus map, and the text-selection map. A text editor has its
- * own selection field, so its section is not also outlined as a coarse focus
- * marker.
+ * section-level focus map, the table-cell focus map, and the text-selection
+ * map. A focused cell supersedes its section marker, and a text editor has its
+ * own selection field, so neither also appears as a coarse focus outline.
  */
 export function collectAwarenessPresence(
   states: Iterable<readonly [number, Record<string, unknown>]>,
@@ -231,6 +241,7 @@ export function collectAwarenessPresence(
   const users: AwarenessPresence[] = []
   const focused: Record<string, AwarenessPresence[]> = {}
   const selections: Record<string, AwarenessSelection[]> = {}
+  const cells: Record<string, AwarenessPresence[]> = {}
   for (const [clientId, state] of states) {
     if (clientId === selfClientId) continue
     const user = state.user as
@@ -256,15 +267,20 @@ export function collectAwarenessPresence(
         { ...presence, ...selection },
       ]
     }
-    const focus = state.focus as { key?: unknown } | null | undefined
-    const focusKey = typeof focus?.key === 'string' ? focus.key.trim() : ''
+    const focusKey = awarenessFocusKey(state.focus)
+    const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
     const hasTextSelection = Object.entries(state).some(
       ([field, value]) =>
         (field.startsWith('cursor:') ||
           field.startsWith(SELECTION_FIELD_PREFIX)) &&
         value != null,
     )
-    if (focusKey !== '' && !hasTextSelection) {
+    if (cellFocusKey !== '' && !hasTextSelection) {
+      cells[cellFocusKey] = [...(cells[cellFocusKey] ?? []), presence]
+    }
+    // A focused cell says more than the section-level marker, and an editing
+    // caret/selection already marks the cell, so the coarse outline stays off.
+    if (focusKey !== '' && !hasTextSelection && cellFocusKey === '') {
       focused[focusKey] = [...(focused[focusKey] ?? []), presence]
     }
     const dedupeKey = name.toLowerCase()
@@ -273,5 +289,5 @@ export function collectAwarenessPresence(
     users.push(presence)
   }
   users.sort((left, right) => left.name.localeCompare(right.name))
-  return { users: users.slice(0, 8), focused, selections }
+  return { users: users.slice(0, 8), focused, selections, cells }
 }
