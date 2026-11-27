@@ -46,4 +46,52 @@ describe('Property table', () => {
 
     section.remove()
   })
+
+  it('keeps display and edit rows the same height', async () => {
+    await page.viewport(1024, 768)
+    const section = document.createElement('section')
+    section.className = 'page-properties'
+    const table = document.createElement('table')
+    const body = document.createElement('tbody')
+
+    const displayRow = document.createElement('tr')
+    const displayName = document.createElement('td')
+    displayName.append(document.createElement('code'))
+    const displayType = document.createElement('td')
+    const typeLabel = document.createElement('span')
+    typeLabel.className = 'property-type-label'
+    displayType.append(typeLabel)
+    const displayValue = document.createElement('td')
+    const valueDisplay = document.createElement('span')
+    valueDisplay.className = 'property-display'
+    displayValue.append(valueDisplay)
+    displayRow.append(displayName, displayType, displayValue)
+
+    const editRow = document.createElement('tr')
+    editRow.className = 'property-editing'
+    const editName = document.createElement('td')
+    editName.append(document.createElement('input'))
+    const editType = document.createElement('td')
+    editType.append(document.createElement('select'))
+    const editValue = document.createElement('td')
+    const shell = document.createElement('div')
+    shell.className = 'property-editor-shell'
+    shell.append(document.createElement('input'))
+    editValue.append(shell)
+    editRow.append(editName, editType, editValue)
+
+    body.append(displayRow, editRow)
+    table.append(body)
+    section.append(table)
+    document.body.append(section)
+
+    expect(
+      Math.abs(
+        displayRow.getBoundingClientRect().height -
+          editRow.getBoundingClientRect().height,
+      ),
+    ).toBeLessThanOrEqual(1)
+
+    section.remove()
+  })
 })

@@ -346,6 +346,26 @@
     }
     return users
   }
+
+  function referenceSelectOptions(current: unknown) {
+    return [
+      { value: '', label: 'Choose a document…' },
+      ...documentOptions(current).map((option) => ({
+        value: option.id,
+        label: option.title,
+      })),
+    ]
+  }
+
+  function userSelectOptions(current: unknown) {
+    return [
+      { value: '', label: 'Choose a user…' },
+      ...userOptions(current).map((option) => ({
+        value: option.id,
+        label: `@${option.username}`,
+      })),
+    ]
+  }
 </script>
 
 <div class="property-value-editor">
@@ -360,35 +380,23 @@
   {/if}
 
   {#if entry.type === 'reference'}
-    <select
+    <Select
+      ariaLabel="Reference document"
       value={(entry.value as { $ref?: string } | null)?.$ref ?? ''}
+      options={referenceSelectOptions(entry.value)}
       disabled={readOnly}
-      aria-label="Reference document"
-      onchange={(event) =>
-        emit('reference', event.currentTarget.value === ''
-          ? null
-          : { $ref: event.currentTarget.value })}
-    >
-      <option value="">Choose a document…</option>
-      {#each documentOptions(entry.value) as option (option.id)}
-        <option value={option.id}>{option.title}</option>
-      {/each}
-    </select>
+      onchange={(value) =>
+        emit('reference', value === '' ? null : { $ref: value })}
+    />
   {:else if entry.type === 'user'}
-    <select
+    <Select
+      ariaLabel="User"
       value={(entry.value as { $user?: string } | null)?.$user ?? ''}
+      options={userSelectOptions(entry.value)}
       disabled={readOnly}
-      aria-label="User"
-      onchange={(event) =>
-        emit('user', event.currentTarget.value === ''
-          ? null
-          : { $user: event.currentTarget.value })}
-    >
-      <option value="">Choose a user…</option>
-      {#each userOptions(entry.value) as option (option.id)}
-        <option value={option.id}>@{option.username}</option>
-      {/each}
-    </select>
+      onchange={(value) =>
+        emit('user', value === '' ? null : { $user: value })}
+    />
   {:else if entry.type === 'list'}
     <div class="property-children-head">
       <span>List items</span>
@@ -407,29 +415,21 @@
     {#each listValues(entry.value) as item, index (index)}
       <div class="property-child-row">
         {#if entry.itemType === 'reference'}
-          <select
+          <Select
+            ariaLabel={`List item ${index + 1}`}
             value={(item as { $ref?: string } | null)?.$ref ?? ''}
+            options={referenceSelectOptions(item)}
             disabled={readOnly}
-            aria-label={`List item ${index + 1}`}
-            onchange={(event) => setListValue(index, event.currentTarget.value)}
-          >
-            <option value="">Choose a document…</option>
-            {#each documentOptions(item) as option (option.id)}
-              <option value={option.id}>{option.title}</option>
-            {/each}
-          </select>
+            onchange={(value) => setListValue(index, value)}
+          />
         {:else if entry.itemType === 'user'}
-          <select
+          <Select
+            ariaLabel={`List item ${index + 1}`}
             value={(item as { $user?: string } | null)?.$user ?? ''}
+            options={userSelectOptions(item)}
             disabled={readOnly}
-            aria-label={`List item ${index + 1}`}
-            onchange={(event) => setListValue(index, event.currentTarget.value)}
-          >
-            <option value="">Choose a user…</option>
-            {#each userOptions(item) as option (option.id)}
-              <option value={option.id}>@{option.username}</option>
-            {/each}
-          </select>
+            onchange={(value) => setListValue(index, value)}
+          />
         {:else}
           <input
             type="text"
