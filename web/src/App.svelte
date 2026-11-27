@@ -430,17 +430,20 @@
   let setupUsername = $state('')
   let setupPassword = $state('')
   let setupPasswordConfirm = $state('')
-  let setupError = $state('')
+  let setupUsernameError = $state('')
+  let setupPasswordError = $state('')
+  let setupPasswordConfirmError = $state('')
   let setupBusy = $state(false)
 
   let invitationCode = $state<string | null>(null)
-  let invitationRole = $state('')
-  let invitationExpiresAt = $state('')
   let invitationLoading = $state(false)
   let invitationError = $state('')
   let invitationUsername = $state('')
   let invitationPassword = $state('')
   let invitationPasswordConfirm = $state('')
+  let invitationUsernameError = $state('')
+  let invitationPasswordError = $state('')
+  let invitationPasswordConfirmError = $state('')
   let invitationBusy = $state(false)
 
   let collabDoc = $state.raw<Y.Doc | null>(null)
@@ -1465,6 +1468,12 @@
   })
   let isAdmin = $derived(accessControl?.isAdmin() ?? false)
   let isGuest = $derived(publicMode && !session)
+  let authMode = $derived(
+    booting ||
+      setupRequired ||
+      invitationCode !== null ||
+      (!session && !publicMode),
+  )
 
   function log(entry: LogEntry): void {
     logEntries = [entry, ...logEntries].slice(0, 200)
@@ -3802,14 +3811,15 @@
       invitationUsername = ''
       invitationPassword = ''
       invitationPasswordConfirm = ''
+      invitationUsernameError = ''
+      invitationPasswordError = ''
+      invitationPasswordConfirmError = ''
       await loadInvitation(invite)
       lastAppliedHash = hash
       return
     }
     if (invitationCode) {
       invitationCode = null
-      invitationRole = ''
-      invitationExpiresAt = ''
       invitationError = ''
     }
     const route = parseRoute(hash)
@@ -11617,26 +11627,28 @@
     await loadWorkspace()
   }
 
+  function validateSetupFields(): boolean {
+    setupUsernameError =
+      setupUsername.trim() === '' ? 'Enter a username.' : ''
+    setupPasswordError =
+      setupPassword.length < 8 ? 'Use at least 8 characters.' : ''
+    setupPasswordConfirmError =
+      setupPassword !== setupPasswordConfirm ? 'Passwords do not match.' : ''
+    return (
+      setupUsernameError === '' &&
+      setupPasswordError === '' &&
+      setupPasswordConfirmError === ''
+    )
+  }
+
   async function submitSetup(): Promise<void> {
+    if (!validateSetupFields()) return
     const username = setupUsername.trim()
-    if (username === '') {
-      setupError = 'Choose a username.'
-      return
-    }
-    if (setupPassword.length < 8) {
-      setupError = 'Use at least 8 characters for the password.'
-      return
-    }
-    if (setupPassword !== setupPasswordConfirm) {
-      setupError = 'Passwords do not match.'
-      return
-    }
     if (!navigator.onLine) {
-      setupError = 'Connect to the network to create the administrator account.'
+      showError('Connect to the network to create the administrator account.')
       return
     }
     setupBusy = true
-    setupError = ''
     try {
       const user = await api.completeSetup(username, setupPassword)
       setupRequired = false
@@ -11647,9 +11659,11 @@
         setupPassword,
       )
     } catch (error) {
-      setupError = isNetworkError(error)
-        ? 'Creating the administrator needs a connection.'
-        : errorText(error)
+      showError(
+        isNetworkError(error)
+          ? 'Creating the administrator needs a connection.'
+          : errorText(error),
+      )
     } finally {
       setupBusy = false
     }
@@ -11658,12 +11672,8 @@
   async function loadInvitation(code: string): Promise<void> {
     invitationLoading = true
     invitationError = ''
-    invitationRole = ''
-    invitationExpiresAt = ''
     try {
-      const details = await api.getInvitation(code)
-      invitationRole = details.role
-      invitationExpiresAt = details.expires_at
+      await api.getInvitation(code)
     } catch (error) {
       invitationError =
         error instanceof ApiError && (error.status === 404 || error.status === 410)
@@ -11676,37 +11686,42 @@
     }
   }
 
+  function validateInvitationFields(): boolean {
+    invitationUsernameError =
+      invitationUsername.trim() === '' ? 'Enter a username.' : ''
+    invitationPasswordError =
+      invitationPassword.length < 8 ? 'Use at least 8 characters.' : ''
+    invitationPasswordConfirmError =
+      invitationPassword !== invitationPasswordConfirm
+        ? 'Passwords do not match.'
+        : ''
+    return (
+      invitationUsernameError === '' &&
+      invitationPasswordError === '' &&
+      invitationPasswordConfirmError === ''
+    )
+  }
+
   async function joinWithInvitation(): Promise<void> {
+    if (!validateInvitationFields()) return
     const code = invitationCode
     if (!code) return
     const username = invitationUsername.trim()
-    if (username === '') {
-      invitationError = 'Choose a username.'
-      return
-    }
-    if (invitationPassword.length < 8) {
-      invitationError = 'Use at least 8 characters for the password.'
-      return
-    }
-    if (invitationPassword !== invitationPasswordConfirm) {
-      invitationError = 'Passwords do not match.'
-      return
-    }
     if (!navigator.onLine) {
-      invitationError = 'Joining a workspace needs a connection.'
+      showError('Joining a workspace needs a connection.')
       return
     }
     invitationBusy = true
-    invitationError = ''
     const password = invitationPassword
     try {
       const user = await api.acceptInvitation(code, username, password)
       invitationCode = null
-      invitationRole = ''
-      invitationExpiresAt = ''
       invitationUsername = ''
       invitationPassword = ''
       invitationPasswordConfirm = ''
+      invitationUsernameError = ''
+      invitationPasswordError = ''
+      invitationPasswordConfirmError = ''
       window.history.replaceState(null, '', '#/')
       lastAppliedHash = '#/'
       await finishSignIn(
@@ -11714,12 +11729,13 @@
         password,
       )
     } catch (error) {
-      invitationError =
+      showError(
         error instanceof ApiError && error.status === 404
           ? 'This invitation is no longer available.'
           : isNetworkError(error)
             ? 'Joining a workspace needs a connection.'
-            : errorText(error)
+            : errorText(error),
+      )
     } finally {
       invitationBusy = false
     }
@@ -11727,12 +11743,13 @@
 
   function leaveInvitation(): void {
     invitationCode = null
-    invitationRole = ''
-    invitationExpiresAt = ''
     invitationError = ''
     invitationUsername = ''
     invitationPassword = ''
     invitationPasswordConfirm = ''
+    invitationUsernameError = ''
+    invitationPasswordError = ''
+    invitationPasswordConfirmError = ''
     window.history.replaceState(null, '', '#/')
     lastAppliedHash = '#/'
   }
@@ -13029,6 +13046,7 @@
 
 <div
   class="app-shell"
+  class:auth-mode={authMode}
   class:sidebar-resizing={sidebarResizing}
   class:sidebar-open={mobileSidebarOpen}
   style={`--sidebar-width: ${sidebarWidth}px`}
@@ -13667,6 +13685,7 @@
           invite.
         </p>
         <form
+          novalidate
           onsubmit={(event) => {
             event.preventDefault()
             void submitSetup()
@@ -13678,8 +13697,16 @@
               bind:value={setupUsername}
               autocomplete="username"
               placeholder="admin"
-              required
+              class:invalid={setupUsernameError !== ''}
+              aria-invalid={setupUsernameError !== ''}
+              aria-describedby={setupUsernameError
+                ? 'setup-username-error'
+                : undefined}
+              oninput={() => (setupUsernameError = '')}
             />
+            <span class="field-error" id="setup-username-error">
+              {setupUsernameError}
+            </span>
           </label>
           <label>
             Password
@@ -13687,8 +13714,38 @@
               bind:value={setupPassword}
               type="password"
               autocomplete="new-password"
-              required
+              class:invalid={setupPasswordError !== ''}
+              aria-invalid={setupPasswordError !== ''}
+              aria-describedby={setupPasswordError
+                ? 'setup-password-error'
+                : undefined}
+              oninput={(event) => {
+                const value = event.currentTarget.value
+                setupPasswordError = ''
+                if (setupPasswordConfirm !== '') {
+                  setupPasswordConfirmError =
+                    value !== setupPasswordConfirm
+                      ? 'Passwords do not match.'
+                      : ''
+                }
+              }}
             />
+            <div
+              class="password-progress"
+              role="progressbar"
+              aria-label="Password length"
+              aria-valuemin={0}
+              aria-valuemax={8}
+              aria-valuenow={Math.min(setupPassword.length, 8)}
+            >
+              <span
+                class:ready={setupPassword.length >= 8}
+                style={`width: ${Math.min(100, (setupPassword.length / 8) * 100)}%`}
+              ></span>
+            </div>
+            <span class="field-error" id="setup-password-error">
+              {setupPasswordError}
+            </span>
           </label>
           <label>
             Confirm password
@@ -13696,16 +13753,28 @@
               bind:value={setupPasswordConfirm}
               type="password"
               autocomplete="new-password"
-              required
+              class:invalid={setupPasswordConfirmError !== ''}
+              aria-invalid={setupPasswordConfirmError !== ''}
+              aria-describedby={setupPasswordConfirmError
+                ? 'setup-password-confirm-error'
+                : undefined}
+              oninput={(event) => {
+                const value = event.currentTarget.value
+                setupPasswordConfirmError =
+                  value !== '' && value !== setupPassword
+                    ? 'Passwords do not match.'
+                    : ''
+              }}
             />
+            <span class="field-error" id="setup-password-confirm-error">
+              {setupPasswordConfirmError}
+            </span>
           </label>
-          <button type="submit" disabled={setupBusy}>
+          <button type="submit" class="button-spinner" disabled={setupBusy}>
+            {#if setupBusy}<span class="spinner" aria-hidden="true"></span>{/if}
             {setupBusy ? 'Creating workspace…' : 'Create workspace'}
           </button>
         </form>
-        {#if setupError}
-          <p class="error">{setupError}</p>
-        {/if}
       </section>
     {:else if invitationCode}
       <section class="login-card">
@@ -13719,20 +13788,9 @@
             Back to sign in
           </button>
         {:else}
-          <p class="muted">
-            Your invitation creates an account with the
-            <span
-              class="role-badge"
-              class:admin={invitationRole === 'admin'}
-              >{invitationRole}</span
-            >
-            role.
-          </p>
-          <p class="muted small">
-            This link expires {formatTime(invitationExpiresAt)} and can only be
-            used once.
-          </p>
+          <p class="muted">Create your account to join the workspace.</p>
           <form
+            novalidate
             onsubmit={(event) => {
               event.preventDefault()
               void joinWithInvitation()
@@ -13744,8 +13802,16 @@
                 bind:value={invitationUsername}
                 autocomplete="username"
                 placeholder="your-name"
-                required
+                class:invalid={invitationUsernameError !== ''}
+                aria-invalid={invitationUsernameError !== ''}
+                aria-describedby={invitationUsernameError
+                  ? 'invitation-username-error'
+                  : undefined}
+                oninput={() => (invitationUsernameError = '')}
               />
+              <span class="field-error" id="invitation-username-error">
+                {invitationUsernameError}
+              </span>
             </label>
             <label>
               Password
@@ -13753,8 +13819,38 @@
                 bind:value={invitationPassword}
                 type="password"
                 autocomplete="new-password"
-                required
+                class:invalid={invitationPasswordError !== ''}
+                aria-invalid={invitationPasswordError !== ''}
+                aria-describedby={invitationPasswordError
+                  ? 'invitation-password-error'
+                  : undefined}
+                oninput={(event) => {
+                  const value = event.currentTarget.value
+                  invitationPasswordError = ''
+                  if (invitationPasswordConfirm !== '') {
+                    invitationPasswordConfirmError =
+                      value !== invitationPasswordConfirm
+                        ? 'Passwords do not match.'
+                        : ''
+                  }
+                }}
               />
+              <div
+                class="password-progress"
+                role="progressbar"
+                aria-label="Password length"
+                aria-valuemin={0}
+                aria-valuemax={8}
+                aria-valuenow={Math.min(invitationPassword.length, 8)}
+              >
+                <span
+                  class:ready={invitationPassword.length >= 8}
+                  style={`width: ${Math.min(100, (invitationPassword.length / 8) * 100)}%`}
+                ></span>
+              </div>
+              <span class="field-error" id="invitation-password-error">
+                {invitationPasswordError}
+              </span>
             </label>
             <label>
               Confirm password
@@ -13762,11 +13858,32 @@
                 bind:value={invitationPasswordConfirm}
                 type="password"
                 autocomplete="new-password"
-                required
+                class:invalid={invitationPasswordConfirmError !== ''}
+                aria-invalid={invitationPasswordConfirmError !== ''}
+                aria-describedby={invitationPasswordConfirmError
+                  ? 'invitation-password-confirm-error'
+                  : undefined}
+                oninput={(event) => {
+                  const value = event.currentTarget.value
+                  invitationPasswordConfirmError =
+                    value !== '' && value !== invitationPassword
+                      ? 'Passwords do not match.'
+                      : ''
+                }}
               />
+              <span class="field-error" id="invitation-password-confirm-error">
+                {invitationPasswordConfirmError}
+              </span>
             </label>
-            <button type="submit" disabled={invitationBusy}>
-              {invitationBusy ? 'Joining…' : 'Create account and join'}
+            <button
+              type="submit"
+              class="button-spinner"
+              disabled={invitationBusy}
+            >
+              {#if invitationBusy}
+                <span class="spinner" aria-hidden="true"></span>
+              {/if}
+              {invitationBusy ? 'Registering…' : 'Register'}
             </button>
           </form>
         {/if}

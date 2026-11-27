@@ -535,7 +535,7 @@ describe('RichTextEditor', () => {
     await screen.findByRole('dialog', { name: 'Insert reference' })
     await userEvent.keyboard('{Enter}')
 
-    await screen.findByRole('button', { name: 'Change' })
+    await screen.findByRole('button', { name: 'Back' })
     expect(
       screen.getByRole('dialog', { name: 'Insert reference' }),
     ).toBeTruthy()
