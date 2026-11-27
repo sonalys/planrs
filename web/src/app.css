@@ -3682,7 +3682,7 @@ tr.property-editing td {
   padding: 0;
   border: 0;
   border-radius: 4px;
-  background: var(--sidebar);
+  background: transparent;
   color: var(--muted);
   cursor: grab;
   opacity: 0;
@@ -3719,7 +3719,7 @@ tr.property-editing td {
 }
 
 .table-row-drag:hover {
-  background: var(--sidebar);
+  background: transparent;
   color: var(--text);
 }
 
