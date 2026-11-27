@@ -1030,6 +1030,9 @@ async fn create_document_service(
             return Err(ServiceError::Forbidden);
         }
     } else if let Some(parent) = properties.get("parent").and_then(Value::as_str) {
+        // Checklist items and table rows are child documents created under a
+        // writable parent page instead of a folder, so write access to the
+        // parent is the creation grant for that path.
         let parent_id = DocumentId::parse(parent)
             .map_err(|_| ServiceError::BadRequest("Invalid parent".to_string()))?;
         match document_access_by_id(state, principal, parent_id).await {

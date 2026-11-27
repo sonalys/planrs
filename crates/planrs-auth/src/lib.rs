@@ -136,9 +136,9 @@ fn valid_folder_key(key: &str) -> Option<String> {
     Some(key)
 }
 
-/// Folder keys are free-form; `authz` tuples reserve `#` for usersets and `*`
-/// for wildcards. Escape those (and `%`, so the mapping stays reversible)
-/// before a folder key enters the snapshot.
+/// Before a folder key enters the authorization snapshot, escape characters
+/// that `authz` tuples reserve for usersets and wildcards. App folder keys are
+/// UUID paths today, so this is defensive for arbitrary legacy keys.
 fn folder_id(key: &str) -> String {
     let mut id = String::with_capacity(key.len());
     for character in key.chars() {
