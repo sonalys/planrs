@@ -1,4 +1,4 @@
-import { cacheJson, readJson } from './offline'
+import { cacheJson, listJsonKeys, readJson, removeJson } from './offline'
 import type { DocumentId, FolderKey, SubjectId } from './ids'
 import type { AccessGrant, AccessRelation } from './types'
 
@@ -115,6 +115,74 @@ export function mergeQueuedMutations(
   )
 }
 
+export interface PruneRelationCachesOptions {
+  /** Kept document ids. When omitted, document rows are not pruned. */
+  keepDocumentIds?: ReadonlySet<string>
+  /** Kept folder keys. When omitted, folder rows are not pruned. */
+  folderKeys?: ReadonlySet<string>
+  /** Subjects whose relations should be dropped, e.g. deleted users. */
+  deletedSubjects?: ReadonlySet<string>
+}
+
+const SHARE_RELATIONS_PREFIX = 'shareRelations:'
+
+function relationIsStale(
+  relation: unknown,
+  options: PruneRelationCachesOptions,
+): boolean {
+  if (!relation || typeof relation !== 'object') return true
+  const record = relation as Record<string, unknown>
+  if (
+    typeof record.subject_id === 'string' &&
+    options.deletedSubjects?.has(record.subject_id)
+  ) {
+    return true
+  }
+  if (typeof record.object_id !== 'string') return true
+  if (record.object_type === 'document') {
+    return (
+      !!options.keepDocumentIds &&
+      !options.keepDocumentIds.has(record.object_id)
+    )
+  }
+  if (record.object_type === 'folder') {
+    return !!options.folderKeys && !options.folderKeys.has(record.object_id)
+  }
+  return true
+}
+
+/**
+ * Remove cached relation rows that point at documents, folders, or subjects
+ * that no longer exist. `shareRelations:*` caches and the pending mutation
+ * outbox are pruned together so a replay cannot recreate dangling grants.
+ */
+export function pruneRelationCaches(
+  options: PruneRelationCachesOptions,
+): void {
+  for (const key of listJsonKeys(SHARE_RELATIONS_PREFIX)) {
+    const relations = readJson<unknown>(key, [])
+    if (!Array.isArray(relations)) {
+      removeJson(key)
+      continue
+    }
+    const kept = relations.filter(
+      (relation) => !relationIsStale(relation, options),
+    )
+    if (kept.length === 0) removeJson(key)
+    else if (kept.length !== relations.length) cacheJson(key, kept)
+  }
+
+  const queue = readMutations()
+  if (!Array.isArray(queue)) {
+    cacheJson(QUEUE_KEY, [])
+    return
+  }
+  const kept = queue.filter(
+    (entry) => entry && !relationIsStale(entry.mutation, options),
+  )
+  if (kept.length !== queue.length) cacheJson(QUEUE_KEY, kept)
+}
+
 function objectRelationsKey(
   objectType: string,
   objectId: DocumentId | FolderKey,
@@ -139,6 +207,14 @@ export function cacheObjectRelations(
   relations: AccessRelation[],
 ): void {
   cacheJson(objectRelationsKey(objectType, objectId), relations)
+}
+
+/** Drop the cached relation list for one object, e.g. a removed folder. */
+export function forgetObjectRelationsCache(
+  objectType: string,
+  objectId: DocumentId | FolderKey,
+): void {
+  removeJson(objectRelationsKey(objectType, objectId))
 }
 
 export function updateObjectRelationsCache(

@@ -157,73 +157,88 @@ impl UserRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
-        let user =
-            sqlx::query("SELECT id, username, password_hash, role FROM users WHERE username = $1")
-                .bind(username)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|error| format!("Failed to retrieve user: {error}"))?
-                .map(|row| user_from_row(&row))
-                .transpose()?;
+        let user = sqlx::query(
+            "SELECT id, username, password_hash, role FROM users \
+             WHERE username = $1 AND deleted_at IS NULL",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to retrieve user: {error}"))?
+        .map(|row| user_from_row(&row))
+        .transpose()?;
         Ok(user)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String> {
-        let user = sqlx::query("SELECT id, username, password_hash, role FROM users WHERE id = $1")
-            .bind(id.as_uuid())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| format!("Failed to retrieve user: {error}"))?
-            .map(|row| user_from_row(&row))
-            .transpose()?;
+        let user = sqlx::query(
+            "SELECT id, username, password_hash, role FROM users \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to retrieve user: {error}"))?
+        .map(|row| user_from_row(&row))
+        .transpose()?;
         Ok(user)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_users(&self) -> Result<Vec<UserSummary>, String> {
-        let users = sqlx::query("SELECT id, username, role FROM users ORDER BY username ASC")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| format!("Failed to list users: {error}"))?
-            .into_iter()
-            .map(|row| user_summary_from_row(&row))
-            .collect::<Result<Vec<_>, String>>()?;
+        let users = sqlx::query(
+            "SELECT id, username, role FROM users \
+             WHERE deleted_at IS NULL ORDER BY username ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list users: {error}"))?
+        .into_iter()
+        .map(|row| user_summary_from_row(&row))
+        .collect::<Result<Vec<_>, String>>()?;
         Ok(users)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn update_user(&self, user: &User) -> Result<(), String> {
-        sqlx::query("UPDATE users SET username = $2, password_hash = $3, role = $4 WHERE id = $1")
-            .bind(user.id.as_uuid())
-            .bind(&user.username)
-            .bind(&user.password_hash)
-            .bind(&user.role)
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                if error
-                    .as_database_error()
-                    .and_then(|error| error.code())
-                    .as_deref()
-                    == Some("23505")
-                {
-                    "Username already exists".to_string()
-                } else {
-                    format!("Failed to update user: {error}")
-                }
-            })
+        sqlx::query(
+            "UPDATE users SET username = $2, password_hash = $3, role = $4 \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(user.id.as_uuid())
+        .bind(&user.username)
+        .bind(&user.password_hash)
+        .bind(&user.role)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref()
+                == Some("23505")
+            {
+                "Username already exists".to_string()
+            } else {
+                format!("Failed to update user: {error}")
+            }
+        })
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn delete_user(&self, id: UserId) -> Result<bool, String> {
-        sqlx::query("DELETE FROM users WHERE id = $1")
-            .bind(id.as_uuid())
-            .execute(&self.pool)
-            .await
-            .map(|result| result.rows_affected() > 0)
-            .map_err(|error| format!("Failed to delete user: {error}"))
+    async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> Result<bool, String> {
+        sqlx::query(
+            "UPDATE users SET deleted_at = now(), deleted_by = $2 \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id.as_uuid())
+        .bind(actor_id.as_uuid())
+        .execute(&self.pool)
+        .await
+        .map(|result| result.rows_affected() > 0)
+        .map_err(|error| format!("Failed to soft-delete user: {error}"))
     }
 }
 
@@ -405,7 +420,7 @@ impl AccessRepository for PostgresRepository {
 impl OnboardingRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE deleted_at IS NULL)")
             .fetch_one(&self.pool)
             .await
             .map_err(|error| format!("Failed to check onboarding status: {error}"))
@@ -438,6 +453,16 @@ impl SessionRepository for PostgresRepository {
         .await
         .map_err(|error| format!("Failed to recover session: {error}"))
         .map(|value| value.map(UserId::from))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_user_sessions(&self, user_id: UserId) -> Result<u64, String> {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(user_id.as_uuid())
+            .execute(&self.pool)
+            .await
+            .map(|result| result.rows_affected())
+            .map_err(|error| format!("Failed to invalidate user sessions: {error}"))
     }
 }
 
@@ -968,31 +993,116 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String> {
-        let result = sqlx::query(
-            "UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
-             WHERE id = $1 AND deleted_at IS NULL",
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| format!("Failed to start document deletion: {error}"))?;
+        let exists = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM documents WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to lock document: {error}"))?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        // Child rows and checklist pages inherit the page's access. Trash the
+        // whole subtree in one statement so every row shares the same
+        // `deleted_at`; restore uses that timestamp to revive exactly the
+        // documents that were trashed together. Descendants already in the
+        // trash keep their own deletion time.
+        sqlx::query(
+            "WITH RECURSIVE subtree AS ( \
+                 SELECT id FROM documents WHERE id = $1 \
+                 UNION \
+                 SELECT child.id FROM documents child \
+                 JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
+             ) \
+             UPDATE documents SET deleted_at = now(), deleted_by = $2, updated_at = now() \
+             WHERE id IN (SELECT id FROM subtree) AND deleted_at IS NULL",
         )
         .bind(id.as_uuid())
         .bind(actor_id.as_uuid())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
-        .map_err(|error| format!("Failed to move document to trash: {error}"))?;
-        Ok(result.rows_affected() > 0)
+        .map_err(|error| format!("Failed to move document subtree to trash: {error}"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| format!("Failed to commit document deletion: {error}"))?;
+        Ok(true)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String> {
-        let row = sqlx::query(
-            "UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
-             WHERE id = $1 AND deleted_at IS NOT NULL \
-             RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| format!("Failed to start document restore: {error}"))?;
+        let deleted_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT deleted_at FROM documents WHERE id = $1 AND deleted_at IS NOT NULL FOR UPDATE",
         )
         .bind(id.as_uuid())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
-        .map_err(|error| format!("Failed to restore document: {error}"))?;
-
+        .map_err(|error| format!("Failed to lock document: {error}"))?;
+        let Some(deleted_at) = deleted_at else {
+            return Ok(None);
+        };
+        // Only descendants that were trashed in the same cascade carry this
+        // exact timestamp. Items trashed separately stay in the trash.
+        sqlx::query(
+            "WITH RECURSIVE subtree AS ( \
+                 SELECT id FROM documents WHERE id = $1 \
+                 UNION \
+                 SELECT child.id FROM documents child \
+                 JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
+             ) \
+             UPDATE documents SET deleted_at = NULL, deleted_by = NULL, updated_at = now() \
+             WHERE id IN (SELECT id FROM subtree) AND deleted_at = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(deleted_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to restore document subtree: {error}"))?;
+        let row = sqlx::query(
+            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+             FROM documents WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to load restored document: {error}"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| format!("Failed to commit document restore: {error}"))?;
         row.map(|row| document_summary_from_row(&row)).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_descendant_ids(&self, id: DocumentId) -> Result<Vec<DocumentId>, String> {
+        let rows = sqlx::query(
+            "WITH RECURSIVE subtree AS ( \
+                 SELECT id FROM documents WHERE properties->>'parent' = $1 \
+                 UNION \
+                 SELECT child.id FROM documents child \
+                 JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
+             ) \
+             SELECT id FROM subtree",
+        )
+        .bind(id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list document descendants: {error}"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| DocumentId::from(row.get::<Uuid, _>("id")))
+            .collect())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1029,12 +1139,36 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String> {
-        let result =
-            sqlx::query("DELETE FROM documents WHERE deleted_at IS NOT NULL AND deleted_at < $1")
-                .bind(before)
-                .execute(&self.pool)
-                .await
-                .map_err(|error| format!("Failed to purge trash: {error}"))?;
+        // Purge the complete subtree of every expired trashed document and
+        // remove the access relations that point at those documents in the
+        // same statement. Relations live in a separate table keyed by text, so
+        // there is no foreign key to cascade this for us.
+        let result = sqlx::query(
+            "WITH RECURSIVE roots AS ( \
+                     SELECT id FROM documents \
+                     WHERE deleted_at IS NOT NULL AND deleted_at < $1 \
+                 ), \
+                 subtree AS ( \
+                     SELECT id FROM roots \
+                     UNION \
+                     SELECT child.id FROM documents child \
+                     JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
+                 ), \
+                 removed_relations AS ( \
+                     DELETE FROM access_relations relation \
+                     USING subtree \
+                     WHERE relation.object_type = 'document' \
+                       AND relation.object_id = subtree.id::text \
+                     RETURNING 1 \
+                 ) \
+                 DELETE FROM documents document \
+                 USING subtree \
+                 WHERE document.id = subtree.id",
+        )
+        .bind(before)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to purge trash: {error}"))?;
         Ok(result.rows_affected())
     }
 }

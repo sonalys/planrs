@@ -485,11 +485,13 @@ viewer’s access relations and load 20 rows at a time.
   awareness identity immediately.
 - **Users** — visible to admins only. List workspace users, add users, choose
   `admin` or `member` roles, edit usernames or reset passwords, and remove
-  users. You cannot remove your own user, change your own role, remove the
-  last user, or demote/remove the last admin. `@` mentions and `user`
-  property values resolve through the narrower workspace `users` GraphQL
-  query, which includes admins and users with access to the workspace folder
-  tree.
+  users. Removal is a soft delete: sessions are invalidated and the account
+  disappears from login and listings, but the row, ownership, grants, and
+  history are retained. You cannot remove your own user, change your own role,
+  remove the last user, or demote/remove the last admin. `@` mentions and
+  `user` property values resolve through the narrower workspace `users`
+  GraphQL query, which includes admins and users with access to the workspace
+  folder tree.
 
 Pages and folders can be shared by admins. Use the Share button in the page top
 bar, **Share page** in a page context menu, or **Share folder** in a folder

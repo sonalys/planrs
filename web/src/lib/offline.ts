@@ -395,6 +395,88 @@ export function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+export function removeJson(key: string): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(`${JSON_PREFIX}${key}`)
+  } catch {
+    // A full quota or private browsing should not break the app.
+  }
+}
+
+/** Logical (unprefixed) localStorage keys that start with `prefix`. */
+export function listJsonKeys(prefix = ''): string[] {
+  if (typeof localStorage === 'undefined') return []
+  const fullPrefix = `${JSON_PREFIX}${prefix}`
+  const keys: string[] = []
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key?.startsWith(fullPrefix)) {
+        keys.push(key.slice(JSON_PREFIX.length))
+      }
+    }
+  } catch {
+    return []
+  }
+  return keys
+}
+
+/** Ids of documents whose CRDT state is persisted in IndexedDB. */
+export async function listCachedDocumentIds(): Promise<string[]> {
+  if (typeof indexedDB === 'undefined') return []
+  try {
+    const db = await openDatabase()
+    return await new Promise<string[]>((resolve, reject) => {
+      const transaction = db.transaction(DOCUMENTS, 'readonly')
+      const request = transaction.objectStore(DOCUMENTS).getAllKeys()
+      request.onsuccess = () =>
+        resolve((request.result as IDBValidKey[]).map((key) => String(key)))
+      request.onerror = () =>
+        reject(request.error ?? new Error('Offline key read failed'))
+    })
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Drop every trace of a document that no longer exists on the server. Pending
+ * local updates are discarded too: replaying them would only resurrect writes
+ * for a document the user can no longer read.
+ */
+export async function forgetDocument(id: string): Promise<void> {
+  stateCache.delete(id)
+  const timer = stateWriteTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    stateWriteTimers.delete(id)
+  }
+  if (typeof indexedDB === 'undefined') return
+  try {
+    await withLock(id, async () => {
+      const pending = await readPendingRaw(id)
+      await deleteRecords(
+        PENDING,
+        pending.map((entry) => entry.key),
+      )
+      await deleteRecords(DOCUMENTS, [id])
+    })
+  } catch {
+    // Offline storage is best-effort; a failed delete is retried next cleanup.
+  }
+}
+
+/** Remove cached documents absent from `keep` and return the removed ids. */
+export async function pruneOfflineDocuments(
+  keep: ReadonlySet<string>,
+): Promise<string[]> {
+  const cached = await listCachedDocumentIds()
+  const removed = cached.filter((id) => !keep.has(id))
+  await Promise.all(removed.map((id) => forgetDocument(id)))
+  return removed
+}
+
 export function queuePropertyPatch(
   id: DocumentId,
   properties: Record<string, unknown>,

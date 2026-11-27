@@ -1,0 +1,212 @@
+import {
+  cacheJson,
+  listJsonKeys,
+  pruneOfflineDocuments,
+  readJson,
+  removeJson,
+} from './offline'
+import { pruneRelationCaches } from './workspaceQueue'
+
+/**
+ * Local cache cleanup for data that is gone on the server.
+ *
+ * The server is authoritative about which documents and users still exist;
+ * these helpers only drop caches that can no longer be restored. Trashed
+ * documents are kept by callers: they are still readable and restorable, so a
+ * document is only pruned when it is absent from both the active and trashed
+ * lists.
+ */
+
+export interface PruneWorkspaceCachesOptions {
+  keepDocumentIds: ReadonlySet<string>
+  folderKeys: ReadonlySet<string>
+  deletedSubjects?: ReadonlySet<string>
+}
+
+function relationIsValid(
+  relation: unknown,
+  {
+    keepDocumentIds,
+    folderKeys,
+    deletedSubjects,
+  }: PruneWorkspaceCachesOptions,
+): boolean {
+  if (!relation || typeof relation !== 'object') return false
+  const record = relation as Record<string, unknown>
+  if (
+    typeof record.subject_id === 'string' &&
+    deletedSubjects?.has(record.subject_id)
+  ) {
+    return false
+  }
+  if (typeof record.object_id !== 'string') return false
+  if (record.object_type === 'document') {
+    return keepDocumentIds.has(record.object_id)
+  }
+  if (record.object_type === 'folder') {
+    return folderKeys.has(record.object_id)
+  }
+  return false
+}
+
+/** Prune an array-valued cache key, removing the key when nothing remains. */
+function pruneList(key: string, isKept: (value: unknown) => boolean): void {
+  const value = readJson<unknown>(key, null)
+  if (value === null) return
+  if (!Array.isArray(value)) {
+    removeJson(key)
+    return
+  }
+  const kept = value.filter(isKept)
+  if (kept.length === 0) removeJson(key)
+  else if (kept.length !== value.length) cacheJson(key, kept)
+}
+
+/** Prune an object-valued cache keyed by id, removing the key when empty. */
+function pruneRecord(key: string, isKept: (id: string) => boolean): void {
+  const value = readJson<unknown>(key, null)
+  if (value === null) return
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    removeJson(key)
+    return
+  }
+  const record = value as Record<string, unknown>
+  const kept = Object.entries(record).filter(([id]) => isKept(id))
+  if (kept.length === 0) removeJson(key)
+  else if (kept.length !== Object.keys(record).length) {
+    cacheJson(key, Object.fromEntries(kept))
+  }
+}
+
+function documentIdOf(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null
+  const id = (value as Record<string, unknown>).id
+  return typeof id === 'string' ? id : null
+}
+
+function pruneOfflineAccess(options: PruneWorkspaceCachesOptions): void {
+  const value = readJson<unknown>('offlineAccess', null)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const snapshot = value as Record<string, unknown>
+  let changed = false
+
+  if (Array.isArray(snapshot.relations)) {
+    const kept = snapshot.relations.filter((relation) =>
+      relationIsValid(relation, options),
+    )
+    if (kept.length !== snapshot.relations.length) {
+      snapshot.relations = kept
+      changed = true
+    }
+  } else if (snapshot.relations !== undefined) {
+    snapshot.relations = []
+    changed = true
+  }
+
+  if (Array.isArray(snapshot.documents)) {
+    const kept = snapshot.documents.filter((document) => {
+      const id = documentIdOf(document)
+      return id !== null && options.keepDocumentIds.has(id)
+    })
+    if (kept.length !== snapshot.documents.length) {
+      snapshot.documents = kept
+      changed = true
+    }
+  } else if (snapshot.documents !== undefined) {
+    snapshot.documents = []
+    changed = true
+  }
+
+  if (changed) cacheJson('offlineAccess', snapshot)
+}
+
+function pruneProfilePages(
+  key: string,
+  prefix: string,
+  options: PruneWorkspaceCachesOptions,
+  activity: boolean,
+): void {
+  const userId = key.slice(prefix.length)
+  if (options.deletedSubjects?.has(userId)) {
+    removeJson(key)
+    return
+  }
+  const value = readJson<unknown>(key, null)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (value !== null) removeJson(key)
+    return
+  }
+  const page = value as Record<string, unknown>
+  if (!Array.isArray(page.items)) {
+    removeJson(key)
+    return
+  }
+  const kept = page.items.filter((item) => {
+    if (!item || typeof item !== 'object') return false
+    const id = activity
+      ? documentIdOf((item as Record<string, unknown>).document)
+      : documentIdOf(item)
+    return id !== null && options.keepDocumentIds.has(id)
+  })
+  if (kept.length !== page.items.length) {
+    // Keep next_cursor: the cleaned first page may still be followed.
+    cacheJson(key, { ...page, items: kept })
+  }
+}
+
+function pruneRelationAndDocumentCaches(
+  options: PruneWorkspaceCachesOptions,
+): void {
+  const { keepDocumentIds, deletedSubjects } = options
+
+  pruneList('documents', (document) => {
+    const id = documentIdOf(document)
+    return id !== null && keepDocumentIds.has(id)
+  })
+  pruneRecord('pageTitles', (id) => keepDocumentIds.has(id))
+  pruneRecord('pageAccess', (id) => keepDocumentIds.has(id))
+  pruneList('propertyPatches', (patch) => {
+    const id = documentIdOf(patch)
+    return id !== null && keepDocumentIds.has(id)
+  })
+  pruneList(
+    'offlineDocuments',
+    (id) => typeof id === 'string' && keepDocumentIds.has(id),
+  )
+  pruneList('accessRelations', (relation) =>
+    relationIsValid(relation, options),
+  )
+  pruneOfflineAccess(options)
+
+  for (const key of listJsonKeys('profileActivity:')) {
+    pruneProfilePages(key, 'profileActivity:', options, true)
+  }
+  for (const key of listJsonKeys('profileDocuments:')) {
+    pruneProfilePages(key, 'profileDocuments:', options, false)
+  }
+
+  pruneRelationCaches({
+    keepDocumentIds,
+    folderKeys: options.folderKeys,
+    deletedSubjects,
+  })
+}
+
+/**
+ * Drop every local cache entry that references a document, folder, or user
+ * that no longer exists. Soft-deleted documents must be included in
+ * `keepDocumentIds` by the caller.
+ */
+export async function pruneWorkspaceCaches(
+  options: PruneWorkspaceCachesOptions,
+): Promise<void> {
+  await pruneOfflineDocuments(options.keepDocumentIds)
+  pruneRelationAndDocumentCaches(options)
+}
+
+/** Remove all locally cached data tied to a deleted user. */
+export function forgetUserLocalData(userId: string): void {
+  removeJson(`profileActivity:${userId}`)
+  removeJson(`profileDocuments:${userId}`)
+  pruneRelationCaches({ deletedSubjects: new Set([userId]) })
+}

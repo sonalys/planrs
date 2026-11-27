@@ -149,9 +149,12 @@ DELETE /api/users/<user-id>
 ```
 
 Passwords are bcrypt-hashed and never returned. User ids are generated UUIDv7
-values. Removing a user deletes its sessions; document history keeps the old
-actor id so collaboration records are not lost. A user cannot remove itself,
-and the last remaining user cannot be removed.
+values. Removing a user is a soft delete: the row, its access relations, its
+document ownership, and its activity history are retained so the account can be
+restored later, but the user disappears from listings, lookups, and login.
+Existing sessions are invalidated immediately. A deleted username may be reused
+by a new account. A user cannot remove itself, and the last remaining user
+cannot be removed.
 
 The GraphQL `users` query returns the minimal `{id, username}` directory for the
 current workspace. It includes admins plus users with `viewer` or `editor`
@@ -452,9 +455,15 @@ mutation { restoreDocument(id: "<document-uuid>") { id deletedAt } }
 Trashed documents can still be fetched and read, so a stale link can show what
 was deleted, but every access check caps them at read-only until restored. The
 web client shows an **In Trash** banner with the deletion time and a Restore
-action. A background task permanently deletes trashed documents 30 days after
-`deleted_at`. `DocumentSummary` includes `deleted_at`; it is `null` for active
-documents.
+action. Deleting a page also trashes the table-row and checklist documents that
+declare it as `parent`, so they cannot stay writable through inherited access.
+Restoring the page revives the descendants that were trashed in the same
+operation; documents trashed separately stay in the trash. A background task
+permanently deletes trashed documents 30 days after `deleted_at`, including
+their descendant documents and every access relation attached to them. The web
+client also prunes cached document state, relation caches, and profile entries
+for documents that no longer exist in either the active or trashed lists.
+`DocumentSummary` includes `deleted_at`; it is `null` for active documents.
 
 Event pages are newest-first and include each Yrs delta as base64 in
 `update_base64`. `next_cursor` is absent when there are no more results.

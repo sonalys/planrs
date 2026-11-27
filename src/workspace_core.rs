@@ -67,6 +67,15 @@ impl WorkspaceCore {
         };
         let role = Role::parse(role);
         let filtered = filter_documents(&documents, &offline_set);
+        // Drop local CRDT state for documents that disappeared from the
+        // server projection (for example after the 30-day trash purge) or that
+        // are no longer part of the offline set. Pending edits are stored
+        // separately and replayed when the socket reconnects.
+        let live_documents = filtered
+            .iter()
+            .map(|document| document.id.to_string())
+            .collect::<HashSet<_>>();
+        self.documents.retain(|id, _| live_documents.contains(id));
 
         let document_inputs = filtered
             .iter()
@@ -454,5 +463,40 @@ mod tests {
         let listed = scoped.execute("{ documents { items { id } } }", "");
         assert!(listed.contains(&doc_a.to_string()), "{listed}");
         assert!(!listed.contains(&doc_b.to_string()), "{listed}");
+
+        // Re-importing the server projection drops local CRDT state for
+        // documents that no longer exist (for example after a trash purge).
+        let mut pruned = WorkspaceCore::new();
+        pruned
+            .import_workspace(
+                &serde_json::to_string(&documents).unwrap(),
+                "[]",
+                "member",
+                "[]",
+            )
+            .unwrap();
+        let mut crdt_b = CrdtDocument::default();
+        crdt_b
+            .set_property("title", json!("Removed later"))
+            .unwrap();
+        pruned
+            .apply_update(&doc_b.to_string(), &crdt_b.encode_state())
+            .unwrap();
+        assert!(pruned.documents.contains_key(&doc_b.to_string()));
+        let mut crdt_a = CrdtDocument::default();
+        crdt_a.set_property("title", json!("Kept")).unwrap();
+        pruned
+            .apply_update(&doc_a.to_string(), &crdt_a.encode_state())
+            .unwrap();
+        pruned
+            .import_workspace(
+                &serde_json::to_string(&[document(doc_a, "page")]).unwrap(),
+                "[]",
+                "member",
+                "[]",
+            )
+            .unwrap();
+        assert!(pruned.documents.contains_key(&doc_a.to_string()));
+        assert!(!pruned.documents.contains_key(&doc_b.to_string()));
     }
 }

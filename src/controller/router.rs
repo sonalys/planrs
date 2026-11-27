@@ -630,45 +630,27 @@ async fn delete_user(
         .find(|user| user.id == user_id)
         .map(|user| user.username.clone())
         .unwrap_or_default();
-    let owned_documents = match state
-        .dependencies
-        .access_repository
-        .list_subject_relations(&SubjectId::user(user_id))
-        .await
-    {
-        Ok(relations) => relations
-            .into_iter()
-            .filter(|relation| relation.object_type == "document" && relation.relation == "owner")
-            .map(|relation| relation.object_id)
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            tracing::error!(%error, "Failed to list owned documents");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    // A document must keep an owner, so hand the departing user's documents to
-    // the admin performing the deletion before the user row disappears.
-    for object_id in owned_documents {
-        if let Err(error) = state
-            .dependencies
-            .access_repository
-            .transfer_owner("document", object_id.as_str(), &SubjectId::user(actor_id))
-            .await
-        {
-            tracing::error!(%error, %object_id, "Failed to transfer document ownership");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    }
     match state
         .dependencies
         .user_repository
-        .delete_user(user_id)
+        .soft_delete_user(user_id, actor_id)
         .await
     {
         Ok(true) => {
-            if let Err(error) = publish_subject_relations(&state, &SubjectId::user(actor_id)).await
+            // Soft deletion keeps the row, relations, ownership, and activity
+            // history for a future restore. Only the account is unusable; drop
+            // its sessions so existing cookies stop working immediately.
+            match state
+                .dependencies
+                .session_repository
+                .delete_user_sessions(user_id)
+                .await
             {
-                tracing::error!(%error, "Failed to publish reassigned ownership");
+                Ok(0) => {}
+                Ok(count) => {
+                    tracing::info!(user_id = %user_id, count, "Invalidated user sessions");
+                }
+                Err(error) => tracing::error!(%error, %user_id, "Failed to invalidate sessions"),
             }
             tracing::info!(
                 target: "audit",
@@ -676,13 +658,13 @@ async fn delete_user(
                 actor_id = %actor_id,
                 user_id = %user_id,
                 username = %username,
-                "Deleted user"
+                "Soft-deleted user"
             );
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to delete user");
+            tracing::error!(%error, "Failed to soft-delete user");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -1155,6 +1137,12 @@ async fn delete_document_service(
         Ok(Some(_)) | Ok(None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
     }
+    let descendants = state
+        .dependencies
+        .document_repository
+        .list_descendant_ids(document_id)
+        .await
+        .map_err(service_backend)?;
     let deleted = state
         .dependencies
         .document_repository
@@ -1168,8 +1156,10 @@ async fn delete_document_service(
         .await
         .map_err(service_backend)?;
     if deleted {
-        if let Err(error) = publish_document_access_change(state, document_id) {
-            tracing::error!(%error, %document_id, "Failed to publish document access change");
+        for affected in std::iter::once(document_id).chain(descendants) {
+            if let Err(error) = publish_document_access_change(state, affected) {
+                tracing::error!(%error, %affected, "Failed to publish document access change");
+            }
         }
         tracing::info!(
             target: "audit",
@@ -1215,6 +1205,12 @@ async fn restore_document_service(
             ServiceError::NotFound
         });
     }
+    let descendants = state
+        .dependencies
+        .document_repository
+        .list_descendant_ids(document_id)
+        .await
+        .map_err(service_backend)?;
     let restored = state
         .dependencies
         .document_repository
@@ -1229,8 +1225,10 @@ async fn restore_document_service(
         document_id = %document_id,
         "Restored document"
     );
-    if let Err(error) = publish_document_access_change(state, document_id) {
-        tracing::error!(%error, %document_id, "Failed to publish document access change");
+    for affected in std::iter::once(document_id).chain(descendants) {
+        if let Err(error) = publish_document_access_change(state, affected) {
+            tracing::error!(%error, %affected, "Failed to publish document access change");
+        }
     }
     Ok(restored)
 }
@@ -1481,6 +1479,9 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
+        if input.object_id.as_str().trim().is_empty() {
+            return Err(workspace_invalid("Invalid object id"));
+        }
         if !matches!(input.relation.as_str(), "viewer" | "editor" | "owner") {
             return Err(workspace_invalid("Invalid relation"));
         }
@@ -1494,6 +1495,24 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         .map_err(workspace_backend_error)?
         {
             return Err(WorkspaceError::Unauthorized);
+        }
+        // Never create a relation for a document that does not exist. Purged
+        // documents cannot be shared again, and malformed ids would otherwise
+        // leave an unreachable grant behind forever.
+        if input.object_type == "document" {
+            let document_id = DocumentId::parse(input.object_id.as_str())
+                .map_err(|_| workspace_invalid("Invalid document id"))?;
+            if self
+                .state
+                .dependencies
+                .document_repository
+                .get_document_summary(document_id)
+                .await
+                .map_err(workspace_backend_error)?
+                .is_none()
+            {
+                return Err(workspace_invalid("Document not found"));
+            }
         }
         if input.relation == "owner" {
             if input.object_type != "document" {
@@ -4205,7 +4224,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_a_user_reassigns_owned_documents() {
+    async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
         let state = test_state();
         grant_admin_relations(&state).await;
         let alice = User::builder()
@@ -4233,6 +4252,12 @@ mod tests {
             .set_relation(&SubjectId::user(bob_id), "folder", "workspace", "editor")
             .await
             .unwrap();
+        state
+            .dependencies
+            .session_repository
+            .create_session("bob-session-hash", bob_id)
+            .await
+            .unwrap();
         let document = create_document_service(
             &state,
             &member_principal(bob_id),
@@ -4253,6 +4278,48 @@ mod tests {
         let response = delete_user(State(state.clone()), caller, Path(bob_id)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
+        // The account row and its data remain, but it is invisible to lookups,
+        // listings, and new logins.
+        assert!(
+            state
+                .dependencies
+                .user_repository
+                .get_user_by_id(bob_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            state
+                .dependencies
+                .user_repository
+                .get_user_by_username("bob")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            state
+                .dependencies
+                .user_repository
+                .list_users()
+                .await
+                .unwrap()
+                .iter()
+                .all(|user| user.id != bob_id)
+        );
+        // Existing sessions are invalidated immediately.
+        assert!(
+            state
+                .dependencies
+                .session_repository
+                .get_user_id("bob-session-hash")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Ownership and grants are retained for a future restore.
         let owners = state
             .dependencies
             .access_repository
@@ -4263,7 +4330,74 @@ mod tests {
             .filter(|relation| relation.relation == "owner")
             .map(|relation| relation.subject_id)
             .collect::<Vec<_>>();
-        assert_eq!(owners, vec![SubjectId::user(alice_id)]);
+        assert_eq!(owners, vec![SubjectId::user(bob_id)]);
+        assert!(
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::user(bob_id))
+                .await
+                .unwrap()
+                .iter()
+                .any(|relation| relation.object_type == "folder")
+        );
+
+        // A deleted username can be reused; the old row stays as history.
+        let replacement = User::builder()
+            .username("bob".to_string())
+            .password("secret".to_string())
+            .build();
+        state
+            .dependencies
+            .user_repository
+            .create_user(&replacement)
+            .await
+            .unwrap();
+        assert!(
+            state
+                .dependencies
+                .user_repository
+                .get_user_by_username("bob")
+                .await
+                .unwrap()
+                .is_some_and(|user| user.id == replacement.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn set_relation_rejects_missing_documents() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let admin_id = UserId::new();
+        let admin = admin_principal(admin_id);
+        let backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &admin,
+        };
+        let member_id = UserId::new();
+
+        assert!(matches!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "document".to_string(),
+                    object_id: ObjectId::document(DocumentId::new()),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+        assert!(matches!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "document".to_string(),
+                    object_id: ObjectId::folder("not-a-document"),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
     }
 
     #[tokio::test]

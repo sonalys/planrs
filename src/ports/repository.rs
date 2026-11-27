@@ -16,7 +16,9 @@ pub trait UserRepository: Sync + Send {
     async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String>;
     async fn list_users(&self) -> Result<Vec<UserSummary>, String>;
     async fn update_user(&self, user: &User) -> Result<(), String>;
-    async fn delete_user(&self, id: UserId) -> Result<bool, String>;
+    /// Soft-deletes a user. The row, its relations, and document references are
+    /// retained; only lookup, login, and listing treat the account as gone.
+    async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> Result<bool, String>;
 }
 
 pub use crate::auth::AccessRelation;
@@ -78,6 +80,9 @@ pub trait OnboardingRepository: Sync + Send {
 pub trait SessionRepository: Sync + Send {
     async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String>;
     async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String>;
+    /// Invalidates every session for a user, for example when the account is
+    /// soft-deleted.
+    async fn delete_user_sessions(&self, user_id: UserId) -> Result<u64, String>;
 }
 
 #[async_trait::async_trait]
@@ -128,6 +133,10 @@ pub trait DocumentRepository: Sync + Send {
     ) -> Result<Option<DocumentSummary>, String>;
     async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String>;
     async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String>;
+    /// All documents whose `parent` chain leads to `id`, including trashed
+    /// descendants. Used to notify live subscriptions when a subtree moves to
+    /// or out of the trash.
+    async fn list_descendant_ids(&self, id: DocumentId) -> Result<Vec<DocumentId>, String>;
     async fn compact_document_updates(
         &self,
         before: DateTime<Utc>,

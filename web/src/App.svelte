@@ -1,3 +1,9 @@
+<script module lang="ts">
+  // One cleanup per module load keeps repeated logins from re-listing the
+  // whole workspace.
+  let danglingWorkspaceCleanupStarted = false
+</script>
+
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { ApiError, api } from './lib/api'
@@ -14,6 +20,10 @@
     readPropertyPatches,
     removePropertyPatch,
   } from './lib/offline'
+  import {
+    forgetUserLocalData,
+    pruneWorkspaceCaches,
+  } from './lib/cleanup'
   import {
     cacheRoute,
     parseRoute,
@@ -123,6 +133,7 @@
   } from './lib/folders'
   import {
     cloneTree,
+    collectFolderKeys,
     DEFAULT_INDEX_TREE_TEXT,
     findNodeAtPath,
     findParentNode,
@@ -206,7 +217,10 @@
     type SubscriptionMode,
   } from './lib/socket'
   import { WorkspaceClient } from './lib/workspaceSocket'
-  import { mergeQueuedMutations } from './lib/workspaceQueue'
+  import {
+    forgetObjectRelationsCache,
+    mergeQueuedMutations,
+  } from './lib/workspaceQueue'
   import {
     SECTION_TYPES,
     sectionTypeLabel,
@@ -7384,15 +7398,31 @@
 
   async function fetchAllPages(
     properties: Record<string, string>,
+    trashed = false,
+    requireComplete = false,
   ): Promise<DocumentSummary[]> {
     const pages: DocumentSummary[] = []
+    // Cleanup must never prune based on a truncated list, so it asks for a much
+    // higher bound and skips pruning when the workspace exceeds it.
+    const maxPages = requireComplete ? 1000 : 20
     let cursor: DocumentId | null = null
-    for (let page = 0; page < 20; page += 1) {
-      const result = await workspace.listDocuments(properties, cursor, 100)
+    for (let page = 0; page < maxPages; page += 1) {
+      const result = await workspace.listDocuments(
+        properties,
+        cursor,
+        100,
+        trashed,
+      )
       pages.push(...result.items)
-      if (!result.next_cursor) break
+      if (!result.next_cursor) return pages
       cursor = tryDocumentId(result.next_cursor)
-      if (!cursor) break
+      if (!cursor) {
+        if (requireComplete) throw new Error('Invalid document cursor')
+        break
+      }
+    }
+    if (requireComplete) {
+      throw new Error('Workspace document list is too large to prune safely')
     }
     return pages
   }
@@ -8096,6 +8126,52 @@
     return 'Pages'
   }
 
+  /**
+   * Folder keys covered by removed subtrees, minus any key still present in
+   * the saved tree. Duplicated filters elsewhere in the tree keep their key.
+   */
+  function removedFolderKeys(
+    removed: IndexNode[],
+    tree: IndexTree,
+  ): FolderKey[] {
+    const remaining = new Set(collectFolderKeys(tree.nodes))
+    return [...new Set(removed.flatMap((node) => collectFolderKeys([node])))]
+      .filter((key) => !remaining.has(key))
+      .map((key) => tryFolderKey(key))
+      .filter((key): key is FolderKey => key !== null)
+  }
+
+  /**
+   * Remove server relation rows and local relation caches for folders that no
+   * longer exist. Best-effort: a failed request never blocks the deletion.
+   */
+  async function cleanupRemovedFolderRelations(
+    keys: FolderKey[],
+  ): Promise<void> {
+    for (const key of keys) forgetObjectRelationsCache('folder', key)
+    if (keys.length === 0 || !isAdmin || !networkOnline) return
+    for (const key of keys) {
+      try {
+        const relations = await workspace.objectRelations('folder', key)
+        for (const relation of relations) {
+          try {
+            await workspace.deleteRelation(
+              relation.subject_id,
+              'folder',
+              key,
+            )
+          } catch {
+            // A stale relation row must not block the folder deletion.
+          }
+        }
+      } catch {
+        // Offline or already gone; the local cache was cleared above.
+      }
+      // objectRelations() re-caches the snapshot it just fetched.
+      forgetObjectRelationsCache('folder', key)
+    }
+  }
+
   async function deleteFolder(folder: ResolvedFolder): Promise<void> {
     const isOnlyRoot =
       !folder.id.includes('.') && indexTree.nodes.length === 1
@@ -8106,17 +8182,25 @@
     const tree = cloneTree(indexTree)
     const removed = removeNodeAtPath(tree.nodes, folder.id)
     if (!removed) return
+    const removedKeys = removedFolderKeys([removed], tree)
     const saved = await saveTree(tree)
-    if (saved) showNotice(`Folder "${folder.name}" deleted.`)
+    if (saved) {
+      showNotice(`Folder "${folder.name}" deleted.`)
+      await cleanupOrphanedPages(new Set(resolvedPageIds))
+      void cleanupRemovedFolderRelations(removedKeys)
+    }
   }
 
   async function deleteFolders(folderIds: string[]): Promise<void> {
     const ids = topLevelFolderIds(folderIds)
     if (ids.length === 0) return
     const tree = cloneTree(indexTree)
+    const removed: IndexNode[] = []
     for (const id of sortPathsDescending(ids)) {
-      removeNodeAtPath(tree.nodes, id)
+      const node = removeNodeAtPath(tree.nodes, id)
+      if (node) removed.push(node)
     }
+    const removedKeys = removedFolderKeys(removed, tree)
     selectedFolderIds = []
     folderSelectionAnchorId = null
     const saved = await saveTree(tree)
@@ -8126,6 +8210,8 @@
           ids.length === 1 ? '' : 's'
         }. Pages inside may have moved to Trash.`,
       )
+      await cleanupOrphanedPages(new Set(resolvedPageIds))
+      void cleanupRemovedFolderRelations(removedKeys)
     }
   }
 
@@ -8643,11 +8729,12 @@
     requestConfirm({
       title: `Remove ${user.username}?`,
       message:
-        'Their sessions will be signed out. Document history keeps the old user id.',
+        'Their sessions will be signed out. The account is soft-deleted, so its history and document ownership are kept for a future restore.',
       confirmLabel: 'Remove user',
       action: async () => {
         try {
           await api.deleteUser(user.id)
+          forgetUserLocalData(user.id)
           setManagedUsers(
             managedUsers.filter((entry) => entry.id !== user.id),
           )
@@ -9902,9 +9989,81 @@
       const indexInfo = await ensureIndexDocument()
       await connectIndex(documentId(indexInfo.id))
       void loadTrash()
+      void cleanupDanglingWorkspaceData()
     } catch (error) {
       indexError = errorText(error)
     }
+  }
+
+  /**
+   * Drop local state that references documents, folders, or relations that no
+   * longer exist on the server. Both the active and trashed lists are fetched:
+   * a trashed document is still readable/restorable and must keep its local
+   * CRDT state and sharing relations. The cleanup runs at most once per app
+   * load and never blocks boot when the server cannot answer.
+   */
+  async function cleanupDanglingWorkspaceData(): Promise<void> {
+    if (danglingWorkspaceCleanupStarted) return
+    if (publicMode || !networkOnline || !indexReady) return
+    danglingWorkspaceCleanupStarted = true
+    try {
+      const [active, trashed] = await Promise.all([
+        fetchAllPages({}, false, true),
+        fetchAllPages({}, true, true),
+      ])
+      // WorkspaceClient falls back to the local cache on a network error. Never
+      // prune from that partial snapshot.
+      if (!networkOnline) return
+      const keepDocumentIds = new Set<string>()
+      for (const document of [...active, ...trashed]) {
+        keepDocumentIds.add(document.id)
+      }
+      if (indexId) keepDocumentIds.add(indexId)
+      if (selectedId) keepDocumentIds.add(selectedId)
+      const folderKeys = new Set(collectFolderKeys(indexTree.nodes))
+      await pruneWorkspaceCaches({ keepDocumentIds, folderKeys })
+      refreshLocalWorkspaceState(keepDocumentIds, folderKeys)
+    } catch {
+      // Cleanup is opportunistic; offline fallbacks and partial caches must
+      // keep working when the server cannot answer.
+    }
+  }
+
+  /** Mirror the cleaned caches into the reactive state used by the UI. */
+  function refreshLocalWorkspaceState(
+    keepDocumentIds: ReadonlySet<string>,
+    folderKeys: ReadonlySet<string>,
+  ): void {
+    const relationKept = (relation: AccessRelation) => {
+      if (relation.object_type === 'document') {
+        return keepDocumentIds.has(relation.object_id)
+      }
+      if (relation.object_type === 'folder') {
+        return folderKeys.has(relation.object_id)
+      }
+      return true
+    }
+    const nextRelations = accessRelations.filter(relationKept)
+    const relationsChanged = nextRelations.length !== accessRelations.length
+    accessRelations = nextRelations
+
+    pageTitles = Object.fromEntries(
+      Object.entries(pageTitles).filter(([id]) => keepDocumentIds.has(id)),
+    ) as Record<DocumentId, string>
+    pageAccessCache = Object.fromEntries(
+      Object.entries(pageAccessCache).filter(([id]) =>
+        keepDocumentIds.has(id),
+      ),
+    ) as Record<DocumentId, { read: boolean; write: boolean }>
+    offlineDocumentIds = offlineDocumentIds.filter((id) =>
+      keepDocumentIds.has(id),
+    )
+    offlineAccessMetas = offlineAccessMetas.filter((meta) =>
+      keepDocumentIds.has(meta.id),
+    )
+
+    rebuildAccessControl()
+    if (relationsChanged && indexReady) void resolvePageTree(true)
   }
 
   function leavePublicMode(): void {

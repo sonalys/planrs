@@ -102,7 +102,7 @@ export function removeNodeAtPath(
   return found.parentArray.splice(found.index, 1)[0] ?? null
 }
 
-function collectFolderKeys(nodes: IndexNode[]): string[] {
+export function collectFolderKeys(nodes: IndexNode[]): string[] {
   const keys: string[] = []
   for (const node of nodes) {
     const key = node.filter.folder

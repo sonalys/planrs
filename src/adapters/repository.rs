@@ -17,6 +17,7 @@ use crate::{
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
     roles: std::sync::Mutex<BTreeMap<String, bool>>,
+    deleted: std::sync::Mutex<HashSet<UserId>>,
 }
 
 impl InMemoryUserRepository {
@@ -24,6 +25,7 @@ impl InMemoryUserRepository {
         InMemoryUserRepository {
             users: std::sync::Mutex::new(Vec::new()),
             roles: std::sync::Mutex::new(BTreeMap::new()),
+            deleted: std::sync::Mutex::new(HashSet::new()),
         }
     }
 }
@@ -56,8 +58,12 @@ impl UserRepository for InMemoryUserRepository {
     }
 
     async fn create_user(&self, user: &User) -> Result<(), String> {
+        let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
-        if users.iter().any(|a| a.username == user.username) {
+        if users
+            .iter()
+            .any(|existing| !deleted.contains(&existing.id) && existing.username == user.username)
+        {
             return Err("Username already exists".to_string());
         }
         users.push(user.clone());
@@ -65,19 +71,29 @@ impl UserRepository for InMemoryUserRepository {
     }
 
     async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
+        let deleted = self.deleted.lock().unwrap();
         let users = self.users.lock().unwrap();
-        Ok(users.iter().find(|a| a.username == username).cloned())
+        Ok(users
+            .iter()
+            .find(|user| !deleted.contains(&user.id) && user.username == username)
+            .cloned())
     }
 
     async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String> {
+        let deleted = self.deleted.lock().unwrap();
+        if deleted.contains(&id) {
+            return Ok(None);
+        }
         let users = self.users.lock().unwrap();
-        Ok(users.iter().find(|a| a.id == id).cloned())
+        Ok(users.iter().find(|user| user.id == id).cloned())
     }
 
     async fn list_users(&self) -> Result<Vec<UserSummary>, String> {
+        let deleted = self.deleted.lock().unwrap();
         let users = self.users.lock().unwrap();
         let mut summaries: Vec<UserSummary> = users
             .iter()
+            .filter(|user| !deleted.contains(&user.id))
             .map(|user| UserSummary {
                 id: user.id,
                 username: user.username.clone(),
@@ -89,11 +105,16 @@ impl UserRepository for InMemoryUserRepository {
     }
 
     async fn update_user(&self, user: &User) -> Result<(), String> {
+        let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
-        if users
-            .iter()
-            .any(|existing| existing.id != user.id && existing.username == user.username)
-        {
+        if deleted.contains(&user.id) {
+            return Err("User not found".to_string());
+        }
+        if users.iter().any(|existing| {
+            existing.id != user.id
+                && !deleted.contains(&existing.id)
+                && existing.username == user.username
+        }) {
             return Err("Username already exists".to_string());
         }
         let Some(existing) = users.iter_mut().find(|existing| existing.id == user.id) else {
@@ -103,11 +124,13 @@ impl UserRepository for InMemoryUserRepository {
         Ok(())
     }
 
-    async fn delete_user(&self, id: UserId) -> Result<bool, String> {
-        let mut users = self.users.lock().unwrap();
-        let before = users.len();
-        users.retain(|user| user.id != id);
-        Ok(users.len() != before)
+    async fn soft_delete_user(&self, id: UserId, _actor_id: UserId) -> Result<bool, String> {
+        let mut deleted = self.deleted.lock().unwrap();
+        let users = self.users.lock().unwrap();
+        if !users.iter().any(|user| user.id == id) {
+            return Ok(false);
+        }
+        Ok(deleted.insert(id))
     }
 }
 
@@ -303,6 +326,13 @@ impl SessionRepository for InMemorySessionRepository {
 
     async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String> {
         Ok(self.sessions.lock().await.get(token_hash).cloned())
+    }
+
+    async fn delete_user_sessions(&self, user_id: UserId) -> Result<u64, String> {
+        let mut sessions = self.sessions.lock().await;
+        let before = sessions.len();
+        sessions.retain(|_, id| *id != user_id);
+        Ok((before - sessions.len()) as u64)
     }
 }
 
@@ -654,30 +684,57 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String> {
         let mut documents = self.documents.lock().await;
-        let Some(document) = documents.get_mut(&id) else {
+        let Some(document) = documents.get(&id) else {
             return Ok(false);
         };
         if document.deleted_at.is_some() {
             return Ok(false);
         }
         let now = Utc::now();
-        document.deleted_at = Some(now);
-        document.deleted_by = Some(actor_id);
-        document.updated_at = now;
+        // Trashing a page must also trash the row/checklist documents that
+        // inherit its access, otherwise they stay writable while their parent
+        // is in the trash. Descendants already in the trash keep their own
+        // deletion time so a restore does not revive them.
+        let descendants = descendant_ids(&documents, id);
+        if let Some(document) = documents.get_mut(&id) {
+            document.deleted_at = Some(now);
+            document.deleted_by = Some(actor_id);
+            document.updated_at = now;
+        }
+        for child_id in descendants {
+            if let Some(child) = documents.get_mut(&child_id)
+                && child.deleted_at.is_none()
+            {
+                child.deleted_at = Some(now);
+                child.deleted_by = Some(actor_id);
+                child.updated_at = now;
+            }
+        }
         Ok(true)
     }
 
     async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String> {
         let mut documents = self.documents.lock().await;
+        let Some(deleted_at) = documents.get(&id).and_then(|document| document.deleted_at) else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let descendants = descendant_ids(&documents, id);
+        for child_id in descendants {
+            if let Some(child) = documents.get_mut(&child_id)
+                && child.deleted_at == Some(deleted_at)
+            {
+                child.deleted_at = None;
+                child.deleted_by = None;
+                child.updated_at = now;
+            }
+        }
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
         };
-        if document.deleted_at.is_none() {
-            return Ok(None);
-        }
         document.deleted_at = None;
         document.deleted_by = None;
-        document.updated_at = Utc::now();
+        document.updated_at = now;
         Ok(Some(DocumentSummary {
             id,
             created_at: document.created_at,
@@ -686,6 +743,11 @@ impl DocumentRepository for InMemoryDocumentRepository {
             deleted_by: None,
             properties: document.properties.clone(),
         }))
+    }
+
+    async fn list_descendant_ids(&self, id: DocumentId) -> Result<Vec<DocumentId>, String> {
+        let documents = self.documents.lock().await;
+        Ok(descendant_ids(&documents, id))
     }
 
     async fn compact_document_updates(
@@ -719,14 +781,55 @@ impl DocumentRepository for InMemoryDocumentRepository {
 
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String> {
         let mut documents = self.documents.lock().await;
+        let roots = documents
+            .iter()
+            .filter(|(_, document)| {
+                document
+                    .deleted_at
+                    .is_some_and(|deleted_at| deleted_at < before)
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        let mut purged = roots.iter().copied().collect::<HashSet<DocumentId>>();
+        let mut queue = roots;
+        while let Some(current) = queue.pop() {
+            for child_id in descendant_ids(&documents, current) {
+                if purged.insert(child_id) {
+                    queue.push(child_id);
+                }
+            }
+        }
         let before_count = documents.len();
-        documents.retain(|_, document| {
-            document
-                .deleted_at
-                .is_none_or(|deleted_at| deleted_at >= before)
-        });
+        documents.retain(|id, _| !purged.contains(id));
         Ok((before_count - documents.len()) as u64)
     }
+}
+
+/// Every document whose parent chain reaches `id`, breadth-first so cycles and
+/// self-parenting cannot loop forever.
+fn descendant_ids(
+    documents: &HashMap<DocumentId, MemoryDocument>,
+    id: DocumentId,
+) -> Vec<DocumentId> {
+    let mut found = Vec::new();
+    let mut visited = HashSet::new();
+    visited.insert(id);
+    let mut queue = vec![id];
+    while let Some(current) = queue.pop() {
+        let current_id = current.to_string();
+        for (child_id, child) in documents {
+            if visited.contains(child_id)
+                || child.properties.get("parent").and_then(Value::as_str)
+                    != Some(current_id.as_str())
+            {
+                continue;
+            }
+            visited.insert(*child_id);
+            found.push(*child_id);
+            queue.push(*child_id);
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -946,6 +1049,147 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_page_trashes_and_restores_its_descendants() {
+        let repository = InMemoryDocumentRepository::default();
+        let parent = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+        let child = repository
+            .create_document(&json!({
+                "content_type": "page",
+                "parent": parent.id.to_string()
+            }))
+            .await
+            .unwrap();
+        let grandchild = repository
+            .create_document(&json!({
+                "content_type": "page",
+                "parent": child.id.to_string()
+            }))
+            .await
+            .unwrap();
+        let separately_trashed = repository
+            .create_document(&json!({
+                "content_type": "page",
+                "parent": parent.id.to_string()
+            }))
+            .await
+            .unwrap();
+        repository
+            .delete_document(separately_trashed.id, actor_id())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+
+        let descendants = repository.list_descendant_ids(parent.id).await.unwrap();
+        assert_eq!(descendants.len(), 3);
+        assert!(descendants.contains(&child.id));
+        assert!(descendants.contains(&grandchild.id));
+        assert!(descendants.contains(&separately_trashed.id));
+
+        assert!(
+            repository
+                .delete_document(parent.id, actor_id())
+                .await
+                .unwrap()
+        );
+        for id in [parent.id, child.id, grandchild.id] {
+            let summary = repository.get_document_summary(id).await.unwrap().unwrap();
+            assert!(
+                summary.deleted_at.is_some(),
+                "document {id} was not trashed"
+            );
+        }
+        let parent_deleted_at = repository
+            .get_document_summary(parent.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted_at;
+        assert_eq!(
+            repository
+                .get_document_summary(child.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at,
+            parent_deleted_at
+        );
+
+        repository
+            .restore_document(parent.id)
+            .await
+            .unwrap()
+            .unwrap();
+        for id in [parent.id, child.id, grandchild.id] {
+            let summary = repository.get_document_summary(id).await.unwrap().unwrap();
+            assert!(summary.deleted_at.is_none(), "document {id} stayed trashed");
+        }
+        // A descendant that was trashed separately keeps its own trash entry.
+        assert!(
+            repository
+                .get_document_summary(separately_trashed.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn purging_a_page_removes_its_descendants() {
+        let repository = InMemoryDocumentRepository::default();
+        let parent = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+        let child = repository
+            .create_document(&json!({
+                "content_type": "page",
+                "parent": parent.id.to_string()
+            }))
+            .await
+            .unwrap();
+        let grandchild = repository
+            .create_document(&json!({
+                "content_type": "page",
+                "parent": child.id.to_string()
+            }))
+            .await
+            .unwrap();
+        let survivor = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+
+        repository
+            .delete_document(parent.id, actor_id())
+            .await
+            .unwrap();
+        let purged = repository
+            .purge_trashed_before(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 3);
+
+        for id in [parent.id, child.id, grandchild.id] {
+            assert!(
+                repository.get_document_summary(id).await.unwrap().is_none(),
+                "document {id} survived the purge"
+            );
+        }
+        assert!(
+            repository
+                .get_document_summary(survivor.id)
+                .await
+                .unwrap()
+                .is_some()
         );
     }
 
