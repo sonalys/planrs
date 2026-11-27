@@ -1218,15 +1218,21 @@ button.folder-icon {
   font-size: 12px;
 }
 
+.page-arrange-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 0 18px;
+}
+
 .page-reorder-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
-  margin-top: 5px;
-  padding: 3px 9px;
+  min-height: 30px;
+  padding: 4px 12px;
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 999px;
   background: transparent;
   color: var(--muted);
   font: inherit;
@@ -1249,36 +1255,98 @@ button.folder-icon {
   outline-offset: 1px;
 }
 
-.page-reorder-toggle[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
 .page-reorder-bar {
   position: sticky;
   top: 52px;
   z-index: 4;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0 0 14px;
-  padding: 8px 10px;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--page) 92%, transparent);
+  gap: 8px 12px;
+  max-width: 620px;
+  margin: 0 auto 16px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--page) 94%, transparent);
+  box-shadow: var(--shadow);
   backdrop-filter: blur(10px);
   color: var(--text);
   font-size: 12px;
 }
 
 .page-reorder-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
+}
+
+.page-reorder-mark {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.page-reorder-mark svg {
+  width: 10px;
+  height: 16px;
+}
+
+.page-reorder-target {
+  max-width: 180px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-reorder-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.page-reorder-action {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.page-reorder-action:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.page-reorder-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.page-reorder-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.page-reorder-delete:hover {
+  color: var(--bad);
 }
 
 .page-reorder-done {
   flex: none;
+  min-height: 32px;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -1286,6 +1354,11 @@ button.folder-icon {
   .page-reorder-done {
     min-height: 44px;
     padding: 6px 12px;
+  }
+
+  .page-reorder-action {
+    width: 44px;
+    height: 44px;
   }
 
   .page-reorder-keys {
@@ -1402,6 +1475,7 @@ button.folder-icon {
 
 .page-properties td:first-child {
   width: 1%;
+  min-width: 180px;
   white-space: nowrap;
 }
 
@@ -1413,7 +1487,18 @@ button.folder-icon {
 
 .page-properties td:nth-child(2) {
   width: 1%;
+  min-width: 104px;
   white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .page-properties td:first-child {
+    min-width: 120px;
+  }
+
+  .page-properties td:nth-child(2) {
+    min-width: 84px;
+  }
 }
 
 /* Name and type size to their content; the value takes what is left and
@@ -1544,9 +1629,32 @@ button.folder-icon {
   color: var(--text);
 }
 
+.property-type-cell {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+}
+
+.property-type-cell > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+/* Reserve the widest type label so switching between the label and the select
+   editor cannot change the column width. */
+.property-type-reserve {
+  visibility: hidden;
+  padding-right: 34px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
 .property-type-label {
   color: var(--muted);
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .property-editor-shell {
@@ -1899,8 +2007,7 @@ tr.property-editing td {
   min-height: 1lh;
 }
 
-/* Reorder mode reserves a full 44px touch lane for each section grip and a
-   top action rail. */
+/* Reorder mode reserves a grip lane without shifting the sections vertically. */
 .page.reordering {
   padding-left: 52px;
 }
@@ -1908,7 +2015,17 @@ tr.property-editing td {
 .page.reordering .page-block {
   --rail-size: 44px;
   --rail-gap: 8px;
-  padding-top: 52px;
+}
+
+.page.reordering .page-block.arrange-active {
+  border-radius: 4px;
+  outline: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  outline-offset: 5px;
+}
+
+.page.reordering .page-block.arrange-active .page-block-drag {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .page-block.view-block {
@@ -3502,46 +3619,6 @@ tr.property-editing td {
   border-radius: 2px;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.page-block-mode-toolbar {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  height: 44px;
-}
-
-.page-block-mode-action {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.page-block-mode-action:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.page-block-mode-action:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.page-block-mode-delete:hover {
-  color: var(--bad);
 }
 
 .check-row {
