@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Icon from './Icon.svelte'
   import { formatTime } from './format'
   import type { DocumentId, UserId } from './ids'
   import type { ActivityPerson, DocumentActivity, WhoAmI } from './types'
@@ -18,10 +17,6 @@
     networkOnline: boolean
     restoreTrashedPage: (id: DocumentId) => Promise<void>
     pageCanWrite: boolean
-    isTemplatePage: boolean
-    hasPageSections: boolean
-    pageReorderMode: boolean
-    togglePageReorderMode: () => void
     activityName: (person: ActivityPerson | null | undefined) => string
     openUserProfile: (userId: UserId | null | undefined) => void
   }
@@ -37,10 +32,6 @@
     networkOnline,
     restoreTrashedPage,
     pageCanWrite,
-    isTemplatePage,
-    hasPageSections,
-    pageReorderMode,
-    togglePageReorderMode,
     activityName,
     openUserProfile,
   }: Props = $props()
@@ -106,16 +97,5 @@
     </span>
   {:else if !pageCanWrite}
     <span class="muted">Read-only</span>
-  {/if}
-  {#if isTemplatePage && pageCanWrite && hasPageSections}
-    <button
-      type="button"
-      class="page-reorder-toggle"
-      aria-pressed={pageReorderMode}
-      onclick={togglePageReorderMode}
-    >
-      <Icon name="grip" />
-      <span>{pageReorderMode ? 'Done arranging' : 'Arrange sections'}</span>
-    </button>
   {/if}
 </div>

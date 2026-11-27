@@ -33,15 +33,25 @@ describe('Page block rails', () => {
     pageElement.remove()
   })
 
-  it('gives mode actions a full touch target', async () => {
-    await page.viewport(414, 896)
+  it('centers the arrange control and keeps bar actions compact', async () => {
+    await page.viewport(1024, 768)
+    const row = document.createElement('div')
+    row.className = 'page-arrange-row'
+    const toggle = document.createElement('button')
+    toggle.className = 'page-reorder-toggle'
+    toggle.textContent = 'Arrange sections'
+    row.append(toggle)
+    document.body.append(row)
+
+    expect(getComputedStyle(row).justifyContent).toBe('center')
+    expect(rect(toggle).height).toBeGreaterThanOrEqual(30)
+    row.remove()
+
     const action = document.createElement('button')
-    action.className = 'page-block-mode-action'
+    action.className = 'page-reorder-action'
     document.body.append(action)
-
-    expect(rect(action).width).toBeGreaterThanOrEqual(44)
-    expect(rect(action).height).toBeGreaterThanOrEqual(44)
-
+    expect(rect(action).width).toBeGreaterThanOrEqual(32)
+    expect(rect(action).height).toBeGreaterThanOrEqual(32)
     action.remove()
   })
 

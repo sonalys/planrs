@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import PageSectionsHarness from '../test/PageSectionsHarness.svelte'
 import { trySectionId } from './ids'
 import { SECTION_COMMANDS } from './sectionCommands'
@@ -22,12 +22,13 @@ const heading: PageSectionEntry = {
 
 const commands = SECTION_COMMANDS.slice(0, 3)
 
-function renderHarness(initialIndex: number) {
+function renderHarness(initialIndex: number, overrides: Record<string, unknown> = {}) {
   render(PageSectionsHarness, {
     sections: [heading],
     newSectionAfterKey: heading.id,
     commands,
     initialIndex,
+    ...overrides,
   })
 }
 
@@ -49,5 +50,15 @@ describe('PageSections command menu binding', () => {
     await fireEvent.mouseEnter(menuButtons()[1])
     expect(screen.getByTestId('index')).toHaveTextContent('1')
     expect(menuButtons()[1]).toHaveClass('active')
+  })
+
+  it('offers the arrange entry point for writable pages', async () => {
+    const onToggleArrange = vi.fn()
+    renderHarness(0, { onToggleArrange })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Arrange sections/ }),
+    )
+    expect(onToggleArrange).toHaveBeenCalledOnce()
   })
 })

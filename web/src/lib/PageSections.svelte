@@ -2,12 +2,14 @@
   import type { ComponentProps, Snippet } from 'svelte'
   import type * as Y from 'yjs'
   import ChecklistBlock from './ChecklistBlock.svelte'
+  import Icon from './Icon.svelte'
   import RemoteTextSelection from './RemoteTextSelection.svelte'
   import TableBlock from './TableBlock.svelte'
   import ViewTableBlock from './ViewTableBlock.svelte'
   import type { Draft } from './draft.svelte'
   import type { ChecklistItemState } from './checklist'
-  import type { ColumnId, DocumentId, TableRowKey } from './ids'
+  import { trySectionId } from './ids'
+  import type { ColumnId, DocumentId, SectionId, TableRowKey } from './ids'
   import type { PageReference } from './references'
   import type { SectionCommand, SectionCommandId } from './sectionCommands'
   import { preserveTextSelection } from './textSelection'
@@ -26,6 +28,8 @@
     viewTableSourceId: DocumentId | null
     pageCanWrite: boolean
     pageReorderMode: boolean
+    arrangeActiveSection: string | null
+    arrangeActiveEntry: PageSectionEntry | null
     checklistItems: ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
     checklistSupported: ChecklistProps['supported']
@@ -65,7 +69,6 @@
     collabDoc: Y.Doc | null
     editorSectionCommands: SectionCommand[]
     availableNewSectionCommands: () => SectionCommand[]
-    modeActions: Snippet<[string, boolean?]>
     rail: Snippet<[string]>
     dropzone: Snippet<[number]>
     tableColumnEditor: Snippet<[]>
@@ -134,6 +137,8 @@
     ) => Promise<void>
     toggleChecklist: (item: ChecklistItemState) => Promise<void>
     togglePageReorderMode: () => void
+    openViewSourceEditor: (id: SectionId) => void
+    confirmRemoveSection: (key: string) => void
     updateRichTextReferences: (
       key: string,
       references: PageReference[],
@@ -145,6 +150,8 @@
     viewTableSourceId,
     pageCanWrite,
     pageReorderMode,
+    arrangeActiveSection,
+    arrangeActiveEntry,
     checklistItems,
     checklistDraft,
     checklistSupported,
@@ -184,7 +191,6 @@
     collabDoc,
     editorSectionCommands,
     availableNewSectionCommands,
-    modeActions,
     rail,
     dropzone,
     tableColumnEditor,
@@ -227,6 +233,8 @@
     setHeadingLevel,
     toggleChecklist,
     togglePageReorderMode,
+    openViewSourceEditor,
+    confirmRemoveSection,
     updateRichTextReferences,
   }: Props = $props()
 
@@ -236,26 +244,81 @@
 </script>
 
 
-{#if pageReorderMode}
-  <div
-    class="page-reorder-bar"
-    role="region"
-    aria-label="Section arrangement"
-  >
-    <span class="page-reorder-hint">
-      Drag a section by its grip.
-      <span class="muted page-reorder-keys">
-        Alt+↑/↓ also moves sections.
-      </span>
-    </span>
-    <button
-      type="button"
-      class="secondary small page-reorder-done"
-      onclick={togglePageReorderMode}
+{#if pageCanWrite && pageSections.length > 0}
+  {#if pageReorderMode}
+    <div
+      class="page-reorder-bar"
+      role="region"
+      aria-label="Section arrangement"
     >
-      Done
-    </button>
-  </div>
+      <span class="page-reorder-hint">
+        <span class="page-reorder-mark">
+          <Icon name="grip" />
+        </span>
+        <span>Drag a grip to reorder.</span>
+        <span class="muted page-reorder-keys">
+          Alt+↑/↓ moves the active section.
+        </span>
+      </span>
+      <span
+        class="page-reorder-target"
+        title={arrangeActiveEntry ? pageSectionLabel(arrangeActiveEntry) : ''}
+      >
+        {arrangeActiveEntry
+          ? pageSectionLabel(arrangeActiveEntry)
+          : 'Choose a section'}
+      </span>
+      <div class="page-reorder-actions">
+        {#if arrangeActiveEntry?.type === 'view'}
+          <button
+            type="button"
+            class="page-reorder-action"
+            title="Change linked source"
+            aria-label="Change linked source"
+            onclick={() => {
+              if (!arrangeActiveSection) return
+              const id = trySectionId(arrangeActiveSection)
+              if (id) openViewSourceEditor(id)
+            }}
+          >
+            <Icon name="clip" />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="page-reorder-action page-reorder-delete"
+          title="Delete section"
+          aria-label="Delete section"
+          disabled={!arrangeActiveSection}
+          onclick={() => {
+            if (arrangeActiveSection) {
+              confirmRemoveSection(arrangeActiveSection)
+            }
+          }}
+        >
+          <Icon name="trash" />
+        </button>
+        <button
+          type="button"
+          class="secondary small page-reorder-done"
+          onclick={togglePageReorderMode}
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  {:else}
+    <div class="page-arrange-row">
+      <button
+        type="button"
+        class="page-reorder-toggle"
+        onclick={togglePageReorderMode}
+      >
+        <Icon name="grip" />
+        <span>Arrange sections</span>
+      </button>
+    </div>
+  {/if}
 {/if}
 {#each pageSections as section, index (section.id)}
   {@render dropzone(index)}
@@ -265,6 +328,8 @@
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}
       class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
@@ -281,6 +346,7 @@
       <div
         class="page-block-content"
         data-focus-key={section.id}
+        inert={pageReorderMode}
       >
         <ChecklistBlock
           items={checklistItems}
@@ -336,12 +402,13 @@
           editorPanel={checklistEntryEditorPanel}
         />
     </div>
-    {@render modeActions(section.id, section.type === 'view')}
     </section>
   {:else if section.type === 'view'}
     <section
       class="block table-block page-block view-block"
       class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
@@ -355,7 +422,11 @@
       }}
     >
       {@render rail(section.id)}
-      <div class="page-block-content" data-focus-key={section.id}>
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
         <ViewTableBlock
           table={viewDataTable}
           config={viewTableConfig}
@@ -363,12 +434,13 @@
           error={viewTableError}
         />
       </div>
-      {@render modeActions(section.id, section.type === 'view')}
     </section>
   {:else if section.type === 'table'}
     <section
       class="block table-block page-block"
       class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
@@ -382,7 +454,11 @@
       }}
     >
       {@render rail(section.id)}
-      <div class="page-block-content" data-focus-key={section.id}>
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
         <TableBlock
           table={dataTable}
           pageCanWrite={pageCanWrite}
@@ -406,7 +482,6 @@
           onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
         />
       </div>
-      {@render modeActions(section.id)}
       {@render tableColumnEditor()}
       {@render tableCellSetup()}
     </section>
@@ -418,6 +493,8 @@
     <section
       class="block heading-block page-block"
       class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
@@ -431,7 +508,7 @@
       }}
     >
       {@render rail(section.id)}
-      <div class="page-block-content">
+      <div class="page-block-content" inert={pageReorderMode}>
         <div class="heading-editor" data-focus-key={section.id}>
           <div
             class={`heading-field level-${headingLevel}`}
@@ -554,12 +631,14 @@
           {/if}
         </div>
       </div>
-      {@render modeActions(section.id)}
     </section>
   {:else}
     <section
       class="block text-block page-block"
       class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => {
@@ -572,7 +651,7 @@
       }}
     >
       {@render rail(section.id)}
-      <div class="page-block-content">
+      <div class="page-block-content" inert={pageReorderMode}>
       <div
         class="section-editor"
         data-focus-key={section.id}
@@ -624,10 +703,9 @@
         {/await}
       </div>
       </div>
-      {@render modeActions(section.id)}
     </section>
   {/if}
-  {#if newSectionAfterKey === section.id}
+  {#if newSectionAfterKey === section.id && !pageReorderMode}
     <div class="block new-block-draft">
       <input
         class="new-block-input"

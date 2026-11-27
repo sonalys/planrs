@@ -42,10 +42,6 @@ function metaProps(overrides: Partial<MetaProps> = {}): MetaProps {
     networkOnline: true,
     restoreTrashedPage: vi.fn(),
     pageCanWrite: true,
-    isTemplatePage: true,
-    hasPageSections: true,
-    pageReorderMode: false,
-    togglePageReorderMode: vi.fn(),
     activityName: (person: ActivityPerson | null | undefined) =>
       person?.username ?? 'Unknown',
     openUserProfile: vi.fn(),
@@ -78,15 +74,6 @@ describe('PageMeta', () => {
     expect(screen.getByText('This page is read-only.')).toBeVisible()
     await fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
     expect(restoreTrashedPage).toHaveBeenCalledOnce()
-  })
-
-  it('shows the arrangement toggle for writable template pages', async () => {
-    const togglePageReorderMode = vi.fn()
-    render(PageMeta, metaProps({ togglePageReorderMode }))
-
-    const toggle = screen.getByRole('button', { name: /Arrange sections/ })
-    await fireEvent.click(toggle)
-    expect(togglePageReorderMode).toHaveBeenCalledOnce()
   })
 })
 

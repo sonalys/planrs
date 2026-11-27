@@ -10,6 +10,7 @@
     newSectionAfterKey: string | null
     commands?: SectionCommand[]
     initialIndex?: number
+    onToggleArrange?: () => void
   }
 
   let {
@@ -17,6 +18,7 @@
     newSectionAfterKey,
     commands = [],
     initialIndex = 0,
+    onToggleArrange,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -30,7 +32,6 @@
   type HarnessProps = Omit<
     PageSectionsProps,
     | 'newSectionMenuIndex'
-    | 'modeActions'
     | 'rail'
     | 'dropzone'
     | 'tableColumnEditor'
@@ -45,6 +46,8 @@
     viewTableSourceId: null,
     pageCanWrite: true,
     pageReorderMode: false,
+    arrangeActiveSection: null,
+    arrangeActiveEntry: null,
     checklistItems: [],
     checklistDraft: null,
     checklistSupported: false,
@@ -123,12 +126,14 @@
     scheduleSectionSave: () => {},
     setHeadingLevel: async () => {},
     toggleChecklist: async () => {},
-    togglePageReorderMode: () => {},
+    // svelte-ignore state_referenced_locally
+    togglePageReorderMode: onToggleArrange ?? (() => {}),
+    openViewSourceEditor: () => {},
+    confirmRemoveSection: () => {},
     updateRichTextReferences: () => {},
   }
 </script>
 
-{#snippet modeActions(_key: string, _view?: boolean)}{/snippet}
 {#snippet rail(_key: string)}{/snippet}
 {#snippet dropzone(_index: number)}{/snippet}
 {#snippet tableColumnEditor()}{/snippet}
@@ -139,7 +144,6 @@
 <PageSections
   {...pageProps}
   bind:newSectionMenuIndex
-  {modeActions}
   {rail}
   {dropzone}
   {tableColumnEditor}

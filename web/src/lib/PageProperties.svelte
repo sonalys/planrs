@@ -12,6 +12,11 @@
     value: type,
     label: type,
   }))
+  const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
+    (widest, option) =>
+      option.label.length > widest.length ? option.label : widest,
+    '',
+  )
 
   interface Props {
     properties: Array<[string, unknown]>
@@ -149,6 +154,7 @@
                   class="property-name-input"
                   data-property-name-input={name}
                   bind:value={propertyNameDraft}
+                  size={Math.max(1, name.length)}
                   aria-label={`Property name ${name}`}
                   onfocusout={(event) => {
                     const related = event.relatedTarget as
@@ -185,20 +191,27 @@
               {/if}
             </td>
             <td>
-              {#if editingProperty === name && pageCanWrite}
-                <Select
-                  ariaLabel={`Type of ${name}`}
-                  value={entry.type}
-                  options={PROPERTY_TYPE_OPTIONS}
-                  onchange={(value) =>
-                    void changePropertyType(
-                      name,
-                      value as PropertyType,
-                    )}
-                />
-              {:else}
-                <span class="property-type-label">{entry.type}</span>
-              {/if}
+              <span class="property-type-cell">
+                <span class="property-type-reserve" aria-hidden="true">
+                  {PROPERTY_TYPE_RESERVE}
+                </span>
+                {#if editingProperty === name && pageCanWrite}
+                  <Select
+                    ariaLabel={`Type of ${name}`}
+                    value={entry.type}
+                    options={PROPERTY_TYPE_OPTIONS}
+                    onchange={(value) =>
+                      void changePropertyType(
+                        name,
+                        value as PropertyType,
+                      )}
+                  />
+                {:else}
+                  <span class="property-type-label" title={entry.type}>
+                    {entry.type}
+                  </span>
+                {/if}
+              </span>
             </td>
             <td class="property-value-cell">
               {#if editingProperty === name && pageCanWrite}
@@ -260,6 +273,7 @@
             <td>
               <input
                 bind:value={newPropertyName}
+                size="1"
                 placeholder="Name"
                 aria-label="New property name"
                 onkeydown={(event) => {
@@ -271,14 +285,19 @@
               />
             </td>
             <td>
-              <Select
-                ariaLabel="New property type"
-                variant="inline"
-                value={newPropertyType}
-                options={PROPERTY_TYPE_OPTIONS}
-                onchange={(value) =>
-                  (newPropertyType = value as PropertyType)}
-              />
+              <span class="property-type-cell">
+                <span class="property-type-reserve" aria-hidden="true">
+                  {PROPERTY_TYPE_RESERVE}
+                </span>
+                <Select
+                  ariaLabel="New property type"
+                  variant="inline"
+                  value={newPropertyType}
+                  options={PROPERTY_TYPE_OPTIONS}
+                  onchange={(value) =>
+                    (newPropertyType = value as PropertyType)}
+                />
+              </span>
             </td>
             <td class="property-value-cell">
               {#if newPropertyType === 'reference'}
