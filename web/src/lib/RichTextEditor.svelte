@@ -1993,8 +1993,13 @@
         detail.clientY,
       )
     }
+    const selectAllContent = () => {
+      if (!editor) return
+      editor.chain().focus().selectAll().run()
+    }
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
+    editorElement.addEventListener('planrs-select-all', selectAllContent)
     ready = true
     reportReferences()
     if (collaboration) {
@@ -2005,6 +2010,7 @@
       colorOpen = false
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
+      editorElement?.removeEventListener('planrs-select-all', selectAllContent)
       editor?.destroy()
       editor = null
     }

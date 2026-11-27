@@ -62,6 +62,20 @@ describe('RichTextEditor', () => {
     expect(onEnterAtEnd).not.toHaveBeenCalled()
   })
 
+  it('selects its own content when the page asks for a contained select all', async () => {
+    const { editor } = await setup({ value: 'Hello world' })
+    const content = editor
+      .closest('.rich-text-section')
+      ?.querySelector('.rich-text-content')
+    if (!content) throw new Error('editor content missing')
+
+    content.dispatchEvent(new Event('planrs-select-all', { bubbles: true }))
+
+    await waitFor(() => {
+      expect(window.getSelection()?.toString()).toContain('Hello world')
+    })
+  })
+
   it('emits resolved inline reference labels for CRDT persistence', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000099')
     const onchange = vi.fn()

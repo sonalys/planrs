@@ -176,6 +176,58 @@ function textNodesWithoutOverlays(root: HTMLElement): Text[] {
   return nodes
 }
 
+const SELECT_ALL_CONTAINER_SELECTOR =
+  '.table-cell, .check-row, .rich-text-section'
+
+export interface SelectAllScope {
+  /** The focusable block that owns the selection. */
+  container: HTMLElement
+  /** The rich text editor to select through, when the block has one. */
+  editor: HTMLElement | null
+  /** Rendered content to select directly when there is no editor. */
+  rangeRoot: HTMLElement
+}
+
+/**
+ * Resolve which block Ctrl/Cmd+A should select when focus sits on a cell, a
+ * checklist entry, or a text section chrome element rather than inside a text
+ * field. Selecting the block instead of the page keeps copy and cut local to
+ * the item the user is working in.
+ */
+export function selectAllScope(
+  target: EventTarget | null,
+): SelectAllScope | null {
+  if (!(target instanceof Element)) return null
+  const container = target.closest<HTMLElement>(SELECT_ALL_CONTAINER_SELECTOR)
+  if (!container) return null
+  const editor = container.querySelector<HTMLElement>('.rich-text-content')
+  if (editor) return { container, editor, rangeRoot: editor }
+  const content =
+    container.querySelector<HTMLElement>(
+      '.check-label-editor, .table-cell-content',
+    ) ?? container
+  return { container, editor: null, rangeRoot: content }
+}
+
+/**
+ * Select the text rendered inside a block, skipping remote selection overlays
+ * and editor chrome. Returns false when the block has no selectable text.
+ */
+export function selectAllWithin(root: HTMLElement): boolean {
+  const selection = window.getSelection()
+  if (!selection) return false
+  const nodes = textNodesWithoutOverlays(root)
+  const first = nodes[0]
+  const last = nodes[nodes.length - 1]
+  if (!first || !last) return false
+  const range = document.createRange()
+  range.setStart(first, 0)
+  range.setEnd(last, last.data.length)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  return true
+}
+
 function rangeForOffsets(
   root: HTMLElement,
   start: number,
