@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   mapTextOffset,
   preserveTextSelection,
+  selectAllScope,
+  selectAllWithin,
   selectionOffsetWithin,
   withoutRemoteOverlays,
 } from './textSelection'
@@ -116,5 +118,101 @@ describe('selection text offsets', () => {
     if (!(text instanceof Text)) throw new Error('text missing')
     expect(selectionOffsetWithin(root, text, 4)).toBe(4)
     root.remove()
+  })
+})
+
+describe('contained select all', () => {
+  function scopeFor(scope: ReturnType<typeof selectAllScope>) {
+    if (!scope) throw new Error('scope missing')
+    return scope
+  }
+
+  it('resolves a table cell from any element inside it', () => {
+    const cell = document.createElement('div')
+    cell.className = 'table-cell'
+    cell.innerHTML = '<span class="property-display">In progress</span>'
+    const display = cell.querySelector('.property-display')
+    document.body.appendChild(cell)
+
+    const scope = scopeFor(selectAllScope(display))
+    expect(scope.container).toBe(cell)
+    expect(scope.editor).toBeNull()
+    expect(scope.rangeRoot).toBe(cell)
+
+    cell.remove()
+  })
+
+  it('resolves a checklist entry label from its checkbox', () => {
+    const row = document.createElement('div')
+    row.className = 'check-row'
+    row.innerHTML =
+      '<input type="checkbox" />' +
+      '<div class="check-label-editor"><div>Write tests</div></div>'
+    const checkbox = row.querySelector('input')
+    document.body.appendChild(row)
+
+    const scope = scopeFor(selectAllScope(checkbox))
+    expect(scope.container).toBe(row)
+    expect(scope.editor).toBeNull()
+    expect(scope.rangeRoot).toBe(row.querySelector('.check-label-editor'))
+
+    row.remove()
+  })
+
+  it('prefers the rich text editor in a section', () => {
+    const section = document.createElement('div')
+    section.className = 'rich-text-section'
+    section.innerHTML =
+      '<div class="rich-text-toolbar"><button type="button">B</button></div>' +
+      '<div class="rich-text-content"><p>Section body</p></div>'
+    const toolbarButton = section.querySelector('button')
+    document.body.appendChild(section)
+
+    const scope = scopeFor(selectAllScope(toolbarButton))
+    expect(scope.container).toBe(section)
+    expect(scope.editor).toBe(section.querySelector('.rich-text-content'))
+
+    section.remove()
+  })
+
+  it('selects only the cell text and ignores remote overlays', () => {
+    const cell = document.createElement('div')
+    cell.className = 'table-cell'
+    cell.innerHTML =
+      '<div class="remote-text-selections">Remote cursor</div>' +
+      '<span class="property-display">In progress</span>'
+    document.body.appendChild(cell)
+
+    expect(selectAllWithin(cell)).toBe(true)
+    expect(window.getSelection()?.toString()).toBe('In progress')
+
+    window.getSelection()?.removeAllRanges()
+    cell.remove()
+  })
+
+  it('selects only the checklist label text', () => {
+    const row = document.createElement('div')
+    row.className = 'check-row'
+    row.innerHTML =
+      '<input type="checkbox" />' +
+      '<div class="check-label-editor"><div>Write tests</div></div>'
+    document.body.appendChild(row)
+    const scope = scopeFor(selectAllScope(row.querySelector('input')))
+
+    expect(selectAllWithin(scope.rangeRoot)).toBe(true)
+    expect(window.getSelection()?.toString()).toBe('Write tests')
+
+    window.getSelection()?.removeAllRanges()
+    row.remove()
+  })
+
+  it('does not claim select all outside a cell, entry, or text section', () => {
+    const heading = document.createElement('input')
+    heading.className = 'heading-input'
+    document.body.appendChild(heading)
+
+    expect(selectAllScope(heading)).toBeNull()
+
+    heading.remove()
   })
 })

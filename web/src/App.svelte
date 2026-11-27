@@ -120,6 +120,8 @@
   import { sameValue } from './lib/equality'
   import {
     preserveTextSelection,
+    selectAllScope,
+    selectAllWithin,
     selectionOffsetWithin,
     withoutRemoteOverlays,
   } from './lib/textSelection'
@@ -9922,6 +9924,45 @@
     selectAllItems()
   }
 
+  function isTextEntryTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false
+    const input = target.closest('input')
+    if (input instanceof HTMLInputElement) {
+      // Checkboxes and radios have no text of their own; Ctrl+A on one should
+      // fall through to the checklist entry that contains it.
+      return input.type !== 'checkbox' && input.type !== 'radio'
+    }
+    return (
+      target.closest('textarea, [contenteditable="true"]') !== null
+    )
+  }
+
+  /**
+   * Keep Ctrl/Cmd+A local to the block under the caret. Cells, checklist
+   * entries, and text sections contain their own text, so select just that
+   * content instead of the whole page. Mouse drags are untouched, which keeps
+   * cross-section and heading selections working.
+   */
+  function handleTextSelectAll(event: KeyboardEvent): void {
+    if (!(event.metaKey || event.ctrlKey)) return
+    if (event.altKey || event.shiftKey) return
+    if (event.key.toLowerCase() !== 'a') return
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (isTextEntryTarget(target)) return
+    const scope = selectAllScope(target)
+    if (!scope) return
+    event.preventDefault()
+    if (scope.editor) {
+      scope.editor.focus()
+      scope.editor.dispatchEvent(
+        new Event('planrs-select-all', { bubbles: true }),
+      )
+      return
+    }
+    selectAllWithin(scope.rangeRoot)
+  }
+
   function handlePageClick(
     event: MouseEvent,
     pageId: DocumentId,
@@ -11910,6 +11951,8 @@
   }}
   onkeydown={(event) => {
     handleSidebarKeydown(event)
+    if (event.defaultPrevented) return
+    handleTextSelectAll(event)
     if (event.defaultPrevented) return
     if (event.key === 'Escape') {
       if (mobileSidebarOpen) {
