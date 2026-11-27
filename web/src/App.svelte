@@ -15187,11 +15187,25 @@
         </p>
       </div>
       <button
-        class="secondary small settings-back"
+        type="button"
+        class="settings-back"
+        title="Back to workspace"
         onclick={closeSettings}
-        aria-label="Back to workspace"
       >
-        ← Back
+        <svg
+          viewBox="0 0 24 24"
+          width="12"
+          height="12"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M19 12H5M11 18l-6-6 6-6" />
+        </svg>
+        <span>Back</span>
       </button>
     </header>
     <div class="settings-tabs" role="tablist" aria-label="Settings sections">

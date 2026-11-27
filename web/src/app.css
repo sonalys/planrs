@@ -5598,8 +5598,28 @@ button:disabled {
 }
 
 .settings-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
   flex: none;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1;
   white-space: nowrap;
+}
+
+.settings-back:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.settings-back svg {
+  display: block;
+  flex: 0 0 auto;
 }
 
 .settings-page .settings-tabs {
