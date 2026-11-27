@@ -125,6 +125,7 @@
     selectAllScope,
     selectAllSelectionScope,
     selectAllWithin,
+    selectStartScope,
     selectionOffsetWithin,
     withoutRemoteOverlays,
   } from './lib/textSelection'
@@ -10141,6 +10142,23 @@
     applySelectAllScope(scope)
   }
 
+  /**
+   * Native select-all starts a selection at the document root. Catch that
+   * before the browser paints the whole page, then apply the contained
+   * selection immediately. Falling back to the selectionchange clamp would
+   * flash the full-page highlight before the contained selection appears.
+   */
+  function handleSelectStart(event: Event): void {
+    const scope = selectStartScope(
+      event.target,
+      document.activeElement,
+      pointerSelectAllContainer,
+    )
+    if (!scope) return
+    event.preventDefault()
+    applySelectAllScope(scope)
+  }
+
   function handlePageClick(
     event: MouseEvent,
     pageId: DocumentId,
@@ -11157,6 +11175,7 @@
       pointerSelectAllContainer =
         selectAllScope(event.target)?.container ?? null
     }
+    const selectStartListener = (event: Event) => handleSelectStart(event)
     const resizeListener = () => handleWindowResize()
     const storageListener = (event: StorageEvent) => {
       if (event.key !== 'planrs:offline:session') return
@@ -11185,6 +11204,7 @@
     document.addEventListener('focusin', focusInListener)
     document.addEventListener('focusout', focusOutListener)
     document.addEventListener('selectionchange', selectionChangeListener)
+    document.addEventListener('selectstart', selectStartListener, true)
     // Keep the WASM authorization model subscribed to authoritative relation
     // snapshots even when no document is open.
     const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
@@ -11283,6 +11303,7 @@
       document.removeEventListener('focusin', focusInListener)
       document.removeEventListener('focusout', focusOutListener)
       document.removeEventListener('selectionchange', selectionChangeListener)
+      document.removeEventListener('selectstart', selectStartListener, true)
       unsubscribeAccess()
       unsubscribeConnection()
       if (historyTimer) clearTimeout(historyTimer)

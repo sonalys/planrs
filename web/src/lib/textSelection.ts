@@ -242,6 +242,24 @@ export function selectAllSelectionScope(
 }
 
 /**
+ * Resolve the block to keep when a native selection starts outside it. A
+ * select-all starts at the document root instead of the text node the user
+ * pressed, so intercepting it here prevents the browser from ever applying the
+ * whole-page highlight before we swap in the contained selection.
+ */
+export function selectStartScope(
+  target: EventTarget | Node | null,
+  active: EventTarget | Node | null,
+  pressed: EventTarget | Node | null,
+): SelectAllScope | null {
+  const container =
+    selectAllScope(active)?.container ?? selectAllScope(pressed)?.container
+  if (!container) return null
+  if (target instanceof Node && container.contains(target)) return null
+  return selectAllScope(container)
+}
+
+/**
  * Select the text rendered inside a block, skipping remote selection overlays
  * and editor chrome. Returns false when the block has no selectable text.
  */
