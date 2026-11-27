@@ -19,7 +19,7 @@
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
   import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
-  import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
+  import { Plugin, PluginKey, Selection, type EditorState } from '@tiptap/pm/state'
   import {
     Decoration,
     DecorationSet,
@@ -62,6 +62,14 @@
   } from './sectionCommands'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
+
+  /**
+   * Opening the mobile keyboard can make the browser collapse the DOM
+   * selection to the start of the editor. ProseMirror reports that as a normal
+   * selection change, so the tap that placed the caret needs a short-lived
+   * guard that puts the caret back.
+   */
+  const KEYBOARD_CARET_GUARD_MS = 2000
 
   const PENCIL_ICON =
     '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>'
@@ -819,6 +827,11 @@
   let syncing = false
   let pendingExternalValue: string | null = null
   let bubblePointerDown = false
+  let keyboardCaretGuard: {
+    doc: ProseMirrorNode
+    position: number | null
+    until: number
+  } | null = null
 
   function isActive(name: string): boolean {
     revision
@@ -844,6 +857,71 @@
     if (!editor) return
     action(editor)
     revision += 1
+  }
+
+  /**
+   * Remember the caret a tap will place. The guard is armed on pointerdown and
+   * focus, then tracks the latest collapsed caret ProseMirror reads.
+   */
+  function armKeyboardCaretGuard(current: Editor | null = editor): void {
+    if (keyboardCaretGuard && Date.now() < keyboardCaretGuard.until) return
+    if (!current) return
+    keyboardCaretGuard = {
+      doc: current.state.doc,
+      position: null,
+      until: Date.now() + KEYBOARD_CARET_GUARD_MS,
+    }
+  }
+
+  function clearKeyboardCaretGuard(): void {
+    keyboardCaretGuard = null
+  }
+
+  /** The first caret position the editor accepts, for any block structure. */
+  function documentStartPosition(state: EditorState): number {
+    return Selection.near(state.doc.resolve(0), 1).from
+  }
+
+  /**
+   * Restore the caret when the browser resets the selection to the start of
+   * the editor while the software keyboard opens, without fighting typing,
+   * remote edits, or deliberate caret moves.
+   */
+  function trackKeyboardCaret(current: Editor): void {
+    const guard = keyboardCaretGuard
+    if (!guard) return
+    if (Date.now() > guard.until) {
+      keyboardCaretGuard = null
+      return
+    }
+    if (current.state.doc !== guard.doc) {
+      keyboardCaretGuard = null
+      return
+    }
+    if (current.view.composing) return
+    const { selection } = current.state
+    if (!selection.empty) {
+      keyboardCaretGuard = null
+      return
+    }
+    const start = documentStartPosition(current.state)
+    if (selection.from > start) {
+      guard.position = selection.from
+      return
+    }
+    if (guard.position === null) return
+    const position = Math.min(
+      guard.position,
+      Math.max(start, current.state.doc.content.size - 1),
+    )
+    queueMicrotask(() => {
+      if (!editor || editor !== current) return
+      if (!current.isFocused || current.view.composing) return
+      if (current.state.doc !== guard.doc) return
+      const { selection: next } = current.state
+      if (!next.empty || next.from > start) return
+      current.commands.setTextSelection(position)
+    })
   }
 
   function focusInput(node: HTMLInputElement): void {
@@ -1744,6 +1822,37 @@
               event as ClipboardEvent,
               true,
             ),
+          pointerdown: () => {
+            // A new gesture re-arms the guard so the caret placed by a tap is
+            // remembered even when the editor already had focus.
+            clearKeyboardCaretGuard()
+            armKeyboardCaretGuard()
+            return false
+          },
+          pointerup: (view, event) => {
+            if (event.button !== 0 || !view.state.selection.empty) {
+              return false
+            }
+            const guard = keyboardCaretGuard
+            if (
+              !guard ||
+              guard.position !== null ||
+              guard.doc !== view.state.doc ||
+              !view.hasFocus()
+            ) {
+              return false
+            }
+            // The selection change may not have reached ProseMirror yet, so
+            // fall back to the tapped coordinates.
+            const coords = view.posAtCoords({
+              left: event.clientX,
+              top: event.clientY,
+            })
+            if (coords && coords.pos > documentStartPosition(view.state)) {
+              guard.position = coords.pos
+            }
+            return false
+          },
         },
         handlePaste: (view, event, slice) => {
           const data = event.clipboardData
@@ -1788,6 +1897,7 @@
           return false
         },
         handleKeyDown: (view, event) => {
+          clearKeyboardCaretGuard()
           if (
             !referenceOpen &&
             !event.ctrlKey &&
@@ -2026,8 +2136,12 @@
             else referenceQuery = text.slice(1)
           }
         }
+        trackKeyboardCaret(current)
       },
-      onFocus: () => onfocus?.(),
+      onFocus: ({ editor: current }) => {
+        armKeyboardCaretGuard(current)
+        onfocus?.()
+      },
       onBlur: ({ editor: current }) => {
         if (
           pendingExternalValue !== null &&
