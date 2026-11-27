@@ -1582,7 +1582,6 @@ tr.property-editing td {
   align-items: center;
   justify-content: space-between;
   width: var(--rail-size);
-  padding-bottom: 8px;
 }
 
 .page-block-content {
@@ -1842,10 +1841,21 @@ tr.property-editing td {
 }
 
 .page-block-drag {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 24px;
+  align-items: start;
+  /* The whole lane beside a section is draggable, not just a small grip at
+     the top. */
+  background: var(--sidebar);
   cursor: grab;
 }
 
 .page-block-add {
+  position: absolute;
+  bottom: 8px;
+  left: 0;
   justify-items: center;
   align-items: center;
   cursor: pointer;
@@ -1870,7 +1880,8 @@ tr.property-editing td {
 }
 
 .page-block-drag:hover {
-  background: var(--hover);
+  background: var(--sidebar);
+  color: var(--text);
 }
 
 .page-block-drag:active {
@@ -3664,7 +3675,7 @@ tr.property-editing td {
   padding: 0;
   border: 0;
   border-radius: 4px;
-  background: transparent;
+  background: var(--sidebar);
   color: var(--muted);
   cursor: grab;
   opacity: 0;
@@ -3673,20 +3684,20 @@ tr.property-editing td {
 
 .table-row-drag-outside {
   position: absolute;
-  top: 50%;
+  top: 0;
+  bottom: 0;
   left: calc(-1 * var(--row-handle-gutter));
   z-index: 3;
-  transform: translateY(-50%);
+  /* Sit flush against the row's left edge and span its full height, like the
+     contents tab does against the sidebar. */
+  width: var(--row-handle-gutter);
+  height: auto;
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-radius: 5px 0 0 5px;
   /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
      even though the pointer is outside the table row. */
   pointer-events: auto;
-}
-
-.table-row-drag-outside::before {
-  content: '';
-  position: absolute;
-  inset-block: -2px;
-  inset-inline: 0;
 }
 
 .table-row-drag-outside:hover {
@@ -3694,7 +3705,6 @@ tr.property-editing td {
 }
 
 .data-table tbody tr:hover .table-row-drag,
-.data-table tbody tr:focus-within .table-row-drag,
 .data-table tbody tr.dragging .table-row-drag,
 .table-row-drag:focus-visible {
   opacity: 1;
@@ -3702,7 +3712,7 @@ tr.property-editing td {
 }
 
 .table-row-drag:hover {
-  background: var(--hover);
+  background: var(--sidebar);
   color: var(--text);
 }
 
