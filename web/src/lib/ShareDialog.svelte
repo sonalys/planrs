@@ -142,80 +142,82 @@
       ×
     </button>
   </div>
-  {#if error}
-    <p class="error">{error}</p>
-  {/if}
-  {#if notice}
-    <p class="muted small">{notice}</p>
-  {/if}
-  {#if shareTarget.kind === 'document'}
-    <section class="share-section" aria-labelledby="share-owner-title">
-      <h3 id="share-owner-title">Owner</h3>
-      <div class="share-row">
-        <div class="user-identity">
-          <strong>{ownerName}</strong>
-          <span class="muted small">
-            Always can edit. Transfer ownership to another member.
-          </span>
+  <div class="share-body">
+    {#if error}
+      <p class="error">{error}</p>
+    {/if}
+    {#if notice}
+      <p class="muted small">{notice}</p>
+    {/if}
+    {#if shareTarget.kind === 'document'}
+      <section class="share-section" aria-labelledby="share-owner-title">
+        <h3 id="share-owner-title">Owner</h3>
+        <div class="share-row">
+          <div class="user-identity">
+            <strong>{ownerName}</strong>
+            <span class="muted small">
+              Always can edit. Transfer ownership to another member.
+            </span>
+          </div>
+          <div class="share-owner-picker">
+            <SearchPicker
+              value={null}
+              options={ownerOptions}
+              placeholder="Transfer owner…"
+              searchPlaceholder="Search by name"
+              ariaLabel="Transfer owner"
+              emptyLabel="No matching people."
+              disabled={saving || users.length === 0}
+              onchange={(id) => onOwnerChange(id as UserId)}
+            />
+          </div>
         </div>
-        <div class="share-owner-picker">
-          <SearchPicker
-            value={null}
-            options={ownerOptions}
-            placeholder="Transfer owner…"
-            searchPlaceholder="Search by name"
-            ariaLabel="Transfer owner"
-            emptyLabel="No matching people."
-            disabled={saving || users.length === 0}
-            onchange={(id) => onOwnerChange(id as UserId)}
-          />
-        </div>
+      </section>
+    {/if}
+    {#if inheritedRows.length > 0}
+      <section class="share-section" aria-labelledby="share-inherited-title">
+        <h3 id="share-inherited-title">Inherited from folders</h3>
+        <ul class="share-list">
+          {#each inheritedRows as row (row.key)}
+            <li class="share-row">
+              <div class="user-identity">
+                <strong>{row.label}</strong>
+                <span class="muted small">From {row.folder}</span>
+              </div>
+              <span class="muted small">{row.access}</span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+    <ShareOptions
+      {users}
+      {relations}
+      {roles}
+      {currentUserId}
+      {saving}
+      {loading}
+      error={membersError}
+      publicRelation={relations['*'] ?? ''}
+      {onPublicChange}
+      {onRoleChange}
+      {onUserChange}
+      {onOpenUser}
+    />
+    {#if !loading && users.length === 0}
+      <div class="share-empty">
+        <span class="muted small">No members loaded.</span>
+        <button
+          type="button"
+          class="secondary small"
+          disabled={saving}
+          onclick={onReloadUsers}
+        >
+          Reload members
+        </button>
       </div>
-    </section>
-  {/if}
-  {#if inheritedRows.length > 0}
-    <section class="share-section" aria-labelledby="share-inherited-title">
-      <h3 id="share-inherited-title">Inherited from folders</h3>
-      <ul class="share-list">
-        {#each inheritedRows as row (row.key)}
-          <li class="share-row">
-            <div class="user-identity">
-              <strong>{row.label}</strong>
-              <span class="muted small">From {row.folder}</span>
-            </div>
-            <span class="muted small">{row.access}</span>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-  <ShareOptions
-    {users}
-    {relations}
-    {roles}
-    {currentUserId}
-    {saving}
-    {loading}
-    error={membersError}
-    publicRelation={relations['*'] ?? ''}
-    {onPublicChange}
-    {onRoleChange}
-    {onUserChange}
-    {onOpenUser}
-  />
-  {#if !loading && users.length === 0}
-    <div class="share-empty">
-      <span class="muted small">No members loaded.</span>
-      <button
-        type="button"
-        class="secondary small"
-        disabled={saving}
-        onclick={onReloadUsers}
-      >
-        Reload members
-      </button>
-    </div>
-  {/if}
+    {/if}
+  </div>
   <div class="share-footer">
     <span class="muted small">
       Unsaved changes are discarded when you close this dialog.
