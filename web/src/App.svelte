@@ -2424,14 +2424,11 @@
     return positionFloatingPanel(
       node,
       () => {
-        const editor = checklistEntryEditor
-        if (!editor) return null
-        const block = node.closest('.checklist-block')
-        return editor.mode === 'edit' && editor.key !== null
-          ? document.querySelector<HTMLElement>(
-              `[data-checklist-key="${CSS.escape(editor.key)}"]`,
-            )
-          : (block?.querySelector<HTMLElement>('.add-row-actions') ?? null)
+        const key = checklistEntryEditor?.key
+        if (!key) return null
+        return document.querySelector<HTMLElement>(
+          `[data-checklist-key="${CSS.escape(key)}"]`,
+        )
       },
       { width: 'anchor' },
     )
@@ -3984,10 +3981,6 @@
     }
   }
 
-  function addChecklistItem(): void {
-    beginChecklistDraft(null)
-  }
-
   function addChecklistItemAfter(item: ChecklistItemState): void {
     beginChecklistDraft(item.targetId)
   }
@@ -4100,27 +4093,6 @@
     return true
   }
 
-  function openNewChecklistEntryEditor(): void {
-    if (!requirePageWrite()) return
-    if (!checklistSourceCanWrite()) {
-      showNotice('You have read-only access to this checklist.')
-      return
-    }
-    checklistEntryEditor = {
-      mode: 'new',
-      key: null,
-      index: null,
-      targetId: null,
-      loading: false,
-      fields: [],
-      label: '',
-      done: '',
-      newPropertyOpen: false,
-      newPropertyName: '',
-      error: '',
-    }
-  }
-
   function openEditChecklistEntryEditor(item: ChecklistItemState): void {
     if (!requirePageWrite()) return
     if (!checklistItemCanWrite(item)) {
@@ -4157,9 +4129,6 @@
   function checklistEntryEditorUnpublished(
     editor: NonNullable<typeof checklistEntryEditor>,
   ): boolean {
-    if (editor.mode === 'new') {
-      return editor.targetId !== null || editor.label !== '' || editor.done !== ''
-    }
     const item =
       editor.index !== null
         ? checklistItems[editor.index]
@@ -4293,7 +4262,8 @@
     if (
       !editor.targetId ||
       editor.label === '' ||
-      editor.done === ''
+      editor.done === '' ||
+      editor.index === null
     ) {
       editor.error = 'Choose a page, label property, and checked property.'
       return
@@ -4307,33 +4277,16 @@
       },
     }
     try {
-      if (editor.mode === 'edit' && editor.index !== null) {
-        if (checklistSourceId) {
-          const next = linkedChecklistAnnotations.map((current, index) =>
-            index === editor.index ? annotation : current,
-          )
-          await updateLinkedChecklistArray(next)
-        } else {
-          const next = checklistRefs.map(({ index, annotation: current }) =>
-            index === editor.index ? annotation : current,
-          )
-          await applySectionValues([['checklist', next]])
-        }
+      if (checklistSourceId) {
+        const next = linkedChecklistAnnotations.map((current, index) =>
+          index === editor.index ? annotation : current,
+        )
+        await updateLinkedChecklistArray(next)
       } else {
-        if (checklistSourceId) {
-          await updateLinkedChecklistArray([
-            ...linkedChecklistAnnotations,
-            annotation,
-          ])
-        } else {
-          applySectionValues([
-            [
-              'checklist',
-              [...checklistRefs.map((entry) => entry.annotation), annotation],
-            ],
-          ])
-        }
-        pendingChecklistFocus = editor.targetId
+        const next = checklistRefs.map(({ index, annotation: current }) =>
+          index === editor.index ? annotation : current,
+        )
+        await applySectionValues([['checklist', next]])
       }
       closeChecklistEntryEditor()
     } catch (error) {
@@ -9956,9 +9909,7 @@
   {#if checklistEntryEditor}
     <PopupForm
       class="check-entry-mapping"
-      ariaLabel={checklistEntryEditor.mode === 'edit'
-        ? 'Checklist entry properties'
-        : 'New checklist entry'}
+      ariaLabel="Checklist entry properties"
       position={(node) => floatChecklistEntryPanel(node)}
       unpublished={checklistEntryEditorUnpublished(checklistEntryEditor)}
       onclose={closeChecklistEntryEditor}
@@ -9968,7 +9919,6 @@
         options={checklistEntryPageOptions}
         placeholder="Search pages…"
         ariaLabel="Search pages"
-        autoOpen={checklistEntryEditor.mode === 'new'}
         onchange={(id) => chooseChecklistEntryPage(id as DocumentId)}
       />
       {#if checklistEntryEditor.targetId !== ''}
@@ -10059,7 +10009,7 @@
               checklistEntryEditor.loading}
             onclick={() => void saveChecklistEntryEditor()}
           >
-            {checklistEntryEditor.mode === 'edit' ? 'Save' : 'Add entry'}
+            Save
           </button>
         {/if}
       </div>
@@ -10750,7 +10700,11 @@
       >
         {@render gripIcon()}
       </button>
-      {#if section && section.type !== 'text' && section.type !== 'heading'}
+      {#if section &&
+      section.type !== 'text' &&
+      section.type !== 'heading' &&
+      section.type !== 'checklist' &&
+      section.view?.section !== 'checklist'}
         <button
           type="button"
           class="page-block-add"
@@ -11938,8 +11892,6 @@
                         void saveChecklistLabel(item, html)}
                       onEdit={openEditChecklistEntryEditor}
                       onRemove={(item) => void removeChecklistItem(item)}
-                      onAdd={() => void addChecklistItem()}
-                      onOpenNewEntry={openNewChecklistEntryEditor}
                       onEnterItem={(item) => addChecklistItemAfter(item)}
                       onDraftEnter={(html) =>
                         handleChecklistDraftEnter(section.id, html)}

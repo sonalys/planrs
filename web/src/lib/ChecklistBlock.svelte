@@ -45,8 +45,6 @@
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
-    onAdd: () => void
-    onOpenNewEntry: () => void
     onEnterItem: (item: ChecklistItemState) => void
     onDraftEnter: (html: string) => void
     onDraftLabel: (html: string) => void
@@ -91,8 +89,6 @@
     onSaveLabel,
     onEdit,
     onRemove,
-    onAdd,
-    onOpenNewEntry,
     onEnterItem,
     onDraftEnter,
     onDraftLabel,
@@ -283,25 +279,6 @@
       {@render draftRow()}
     {/if}
   </div>
-  {#if canWriteSource()}
-    <div class="add-row-actions">
-      <button type="button" class="add-row" onclick={onAdd}>
-        <span class="add-row-label">+ Add</span>
-      </button>
-      <button
-        type="button"
-        class="add-row-page"
-        title="Add from an existing page"
-        aria-label="Add from an existing page"
-        onclick={onOpenNewEntry}
-      >
-        #
-      </button>
-    </div>
-    {#if editor?.mode === 'new'}
-      {@render editorPanel()}
-    {/if}
-  {/if}
 {:else}
   <p class="muted small">
     This page uses an older checklist format. Create a new page to use

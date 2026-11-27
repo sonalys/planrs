@@ -40,8 +40,6 @@ function setup(
   const onSaveLabel = vi.fn()
   const onEdit = vi.fn()
   const onRemove = vi.fn()
-  const onAdd = vi.fn()
-  const onOpenNewEntry = vi.fn()
   const onEnterItem = vi.fn()
   const onDraftEnter = vi.fn()
   const onDraftBlur = vi.fn()
@@ -73,8 +71,6 @@ function setup(
     onSaveLabel,
     onEdit,
     onRemove,
-    onAdd,
-    onOpenNewEntry,
     onEnterItem,
     onDraftEnter,
     onDraftLabel: vi.fn(),
@@ -95,8 +91,6 @@ function setup(
     onSaveLabel,
     onEdit,
     onRemove,
-    onAdd,
-    onOpenNewEntry,
     onEnterItem,
     onDraftEnter,
     onDraftBlur,
@@ -167,16 +161,15 @@ describe('ChecklistBlock', () => {
     expect(onRemove).toHaveBeenCalledWith(items[0])
   })
 
-  it('adds blank and existing-page entries', async () => {
-    const { onAdd, onOpenNewEntry } = setup()
+  it('does not render footer add actions', () => {
+    setup()
 
-    await userEvent.click(screen.getByRole('button', { name: '+ Add' }))
-    expect(onAdd).toHaveBeenCalledOnce()
-
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Add from an existing page' }),
-    )
-    expect(onOpenNewEntry).toHaveBeenCalledOnce()
+    expect(
+      screen.queryByRole('button', { name: '+ Add' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Add from an existing page' }),
+    ).not.toBeInTheDocument()
   })
 
   it('submits the label on blur and adds the next entry on Enter', async () => {
@@ -286,17 +279,6 @@ describe('ChecklistBlock', () => {
       name: 'Checklist item',
     })
     expect(editor).toHaveAttribute('contenteditable', 'false')
-  })
-
-  it('hides add actions when the source cannot be written', () => {
-    setup({ canWriteSource: false })
-
-    expect(
-      screen.queryByRole('button', { name: '+ Add' }),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: 'Add from an existing page' }),
-    ).not.toBeInTheDocument()
   })
 
   it('renders unreadable references as redacted checklist labels', () => {

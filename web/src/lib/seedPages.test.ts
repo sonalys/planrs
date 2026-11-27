@@ -215,8 +215,6 @@ describe('seed page rendering', () => {
       onSaveLabel: vi.fn(),
       onEdit: vi.fn(),
       onRemove: vi.fn(),
-      onAdd: vi.fn(),
-      onOpenNewEntry: vi.fn(),
       onEnterItem: vi.fn(),
       onDraftEnter: vi.fn(),
       onDraftLabel: vi.fn(),
