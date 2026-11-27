@@ -323,10 +323,10 @@ export function tableCellSourceId(
 }
 
 /**
- * Ids of documents that exist only to back table rows. Their titles are table
- * data, so references to them render as plain text instead of page links.
- * `documents` covers persisted pages while `tableValues` covers pages whose
- * properties were loaded through a table subscription.
+ * Ids of documents that exist only to back table rows. They are table data, so
+ * their cells keep normal value/column-type rendering instead of becoming page
+ * references. `documents` covers persisted pages while `tableValues` covers
+ * pages whose properties were loaded through a table subscription.
  */
 export function tableOwnedPageIds(
   documents: ReadonlyArray<{
@@ -345,6 +345,28 @@ export function tableOwnedPageIds(
     if (documentId) ids.add(documentId)
   }
   return ids
+}
+
+export interface TableCellReferenceDisplay {
+  $ref: DocumentId
+  path: string
+}
+
+/**
+ * A cell linked to a page that exists on its own renders every field as a
+ * reference to that page, whatever the column type. Cells linked to a page
+ * created only for a table row keep normal value rendering, so the column type
+ * decides how the value looks.
+ */
+export function tableCellReferenceDisplay(
+  config: TableSectionConfig,
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+  rowPageIds: ReadonlySet<string>,
+): TableCellReferenceDisplay | null {
+  const cell = tableCellConfig(config, rowRef, column)
+  if (!cell || rowPageIds.has(cell.$ref)) return null
+  return { $ref: cell.$ref, path: cell.path === '' ? 'title' : cell.path }
 }
 
 /**

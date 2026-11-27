@@ -1445,6 +1445,11 @@ button.folder-icon {
   text-decoration: underline;
 }
 
+/* A whole field displayed as a reference keeps its chips accent-colored. */
+.property-display-reference .property-display-chip {
+  color: inherit;
+}
+
 .property-display-list {
   display: inline-flex;
   flex-wrap: wrap;

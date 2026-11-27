@@ -15,6 +15,7 @@ import {
   tableCellNextValue,
   tableCellPastedValue,
   tableCellRedacted,
+  tableCellReferenceDisplay,
   tableCellSelectionText,
   tableCellSourceId,
   tableCellValueUnchanged,
@@ -31,12 +32,12 @@ import type { TableColumnConfig, TableSectionConfig } from './types'
 
 /*
  * Requirements: each cell independently links the attribute it displays, so
- * one row can surface properties from several documents. An empty `path` and
- * the `title` property both render as a page reference to the source document
- * unless that document was created just to back a table row; references to
- * such row pages render as plain text, whatever the column type. Clicking a
- * real reference opens the document, while clicking elsewhere in
- * the cell does not navigate. Reference text opens the document; the chain
+ * one row can surface properties from several documents. A cell linked to a
+ * page that exists on its own renders every field as a reference to that page,
+ * whatever the column type. Cells linked to pages created just to back a table
+ * row keep normal value rendering, so the column type decides how they look.
+ * Clicking a reference opens the document, while clicking elsewhere in the
+ * cell does not navigate. Reference text opens the document; the chain
  * icon re-links or unlinks the cell. Inline edits only apply when the source
  * document is writable, and unreadable sources are redacted. Up/Down move to
  * the cell above/below in the same column, falling back to the adjacent
@@ -123,6 +124,33 @@ describe('table cell access', () => {
         },
       ),
     ).toEqual(new Set([rowPage, subscribedRowPage]))
+  })
+
+  it('turns fields from existing pages into page references only', () => {
+    const { config, row, column, source } = linkedTable()
+
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toEqual({ $ref: source, path: 'title' })
+
+    config.cells[tableCellKey(row, column.id)] = { $ref: source, path: 'owner' }
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toEqual({ $ref: source, path: 'owner' })
+
+    config.cells[tableCellKey(row, column.id)] = { $ref: source, path: '' }
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toEqual({ $ref: source, path: 'title' })
+
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set([source])),
+    ).toBeNull()
+
+    config.cells = {}
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toBeNull()
   })
 
   it('detects inline cell edits that keep the same value', () => {
