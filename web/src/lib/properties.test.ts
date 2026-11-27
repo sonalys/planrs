@@ -54,9 +54,9 @@ describe('propertyValueHtml', () => {
     ).toBe('javascript:alert(1)')
   })
 
-  it('formats dates like the plain text flavour', () => {
+  it('keeps dates in their stored ISO format', () => {
     expect(propertyValueHtml({ type: 'date', value: '2026-11-26' })).toBe(
-      new Date('2026-11-26T00:00:00').toLocaleDateString(),
+      '2026-11-26',
     )
   })
 

@@ -347,7 +347,7 @@ describe('table cell selection text', () => {
       ),
     ).toBe('@alice')
     expect(tableCellSelectionText({ type: 'date', value: '2026-11-26' })).toBe(
-      new Date('2026-11-26T00:00:00').toLocaleDateString(),
+      '2026-11-26',
     )
   })
 

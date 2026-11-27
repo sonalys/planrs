@@ -102,9 +102,7 @@
   }
 
   function isoDate(input: unknown): string {
-    if (typeof input !== 'string' || input === '') return ''
-    const date = new Date(`${input}T00:00:00`)
-    return Number.isNaN(date.getTime()) ? input : date.toLocaleDateString()
+    return typeof input === 'string' ? input : ''
   }
 
   function scalarText(type: PropertyType, input: unknown): string {

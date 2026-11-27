@@ -148,9 +148,7 @@ export function tableCellSelectionText(
     return `@${username ?? id}`
   }
   if (type === 'date') {
-    if (typeof inner !== 'string' || inner === '') return ''
-    const date = new Date(`${inner}T00:00:00`)
-    return Number.isNaN(date.getTime()) ? inner : date.toLocaleDateString()
+    return typeof inner === 'string' ? inner : ''
   }
   if (type === 'coordinates') {
     const point = inner as { lat?: unknown; lng?: unknown } | null
