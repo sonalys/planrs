@@ -13346,6 +13346,7 @@
                         <td>
                           <Select
                             ariaLabel="New property type"
+                            variant="inline"
                             value={newPropertyType}
                             options={PROPERTY_TYPE_OPTIONS}
                             onchange={(value) =>

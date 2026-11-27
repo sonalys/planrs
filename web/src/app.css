@@ -1334,6 +1334,18 @@ button.folder-icon {
   opacity: 1;
 }
 
+/* Line the draft row up with the text in existing property rows instead of
+   adding another inset on top of the table cell padding. */
+.new-property-row td:first-child input,
+.new-property-row td:nth-child(2) .select-control.inline select {
+  padding-left: 0;
+}
+
+.new-property-row td:nth-child(3) input,
+.new-property-row td:nth-child(3) select {
+  padding-left: 3px;
+}
+
 .page-properties .select-control,
 .checklist-page-field .select-control,
 .checklist-page-new-property .select-control,
