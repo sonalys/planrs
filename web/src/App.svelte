@@ -11611,7 +11611,7 @@
             <span class="avatar" aria-hidden="true">
               {displayUsername().slice(0, 1).toUpperCase()}
             </span>
-            <span class="sidebar-user-name" title={session?.user_id}>
+            <span class="sidebar-user-name">
               {displayUsername()}
             </span>
           </button>
