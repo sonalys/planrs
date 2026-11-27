@@ -370,12 +370,17 @@ export function tableCellReferenceDisplay(
 }
 
 /**
- * Property path a table column writes to. Reserved structural keys and blank
- * names cannot become row-page properties and stay unbound.
+ * Property path a table column writes to. A column named like the page title
+ * maps to the title property, reserved structural keys cannot become row-page
+ * properties, and blank names stay unbound.
  */
-function tableColumnPropertyPath(name: string): string | null {
-  const path = name.trim()
-  if (path === '' || INTERNAL_PROPERTY_KEYS.has(path)) return null
+function tableColumnPropertyPath(column: TableColumnConfig): string | null {
+  const path = column.name.trim()
+  if (path === '') return null
+  if (path.toLowerCase() === 'title' || path.toLowerCase() === 'name') {
+    return 'title'
+  }
+  if (INTERNAL_PROPERTY_KEYS.has(path)) return null
   return path
 }
 
@@ -397,7 +402,7 @@ export function tableRowBinding(
   const properties: Record<string, unknown> = {}
   const cells: Record<string, TableCellConfig> = {}
   for (const column of columns) {
-    const path = tableColumnPropertyPath(column.name)
+    const path = tableColumnPropertyPath(column)
     if (!path) continue
     if (path !== 'title' && !(path in properties)) {
       properties[path] = defaultTablePropertyValue(column.type)

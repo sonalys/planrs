@@ -170,8 +170,13 @@ describe('table cell access', () => {
     }
     const title: TableColumnConfig = {
       id: newColumnId(),
-      name: 'title',
+      name: 'Title',
       type: 'string',
+    }
+    const summary: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Summary',
+      type: 'integer',
     }
     const reserved: TableColumnConfig = {
       id: newColumnId(),
@@ -193,18 +198,19 @@ describe('table cell access', () => {
       name,
       status,
       title,
+      summary,
       reserved,
       blank,
       duplicate,
     ])
 
     expect(binding.properties).toEqual({
-      Name: { type: 'string', value: '' },
       Status: { type: 'reference', value: null },
+      Summary: { type: 'integer', value: 0 },
     })
     expect(binding.cells[tableCellKey(row, name.id)]).toEqual({
       $ref: row,
-      path: 'Name',
+      path: 'title',
     })
     expect(binding.cells[tableCellKey(row, status.id)]).toEqual({
       $ref: row,
@@ -213,6 +219,10 @@ describe('table cell access', () => {
     expect(binding.cells[tableCellKey(row, title.id)]).toEqual({
       $ref: row,
       path: 'title',
+    })
+    expect(binding.cells[tableCellKey(row, summary.id)]).toEqual({
+      $ref: row,
+      path: 'Summary',
     })
     expect(binding.cells[tableCellKey(row, duplicate.id)]).toEqual({
       $ref: row,
