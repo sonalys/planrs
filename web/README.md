@@ -493,9 +493,20 @@ viewer’s access relations and load 20 rows at a time.
 
 Pages and folders can be shared by admins. Use the Share button in the page top
 bar, **Share page** in a page context menu, or **Share folder** in a folder
-context menu. Each user can be set to:
+context menu. The dialog separates public and person-level grants:
 
-- **Inherited / no direct access** — remove the direct relation.
+- **General access** chooses the public role: Restricted, anyone with the link
+  can view or edit, or Blocked.
+- **People with direct access** shows only the explicit grants for this object,
+  including grants whose user is no longer in the cached member list, and lets
+  each one be changed or removed.
+- **Add people** searches the member directory by name after choosing the role
+  to grant. The new grant appears in the direct list before saving.
+
+Each direct grant can be set to:
+
+- **Remove access** — remove the direct relation and fall back to inherited
+  folder or parent access.
 - **Can view** — read-only access.
 - **Can edit** — read and write access.
 - **Blocked** — deny access and stop inheritance.

@@ -6,10 +6,12 @@ import { userId } from './ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 const bob = userId('0190a000-0000-7000-8000-000000000302')
+const carol = userId('0190a000-0000-7000-8000-000000000303')
 
 const users = [
   { id: alice, username: 'alice', role: 'admin' },
   { id: bob, username: 'bob', role: 'member' },
+  { id: carol, username: 'carol', role: 'member' },
 ]
 
 function setup(overrides: Record<string, unknown> = {}) {
@@ -33,48 +35,105 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ShareOptions', () => {
-  it('keeps the public option visible while members are loading', () => {
-    setup({ loading: true, error: 'Could not load members.' })
+  it('chooses the general access role while members load', async () => {
+    const { onPublicChange } = setup({
+      loading: true,
+      error: 'Could not load members.',
+    })
 
     expect(screen.getByText('Loading members…')).toBeInTheDocument()
     expect(screen.getByText('Could not load members.')).toBeInTheDocument()
     const publicSelect = screen.getByRole('combobox', {
-      name: 'Public access',
+      name: 'General access',
     })
     expect(within(publicSelect).getAllByRole('option')).toHaveLength(4)
+    expect(publicSelect).toHaveValue('')
+
+    await fireEvent.change(publicSelect, { target: { value: 'editor' } })
+    expect(onPublicChange).toHaveBeenCalledWith('editor')
   })
 
-  it('renders user access options and edits them', async () => {
-    const { onPublicChange, onUserChange, onOpenUser } = setup({
+  it('shows only the people with direct grants for the object', () => {
+    setup({
       publicRelation: 'viewer',
+      relations: { [bob]: 'editor', [carol]: 'blocked' },
+    })
+
+    expect(
+      screen.getByText('People with direct access'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('bob')).toBeInTheDocument()
+    expect(screen.getByText('carol')).toBeInTheDocument()
+    expect(screen.queryByText('alice')).toBeNull()
+    expect(
+      screen.getByRole('combobox', { name: 'Role for bob' }),
+    ).toHaveValue('editor')
+    expect(
+      screen.getByRole('combobox', { name: 'Role for carol' }),
+    ).toHaveValue('blocked')
+  })
+
+  it('changes or removes a direct grant', async () => {
+    const { onUserChange, onOpenUser } = setup({
       relations: { [bob]: 'editor' },
     })
 
-    const publicSelect = screen.getByRole('combobox', {
-      name: 'Public access',
-    })
-    expect(publicSelect).toHaveValue('viewer')
-    await fireEvent.change(publicSelect, { target: { value: 'blocked' } })
-    expect(onPublicChange).toHaveBeenCalledWith('blocked')
-
-    expect(screen.getByText('alice')).toBeInTheDocument()
-    expect(screen.getByText('admin · you')).toBeInTheDocument()
-
-    const bobSelect = screen.getByRole('combobox', {
-      name: 'Access for bob',
-    })
-    expect(bobSelect).toHaveValue('editor')
+    const bobSelect = screen.getByRole('combobox', { name: 'Role for bob' })
     await fireEvent.change(bobSelect, { target: { value: 'viewer' } })
     expect(onUserChange).toHaveBeenCalledWith(bob, 'viewer')
+
+    await fireEvent.change(bobSelect, { target: { value: '' } })
+    expect(onUserChange).toHaveBeenCalledWith(bob, '')
 
     await userEvent.click(screen.getByRole('button', { name: 'bob' }))
     expect(onOpenUser).toHaveBeenCalledWith(bob)
   })
 
-  it('still renders member rows while a refresh is loading', () => {
-    setup({ loading: true })
+  it('searches users and adds them with the chosen role', async () => {
+    const { onUserChange } = setup({
+      relations: { [bob]: 'editor' },
+    })
 
-    expect(screen.getByRole('combobox', { name: 'Access for alice' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Access for bob' })).toBeInTheDocument()
+    expect(screen.queryByText('carol')).toBeNull()
+    expect(screen.queryByText('bob')).not.toBeNull()
+
+    await userEvent.selectOptions(
+      screen.getByRole('combobox', { name: 'Role for new people' }),
+      'blocked',
+    )
+    await userEvent.type(
+      screen.getByRole('searchbox', { name: 'Search people' }),
+      'car',
+    )
+
+    const result = await screen.findByRole('button', { name: /carol/ })
+    expect(within(result).getByText('carol')).toBeInTheDocument()
+
+    await userEvent.click(result)
+    expect(onUserChange).toHaveBeenCalledWith(carol, 'blocked')
+  })
+
+  it('explains when a search has no matches', async () => {
+    setup({ relations: { [bob]: 'viewer' } })
+
+    await userEvent.type(
+      screen.getByRole('searchbox', { name: 'Search people' }),
+      'zed',
+    )
+
+    expect(await screen.findByText('No matching people.')).toBeInTheDocument()
+  })
+
+  it('keeps an unknown grant subject visible so it can be revoked', () => {
+    setup({
+      relations: {
+        '0190a000-0000-7000-8000-000000000399': 'viewer',
+      },
+    })
+
+    expect(screen.getByText('Unknown user')).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Role for Unknown user' }),
+    ).toHaveValue('viewer')
   })
 })

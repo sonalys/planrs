@@ -30,47 +30,73 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const ShowsAccessOptions: Story = {
+  args: {
+    relations: { [bob]: 'editor' },
+  },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const publicSelect = canvas.getByRole('combobox', {
-      name: 'Public access',
+      name: 'General access',
     })
     const bobSelect = canvas.getByRole('combobox', {
-      name: 'Access for bob',
+      name: 'Role for bob',
     })
 
     await expect(
       within(publicSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['No public access', 'Can view', 'Can edit', 'Blocked'])
+    ).toEqual([
+      'Restricted',
+      'Anyone with link can view',
+      'Anyone with link can edit',
+      'Blocked',
+    ])
     await expect(
       within(bobSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual([
-      'Inherited / no direct access',
-      'Can view',
-      'Can edit',
-      'Blocked',
-    ])
+    ).toEqual(['Remove access', 'Can view', 'Can edit', 'Blocked'])
   },
 }
 
 export const ChangesPublicAndMemberAccess: Story = {
+  args: {
+    relations: { [bob]: 'editor' },
+  },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
 
     await userEvent.selectOptions(
-      canvas.getByRole('combobox', { name: 'Public access' }),
+      canvas.getByRole('combobox', { name: 'General access' }),
       'viewer',
     )
     await expect(args.onPublicChange).toHaveBeenCalledWith('viewer')
 
     await userEvent.selectOptions(
-      canvas.getByRole('combobox', { name: 'Access for bob' }),
-      'editor',
+      canvas.getByRole('combobox', { name: 'Role for bob' }),
+      'viewer',
     )
-    await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'editor')
+    await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'viewer')
+  },
+}
+
+export const SearchesPeopleToAdd: Story = {
+  args: {
+    relations: {},
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+
+    await userEvent.selectOptions(
+      canvas.getByRole('combobox', { name: 'Role for new people' }),
+      'blocked',
+    )
+    await userEvent.type(
+      canvas.getByRole('searchbox', { name: 'Search people' }),
+      'bob',
+    )
+    await userEvent.click(await canvas.findByRole('button', { name: /bob/ }))
+    await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'blocked')
   },
 }

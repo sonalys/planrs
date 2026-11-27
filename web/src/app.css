@@ -4530,6 +4530,21 @@ button:disabled {
   gap: 12px;
 }
 
+.share-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-section h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
 .share-list {
   display: flex;
   flex-direction: column;
@@ -4537,6 +4552,70 @@ button:disabled {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.share-hint {
+  margin: 0;
+  padding: 2px 0;
+}
+
+.share-add-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.share-add-controls select {
+  flex: none;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.share-search {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.share-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.share-search-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.share-search-result:hover,
+.share-search-result:focus-visible {
+  background: var(--hover);
 }
 
 .share-row {
@@ -4550,7 +4629,7 @@ button:disabled {
 }
 
 .share-row select {
-  min-width: 170px;
+  min-width: 190px;
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -4558,6 +4637,24 @@ button:disabled {
   color: var(--text);
   font: inherit;
   font-size: 12px;
+}
+
+@media (max-width: 520px) {
+  .share-row {
+    flex-wrap: wrap;
+  }
+
+  .share-row select {
+    width: 100%;
+  }
+
+  .share-add-controls {
+    flex-wrap: wrap;
+  }
+
+  .share-add-controls select {
+    width: 100%;
+  }
 }
 
 .share-footer {

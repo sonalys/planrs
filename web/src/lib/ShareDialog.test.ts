@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import ShareDialog from './ShareDialog.svelte'
 import { userId } from './ids'
@@ -38,38 +39,45 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ShareDialog', () => {
-  it('renders the public option and every member', () => {
+  it('shows general access and the people with direct grants', () => {
     setup({ relations: { [bob]: 'editor' } })
 
     expect(
-      screen.getByRole('combobox', { name: 'Public access' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole('combobox', { name: 'Access for alice' }),
+      screen.getByRole('combobox', { name: 'General access' }),
     ).toBeInTheDocument()
     const bobSelect = screen.getByRole('combobox', {
-      name: 'Access for bob',
+      name: 'Role for bob',
     })
     expect(bobSelect).toHaveValue('editor')
-  })
-
-  it('lists members even when no direct relation exists yet', () => {
-    setup({ relations: {} })
-
-    expect(screen.getByText('alice')).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
-    expect(
-      screen.getByRole('combobox', { name: 'Access for bob' }),
-    ).toHaveValue('')
-    expect(screen.queryByText('No members loaded.')).toBeNull()
   })
 
-  it('keeps members visible while refreshing', () => {
+  it('finds members with no direct grant through search', async () => {
+    const { onUserChange } = setup({ relations: {} })
+
+    expect(screen.getByText('No one has direct access yet. Search below to add someone.')).toBeInTheDocument()
+
+    await userEvent.type(
+      screen.getByRole('searchbox', { name: 'Search people' }),
+      'ali',
+    )
+    const result = await screen.findByRole('button', { name: /alice/ })
+    expect(within(result).getByText('alice')).toBeInTheDocument()
+    await userEvent.click(result)
+    expect(onUserChange).toHaveBeenCalledWith(alice, 'viewer')
+  })
+
+  it('keeps the member search available while refreshing', async () => {
     setup({ loading: true })
 
     expect(screen.getByText('Loading members…')).toBeInTheDocument()
-    expect(screen.getByText('alice')).toBeInTheDocument()
-    expect(screen.getByText('bob')).toBeInTheDocument()
+    await userEvent.type(
+      screen.getByRole('searchbox', { name: 'Search people' }),
+      'bob',
+    )
+    expect(
+      await screen.findByRole('button', { name: /bob/ }),
+    ).toBeInTheDocument()
   })
 
   it('offers a reload instead of rendering an empty member list', async () => {
@@ -96,20 +104,21 @@ describe('ShareDialog', () => {
 
   it('saves, closes, and reports access changes', async () => {
     const { onPublicChange, onUserChange, onClose, onSave } = setup({
+      relations: { [bob]: 'editor' },
       dirty: true,
     })
 
     await fireEvent.change(
-      screen.getByRole('combobox', { name: 'Public access' }),
+      screen.getByRole('combobox', { name: 'General access' }),
       { target: { value: 'viewer' } },
     )
     expect(onPublicChange).toHaveBeenCalledWith('viewer')
 
     await fireEvent.change(
-      screen.getByRole('combobox', { name: 'Access for bob' }),
-      { target: { value: 'editor' } },
+      screen.getByRole('combobox', { name: 'Role for bob' }),
+      { target: { value: 'viewer' } },
     )
-    expect(onUserChange).toHaveBeenCalledWith(bob, 'editor')
+    expect(onUserChange).toHaveBeenCalledWith(bob, 'viewer')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(onSave).toHaveBeenCalled()
