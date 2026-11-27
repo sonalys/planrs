@@ -21,8 +21,12 @@ export type SectionId = Uuid & { readonly [sectionIdBrand]: true }
 /** Client-generated identifier of a table column. */
 export type ColumnId = Uuid & { readonly [columnIdBrand]: true }
 
-/** A folder path such as `workspace/projects`. Folders are not UUIDs. */
+/** A folder path of UUID segments such as `<root-uuid>/<folder-uuid>`. */
 export type FolderKey = string & { readonly [folderKeyBrand]: true }
+
+/** Fixed workspace root folder key. App-created folder paths start with this UUID. */
+export const WORKSPACE_FOLDER_KEY =
+  '0190a000-0000-7000-8000-000000000001' as FolderKey
 
 /** A table row that does not own a document yet. */
 export type LocalRowId = `local-row:${Uuid}` & {
@@ -46,6 +50,12 @@ function isUuid(value: unknown): value is Uuid {
   return typeof value === 'string' && UUID_PATTERN.test(value)
 }
 
+/** A folder key is one or more UUID segments separated by `/`. */
+export function isUuidFolderPath(value: string): boolean {
+  const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
+  return trimmed !== '' && trimmed.split('/').every(isUuid)
+}
+
 export function isUserId(value: unknown): value is UserId {
   return isUuid(value)
 }
@@ -59,7 +69,7 @@ function isSectionId(value: unknown): value is SectionId {
 }
 
 function isFolderKey(value: unknown): value is FolderKey {
-  return typeof value === 'string' && value.trim() !== ''
+  return typeof value === 'string' && isUuidFolderPath(value)
 }
 
 export function isLocalRowId(value: unknown): value is LocalRowId {
@@ -84,8 +94,8 @@ export function documentId(value: string): DocumentId {
 }
 
 export function folderKey(value: string): FolderKey {
-  const trimmed = value.trim()
-  if (trimmed === '') throw new Error('Invalid folder key')
+  const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
+  if (!isUuidFolderPath(trimmed)) throw new Error('Invalid folder key')
   return trimmed as FolderKey
 }
 

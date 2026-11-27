@@ -558,7 +558,7 @@ fn build_engine(
             folders.insert(normalize_folder(relation.object_id.as_str()));
         }
         let object_id = if relation.object_type == object::FOLDER {
-            folder_id(relation.object_id.as_str())
+            folder_id(&normalize_folder(relation.object_id.as_str()))
         } else {
             relation.object_id.to_string()
         };

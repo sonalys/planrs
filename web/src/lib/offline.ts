@@ -807,7 +807,7 @@ export function isNetworkError(error: unknown): boolean {
 }
 
 const DATA_VERSION_KEY = 'planrs:data-version'
-const DATA_VERSION = '2026-11-26-uuid-v7'
+const DATA_VERSION = '2026-11-27-uuid-folder-paths'
 const LEGACY_WORKSPACE_KEYS = [
   'documents',
   'pageTitles',

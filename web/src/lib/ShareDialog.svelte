@@ -103,7 +103,11 @@
         key: `${entry.folder}|${entry.subject_id}`,
         label: subjectLabel(entry.subject_id),
         folder: entry.folder,
-        access: entry.relation === 'editor' ? 'Can edit' : 'Can view',
+        access: entry.relation === 'editor'
+          ? shareTarget.kind === 'folder'
+            ? 'Can create and edit'
+            : 'Can edit'
+          : 'Can view',
       }))
       .sort(
         (left, right) =>

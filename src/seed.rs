@@ -15,13 +15,21 @@ use crate::{
     },
 };
 
-pub const WORKSPACE_FOLDER: &str = "workspace";
+/// Root folder key. Every folder key is a path of UUID segments, starting with
+/// this fixed workspace root.
+pub const WORKSPACE_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
 
 /// Baseline roles created by the seed. New roles can be added here without
 /// touching the authorization or sharing code.
 const SEEDED_ROLES: &[(&str, bool)] = &[("admin", true), ("member", false)];
-const PROJECTS_FOLDER: &str = "workspace/projects";
-const RESOURCES_FOLDER: &str = "workspace/resources";
+pub const PROJECTS_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000002"
+);
+pub const RESOURCES_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000003"
+);
 const PAGE_CONTENT_TYPE: &str = "page";
 const INDEX_CONTENT_TYPE: &str = "workspace-index";
 

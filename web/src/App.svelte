@@ -99,6 +99,7 @@
     isDocumentId,
     isLocalRowId,
     isRoleSubject,
+    isUuidFolderPath,
     roleSubject,
     newColumnId,
     newLocalRowId,
@@ -2650,7 +2651,7 @@
   }
 
   function canCreateFolderKey(key: string | null | undefined): boolean {
-    if (!key) return false
+    if (!key || !isUuidFolderPath(key)) return false
     const control = createAccessControl()
     if (!control) return false
     try {
@@ -2658,6 +2659,26 @@
     } catch {
       return false
     }
+  }
+
+  function canCreateInPageFolder(pageId: DocumentId): boolean {
+    const folder = documentSummary(pageId)?.properties.folder
+    if (typeof folder !== 'string') return isAdmin
+    return canCreateFolderKey(folder)
+  }
+
+  function canDuplicateSelection(): boolean {
+    const folders = topLevelFolderIds(selectedFolderIds)
+    if (folders.length > 0 && !isAdmin) return false
+    const pages = selectedPageIds.filter((id) => {
+      const folderPath = pageFolderMap[id]
+      if (!folderPath) return true
+      return !folders.some(
+        (folder) =>
+          folderPath === folder || folderPath.startsWith(`${folder}.`),
+      )
+    })
+    return pages.every(canCreateInPageFolder)
   }
 
   function filterReadableDocuments(
@@ -8718,7 +8739,7 @@
       parentNode = findNodeAtPath(tree.nodes, parentId)
       if (!parentNode) return
     }
-    const key = nextFolderKey(parentNode?.filter ?? {}, name, tree)
+    const key = nextFolderKey(parentNode?.filter ?? {})
     const node: IndexNode = {
       name,
       icon: '📁',
@@ -10457,9 +10478,8 @@
     parentArray: IndexNode[],
     parentFilter: Record<string, string>,
     name: string,
-    tree: IndexTree,
   ): Promise<void> {
-    const key = nextFolderKey(parentFilter, name, tree)
+    const key = nextFolderKey(parentFilter)
     const node: IndexNode = {
       name,
       icon: source.icon,
@@ -10479,7 +10499,6 @@
         node.children!,
         node.filter,
         child.name,
-        tree,
       )
     }
   }
@@ -10514,7 +10533,6 @@
           parentArray,
           parentNode?.filter ?? {},
           `${source.name} copy`,
-          tree,
         )
         copied += 1
       }
@@ -13847,7 +13865,7 @@
     </button>
     <button
       onclick={() => void duplicateSelection()}
-      disabled={bulkBusy}
+      disabled={bulkBusy || !canDuplicateSelection()}
     >
       Duplicate
     </button>
@@ -13969,7 +13987,9 @@
       {@const pagesWritable =
         isAdmin ||
         target.pageIds.every((pageId) => canWriteReference(pageId))}
-      {#if pagesWritable}
+      {@const pagesDuplicatable =
+        target.pageIds.every(canCreateInPageFolder)}
+      {#if pagesWritable && pagesDuplicatable}
         <button
           role="menuitem"
           onclick={() => {
@@ -14012,17 +14032,19 @@
         kind: 'folders'
         folderIds: string[]
       }}
-      <button
-        role="menuitem"
-        onclick={() => {
-          const folderIds = [...target.folderIds]
-          closeContextMenu()
-          void duplicateFolders(folderIds)
-        }}
-      >
-        <Icon name="copy" />
-        Duplicate {target.folderIds.length} folders
-      </button>
+      {#if isAdmin}
+        <button
+          role="menuitem"
+          onclick={() => {
+            const folderIds = [...target.folderIds]
+            closeContextMenu()
+            void duplicateFolders(folderIds)
+          }}
+        >
+          <Icon name="copy" />
+          Duplicate {target.folderIds.length} folders
+        </button>
+      {/if}
       <button
         role="menuitem"
         onclick={() => {
@@ -14962,7 +14984,7 @@ bun run dev</pre>
             bind:value={indexTreeDraft.value}
             rows="10"
             spellcheck="false"
-            placeholder={'{"nodes":[{"name":"Workspace","filter":{"folder":"workspace"}}]}'}
+            placeholder={'{"nodes":[{"name":"Workspace","filter":{"folder":"<root-uuid>"}}]}'}
           ></textarea>
         </label>
         <div class="row wrap">

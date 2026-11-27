@@ -401,6 +401,12 @@ mod tests {
     use planrs_api::{SubjectId, UserId};
     use serde_json::json;
 
+    const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
+    const PROJECTS_FOLDER: &str = concat!(
+        "0190a000-0000-7000-8000-000000000001",
+        "/0190a000-0000-7000-8000-000000000002"
+    );
+
     fn document(id: DocumentId, content_type: &str) -> ApiDocumentSummary {
         ApiDocumentSummary {
             id,
@@ -411,7 +417,7 @@ mod tests {
             properties: json!({
                 "title": format!("Title {id}"),
                 "content_type": content_type,
-                "folder": "workspace"
+                "folder": ROOT_FOLDER
             }),
         }
     }
@@ -423,7 +429,7 @@ mod tests {
         let relations = vec![ApiAccessRelation {
             subject_id: SubjectId::user(UserId::new()),
             object_type: "folder".to_string(),
-            object_id: "workspace".into(),
+            object_id: ROOT_FOLDER.into(),
             relation: "editor".to_string(),
         }];
         core.import_workspace(
@@ -434,8 +440,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(core.can_create_folder("workspace"));
-        assert!(core.can_create_folder("workspace/projects"));
+        assert!(core.can_create_folder(ROOT_FOLDER));
+        assert!(core.can_create_folder(PROJECTS_FOLDER));
         assert!(!core.can_create_folder(""));
     }
 

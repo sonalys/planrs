@@ -270,7 +270,12 @@ Users have one of two roles:
 - `member` — access is resolved from relationship grants.
 
 Access relations are stored as `(subject, relation, object)` tuples where the
-object is a `document` (UUID) or `folder` (folder filter key):
+object is a `document` (UUID) or a `folder` key. A folder key is a path of UUID
+segments, for example
+`0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002`.
+The workspace root folder has the fixed root UUID; folders created by the app
+append a new UUID segment under the root or parent folder, so renaming a folder
+never changes its permission path.
 
 ```graphql
 query {
@@ -292,7 +297,7 @@ mutation {
   deleteRelation(
     subjectId: "<user-id>"
     objectType: "folder"
-    objectId: "workspace/projects"
+    objectId: "0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002"
   )
 }
 ```
@@ -336,8 +341,8 @@ Resolution rules:
    document takes precedence over access inherited from its folder or parent,
    even when the inherited grant is stronger. With no direct grant, folder and
    parent grants combine. There is no explicit deny.
-2. Folder access is inherited by descendants using the `folder` property key
-   path (`workspace/projects` inherits from `workspace`). Folder `editor` is
+2. Folder access is inherited by descendants using the UUID folder path
+   (`<root-uuid>/<folder-uuid>` inherits from `<root-uuid>`). Folder `editor` is
    also the create capability: it allows creating documents in that folder and
    every descendant folder, including the workspace root folder. `viewer`
    grants read access without creation.
@@ -461,7 +466,7 @@ checks remain server-authoritative. Change it with the GraphQL
 mutation {
   updateDocumentProperties(
     id: "<document-uuid>"
-    propertiesJson: "{\"folder\":\"workspace/projects\"}"
+    propertiesJson: "{\"folder\":\"0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002\"}"
   ) {
     id
     properties
@@ -641,7 +646,8 @@ the sidebar is driven by a separate `workspace-index` document:
 
 - The index document holds a JSON tree of folders and sub-folders.
 - A unique partial index in PostgreSQL allows exactly one active index document.
-- Every folder is a property filter such as `{"folder":"workspace/projects"}`.
+- Every folder is a property filter such as
+  `{"folder":"0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002"}`.
 - The client fetches active pages once and evaluates folder filters client-side;
   the API also supports server-side property filters for the same values.
 - Folders can be created, renamed, and deleted from the sidebar.

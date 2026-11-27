@@ -1,6 +1,21 @@
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role};
 
+const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
+const PROJECTS_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000002"
+);
+const PROJECTS_ARCHIVE_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000002",
+    "/0190a000-0000-7000-8000-000000000011"
+);
+const RESOURCES_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000003"
+);
+
 fn relation(relation: &str, object_type: &str, object_id: &str) -> AccessRelation {
     AccessRelation {
         subject_id: SubjectId::user(UserId::new()),
@@ -134,32 +149,30 @@ fn folder_relations_inherit_to_descendants() {
 
 #[test]
 fn folder_editor_can_create_and_create_inherits_to_descendants() {
-    // The workspace root folder is an ordinary folder key.
-    let root_editor = member(vec![relation("editor", "folder", "workspace")], vec![]);
-    assert!(root_editor.can_create_folder("workspace"));
-    assert!(root_editor.can_create_folder("workspace/projects"));
-    assert!(root_editor.can_create_folder("workspace/projects/archive"));
+    // The workspace root folder is an ordinary folder key and the first
+    // segment of every descendant path.
+    let root_editor = member(vec![relation("editor", "folder", ROOT_FOLDER)], vec![]);
+    assert!(root_editor.can_create_folder(ROOT_FOLDER));
+    assert!(root_editor.can_create_folder(PROJECTS_FOLDER));
+    assert!(root_editor.can_create_folder(PROJECTS_ARCHIVE_FOLDER));
 
     // A folder editor also inherits create into child folders.
-    let nested_editor = member(
-        vec![relation("editor", "folder", "workspace/projects")],
-        vec![],
-    );
-    assert!(nested_editor.can_create_folder("workspace/projects"));
-    assert!(nested_editor.can_create_folder("workspace/projects/archive"));
-    assert!(!nested_editor.can_create_folder("workspace"));
-    assert!(!nested_editor.can_create_folder("workspace/resources"));
+    let nested_editor = member(vec![relation("editor", "folder", PROJECTS_FOLDER)], vec![]);
+    assert!(nested_editor.can_create_folder(PROJECTS_FOLDER));
+    assert!(nested_editor.can_create_folder(PROJECTS_ARCHIVE_FOLDER));
+    assert!(!nested_editor.can_create_folder(ROOT_FOLDER));
+    assert!(!nested_editor.can_create_folder(RESOURCES_FOLDER));
 
     // Viewers read but cannot create.
-    let viewer = member(vec![relation("viewer", "folder", "workspace")], vec![]);
-    assert!(viewer.can_read_folder("workspace/projects"));
-    assert!(!viewer.can_create_folder("workspace/projects"));
+    let viewer = member(vec![relation("viewer", "folder", ROOT_FOLDER)], vec![]);
+    assert!(viewer.can_read_folder(PROJECTS_FOLDER));
+    assert!(!viewer.can_create_folder(PROJECTS_FOLDER));
 
     // The role label alone and public mode grant nothing.
     let role_only = AccessControl::new(Role::Admin, vec![], []);
-    assert!(!role_only.can_create_folder("workspace"));
+    assert!(!role_only.can_create_folder(ROOT_FOLDER));
     let public = AccessControl::new(Role::Public, vec![], []);
-    assert!(!public.can_create_folder("workspace"));
+    assert!(!public.can_create_folder(ROOT_FOLDER));
 }
 
 #[test]
@@ -385,6 +398,12 @@ fn folder_keys_with_reserved_characters_round_trip() {
         vec![doc.clone()],
     );
     assert!(inherited.can_read_document(&doc));
+
+    // Folder keys are normalized, so grants written with surrounding slashes
+    // still resolve after lookups trim the key.
+    let slashed = member(vec![relation("editor", "folder", "/workspace/")], vec![]);
+    assert!(slashed.can_create_folder("workspace"));
+    assert!(slashed.can_create_folder("/workspace/"));
 }
 
 #[test]
