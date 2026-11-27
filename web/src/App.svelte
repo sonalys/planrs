@@ -12362,6 +12362,7 @@
       </article>
       <PageToc
         pageId={selectedId}
+        pageName={titleDraft.value || pageTitle(selectedId)}
         onstatechange={(state) => {
           tocOpen = state.open
           tocAvailable = state.available

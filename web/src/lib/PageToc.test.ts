@@ -29,9 +29,26 @@ function buildPage(headings: HeadingSpec[]): void {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   document.body.replaceChildren()
   localStorage.clear()
 })
+
+function mockViewport(mobile: boolean): void {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: mobile && query.includes('860px'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList,
+  )
+}
 
 describe('PageToc', () => {
   it('lists the document headings with their levels and focus keys', async () => {
@@ -202,5 +219,49 @@ describe('PageToc', () => {
     expect(
       screen.queryByRole('button', { name: 'Open contents' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('shows the page name and closes when clicking outside on mobile', async () => {
+    mockViewport(true)
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000306',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    expect(await screen.findByText('Feature tour')).toBeInTheDocument()
+
+    await userEvent.click(document.body)
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+  })
+
+  it('keeps the panel open when clicking outside on desktop', async () => {
+    mockViewport(false)
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000307',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    const nav = await screen.findByRole('navigation', {
+      name: 'Page headings',
+    })
+
+    await userEvent.click(document.body)
+
+    expect(nav).toBeInTheDocument()
   })
 })

@@ -4,6 +4,7 @@
 
   interface Props {
     pageId?: string | null
+    pageName?: string
     onstatechange?: (state: { open: boolean; available: boolean }) => void
     onopen?: (focusKey: string) => void
   }
@@ -17,6 +18,7 @@
 
   let {
     pageId = null,
+    pageName = '',
     onstatechange,
     onopen,
   }: Props = $props()
@@ -25,6 +27,34 @@
   let open = $state(readJson<boolean>('tocOpen', false))
   let activeIndex = $state(-1)
   let scrollbarWidth = $state(0)
+  let root = $state<HTMLDivElement | null>(null)
+
+  $effect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      // Desktop keeps the contents sidebar open until the tab is toggled.
+      if (!isMobileToc()) return
+      const target = event.target
+      if (target instanceof Node && root?.contains(target)) return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  })
+
+  function isMobileToc(): boolean {
+    return window.matchMedia('(max-width: 860px)').matches
+  }
+
+  function handleFocusOut(event: FocusEvent): void {
+    if (!open || !isMobileToc()) return
+    const next = event.relatedTarget
+    // Clicking inside on a non-focusable spot reports a null related target;
+    // leave that case to the pointer handler.
+    if (next === null) return
+    if (next instanceof Node && root?.contains(next)) return
+    setOpen(false)
+  }
 
   function setOpen(value: boolean): void {
     open = value
@@ -237,6 +267,8 @@
   <div
     class="page-toc"
     class:open
+    bind:this={root}
+    onfocusout={handleFocusOut}
     style={`--toc-scrollbar: ${scrollbarWidth}px`}
   >
     <button
@@ -267,26 +299,7 @@
     {#if open}
       <aside class="page-toc-panel" id="page-toc-panel" aria-label="Table of contents">
         <header class="page-toc-header">
-          <span>Contents</span>
-          <button
-            type="button"
-            class="page-toc-close"
-            aria-label="Close table of contents"
-            onclick={() => setOpen(false)}
-          >
-            <svg
-              viewBox="0 0 16 16"
-              width="12"
-              height="12"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              aria-hidden="true"
-            >
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </button>
+          <span class="page-toc-title" title={pageName}>{pageName}</span>
         </header>
         <nav class="page-toc-list" aria-label="Page headings">
           <ul>
@@ -312,6 +325,8 @@
 <style>
   .page-toc {
     --toc-panel-width: min(260px, calc(100vw - 48px));
+    --toc-tab-radius: 8px;
+    --toc-tab-height: 96px;
     position: fixed;
     top: 44px;
     right: var(--toc-scrollbar, 0px);
@@ -333,17 +348,18 @@
   }
 
   .page-toc-tab {
+    position: relative;
     flex: none;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
     width: 28px;
-    height: 96px;
+    height: var(--toc-tab-height);
     padding: 11px 3px;
-    border: 0;
-    border-left: 1px solid var(--border);
-    border-radius: 0;
+    border: 1px solid var(--border);
+    border-right: 0;
+    border-radius: var(--toc-tab-radius) 0 0 var(--toc-tab-radius);
     background: transparent;
     color: var(--muted);
     font: inherit;
@@ -351,9 +367,13 @@
     box-shadow: none;
   }
 
-  .page-toc-tab:hover,
-  .page-toc.open .page-toc-tab {
+  .page-toc-tab:hover {
     background: var(--hover);
+    color: var(--text);
+  }
+
+  .page-toc.open .page-toc-tab {
+    background: var(--sidebar);
     color: var(--text);
   }
 
@@ -366,6 +386,7 @@
   }
 
   .page-toc-panel {
+    position: relative;
     display: flex;
     flex: 0 0 var(--toc-panel-width);
     flex-direction: column;
@@ -375,11 +396,26 @@
     max-height: none;
     padding: 14px 12px;
     border: 0;
+    border-top: 1px solid var(--border);
     border-left: 1px solid var(--border);
     border-radius: 0;
-    background: var(--page);
+    background: var(--sidebar);
     box-shadow: none;
     animation: page-toc-fade 160ms ease-out;
+  }
+
+  /* Cover the panel's left border behind the tab so the open tab appears to
+     flow into the sidebar without a seam. */
+  .page-toc.open .page-toc-panel::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -1px;
+    z-index: 1;
+    width: 1px;
+    height: var(--toc-tab-height);
+    background: var(--sidebar);
+    pointer-events: none;
   }
 
   @keyframes page-toc-fade {
@@ -392,34 +428,19 @@
   }
 
   .page-toc-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 2px 4px 8px;
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    padding: 4px 6px 10px;
+    min-width: 0;
   }
 
-  .page-toc-close {
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-  }
-
-  .page-toc-close:hover {
-    background: var(--hover);
+  .page-toc-title {
+    display: block;
+    overflow: hidden;
     color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .page-toc-list {
