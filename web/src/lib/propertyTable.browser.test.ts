@@ -29,7 +29,9 @@ describe('Property table', () => {
     document.body.append(section)
 
     expect(getComputedStyle(name).paddingLeft).toBe('0px')
+    expect(getComputedStyle(name).marginLeft).toBe('-1px')
     expect(getComputedStyle(typeSelect).paddingLeft).toBe('0px')
+    expect(getComputedStyle(type).marginLeft).toBe('-1px')
     expect(getComputedStyle(value).paddingLeft).toBe('3px')
 
     const idleBorder = getComputedStyle(name).borderTopColor
