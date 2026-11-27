@@ -654,11 +654,18 @@ impl CrdtDocument {
 
     pub fn remove_page_section(&mut self, id: &str) -> Result<(), CrdtError> {
         let mut txn = self.doc.transact_mut();
-        self.page_sections.remove(&mut txn, id);
         let ids = self.page_section_order_ids(&txn)?;
         if let Some(index) = ids.iter().position(|existing| existing == id) {
+            if ids.len() <= 1 {
+                return Err(CrdtError::InvalidSnapshot(
+                    "a page must keep at least one section".into(),
+                ));
+            }
+            self.page_sections.remove(&mut txn, id);
             self.page_section_order.remove(&mut txn, index as u32);
+            return Ok(());
         }
+        self.page_sections.remove(&mut txn, id);
         Ok(())
     }
 
@@ -687,6 +694,11 @@ impl CrdtDocument {
         let sections = sections.as_array().cloned().ok_or_else(|| {
             CrdtError::InvalidSnapshot("page sections must be an array".to_string())
         })?;
+        if sections.is_empty() {
+            return Err(CrdtError::InvalidSnapshot(
+                "a page must keep at least one section".to_string(),
+            ));
+        }
         validate_page_sections(&sections)?;
         let mut txn = self.doc.transact_mut();
         let ids = self.page_section_order_ids(&txn)?;
@@ -1527,5 +1539,27 @@ mod tests {
         ));
         assert!(document.apply_update(b"invalid").is_err());
         assert_eq!(document.snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn page_sections_never_become_empty() {
+        let mut document = CrdtDocument::new();
+
+        assert!(matches!(
+            document.set_page_sections(Value::Array(Vec::new())),
+            Err(CrdtError::InvalidSnapshot(_))
+        ));
+        assert!(document.get_page_sections().unwrap().is_empty());
+
+        let id = planrs_api::PageSectionId::new().to_string();
+        document
+            .set_page_sections(json!([{ "id": id.clone(), "type": "text", "value": "" }]))
+            .unwrap();
+
+        assert!(matches!(
+            document.remove_page_section(&id),
+            Err(CrdtError::InvalidSnapshot(_))
+        ));
+        assert_eq!(document.get_page_sections().unwrap().len(), 1);
     }
 }

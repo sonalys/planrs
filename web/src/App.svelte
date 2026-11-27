@@ -3729,6 +3729,26 @@
     lastAppliedHash = hash
   })
 
+  let ensuringMinimumPageSection = false
+  $effect(() => {
+    // A page is never allowed to have zero sections: recover pages that were
+    // created or edited before the invariant existed, or that lost their last
+    // section through a concurrent edit.
+    if (!initialLoaded || !isTemplatePage || !pageCanWrite) return
+    if (mode === 'sections') return
+    if (pageSections.length > 0) return
+    if (!crdt || !socket) return
+    if (ensuringMinimumPageSection) return
+    ensuringMinimumPageSection = true
+    void insertPageSection(0, {
+      id: newSectionId(),
+      type: 'text',
+      value: '',
+    }).finally(() => {
+      ensuringMinimumPageSection = false
+    })
+  })
+
   let workspaceCacheTimer: ReturnType<typeof setTimeout> | null = null
   $effect(() => {
     const cachedDocuments = documents
@@ -7652,6 +7672,8 @@
     const section = findPageSection(id)
     if (!section) return false
     if (section.type !== 'text' && section.type !== 'heading') return false
+    // The only section is the page's minimum content and must stay in place.
+    if (pageSections.length <= 1) return false
     if (pageSections[pageSections.length - 1]?.id !== id) return false
     void removeSection(section)
     return true
@@ -7740,6 +7762,23 @@
       tableRowDrag = null
       tableRowDrop = null
       stopTableSubscriptions()
+    }
+    // Never leave the page with zero sections. Clearing the only text section
+    // keeps its id stable; any other final section is replaced with the
+    // minimum: an empty text section at the same position.
+    const isOnlySection =
+      pageSections.length === 1 && pageSections[0]?.id === section.id
+    if (isOnlySection) {
+      if (section.type === 'text') {
+        await savePageSection({ ...section, value: '' })
+        return
+      }
+      const inserted = await insertPageSection(0, {
+        id: newSectionId(),
+        type: 'text',
+        value: '',
+      })
+      if (!inserted) return
     }
     await removePageSection(section.id)
   }
@@ -12116,7 +12155,6 @@
 {/snippet}
 
 {#snippet pageSectionRail(key: PageSectionKey)}
-  {@const section = findPageSection(key)}
   {#if pageCanWrite}
     <div class="page-block-rail">
       <button
@@ -12132,22 +12170,15 @@
       >
         {@render gripIcon()}
       </button>
-      {#if section &&
-      section.type !== 'text' &&
-      section.type !== 'heading' &&
-      section.type !== 'checklist' &&
-      section.type !== 'table' &&
-      section.view?.section !== 'checklist'}
-        <button
-          type="button"
-          class="page-block-add"
-          title="Add section below"
-          aria-label="Add section below"
-          onclick={() => startNewSectionAfter(key)}
-        >
-          {@render plusIcon()}
-        </button>
-      {/if}
+      <button
+        type="button"
+        class="page-block-add"
+        title="Add section below"
+        aria-label="Add section below"
+        onclick={() => startNewSectionAfter(key)}
+      >
+        {@render plusIcon()}
+      </button>
     </div>
   {/if}
 {/snippet}
