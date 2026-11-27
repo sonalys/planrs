@@ -4720,7 +4720,7 @@ tr.property-editing td {
 }
 
 .login-card input.invalid:focus-visible {
-  border-color: var(--border-strong);
+  border-color: transparent;
 }
 
 .login-card input:disabled {
