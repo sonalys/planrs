@@ -4720,9 +4720,7 @@ tr.property-editing td {
 }
 
 .login-card input.invalid:focus-visible {
-  border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  border-color: var(--border-strong);
 }
 
 .login-card input:disabled {
@@ -5908,12 +5906,6 @@ button:disabled {
   color: var(--text);
   font: inherit;
   font-size: 13px;
-}
-
-.settings-content input:focus,
-.settings-content select:focus {
-  outline: none;
-  border-color: var(--accent);
 }
 
 .settings-password-form {
