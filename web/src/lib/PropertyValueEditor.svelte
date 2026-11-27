@@ -1,6 +1,12 @@
 <script lang="ts">
   import Self from './PropertyValueEditor.svelte'
+  import ReferenceValuePicker from './ReferenceValuePicker.svelte'
   import Select from './Select.svelte'
+  import {
+    type ReferencePropertyOption,
+    type ReferenceTargetDetails,
+    type ReferenceValue,
+  } from './referencePicker'
   import { preserveTextSelection } from './textSelection'
 
   const PROPERTY_TYPES = [
@@ -40,6 +46,7 @@
   interface DocumentOption {
     id: string
     title: string
+    properties?: ReferencePropertyOption[]
   }
 
   interface UserOption {
@@ -55,6 +62,7 @@
     showType?: boolean
     multiline?: boolean
     onNavigate?: (direction: -1 | 1) => void
+    loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>
     onchange: (value: unknown) => void
   }
 
@@ -66,6 +74,7 @@
     showType = true,
     multiline = false,
     onNavigate,
+    loadReferenceTarget,
     onchange,
   }: Props = $props()
 
@@ -279,6 +288,13 @@
     }
   }
 
+  function setListReference(index: number, value: ReferenceValue | null): void {
+    error = ''
+    const values = [...listValues(entry.value)]
+    values[index] = value
+    emit('list', values, entry.itemType)
+  }
+
   function addListItem(): void {
     emit(
       'list',
@@ -329,15 +345,6 @@
     newKey = ''
   }
 
-  function documentOptions(current: unknown): DocumentOption[] {
-    const reference = current as { $ref?: unknown } | null
-    const id = typeof reference?.$ref === 'string' ? reference.$ref : ''
-    if (id !== '' && !documents.some((option) => option.id === id)) {
-      return [{ id, title: id }, ...documents]
-    }
-    return documents
-  }
-
   function userOptions(current: unknown): UserOption[] {
     const user = current as { $user?: unknown } | null
     const id = typeof user?.$user === 'string' ? user.$user : ''
@@ -345,16 +352,6 @@
       return [{ id, username: id }, ...users]
     }
     return users
-  }
-
-  function referenceSelectOptions(current: unknown) {
-    return [
-      { value: '', label: 'Choose a document…' },
-      ...documentOptions(current).map((option) => ({
-        value: option.id,
-        label: option.title,
-      })),
-    ]
   }
 
   function userSelectOptions(current: unknown) {
@@ -380,13 +377,13 @@
   {/if}
 
   {#if entry.type === 'reference'}
-    <Select
-      ariaLabel="Reference document"
-      value={(entry.value as { $ref?: string } | null)?.$ref ?? ''}
-      options={referenceSelectOptions(entry.value)}
-      disabled={readOnly}
-      onchange={(value) =>
-        emit('reference', value === '' ? null : { $ref: value })}
+    <ReferenceValuePicker
+      value={entry.value}
+      documents={documents}
+      {loadReferenceTarget}
+      {readOnly}
+      ariaLabel="Reference target"
+      onchange={(next) => emit('reference', next)}
     />
   {:else if entry.type === 'user'}
     <Select
@@ -415,12 +412,13 @@
     {#each listValues(entry.value) as item, index (index)}
       <div class="property-child-row">
         {#if entry.itemType === 'reference'}
-          <Select
+          <ReferenceValuePicker
+            value={item}
+            documents={documents}
+            {loadReferenceTarget}
+            {readOnly}
             ariaLabel={`List item ${index + 1}`}
-            value={(item as { $ref?: string } | null)?.$ref ?? ''}
-            options={referenceSelectOptions(item)}
-            disabled={readOnly}
-            onchange={(value) => setListValue(index, value)}
+            onchange={(next) => setListReference(index, next)}
           />
         {:else if entry.itemType === 'user'}
           <Select
@@ -466,6 +464,7 @@
           {documents}
           {users}
           {readOnly}
+          {loadReferenceTarget}
           onchange={(next) => updateDictEntry(key, next)}
         />
         {#if !readOnly}

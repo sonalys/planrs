@@ -280,12 +280,27 @@ function scalarPropertyHtml(
   lookups: PropertyClipboardLookups,
 ): string {
   if (type === 'reference') {
-    const id = (input as { $ref?: unknown } | null)?.$ref
-    if (typeof id !== 'string' || id === '') return ''
+    const reference = input as {
+      $ref?: unknown
+      section?: unknown
+      property?: unknown
+    } | null
+    const id = reference?.$ref
+    if (!reference || typeof id !== 'string' || id === '') return ''
     const title =
       lookups.documents?.find((document) => document.id === id)?.title ??
       'Untitled'
-    return `<span data-doc-ref="${escapeAttribute(id)}" data-doc-property="title" class="document-reference">${escapeHtml(title)}</span>`
+    const section =
+      typeof reference.section === 'string' && reference.section !== ''
+        ? ` data-doc-section="${escapeAttribute(reference.section)}"`
+        : ''
+    const property =
+      typeof reference.property === 'string' && reference.property !== ''
+        ? ` data-doc-property="${escapeAttribute(reference.property)}"`
+        : section === ''
+          ? ' data-doc-property="title"'
+          : ''
+    return `<span data-doc-ref="${escapeAttribute(id)}"${section}${property} class="document-reference">${escapeHtml(title)}</span>`
   }
   if (type === 'user') {
     const id = (input as { $user?: unknown } | null)?.$user

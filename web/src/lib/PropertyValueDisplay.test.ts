@@ -3,7 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import PropertyValueDisplay from './PropertyValueDisplay.svelte'
 import { documentId } from './ids'
-import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
+import {
+  REDACTED_REASON,
+  REDACTED_REFERENCE,
+  referenceValueKey,
+} from './references'
 
 const READABLE = documentId('0190a000-0000-7000-8000-000000000101')
 const UNREADABLE = documentId('0190a000-0000-7000-8000-000000000102')
@@ -20,6 +24,67 @@ describe('PropertyValueDisplay references', () => {
 
     await userEvent.click(screen.getByRole('link', { name: 'Readable page' }))
     expect(onOpenDocument).toHaveBeenCalledWith(READABLE)
+  })
+
+  it('renders a reference to another page property with its live label', async () => {
+    const onOpenDocument = vi.fn()
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'reference',
+        value: { $ref: READABLE, property: 'owner' },
+      },
+      documents: [{ id: READABLE, title: 'Roadmap' }],
+      referenceValues: {
+        [referenceValueKey(READABLE, null, 'owner')]: 'Alice',
+      },
+      onOpenDocument,
+    })
+
+    const link = screen.getByRole('link', { name: 'Alice' })
+    expect(link).toHaveAttribute('data-doc-ref', READABLE)
+    expect(link).toHaveAttribute('data-doc-property', 'owner')
+    await userEvent.click(link)
+    expect(onOpenDocument).toHaveBeenCalledWith(READABLE, null, 'owner')
+  })
+
+  it('renders a reference to another page section with its live label', async () => {
+    const onOpenDocument = vi.fn()
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'reference',
+        value: { $ref: READABLE, section: 'overview' },
+      },
+      documents: [{ id: READABLE, title: 'Roadmap' }],
+      referenceValues: {
+        [referenceValueKey(READABLE, 'overview', null)]: 'Overview text',
+      },
+      onOpenDocument,
+    })
+
+    const link = screen.getByRole('link', { name: 'Overview text' })
+    expect(link).toHaveAttribute('data-doc-section', 'overview')
+    await userEvent.click(link)
+    expect(onOpenDocument).toHaveBeenCalledWith(READABLE, 'overview', null)
+  })
+
+  it('redacts a property reference whose target is unreadable', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'reference',
+        value: { $ref: UNREADABLE, property: 'owner' },
+      },
+      documents: [{ id: READABLE, title: 'Readable page' }],
+      referenceValues: {
+        [referenceValueKey(UNREADABLE, null, 'owner')]: REDACTED_REFERENCE,
+      },
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText(REDACTED_REFERENCE)).toHaveAttribute(
+      'title',
+      REDACTED_REASON,
+    )
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
   it('renders any field from an existing page as a reference to it', async () => {

@@ -5,12 +5,13 @@ import { propertyValueHtml, renamePropertyKey } from './properties'
  * Requirements: a page shows a table of CRDT-backed properties, including the
  * title. Writable pages can add, type, edit, and delete properties. Types are
  * `string`, `url`, `reference`, `user`, `integer`, `float`, `date`, `list`,
- * `dict`, and `coordinates` (`lat, lng`). Reference values use a document
- * picker, user values use the member directory, lists expand into child rows
- * with one shared item type, and dictionaries nest typed values recursively.
- * Structural metadata such as `folder` and `content_type` is not shown there.
- * Reference labels use the target's title/property and redact unreadable
- * targets.
+ * `dict`, and `coordinates` (`lat, lng`). Reference values use the rich text
+ * reference picker so they can target a page, a section, or a property of
+ * another page; user values use the member directory, lists expand into child
+ * rows with one shared item type, and dictionaries nest typed values
+ * recursively. Structural metadata such as `folder` and `content_type` is not
+ * shown there. Reference labels use the target's title/property and redact
+ * unreadable targets.
  */
 
 describe('propertyValueHtml', () => {
@@ -27,6 +28,34 @@ describe('propertyValueHtml', () => {
       ),
     ).toBe(
       '<span data-doc-ref="doc-1" data-doc-property="title" class="document-reference">Roadmap &amp; Plan</span>',
+    )
+  })
+
+  it('keeps a reference target property in the clipboard atom', () => {
+    expect(
+      propertyValueHtml(
+        {
+          type: 'reference',
+          value: { $ref: 'doc-1', property: 'status' },
+        },
+        lookups,
+      ),
+    ).toBe(
+      '<span data-doc-ref="doc-1" data-doc-property="status" class="document-reference">Roadmap &amp; Plan</span>',
+    )
+  })
+
+  it('keeps a reference target section in the clipboard atom', () => {
+    expect(
+      propertyValueHtml(
+        {
+          type: 'reference',
+          value: { $ref: 'doc-1', section: 'overview' },
+        },
+        lookups,
+      ),
+    ).toBe(
+      '<span data-doc-ref="doc-1" data-doc-section="overview" class="document-reference">Roadmap &amp; Plan</span>',
     )
   })
 

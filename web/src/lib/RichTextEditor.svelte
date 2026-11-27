@@ -42,6 +42,13 @@
     PLANRS_CLIPBOARD_MIME,
     serializePlanrsClipboard,
   } from './richTextClipboard'
+  import ReferencePicker from './ReferencePicker.svelte'
+  import {
+    referencePickerRows,
+    type ReferenceDocumentOption,
+    type ReferencePickerRow,
+    type ReferenceTargetDetails,
+  } from './referencePicker'
   import {
     CIRCULAR_REFERENCE,
     REDACTED_REASON,
@@ -216,6 +223,7 @@
           }
           const showTooltip = () => {
             if (!tooltip) return
+            if (referenceOpen) return
             if (hideTimer) {
               clearTimeout(hideTimer)
               hideTimer = null
@@ -593,31 +601,7 @@
     property: string | null
   }
 
-  interface ReferencePropertyOption {
-    path: string
-    label: string
-    depth: number
-    value: string
-    type?: string
-  }
-
-  interface ReferenceDocumentOption {
-    id: DocumentId
-    title: string
-    properties?: ReferencePropertyOption[]
-  }
-
   type MentionUser = { id: UserId; username: string }
-
-  interface ReferencePickerRow {
-    type: string
-    name: string
-    value: string
-    section: string | null
-    property: string | null
-    depth: number
-    missing?: boolean
-  }
 
   interface CollaborationConfig {
     doc: Doc
@@ -653,10 +637,9 @@
       id: DocumentId,
       property: string,
     ) => Promise<string>
-    loadReferenceTarget?: (id: DocumentId) => Promise<{
-      properties: ReferencePropertyOption[]
-      sections: Array<{ key: string; label: string; value?: string }>
-    }>
+    loadReferenceTarget?: (
+      id: DocumentId,
+    ) => Promise<ReferenceTargetDetails>
     referenceValues?: Record<string, string>
     onreferenceschange?: (references: ReferenceSelection[]) => void
     onEnterAtEnd?: () => void
@@ -726,14 +709,12 @@
   let referenceQuery = $state('')
   let referenceStart = $state<number | null>(null)
   let referenceEnd = $state<number | null>(null)
-  let referencePosition = $state({ x: 0, y: 0 })
   let referenceAnchor = $state<{
     left: number
     right: number
     top: number
     bottom: number
   } | null>(null)
-  let referencePickerElement = $state<HTMLDivElement | null>(null)
   let referenceIndex = $state(0)
   let referenceDoc = $state<ReferenceDocumentOption | null>(null)
   let referenceSectionIndex = $state(0)
@@ -743,10 +724,7 @@
   let referenceEditing = $state(false)
   let referenceLoadError = $state('')
   let referenceLoadToken = 0
-  let referenceDetails = $state<{
-    properties: ReferencePropertyOption[]
-    sections: Array<{ key: string; label: string; value?: string }>
-  } | null>(null)
+  let referenceDetails = $state<ReferenceTargetDetails | null>(null)
   let mentionOpen = $state(false)
   let mentionQuery = $state('')
   let mentionStart = $state<number | null>(null)
@@ -1144,68 +1122,20 @@
   }
 
   function referenceSectionOptions(): ReferencePickerRow[] {
-    const properties =
-      referenceDetails?.properties ?? referenceDoc?.properties ?? []
-    const sections = referenceDetails?.sections ?? []
-    const rows: ReferencePickerRow[] = sections.map((section) => ({
-      type: 'text',
-      name: '',
-      value: section.value ?? '',
-      section: section.key,
-      property: null,
-      depth: 0,
-    }))
-    if (!properties.some((property) => property.path === 'title')) {
-      rows.push({
-        type: 'string',
-        name: 'title',
-        value: referenceDoc?.title ?? '',
-        section: null,
-        property: 'title',
-        depth: 0,
-      })
+    return referencePickerRows(
+      referenceDetails,
+      referenceDoc,
+      referenceFallbackSection,
+      referenceFallbackProperty,
+    )
+  }
+
+  function hideReferenceTooltips(): void {
+    for (const tooltip of document.querySelectorAll(
+      '.document-reference-tooltip.visible',
+    )) {
+      tooltip.classList.remove('visible')
     }
-    for (const property of properties) {
-      rows.push({
-        type: property.type ?? 'property',
-        name: property.label,
-        value: property.value,
-        section: null,
-        property: property.path,
-        depth: property.depth,
-      })
-    }
-    const fallbacks: ReferencePickerRow[] = []
-    if (
-      referenceFallbackSection !== null &&
-      !rows.some((row) => row.section === referenceFallbackSection)
-    ) {
-      fallbacks.push({
-        type: 'text',
-        name: referenceFallbackSection,
-        value: '',
-        section: referenceFallbackSection,
-        property: null,
-        depth: 0,
-        missing: true,
-      })
-    }
-    if (
-      referenceFallbackProperty !== null &&
-      !rows.some((row) => row.property === referenceFallbackProperty)
-    ) {
-      fallbacks.push({
-        type: 'property',
-        name: referenceFallbackProperty,
-        value: '',
-        section: null,
-        property: referenceFallbackProperty,
-        depth: 0,
-        missing: true,
-      })
-    }
-    if (fallbacks.length > 0) rows.unshift(...fallbacks)
-    return rows
   }
 
   function closeReferencePicker(): void {
@@ -1224,29 +1154,6 @@
     referenceLoadError = ''
     referenceDetails = null
     referenceLoadToken += 1
-  }
-
-  function positionReferencePicker(): void {
-    const picker = referencePickerElement
-    const anchor = referenceAnchor
-    if (!picker || !anchor) return
-    const margin = 10
-    const width = picker.offsetWidth || 340
-    const height = picker.offsetHeight || 280
-    let x = anchor.left
-    if (x + width > window.innerWidth - margin) x = anchor.right - width
-    x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
-    let y = anchor.bottom + 8
-    if (y + height > window.innerHeight - margin) {
-      y = anchor.top - height - 8
-    }
-    if (y < margin) {
-      y = Math.max(
-        margin,
-        Math.min(anchor.bottom + 8, window.innerHeight - height - margin),
-      )
-    }
-    referencePosition = { x, y }
   }
 
   function openReferencePicker(current: Editor): void {
@@ -1273,7 +1180,6 @@
       top: coords.top,
       bottom: coords.bottom,
     }
-    referencePosition = { x: coords.left, y: coords.bottom + 6 }
     referenceOpen = true
   }
 
@@ -1288,7 +1194,7 @@
     referenceDetails = null
     if (loadReferenceTarget) {
       try {
-        const details = await loadReferenceTarget(option.id)
+        const details = await loadReferenceTarget(option.id as DocumentId)
         if (token !== referenceLoadToken) return
         referenceDetails = details
       } catch (error) {
@@ -1371,7 +1277,6 @@
       top: rect.top,
       bottom: rect.bottom,
     }
-    referencePosition = { x: rect.left, y: rect.bottom + 8 }
     referenceOpen = true
     void loadReferenceDetails(option, docSection, docProperty)
   }
@@ -1652,7 +1557,7 @@
     if (property && referencePropertyValueResolver) {
       try {
         const value = await referencePropertyValueResolver(
-          option.id,
+          option.id as DocumentId,
           property,
         )
         const cleaned = value.replace(/\s+/g, ' ').trim()
@@ -1662,7 +1567,7 @@
       }
     } else if (section && section !== 'title' && referenceValueResolver) {
       try {
-        const value = await referenceValueResolver(option.id, section)
+        const value = await referenceValueResolver(option.id as DocumentId, section)
         const cleaned = value.replace(/\s+/g, ' ').trim()
         if (cleaned !== '') text = cleaned
       } catch {
@@ -2280,6 +2185,7 @@
 
   $effect(() => {
     if (!referenceOpen) return
+    hideReferenceTooltips()
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
@@ -2289,17 +2195,6 @@
     document.addEventListener('pointerdown', handlePointerDown, true)
     return () =>
       document.removeEventListener('pointerdown', handlePointerDown, true)
-  })
-
-  $effect(() => {
-    if (!referenceOpen) return
-    referenceStage
-    referenceLoading
-    referenceDetails
-    referenceDoc
-    referencePickerElement
-    referenceAnchor
-    queueMicrotask(positionReferencePicker)
   })
 
   $effect(() => {
@@ -2594,127 +2489,33 @@
     </button>
   </div>
   <div class="rich-text-editor" bind:this={editorElement}></div>
-  {#if referenceOpen}
-    <div
-      class="reference-picker"
-      class:editing={referenceEditing}
-      bind:this={referencePickerElement}
-      style={`left: ${referencePosition.x}px; top: ${referencePosition.y}px`}
-      role="dialog"
-      tabindex="-1"
-      aria-label={referenceEditing ? 'Edit reference' : 'Insert reference'}
-      onmousedown={(event) => {
-        if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
+  {#if referenceOpen && referenceAnchor}
+    <ReferencePicker
+      editing={referenceEditing}
+      stage={referenceStage}
+      target={referenceDoc}
+      documents={currentReferenceOptions()}
+      rows={referenceSectionOptions()}
+      query={referenceQuery}
+      loading={referenceLoading}
+      error={referenceLoadError}
+      activeIndex={referenceStage === 'document'
+        ? referenceIndex
+        : referenceSectionIndex}
+      currentDocId={referenceEditing ? (referenceDoc?.id ?? null) : null}
+      fallbackSection={referenceFallbackSection}
+      fallbackProperty={referenceFallbackProperty}
+      anchor={referenceAnchor}
+      onquery={(value) => (referenceQuery = value)}
+      onactive={(index) => {
+        if (referenceStage === 'document') referenceIndex = index
+        else referenceSectionIndex = index
       }}
-    >
-      <div class="reference-picker-header">
-        <div class="reference-picker-heading">
-          <span class="reference-picker-kicker">
-            {referenceEditing ? 'Edit reference' : 'Insert reference'}
-          </span>
-          <strong class="reference-picker-target">
-            {referenceStage === 'section' && referenceDoc
-              ? referenceDoc.title
-              : 'Choose a target'}
-          </strong>
-        </div>
-        {#if referenceStage === 'section'}
-          <button
-            type="button"
-            class="reference-picker-back"
-            title="Change target document"
-            onclick={backToReferenceDocuments}
-          >
-            ← Change
-          </button>
-        {/if}
-      </div>
-      {#if referenceStage === 'document'}
-        <input
-          class="reference-picker-search"
-          bind:value={referenceQuery}
-          placeholder="Search documents…"
-          aria-label="Search documents"
-        />
-        {#if currentReferenceOptions().length === 0}
-          <div class="reference-picker-empty">No documents found</div>
-        {:else}
-          <div class="reference-picker-list">
-            {#each currentReferenceOptions() as option, index (option.id)}
-              <button
-                type="button"
-                class:active={index === referenceIndex}
-                onmouseenter={() => (referenceIndex = index)}
-                onclick={() => chooseReferenceDocument(option)}
-              >
-                <span class="reference-picker-name">{option.title}</span>
-                {#if referenceEditing && referenceDoc?.id === option.id}
-                  <span class="reference-picker-current">current</span>
-                {/if}
-              </button>
-            {/each}
-          </div>
-        {/if}
-      {:else if referenceDoc}
-        {#if referenceLoading}
-          <div class="reference-picker-empty">
-            Loading sections and properties…
-          </div>
-        {:else}
-          {#if referenceLoadError}
-            <div class="reference-picker-error">{referenceLoadError}</div>
-          {/if}
-          <div class="reference-picker-table">
-            <div class="reference-picker-row reference-picker-table-head">
-              <span>Type</span>
-              <span>Name</span>
-              <span>Value</span>
-            </div>
-            {#each referenceSectionOptions() as row, index (row.property ?? row.section ?? 'document')}
-              {@const isCurrent =
-                row.section === referenceFallbackSection &&
-                row.property === referenceFallbackProperty}
-              <button
-                type="button"
-                class="reference-picker-row"
-                class:active={index === referenceSectionIndex}
-                class:current={isCurrent}
-                onmouseenter={() => (referenceSectionIndex = index)}
-                onclick={() =>
-                  insertReference(referenceDoc!, row.section, row.property)}
-                title={row.property ?? row.section ?? undefined}
-              >
-                <span class="reference-picker-kind">
-                  {#if isCurrent}✓ {:else}{row.type}{/if}
-                </span>
-                {#if row.name !== ''}
-                  <span
-                    class="reference-picker-name"
-                    style={`padding-left: ${row.depth * 12}px`}
-                  >
-                    {row.name}
-                    {#if row.missing}
-                      <span class="reference-picker-missing">missing</span>
-                    {/if}
-                  </span>
-                {/if}
-                <span
-                  class="reference-picker-option-value"
-                  class:reference-picker-value-wide={row.name === ''}
-                >
-                  {row.value.trim() || '—'}
-                </span>
-              </button>
-            {/each}
-          </div>
-          {#if referenceEditing}
-            <p class="reference-picker-hint">
-              Pick a section or property to update this reference.
-            </p>
-          {/if}
-        {/if}
-      {/if}
-    </div>
+      onchooseDocument={chooseReferenceDocument}
+      onback={backToReferenceDocuments}
+      onselectRow={(row) =>
+        void insertReference(referenceDoc!, row.section, row.property)}
+    />
   {/if}
   {#if mentionOpen}
     <div

@@ -5,7 +5,8 @@ import PropertyValueEditor from './PropertyValueEditor.svelte'
 /*
  * Requirements: dates are edited as selectable text (`YYYY-MM-DD`) rather than
  * a native date picker, including date values inside lists. The editor
- * validates and saves the text.
+ * validates and saves the text. Reference values open the same picker used by
+ * rich text, so a reference can point at a page, section, or property.
  */
 
 describe('PropertyValueEditor dates', () => {
@@ -39,20 +40,71 @@ describe('PropertyValueEditor dates', () => {
     expect(first).toHaveValue('2026-11-26')
   })
 
-  it('uses the styled select control for reference and user values', () => {
-    const { container } = render(PropertyValueEditor, {
+  it('uses the rich text reference picker for page and property references', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
       value: { type: 'reference', value: null },
-      documents: [{ id: 'doc-1', title: 'Roadmap' }],
+      documents: [
+        {
+          id: 'doc-1',
+          title: 'Roadmap',
+          properties: [
+            {
+              path: 'status',
+              label: 'Status',
+              depth: 0,
+              value: 'Active',
+              type: 'string',
+            },
+          ],
+        },
+      ],
       users: [{ id: 'user-1', username: 'alice' }],
-      onchange: vi.fn(),
+      onchange,
     })
 
     expect(
-      container.querySelector('.select-control select'),
-    ).toBeInTheDocument()
+      screen.queryByRole('combobox', { name: 'Reference document' }),
+    ).not.toBeInTheDocument()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Reference target' }),
+    )
     expect(
-      screen.getByRole('combobox', { name: 'Reference document' }),
-    ).toHaveValue('')
+      await screen.findByRole('dialog', { name: 'Insert reference' }),
+    ).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
+    await fireEvent.click(
+      await screen.findByRole('button', { name: /Status/ }),
+    )
+
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'reference',
+      value: { $ref: 'doc-1', property: 'status' },
+    })
+  })
+
+  it('links a reference to the target page title', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'reference', value: null },
+      documents: [{ id: 'doc-1', title: 'Roadmap' }],
+      onchange,
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Reference target' }),
+    )
+    await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
+    await fireEvent.click(
+      await screen.findByRole('button', { name: /title/ }),
+    )
+
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'reference',
+      value: { $ref: 'doc-1' },
+    })
   })
 
   it('still validates and saves the date text', async () => {
