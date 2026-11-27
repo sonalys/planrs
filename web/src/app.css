@@ -1324,7 +1324,12 @@ button.folder-icon {
 .page-properties select:hover,
 .page-properties select:focus {
   border-color: var(--border);
-  background: var(--bg);
+  background: transparent;
+  outline: none;
+}
+
+.page-properties input:focus-visible,
+.page-properties select:focus-visible {
   outline: none;
 }
 
@@ -1347,20 +1352,6 @@ button.folder-icon {
   padding-left: 3px;
 }
 
-/* Tint the whole draft row instead of each field so placeholder text keeps
-   its contrast against the row background. */
-.new-property-row:hover,
-.new-property-row:focus-within {
-  background: color-mix(in srgb, var(--bg) 65%, transparent);
-}
-
-.new-property-row input:hover,
-.new-property-row input:focus,
-.new-property-row select:hover,
-.new-property-row select:focus {
-  background: transparent;
-}
-
 .page-properties .select-control,
 .checklist-page-field .select-control,
 .checklist-page-new-property .select-control,
@@ -1376,7 +1367,8 @@ button.folder-icon {
   cursor: pointer;
 }
 
-.page-properties tbody tr.property-row-editable:hover td {
+.page-properties tbody tr:hover td,
+.page-properties tbody tr:focus-within td {
   background: color-mix(in srgb, var(--bg) 65%, transparent);
 }
 

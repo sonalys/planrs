@@ -13463,7 +13463,7 @@
                         <td>
                           <input
                             bind:value={newPropertyName}
-                            placeholder="property-name"
+                            placeholder="Name"
                             aria-label="New property name"
                             onkeydown={(event) => {
                               if (event.key === 'Enter') {
