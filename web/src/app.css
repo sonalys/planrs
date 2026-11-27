@@ -3333,11 +3333,19 @@ tr.property-editing td {
 }
 
 .data-table-wrap {
-  --row-handle-gutter: 20px;
+  /* Match the right lane used by the section action buttons so the row grip
+     lines up with the actions above it. */
+  --row-handle-gutter: 26px;
   width: calc(100% + var(--row-handle-gutter));
   margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
   padding-right: var(--row-handle-gutter);
   overflow-x: auto;
+}
+
+@media (max-width: 860px), (hover: none), (pointer: coarse) {
+  .data-table-wrap {
+    --row-handle-gutter: 36px;
+  }
 }
 
 .data-table {
