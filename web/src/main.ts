@@ -20,4 +20,14 @@ if ('serviceWorker' in navigator) {
   })
 }
 
+// This entry module is not a component, so Vite would fall back to a full page
+// reload whenever `src/lib/offline.ts` changes. Accepting that dependency keeps
+// the update inside the app's HMR boundaries instead; the UI itself is
+// refreshed through the component that imports it.
+if (import.meta.hot) {
+  import.meta.hot.accept('./lib/offline', () => {
+    // The boot-time legacy cache reset only matters on a page load.
+  })
+}
+
 export default app
