@@ -101,6 +101,18 @@ export function propertyInputValue(value: unknown): string {
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
 }
 
+/**
+ * Build the property map to persist from a patch. Renames replace the whole
+ * map because spreading a patch over the current values keeps the old key.
+ */
+export function applyPropertyPatch(
+  current: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  replace = false,
+): Record<string, unknown> {
+  return replace ? { ...patch } : { ...current, ...patch }
+}
+
 export function renamePropertyKey(
   properties: Record<string, unknown>,
   from: string,

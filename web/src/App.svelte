@@ -177,6 +177,7 @@
     type IndexTree,
   } from './lib/indexTree'
   import {
+    applyPropertyPatch,
     defaultTablePropertyValue,
     nestedPropertyPaths,
     parsePropertyValue,
@@ -721,6 +722,7 @@
   let editingProperty = $state<string | null>(null)
   let propertyNameDraft = $state('')
   let propertyRenamePending: string | null = null
+  let propertyBlurTimer: ReturnType<typeof setTimeout> | null = null
   let newPropertyName = $state('')
   let newPropertyValue = $state('')
   let newPropertyReference = $state<unknown>(null)
@@ -4178,6 +4180,10 @@
     sectionDrafts.value = {}
     headingDrafts.value = {}
     propertyDrafts.value = {}
+    if (propertyBlurTimer) {
+      clearTimeout(propertyBlurTimer)
+      propertyBlurTimer = null
+    }
     editingProperty = null
     propertyNameDraft = ''
     propertyRenamePending = null
@@ -7021,6 +7027,7 @@
 
   async function savePageProperties(
     properties: Record<string, unknown>,
+    replace = false,
   ): Promise<boolean> {
     // Fundamental properties are REST-authoritative and must never enter the
     // CRDT. Every other property is applied through the WASM property map.
@@ -7035,10 +7042,9 @@
       const updated = await updateDocumentProperties(selectedId, structural)
       if (!updated) return false
     }
-    return writePageProperties({
-      ...pageProperties,
-      ...properties,
-    })
+    return writePageProperties(
+      applyPropertyPatch(pageProperties, properties, replace),
+    )
   }
 
   function beginPropertyRowEdit(event: MouseEvent, name: string): void {
@@ -7076,8 +7082,51 @@
   }
 
   function finishPropertyEdit(): void {
+    if (propertyBlurTimer) {
+      clearTimeout(propertyBlurTimer)
+      propertyBlurTimer = null
+    }
     editingProperty = null
     propertyNameDraft = ''
+  }
+
+  function handlePropertyRowFocusOut(event: FocusEvent, name: string): void {
+    if (editingProperty !== name) return
+    if (propertyRenamePending === name) return
+    const row = event.currentTarget as HTMLElement
+    const related = event.relatedTarget as Node | null
+    if (related !== null && row.contains(related)) return
+    if (propertyBlurTimer) clearTimeout(propertyBlurTimer)
+    // Opening a row replaces the focused pencil button with the editor, which
+    // fires a focusout before the editor can take focus. Let focus settle
+    // before deciding that the row was left, so opening never closes itself.
+    propertyBlurTimer = setTimeout(() => {
+      propertyBlurTimer = null
+      if (editingProperty !== name) return
+      if (propertyRenamePending === name) return
+      const current = document.querySelector<HTMLElement>(
+        `tr[data-property-row="${CSS.escape(name)}"]`,
+      )
+      const active = document.activeElement
+      if (current && active instanceof Node && current.contains(active)) return
+      finishPropertyEdit()
+    }, 0)
+  }
+
+  function handlePropertyPointerDown(event: PointerEvent): void {
+    if (editingProperty === null) return
+    const target = event.target
+    if (!(target instanceof Node)) return
+    const row = document.querySelector<HTMLElement>('tr.property-editing')
+    if (row?.contains(target)) return
+    const active = document.activeElement
+    if (row && active instanceof HTMLElement && row.contains(active)) {
+      // Some controls cancel the default focus change on press. Blur the row
+      // explicitly so its draft still commits and the row closes.
+      active.blur()
+      return
+    }
+    finishPropertyEdit()
   }
 
   async function renamePageProperty(
@@ -7116,7 +7165,7 @@
     }
     propertyRenamePending = oldName
     try {
-      if (!(await savePageProperties(renamed))) {
+      if (!(await savePageProperties(renamed, true))) {
         propertyNameDraft = oldName
         return
       }
@@ -8778,6 +8827,10 @@
     sectionDrafts.value = {}
     headingDrafts.value = {}
     propertyDrafts.value = {}
+    if (propertyBlurTimer) {
+      clearTimeout(propertyBlurTimer)
+      propertyBlurTimer = null
+    }
     editingProperty = null
     propertyNameDraft = ''
     propertyRenamePending = null
@@ -11508,6 +11561,7 @@
     const pointerDownListener = (event: PointerEvent) => {
       pointerSelectAllContainer =
         selectAllScope(event.target)?.container ?? null
+      handlePropertyPointerDown(event)
     }
     const selectStartListener = (event: Event) => handleSelectStart(event)
     const resizeListener = () => handleWindowResize()
@@ -13509,17 +13563,8 @@
                         class:property-row-editable={pageCanWrite &&
                           editingProperty !== name}
                         onclick={(event) => beginPropertyRowEdit(event, name)}
-                        onfocusout={(event) => {
-                          if (editingProperty !== name) return
-                          if (propertyRenamePending === name) return
-                          if (
-                            !event.currentTarget.contains(
-                              event.relatedTarget as Node | null,
-                            )
-                          ) {
-                            finishPropertyEdit()
-                          }
-                        }}
+                        onfocusout={(event) =>
+                          handlePropertyRowFocusOut(event, name)}
                         onkeydown={(event) => {
                           if (
                             editingProperty === name &&

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { propertyValueHtml, renamePropertyKey } from './properties'
+import {
+  applyPropertyPatch,
+  propertyValueHtml,
+  renamePropertyKey,
+} from './properties'
 
 /*
  * Requirements: a page shows a table of CRDT-backed properties, including the
@@ -138,5 +142,22 @@ describe('renamePropertyKey', () => {
       renamePropertyKey({ alpha: 'one', beta: 'two' }, 'alpha', 'beta'),
     ).toBeNull()
     expect(renamePropertyKey({ alpha: 'one' }, 'missing', 'beta')).toBeNull()
+  })
+})
+
+describe('applyPropertyPatch', () => {
+  it('merges a partial patch over the current properties', () => {
+    expect(
+      applyPropertyPatch({ alpha: 'one', beta: 'two' }, { beta: 'new' }),
+    ).toEqual({ alpha: 'one', beta: 'new' })
+  })
+
+  it('replaces the map so a renamed key cannot keep its old entry', () => {
+    const current = { alpha: 'one', beta: 'two' }
+    const renamed = renamePropertyKey(current, 'alpha', 'gamma')
+    expect(applyPropertyPatch(current, renamed ?? {}, true)).toEqual({
+      beta: 'two',
+      gamma: 'one',
+    })
   })
 })
