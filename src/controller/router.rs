@@ -890,6 +890,10 @@ async fn create_invitation(
         Ok(false) => return StatusCode::FORBIDDEN.into_response(),
         Err(response) => return *response,
     }
+    if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
+        tracing::error!(%error, "Failed to seed roles before creating an invitation");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let role = payload.role.trim().to_string();
     match workspace_role_exists(&state, &role).await {
         Ok(true) => {}
