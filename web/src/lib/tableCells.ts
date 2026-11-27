@@ -392,8 +392,8 @@ export interface TableRowBinding {
 /**
  * Bind a freshly created row page to every column: create a property matching
  * the column name with the column type, and link the cell to it. Columns
- * sharing a name share the property, and the title column skips property
- * creation because the page already has one.
+ * sharing a name share the property, and title-like columns reuse the page
+ * title instead of creating another property.
  */
 export function tableRowBinding(
   rowRef: DocumentId,
@@ -410,6 +410,24 @@ export function tableRowBinding(
     cells[tableCellKey(rowRef, column.id)] = { $ref: rowRef, path }
   }
   return { properties, cells }
+}
+
+/**
+ * Merge a cell save into the row's cached properties. A section event for the
+ * same write can carry a stale projection, so keep every property the table
+ * already knew about instead of replacing the row with that partial snapshot.
+ */
+export function tableDocValuesAfterSave(
+  current: Record<string, unknown> | undefined,
+  saved: Record<string, unknown> | null,
+  path: string,
+  value: unknown,
+): Record<string, unknown> {
+  return {
+    ...(current ?? {}),
+    ...(saved ?? {}),
+    [path]: value,
+  }
 }
 
 /**
