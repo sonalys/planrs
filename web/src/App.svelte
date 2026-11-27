@@ -136,6 +136,7 @@
     selectionOffsetWithin,
     withoutRemoteOverlays,
   } from './lib/textSelection'
+  import { installTouchDrag } from './lib/touchDrag'
   import {
     CELL_FOCUS_FIELD,
     collectAwarenessPresence,
@@ -11258,6 +11259,7 @@
     ) {
       persistOfflineSet()
     }
+    const uninstallTouchDrag = installTouchDrag()
     const onlineListener = () => handleBrowserOnline()
     const offlineListener = () => handleBrowserOffline()
     const hashListener = () => void handleHashChange()
@@ -11390,6 +11392,7 @@
       }
     })()
     return () => {
+      uninstallTouchDrag()
       window.removeEventListener('online', onlineListener)
       window.removeEventListener('offline', offlineListener)
       window.removeEventListener('hashchange', hashListener)
@@ -11553,6 +11556,7 @@
           type="button"
           class="table-column-drag"
           draggable="true"
+          data-touch-drag="immediate"
           data-table-column-drag={column.id}
           title={`Reorder column ${column.name} (Alt+←/→)`}
           aria-label={`Reorder column ${column.name}`}
@@ -11624,6 +11628,7 @@
       type="button"
       class="table-row-drag table-row-drag-outside"
       draggable="true"
+      data-touch-drag="immediate"
       data-table-row-drag={row.$ref}
       title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
       aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
@@ -12222,6 +12227,7 @@
         type="button"
         class="page-block-drag"
         draggable="true"
+        data-touch-drag="immediate"
         data-page-block-handle={key}
         title={`Reorder ${pageSectionLabel(key)} (Alt+↑/↓)`}
         aria-label={`Reorder ${pageSectionLabel(key)}`}
@@ -12256,6 +12262,7 @@
     class="page-section-dropzone"
     class:available={pageSectionDrag !== null}
     class:active={pageSectionDrop?.index === index}
+    data-drop-proxy
     aria-hidden="true"
     ondragover={(event) => dragOverPageSection(event, index)}
     ondrop={(event) => dropPageSection(event, index)}

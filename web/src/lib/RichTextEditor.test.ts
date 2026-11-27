@@ -62,6 +62,26 @@ describe('RichTextEditor', () => {
     expect(onEnterAtEnd).not.toHaveBeenCalled()
   })
 
+  it('defers value updates while focused so the caret survives keyboard resizes', async () => {
+    const onchange = vi.fn()
+    const rendered = render(RichTextEditor, {
+      value: '<p>Hello world</p>',
+      onchange,
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await userEvent.click(editor)
+
+    await rendered.rerender({
+      value: '<p>External change</p>',
+      onchange,
+    })
+
+    expect(editor).toHaveTextContent('Hello world')
+
+    editor.blur()
+    await waitFor(() => expect(editor).toHaveTextContent('External change'))
+  })
+
   it('selects its own content when the page asks for a contained select all', async () => {
     const { editor } = await setup({ value: 'Hello world' })
     const content = editor

@@ -173,21 +173,6 @@
         ondragover={(event) => onDragOver(event, item.key)}
         ondrop={(event) => onDrop(event, item.key)}
       >
-        {#if itemCanWrite(item) && canWriteSource()}
-          <button
-            type="button"
-            class="check-drag"
-            draggable="true"
-            data-checklist-handle={item.targetId}
-            title="Drag to reorder (Alt+↑/↓)"
-            aria-label="Reorder checklist item"
-            ondragstart={(event) => onDragStart(event, item.key)}
-            ondragend={onDragEnd}
-            onkeydown={(event) => onHandleKeydown(event, item.key)}
-          >
-            <Icon name="grip" />
-          </button>
-        {/if}
         <input
           type="checkbox"
           checked={item.done}
@@ -265,6 +250,22 @@
             onclick={() => onRemove(item)}
           >
             <Icon name="trash" />
+          </button>
+        {/if}
+        {#if itemCanWrite(item) && canWriteSource()}
+          <button
+            type="button"
+            class="check-drag"
+            draggable="true"
+            data-touch-drag="immediate"
+            data-checklist-handle={item.targetId}
+            title="Drag to reorder (Alt+↑/↓)"
+            aria-label="Reorder checklist item"
+            ondragstart={(event) => onDragStart(event, item.key)}
+            ondragend={onDragEnd}
+            onkeydown={(event) => onHandleKeydown(event, item.key)}
+          >
+            <Icon name="grip" />
           </button>
         {/if}
       </div>

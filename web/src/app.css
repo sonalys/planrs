@@ -51,6 +51,18 @@
   box-sizing: border-box;
 }
 
+body.touch-dragging,
+body.touch-dragging *,
+.touch-drag-pending {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body.touch-dragging * {
+  -webkit-touch-callout: none;
+  cursor: grabbing;
+}
+
 html,
 body {
   height: 100%;
@@ -3061,8 +3073,20 @@ tr.property-editing td {
 }
 
 .checklist {
+  /* Match the table row handle lane so checklist grips sit on the right and
+     line up with the section actions above them. */
+  --check-handle-gutter: 26px;
   display: flex;
   flex-direction: column;
+  width: calc(100% + var(--check-handle-gutter));
+  margin-right: calc(-1 * var(--check-handle-gutter));
+  padding-right: var(--check-handle-gutter);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .checklist {
+    --check-handle-gutter: 36px;
+  }
 }
 
 .page-block::after {
@@ -3192,7 +3216,7 @@ tr.property-editing td {
   align-items: center;
   gap: 4px;
   min-height: 30px;
-  padding: 1px 0 1px 22px;
+  padding: 1px 0;
   border-radius: 4px;
 }
 
@@ -3214,31 +3238,36 @@ tr.property-editing td {
 
 .check-drag {
   position: absolute;
-  top: 50%;
-  left: 0;
+  top: 0;
+  right: calc(-1 * var(--check-handle-gutter));
+  bottom: 0;
+  z-index: 3;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 24px;
+  width: var(--check-handle-gutter);
+  height: auto;
   padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  background: var(--sidebar);
   color: var(--muted);
   cursor: grab;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(-50%);
+  touch-action: none;
 }
 
 .check-row:hover .check-drag,
+.check-row.dragging .check-drag,
 .check-drag:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
 
 .check-drag:hover {
-  background: var(--hover);
+  background: var(--sidebar);
+  color: var(--text);
 }
 
 .check-drag:active {
@@ -3794,6 +3823,24 @@ tr.property-editing td {
 .table-row-drag:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.page-block-drag,
+.table-column-drag,
+.table-row-drag {
+  touch-action: none;
+}
+
+/* Touch devices cannot hover to reveal a block or table grip. Keep every
+   reorder handle discoverable and tappable instead. */
+@media (hover: none), (pointer: coarse) {
+  .page-block-drag,
+  .check-drag,
+  .table-column-drag,
+  .table-row-drag {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .table-tools-cell .table-row-delete {
