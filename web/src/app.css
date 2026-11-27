@@ -821,6 +821,77 @@ button.folder-icon {
   cursor: pointer;
 }
 
+.sidebar-user-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-user-row .sidebar-user {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.connection-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.connection-trigger {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.connection-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.connection-trigger:hover {
+  background: var(--hover);
+}
+
+.connection-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.connection-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: 220px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+}
+
+.connection-popover strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 12px;
+}
+
+.connection-popover p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.connection-popover p.small {
+  margin-top: 4px;
+  font-size: 11px;
+}
+
 .sidebar-user:hover:not(:disabled) {
   background: var(--hover);
 }
@@ -858,22 +929,14 @@ button.folder-icon {
 }
 
 .connection-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--border-strong);
+  background: var(--muted);
 }
 
 .connection-dot.online {
   background: var(--good);
-}
-
-.connection-dot.pending {
-  background: var(--warn);
-}
-
-.connection-dot.offline {
-  background: var(--warn);
 }
 
 .sidebar-action {

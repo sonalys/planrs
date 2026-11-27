@@ -289,7 +289,12 @@ class DocumentHub {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
   private connecting = false
+  private connectionStatus: SocketStatus = 'offline'
+  private connectionDetail = ''
   private readonly onlineHandler = () => this.reconnectNow()
+  private readonly connectionHandlers = new Set<
+    (status: SocketStatus, detail: string) => void
+  >()
   private readonly accessHandlers = new Set<
     (relations: AccessRelation[]) => void
   >()
@@ -329,16 +334,52 @@ class DocumentHub {
     this.ensureSocket()
     return () => {
       this.accessHandlers.delete(handler)
-      if (this.groups.size === 0 && this.accessHandlers.size === 0) {
+      if (!this.hasSubscribers()) {
         this.closeSocket()
       }
     }
   }
 
+  /**
+   * Observe the physical socket instead of a single document subscription.
+   * The sidebar connection indicator uses this so it stays accurate when no
+   * page is open or when a page subscription is replaced.
+   */
+  subscribeConnection(
+    handler: (status: SocketStatus, detail: string) => void,
+  ): () => void {
+    this.connectionHandlers.add(handler)
+    handler(this.connectionStatus, this.connectionDetail)
+    this.ensureSocket()
+    return () => {
+      this.connectionHandlers.delete(handler)
+      if (!this.hasSubscribers()) {
+        this.closeSocket()
+      }
+    }
+  }
+
+  private setConnectionStatus(status: SocketStatus, detail = ''): void {
+    if (status === this.connectionStatus && detail === this.connectionDetail) {
+      return
+    }
+    this.connectionStatus = status
+    this.connectionDetail = detail
+    for (const handler of this.connectionHandlers) handler(status, detail)
+  }
+
+  private hasSubscribers(): boolean {
+    return (
+      this.groups.size > 0 ||
+      this.accessHandlers.size > 0 ||
+      this.connectionHandlers.size > 0
+    )
+  }
+
   /** Reconnect after login/logout so the socket uses the new identity. */
   reconnect(): void {
     this.closeSocket()
-    if (this.accessHandlers.size > 0 || this.groups.size > 0) {
+    if (this.hasSubscribers()) {
       this.ensureSocket()
     }
   }
@@ -420,7 +461,7 @@ class DocumentHub {
       const candidate = remaining.find((entry) => entry.mode.kind !== 'sections')
       if (candidate) this.sendSubscribe(candidate)
     }
-    if (this.groups.size === 0 && this.accessHandlers.size === 0) {
+    if (!this.hasSubscribers()) {
       this.closeSocket()
     }
   }
@@ -571,11 +612,7 @@ class DocumentHub {
   }
 
   private ensureSocket(): void {
-    if (
-      this.ws ||
-      this.connecting ||
-      (this.groups.size === 0 && this.accessHandlers.size === 0)
-    ) {
+    if (this.ws || this.connecting || !this.hasSubscribers()) {
       return
     }
     if (typeof window !== 'undefined') {
@@ -587,6 +624,7 @@ class DocumentHub {
       return
     }
     this.connecting = true
+    this.setConnectionStatus('connecting')
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
     const url = `${protocol}://${location.host}/api/ws`
     let ws: WebSocket
@@ -605,6 +643,7 @@ class DocumentHub {
       if (this.ws !== ws) return
       this.connecting = false
       this.reconnectDelay = RECONNECT_BASE_MS
+      this.setConnectionStatus('open')
       this.forEachSocket((socket) => {
         socket.hubPreparingResync()
         socket.hubStatus('open')
@@ -615,6 +654,7 @@ class DocumentHub {
     ws.onmessage = (event) => this.handleMessage(event)
     ws.onerror = () => {
       if (this.ws !== ws) return
+      this.setConnectionStatus('error')
       this.forEachSocket((socket) => socket.hubStatus('error'))
     }
     ws.onclose = (event) => {
@@ -623,7 +663,7 @@ class DocumentHub {
       this.connecting = false
       const detail = event.reason || `code ${event.code}`
       this.forEachSocket((socket) => socket.hubStatus('closed', detail))
-      this.markOffline()
+      this.markOffline(detail)
       this.scheduleReconnect()
     }
   }
@@ -634,17 +674,16 @@ class DocumentHub {
     this.ws = null
     this.connecting = false
     if (ws && ws.readyState === WebSocket.OPEN) ws.close()
+    this.markOffline()
   }
 
-  private markOffline(): void {
+  private markOffline(detail = ''): void {
+    this.setConnectionStatus('offline', detail)
     this.forEachSocket((socket) => socket.hubOffline())
   }
 
   private scheduleReconnect(): void {
-    if (
-      this.reconnectTimer ||
-      (this.groups.size === 0 && this.accessHandlers.size === 0)
-    ) {
+    if (this.reconnectTimer || !this.hasSubscribers()) {
       return
     }
     if (typeof navigator !== 'undefined' && !navigator.onLine) return
@@ -657,10 +696,7 @@ class DocumentHub {
   }
 
   private reconnectNow(): void {
-    if (
-      this.ws ||
-      (this.groups.size === 0 && this.accessHandlers.size === 0)
-    ) {
+    if (this.ws || !this.hasSubscribers()) {
       return
     }
     this.clearReconnect()
@@ -1402,6 +1438,13 @@ export function subscribeAccess(
   handler: (relations: AccessRelation[]) => void,
 ): () => void {
   return hub.registerAccessHandler(handler)
+}
+
+/** Observe the physical socket state, independent of any document subscription. */
+export function subscribeConnectionStatus(
+  handler: (status: SocketStatus, detail: string) => void,
+): () => void {
+  return hub.subscribeConnection(handler)
 }
 
 /** Force a fresh authenticated connection (login, logout, public mode). */

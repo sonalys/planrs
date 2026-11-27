@@ -6,6 +6,7 @@
   import {
     cacheJson,
     isNetworkError,
+    pendingDocumentUpdateCount,
     queuePropertyPatch,
     readCachedSnapshot,
     readCachedState,
@@ -187,6 +188,7 @@
     DocumentSocket,
     parseSections,
     reconnectAccess,
+    subscribeConnectionStatus,
     type DocumentEventMessage,
     type SectionEventMessage,
     type LogEntry,
@@ -595,6 +597,25 @@
 
   let connectionStatus = $state<SocketStatus | 'idle'>('idle')
   let connectionDetail = $state('')
+  let transportStatus = $state<SocketStatus | 'idle'>('idle')
+  let transportDetail = $state('')
+  let connectionMenuOpen = $state(false)
+  let pendingSyncCount = $state(0)
+  let pendingSyncLoading = $state(false)
+  let pendingSyncLoaded = $state(false)
+  let connectionOnline = $derived(transportStatus === 'open' && networkOnline)
+  let connectionLabel = $derived(
+    connectionOnline
+      ? 'Connected'
+      : transportStatus === 'connecting' && networkOnline
+        ? 'Connecting…'
+        : 'Offline',
+  )
+  let pendingSyncLabel = $derived.by(() => {
+    if (pendingSyncLoading) return 'Checking pending changes…'
+    if (pendingSyncCount === 0) return 'Everything is synced.'
+    return `${pendingSyncCount} change${pendingSyncCount === 1 ? '' : 's'} queued to sync.`
+  })
   let mode = $state<ModeKind>('document')
   let sectionNames = $state('')
   let watchedSections = $state<Record<string, WatchedSection>>({})
@@ -1631,6 +1652,40 @@
     }
   }
 
+  /**
+   * Count every local operation that still needs to reach the server: CRDT
+   * updates, queued property patches, and relation mutations. The connection
+   * popover reads this on demand so watching it does not add background work.
+   */
+  async function refreshPendingSyncCount(): Promise<void> {
+    if (!pendingSyncLoaded) pendingSyncLoading = true
+    try {
+      const documentUpdates = await pendingDocumentUpdateCount().catch(() => 0)
+      pendingSyncCount =
+        documentUpdates +
+        workspace.pendingMutations() +
+        readPropertyPatches().length
+      pendingSyncLoaded = true
+    } finally {
+      pendingSyncLoading = false
+    }
+  }
+
+  function handleConnectionToggle(event: Event): void {
+    const details = event.currentTarget as HTMLDetailsElement
+    connectionMenuOpen = details.open
+    if (details.open) {
+      pendingSyncLoaded = false
+      void refreshPendingSyncCount()
+    }
+  }
+
+  $effect(() => {
+    if (!connectionMenuOpen) return
+    const interval = setInterval(() => void refreshPendingSyncCount(), 1_200)
+    return () => clearInterval(interval)
+  })
+
   function accessMetaFor(id: DocumentId): DocumentMetaJson | null {
     const summary = documentSummary(id)
     if (summary) return documentMeta(summary.id, summary.properties)
@@ -2136,7 +2191,11 @@
       direction < 0 ? candidates[candidates.length - 1] : candidates[0]
     if (!target) return false
     scrollToTarget(wrapper)
-    focusSectionTarget(target, direction)
+    // A heading is a single-line field. Arriving from either direction should
+    // put the caret after its text rather than at index 0.
+    const caretAtEnd =
+      direction < 0 || target.classList.contains('heading-input')
+    focusSectionTarget(target, caretAtEnd ? -1 : 1)
     return true
   }
 
@@ -9792,6 +9851,13 @@
     // Keep the WASM authorization model subscribed to authoritative relation
     // snapshots even when no document is open.
     const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
+    // The sidebar dot represents the physical socket, not the currently open
+    // page, so it stays accurate on folder screens and while pages reconnect.
+    const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
+      transportStatus = status
+      transportDetail = detail
+      if (connectionMenuOpen) void refreshPendingSyncCount()
+    })
 
     void (async () => {
       try {
@@ -9880,6 +9946,7 @@
       document.removeEventListener('focusout', focusOutListener)
       document.removeEventListener('selectionchange', selectionChangeListener)
       unsubscribeAccess()
+      unsubscribeConnection()
       if (historyTimer) clearTimeout(historyTimer)
       if (noticeTimer) clearTimeout(noticeTimer)
       if (titleSaveTimer) clearTimeout(titleSaveTimer)
@@ -10743,6 +10810,10 @@
         mobileSidebarOpen = false
         return
       }
+      if (connectionMenuOpen) {
+        connectionMenuOpen = false
+        return
+      }
       if (checklistEntryEditor) {
         closeChecklistEntryEditor()
         return
@@ -11157,27 +11228,46 @@
       </div>
 
       <div class="sidebar-footer">
-        <button
-          type="button"
-          class="sidebar-user"
-          title={session ? `View ${displayUsername()}'s profile` : undefined}
-          disabled={!session}
-          onclick={() => openUserProfile(session?.user_id)}
-        >
-          <span class="avatar" aria-hidden="true">
-            {displayUsername().slice(0, 1).toUpperCase()}
-          </span>
-          <span class="sidebar-user-name" title={session?.user_id}>
-            {displayUsername()}
-          </span>
-          <span
-            class="connection-dot"
-            class:online={connectionStatus === 'open'}
-            class:pending={connectionStatus === 'connecting'}
-            class:offline={connectionStatus === 'offline'}
-            title={connectionDetail || connectionStatus}
-          ></span>
-        </button>
+        <div class="sidebar-user-row">
+          <button
+            type="button"
+            class="sidebar-user"
+            title={session ? `View ${displayUsername()}'s profile` : undefined}
+            disabled={!session}
+            onclick={() => openUserProfile(session?.user_id)}
+          >
+            <span class="avatar" aria-hidden="true">
+              {displayUsername().slice(0, 1).toUpperCase()}
+            </span>
+            <span class="sidebar-user-name" title={session?.user_id}>
+              {displayUsername()}
+            </span>
+          </button>
+          <details
+            class="connection-menu"
+            open={connectionMenuOpen}
+            ontoggle={handleConnectionToggle}
+          >
+            <summary
+              class="connection-trigger"
+              title={transportDetail || connectionDetail || connectionLabel}
+              aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
+            >
+              <span
+                class="connection-dot"
+                class:online={connectionOnline}
+                aria-hidden="true"
+              ></span>
+            </summary>
+            <div class="connection-popover" role="status" aria-live="polite">
+              <strong>{connectionLabel}</strong>
+              <p>{pendingSyncLabel}</p>
+              {#if transportDetail || connectionDetail}
+                <p class="muted small">{transportDetail || connectionDetail}</p>
+              {/if}
+            </div>
+          </details>
+        </div>
         {#if session}
         <button
           class="sidebar-action with-icon"

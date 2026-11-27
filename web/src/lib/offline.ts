@@ -330,6 +330,22 @@ export function readPendingUpdates(id: string): Promise<PendingUpdate[]> {
   return withLock(id, () => readPendingRaw(id))
 }
 
+/** Number of document updates waiting for a server acknowledgement. */
+export function pendingDocumentUpdateCount(): Promise<number> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<number>((resolve, reject) => {
+        const transaction = db.transaction(PENDING, 'readonly')
+        const request = transaction.objectStore(PENDING).count()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () =>
+          reject(
+            request.error ?? new Error('Offline pending count failed'),
+          )
+      }),
+  )
+}
+
 export function removePendingUpdates(
   id: string,
   keys: string[],

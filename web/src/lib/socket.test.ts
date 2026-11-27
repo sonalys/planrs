@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId } from './ids'
-import { DocumentSocket } from './socket'
+import { DocumentSocket, subscribeConnectionStatus } from './socket'
 import { referenceSection, type PageReference } from './references'
 import {
   cacheLocalUpdate,
@@ -127,6 +127,21 @@ describe('document sockets', () => {
   afterEach(() => {
     for (const socket of tracked.splice(0)) socket.close()
     vi.unstubAllGlobals()
+  })
+
+  it('reports the physical socket status without a document subscription', async () => {
+    const statuses: string[] = []
+    const unsubscribe = subscribeConnectionStatus((status) => {
+      statuses.push(status)
+    })
+
+    try {
+      await openedSocket()
+      await vi.waitFor(() => expect(statuses.at(-1)).toBe('open'))
+      expect(statuses).toContain('connecting')
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('subscribes reference watchers to the section that holds the value', async () => {
