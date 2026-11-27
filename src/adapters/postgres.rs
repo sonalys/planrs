@@ -18,9 +18,9 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
-        DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
-        OnboardingRepository, RoleSummary, SessionRepository, SubjectId, User,
-        UserDocumentActivity, UserId, UserRepository, UserSummary,
+        DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
+        InvitationRepository, LoadedDocument, OnboardingRepository, RoleSummary, SessionRepository,
+        SubjectId, User, UserDocumentActivity, UserId, UserRepository, UserSummary,
     },
 };
 
@@ -420,11 +420,179 @@ impl AccessRepository for PostgresRepository {
 impl OnboardingRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE deleted_at IS NULL)")
+        // Any account, including a soft-deleted one, means this workspace was
+        // already bootstrapped. Setup must not be re-opened anonymously just
+        // because every account was deleted out of band.
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
             .fetch_one(&self.pool)
             .await
             .map_err(|error| format!("Failed to check onboarding status: {error}"))
     }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn create_initial_admin(&self, user: &User) -> Result<bool, String> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| format!("Failed to start onboarding transaction: {error}"))?;
+        // Serialize concurrent first-visitor requests. Only one may create the
+        // administrator, even when they submit at the same time.
+        sqlx::query("SELECT pg_advisory_xact_lock(4242424242)")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| format!("Failed to lock onboarding: {error}"))?;
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| format!("Failed to check onboarding status: {error}"))?;
+        if exists {
+            transaction
+                .rollback()
+                .await
+                .map_err(|error| format!("Failed to roll back onboarding: {error}"))?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(user.id.as_uuid())
+        .bind(&user.username)
+        .bind(&user.password_hash)
+        .bind(&user.role)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref()
+                == Some("23505")
+            {
+                "Username already exists".to_string()
+            } else {
+                format!("Failed to create onboarding user: {error}")
+            }
+        })?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| format!("Failed to commit onboarding: {error}"))?;
+        Ok(true)
+    }
+}
+
+#[async_trait::async_trait]
+impl InvitationRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn create_invitation(
+        &self,
+        id: InvitationId,
+        code_hash: &str,
+        role: &str,
+        created_by: UserId,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Invitation, String> {
+        let row = sqlx::query(
+            "INSERT INTO invitations (id, code_hash, role, created_by, expires_at) \
+             VALUES ($1, $2, $3, $4, $5) \
+             RETURNING id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at",
+        )
+        .bind(id.as_uuid())
+        .bind(code_hash)
+        .bind(role)
+        .bind(created_by.as_uuid())
+        .bind(expires_at)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to create invitation: {error}"))?;
+        invitation_from_row(&row)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_invitations(&self) -> Result<Vec<Invitation>, String> {
+        let rows = sqlx::query(
+            "SELECT id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at \
+             FROM invitations ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list invitations: {error}"))?;
+        rows.iter().map(invitation_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn find_invitation_by_code(&self, code_hash: &str) -> Result<Option<Invitation>, String> {
+        let row = sqlx::query(
+            "SELECT id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at \
+             FROM invitations WHERE code_hash = $1",
+        )
+        .bind(code_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to load invitation: {error}"))?;
+        row.as_ref().map(invitation_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn consume_invitation(
+        &self,
+        code_hash: &str,
+        user_id: UserId,
+    ) -> Result<Option<Invitation>, String> {
+        let row = sqlx::query(
+            "UPDATE invitations SET used_at = now(), used_by = $2 \
+             WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL \
+               AND expires_at > now() \
+             RETURNING id, role, created_by, created_at, expires_at, used_at, used_by, revoked_at",
+        )
+        .bind(code_hash)
+        .bind(user_id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to consume invitation: {error}"))?;
+        row.as_ref().map(invitation_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn release_invitation(&self, id: InvitationId) -> Result<(), String> {
+        sqlx::query(
+            "UPDATE invitations SET used_at = NULL, used_by = NULL \
+             WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(id.as_uuid())
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("Failed to release invitation: {error}"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String> {
+        sqlx::query(
+            "UPDATE invitations SET revoked_at = now() \
+             WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL \
+               AND expires_at > now()",
+        )
+        .bind(id.as_uuid())
+        .execute(&self.pool)
+        .await
+        .map(|result| result.rows_affected() > 0)
+        .map_err(|error| format!("Failed to revoke invitation: {error}"))
+    }
+}
+
+fn invitation_from_row(row: &PgRow) -> Result<Invitation, String> {
+    Ok(Invitation {
+        id: InvitationId::from(row.get::<Uuid, _>("id")),
+        role: row.get("role"),
+        created_by: user_id_from_row(row, "created_by")?,
+        created_at: row.get("created_at"),
+        expires_at: row.get("expires_at"),
+        used_at: row.get("used_at"),
+        used_by: optional_user_id_from_row(row, "used_by")?,
+        revoked_at: row.get("revoked_at"),
+    })
 }
 
 #[async_trait::async_trait]

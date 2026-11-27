@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 mod ids;
-pub use ids::{DocumentId, ObjectId, PageSectionId, SubjectId, UserId};
+pub use ids::{DocumentId, InvitationId, ObjectId, PageSectionId, SubjectId, UserId};
 
 pub const CONTRACT_VERSION: u32 = 1;
 

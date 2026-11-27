@@ -17,7 +17,7 @@ use axum::{
     },
     middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables, graphql_object};
@@ -33,7 +33,8 @@ use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta, Role},
     crdt::{CrdtDocument, PROPERTIES_SECTION, SectionType, SetSection},
     ports::repository::{
-        DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, SubjectId, UserId,
+        DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, InvitationId,
+        SubjectId, UserId,
     },
     ports::{self, repository::UserSummary},
     seed::WORKSPACE_FOLDER,
@@ -58,6 +59,8 @@ pub struct Dependencies {
     pub document_repository: Arc<dyn ports::repository::DocumentRepository>,
     pub session_repository: Arc<dyn ports::repository::SessionRepository>,
     pub access_repository: Arc<dyn ports::repository::AccessRepository>,
+    pub onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
+    pub invitation_repository: Arc<dyn ports::repository::InvitationRepository>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -102,10 +105,18 @@ pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> 
 
 fn app_with_state(state: Arc<AppState>) -> Router {
     let api = Router::new()
+        .route("/setup", get(setup_status).post(create_initial_admin))
         .route("/login", post(login))
         .route("/users", get(list_users).post(create_user))
         .route("/roles", get(list_roles))
         .route("/users/{user_id}", patch(update_user).delete(delete_user))
+        .route(
+            "/invitations",
+            get(list_invitations).post(create_invitation),
+        )
+        .route("/invitations/{invitation_id}", delete(revoke_invitation))
+        .route("/invitations/code/{code}", get(get_invitation))
+        .route("/invitations/code/{code}/accept", post(accept_invitation))
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -400,8 +411,13 @@ async fn create_user(
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
     let role = payload.role.unwrap_or_else(|| "member".to_string());
-    if role != "admin" && role != "member" {
-        return (StatusCode::BAD_REQUEST, "Role must be admin or member").into_response();
+    match workspace_role_exists(&state, &role).await {
+        Ok(true) => {}
+        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to validate user role");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     }
     let user = ports::repository::User::builder()
         .username(username.clone())
@@ -530,8 +546,13 @@ async fn update_user(
                 return (StatusCode::BAD_REQUEST, "You cannot change your own role")
                     .into_response();
             }
-            if role != "admin" && role != "member" {
-                return (StatusCode::BAD_REQUEST, "Role must be admin or member").into_response();
+            match workspace_role_exists(&state, &role).await {
+                Ok(true) => {}
+                Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
+                Err(error) => {
+                    tracing::error!(%error, "Failed to validate user role");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
             }
             if existing.role == "admin" && role == "member" {
                 match state.dependencies.user_repository.list_users().await {
@@ -683,6 +704,477 @@ async fn delete_user(
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+const INVITATION_LIFETIME_DAYS: i64 = 7;
+
+#[derive(serde::Serialize)]
+struct SetupStatus {
+    required: bool,
+}
+
+#[tracing::instrument(name = "http.setup_status", skip_all)]
+async fn setup_status(State(state): State<Arc<AppState>>) -> Response {
+    match state
+        .dependencies
+        .onboarding_repository
+        .is_onboarding_complete()
+        .await
+    {
+        Ok(complete) => Json(SetupStatus {
+            required: !complete,
+        })
+        .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to read setup status");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SetupRequest {
+    username: String,
+    password: String,
+}
+
+/// Creates the workspace administrator on a fresh database. The first visitor
+/// reaches this through the setup screen; the server never generates
+/// credentials of its own.
+#[tracing::instrument(name = "http.setup", skip_all)]
+async fn create_initial_admin(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<SetupRequest>,
+) -> Response {
+    let username = payload.username.trim().to_string();
+    if username.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
+    }
+    if payload.password.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
+    }
+    if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
+        tracing::error!(%error, "Failed to seed roles during setup");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
+    let user = ports::repository::User::builder()
+        .username(username.clone())
+        .password(payload.password)
+        .build()
+        .with_role("admin");
+    let user_id = user.id;
+    match state
+        .dependencies
+        .onboarding_repository
+        .create_initial_admin(&user)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (StatusCode::CONFLICT, "Setup is already complete").into_response();
+        }
+        Err(error) if error == "Username already exists" => {
+            return (StatusCode::CONFLICT, error).into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "Failed to create the workspace administrator");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
+    let workspace_subject = SubjectId::user(user_id);
+    if let Err(error) = state
+        .dependencies
+        .access_repository
+        .set_relation(&workspace_subject, "folder", WORKSPACE_FOLDER, "viewer")
+        .await
+    {
+        tracing::warn!(
+            target: "audit",
+            event = "access.relation_set_failed",
+            actor_id = "system",
+            subject_id = %workspace_subject,
+            object_type = "folder",
+            object_id = WORKSPACE_FOLDER,
+            relation = "viewer",
+            %error,
+            "Failed to grant the setup administrator workspace access"
+        );
+    }
+
+    if let Err(error) = crate::seed::create_starter_workspace(
+        state.dependencies.document_repository.as_ref(),
+        state.dependencies.access_repository.as_ref(),
+        user_id,
+        &username,
+    )
+    .await
+    {
+        tracing::error!(%error, "Failed to seed the starter workspace during setup");
+    } else {
+        tracing::info!(
+            target: "audit",
+            event = "workspace.seeded",
+            actor_id = %user_id,
+            "Seeded starter workspace"
+        );
+    }
+
+    tracing::info!(
+        target: "audit",
+        event = "user.created",
+        actor_id = "system",
+        user_id = %user_id,
+        username = %username,
+        role = "admin",
+        reason = "setup",
+        "Created workspace administrator"
+    );
+
+    let cookie = match issue_session_cookie(&state, user_id).await {
+        Ok(cookie) => cookie,
+        Err(error) => {
+            tracing::error!(%error, "Failed to open the setup session");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let mut response = (
+        StatusCode::CREATED,
+        Json(UserSummary {
+            id: user_id,
+            username,
+            role: "admin".to_string(),
+        }),
+    )
+        .into_response();
+    response.headers_mut().insert(SET_COOKIE, cookie);
+    response
+}
+
+#[derive(serde::Deserialize)]
+struct CreateInvitationRequest {
+    role: String,
+}
+
+#[derive(serde::Serialize)]
+struct CreatedInvitation {
+    invitation: ports::repository::Invitation,
+    code: String,
+}
+
+async fn workspace_role_exists(state: &AppState, role: &str) -> Result<bool, String> {
+    if role == "admin" || role == "member" {
+        return Ok(true);
+    }
+    Ok(state
+        .dependencies
+        .user_repository
+        .list_roles()
+        .await?
+        .iter()
+        .any(|candidate| candidate.name == role))
+}
+
+#[tracing::instrument(name = "http.create_invitation", skip_all)]
+async fn create_invitation(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(payload): Json<CreateInvitationRequest>,
+) -> Response {
+    let Some(Extension(user)) = user else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
+    }
+    let role = payload.role.trim().to_string();
+    match workspace_role_exists(&state, &role).await {
+        Ok(true) => {}
+        Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to validate invitation role");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
+    let code = Alphanumeric.sample_string(&mut rand::rng(), 32);
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(INVITATION_LIFETIME_DAYS);
+    let invitation = match state
+        .dependencies
+        .invitation_repository
+        .create_invitation(
+            InvitationId::new(),
+            &hash_invitation_code(&code),
+            &role,
+            user.user_id,
+            expires_at,
+        )
+        .await
+    {
+        Ok(invitation) => invitation,
+        Err(error) => {
+            tracing::error!(%error, "Failed to create invitation");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    tracing::info!(
+        target: "audit",
+        event = "invitation.created",
+        actor_id = %user.user_id,
+        invitation_id = %invitation.id,
+        role = %role,
+        expires_at = %invitation.expires_at,
+        "Created invitation"
+    );
+    (
+        StatusCode::CREATED,
+        Json(CreatedInvitation { invitation, code }),
+    )
+        .into_response()
+}
+
+#[tracing::instrument(name = "http.list_invitations", skip_all)]
+async fn list_invitations(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+) -> Response {
+    let Some(Extension(user)) = user else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
+    }
+    match state
+        .dependencies
+        .invitation_repository
+        .list_invitations()
+        .await
+    {
+        Ok(invitations) => Json(invitations).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to list invitations");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[tracing::instrument(name = "http.revoke_invitation", skip_all)]
+async fn revoke_invitation(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Path(invitation_id): Path<InvitationId>,
+) -> Response {
+    let Some(Extension(user)) = user else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
+    }
+    match state
+        .dependencies
+        .invitation_repository
+        .revoke_invitation(invitation_id)
+        .await
+    {
+        Ok(true) => {
+            tracing::info!(
+                target: "audit",
+                event = "invitation.revoked",
+                actor_id = %user.user_id,
+                invitation_id = %invitation_id,
+                "Cancelled invitation"
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => (StatusCode::CONFLICT, "Invitation is no longer active").into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Failed to cancel invitation");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[tracing::instrument(name = "http.get_invitation", skip_all)]
+async fn get_invitation(State(state): State<Arc<AppState>>, Path(code): Path<String>) -> Response {
+    let invitation = match state
+        .dependencies
+        .invitation_repository
+        .find_invitation_by_code(&hash_invitation_code(&code))
+        .await
+    {
+        Ok(Some(invitation)) if invitation.is_active(chrono::Utc::now()) => invitation,
+        Ok(_) => {
+            return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "Failed to load invitation");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    Json(serde_json::json!({
+        "role": invitation.role,
+        "expires_at": invitation.expires_at,
+    }))
+    .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct AcceptInvitationRequest {
+    username: String,
+    password: String,
+}
+
+#[tracing::instrument(name = "http.accept_invitation", skip_all)]
+async fn accept_invitation(
+    State(state): State<Arc<AppState>>,
+    Path(code): Path<String>,
+    Json(payload): Json<AcceptInvitationRequest>,
+) -> Response {
+    let username = payload.username.trim().to_string();
+    if username.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
+    }
+    if payload.password.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
+    }
+    let code_hash = hash_invitation_code(&code);
+    let invitation = match state
+        .dependencies
+        .invitation_repository
+        .find_invitation_by_code(&code_hash)
+        .await
+    {
+        Ok(Some(invitation)) if invitation.is_active(chrono::Utc::now()) => invitation,
+        Ok(_) => {
+            return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "Failed to load invitation");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+
+    let user = ports::repository::User::builder()
+        .username(username.clone())
+        .password(payload.password)
+        .build()
+        .with_role(&invitation.role);
+    let user_id = user.id;
+    // Reserve the single use before creating the account so two visitors who
+    // open the same link at once cannot both redeem it.
+    match state
+        .dependencies
+        .invitation_repository
+        .consume_invitation(&code_hash, user_id)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "Failed to consume invitation");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
+    match state.dependencies.user_repository.create_user(&user).await {
+        Ok(()) => {}
+        Err(error) => {
+            if let Err(release_error) = state
+                .dependencies
+                .invitation_repository
+                .release_invitation(invitation.id)
+                .await
+            {
+                tracing::error!(%release_error, "Failed to release invitation");
+            }
+            if error == "Username already exists" {
+                return (StatusCode::CONFLICT, error).into_response();
+            }
+            tracing::error!(%error, "Failed to create invited user");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
+    let workspace_subject = SubjectId::user(user_id);
+    if let Err(error) = state
+        .dependencies
+        .access_repository
+        .set_relation(&workspace_subject, "folder", WORKSPACE_FOLDER, "viewer")
+        .await
+    {
+        tracing::warn!(
+            target: "audit",
+            event = "access.relation_set_failed",
+            actor_id = "system",
+            subject_id = %workspace_subject,
+            object_type = "folder",
+            object_id = WORKSPACE_FOLDER,
+            relation = "viewer",
+            %error,
+            "Failed to grant invited user workspace access"
+        );
+    } else {
+        tracing::info!(
+            target: "audit",
+            event = "access.relation_set",
+            actor_id = "system",
+            subject_id = %workspace_subject,
+            object_type = "folder",
+            object_id = WORKSPACE_FOLDER,
+            relation = "viewer",
+            reason = "invitation_accepted",
+            "Granted invited user workspace access"
+        );
+    }
+    tracing::info!(
+        target: "audit",
+        event = "user.created",
+        actor_id = "invitation",
+        user_id = %user_id,
+        username = %username,
+        role = %invitation.role,
+        invitation_id = %invitation.id,
+        "Created invited user"
+    );
+    tracing::info!(
+        target: "audit",
+        event = "invitation.accepted",
+        actor_id = %user_id,
+        invitation_id = %invitation.id,
+        "Accepted invitation"
+    );
+
+    let cookie = match issue_session_cookie(&state, user_id).await {
+        Ok(cookie) => cookie,
+        Err(error) => {
+            tracing::error!(%error, "Failed to open the invitation session");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let mut response = (
+        StatusCode::CREATED,
+        Json(UserSummary {
+            id: user_id,
+            username,
+            role: invitation.role,
+        }),
+    )
+        .into_response();
+    response.headers_mut().insert(SET_COOKIE, cookie);
+    response
+}
+
+fn hash_invitation_code(code: &str) -> String {
+    format!("{:x}", Sha256::digest(code.as_bytes()))
 }
 
 fn valid_object_type(object_type: &str) -> bool {
@@ -3792,6 +4284,25 @@ fn hash_session_token(session_id: &str) -> String {
     format!("{:x}", Sha256::digest(session_id.as_bytes()))
 }
 
+/// Persists a new auth session and returns the cookie header that activates it.
+async fn issue_session_cookie(state: &AppState, user_id: UserId) -> Result<HeaderValue, String> {
+    let session_id = Alphanumeric.sample_string(&mut rand::rng(), 32);
+    state
+        .dependencies
+        .session_repository
+        .create_session(&hash_session_token(&session_id), user_id)
+        .await?;
+    let secure = if session_cookie_secure() {
+        "; Secure"
+    } else {
+        ""
+    };
+    HeaderValue::from_str(&format!(
+        "session={session_id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}"
+    ))
+    .map_err(|error| format!("Failed to build session cookie: {error}"))
+}
+
 /// Browsers drop `Secure` cookies sent over plain HTTP unless the host is
 /// localhost. A deployment that intentionally serves HTTP on a trusted LAN can
 /// opt out with `PLANRS_COOKIE_SECURE=false`.
@@ -3857,11 +4368,7 @@ async fn login(
         ));
     }
 
-    let session_id = Alphanumeric.sample_string(&mut rand::rng(), 32);
-    state
-        .dependencies
-        .session_repository
-        .create_session(&hash_session_token(&session_id), user.id)
+    let cookie = issue_session_cookie(&state, user.id)
         .await
         .map_err(|error| {
             (
@@ -3885,23 +4392,8 @@ async fn login(
         "Login succeeded"
     );
 
-    let secure = if session_cookie_secure() {
-        "; Secure"
-    } else {
-        ""
-    };
-    let cookie =
-        format!("session={session_id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}");
     let mut response = "Login successful".into_response();
-    response.headers_mut().insert(
-        SET_COOKIE,
-        HeaderValue::from_str(&cookie).map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to set session cookie: {error}"),
-            )
-        })?,
-    );
+    response.headers_mut().insert(SET_COOKIE, cookie);
     Ok(response)
 }
 
@@ -3912,10 +4404,14 @@ mod tests {
     //! These tests are the specification for the HTTP, GraphQL, REST, and
     //! WebSocket surfaces. Among other things they pin:
     //!
-    //! - REST `/api/login` and `/api/users`; login sets the session cookie only
-    //!   after password verification. Passwords are bcrypt-hashed and never
-    //!   returned; user ids are UUIDv7. User deletion is soft: the row, grants,
-    //!   document ownership, and activity are retained, sessions are
+    //! - REST `/api/setup`, `/api/login`, `/api/users`, and `/api/invitations`.
+    //!   A fresh workspace requires the first visitor to create the
+    //!   administrator from the setup screen; that account seeds the workspace.
+    //!   Invitations are single-use, expire, carry an administrator-chosen
+    //!   role, and can be cancelled before use. Login sets the session cookie
+    //!   only after password verification. Passwords are bcrypt-hashed and
+    //!   never returned; user ids are UUIDv7. User deletion is soft: the row,
+    //!   grants, document ownership, and activity are retained, sessions are
     //!   invalidated, and the user disappears from listings and login. A
     //!   deleted username may be reused. A user cannot remove itself and the
     //!   last remaining user cannot be removed.
@@ -3987,8 +4483,8 @@ mod tests {
     use crate::crdt::{CrdtDocument, SetSection};
     use crate::{
         adapters::repository::{
-            InMemoryAccessRepository, InMemoryDocumentRepository, InMemorySessionRepository,
-            InMemoryUserRepository,
+            InMemoryAccessRepository, InMemoryDocumentRepository, InMemoryInvitationRepository,
+            InMemoryOnboardingRepository, InMemorySessionRepository, InMemoryUserRepository,
         },
         ports::repository::{
             AccessRepository, DocumentRepository, SessionRepository, User, UserRepository,
@@ -4262,12 +4758,15 @@ mod tests {
     }
 
     fn test_state() -> Arc<AppState> {
+        let users = Arc::new(InMemoryUserRepository::new());
         Arc::new(AppState {
             dependencies: Dependencies {
-                user_repository: Arc::new(InMemoryUserRepository::new()),
+                user_repository: users.clone(),
                 document_repository: Arc::new(InMemoryDocumentRepository::default()),
                 session_repository: Arc::new(InMemorySessionRepository::default()),
                 access_repository: Arc::new(InMemoryAccessRepository::default()),
+                onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             },
             updates: Mutex::new(HashMap::new()),
             awareness: Mutex::new(HashMap::new()),
@@ -4311,12 +4810,17 @@ mod tests {
         async fn start() -> Self {
             let documents = Arc::new(InMemoryDocumentRepository::default());
             let access = Arc::new(InMemoryAccessRepository::default());
+            let users = Arc::new(InMemoryUserRepository::new());
             let state = Arc::new(AppState {
                 dependencies: Dependencies {
-                    user_repository: Arc::new(InMemoryUserRepository::new()),
+                    user_repository: users.clone(),
                     document_repository: documents.clone(),
                     session_repository: Arc::new(InMemorySessionRepository::default()),
                     access_repository: access.clone(),
+                    onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(
+                        users,
+                    )),
+                    invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
                 },
                 updates: Mutex::new(HashMap::new()),
                 awareness: Mutex::new(HashMap::new()),
@@ -4556,6 +5060,8 @@ mod tests {
                 document_repository: Arc::new(InMemoryDocumentRepository::default()),
                 session_repository: session_repository.clone(),
                 access_repository: Arc::new(InMemoryAccessRepository::default()),
+                onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             },
             updates: Mutex::new(HashMap::new()),
             awareness: Mutex::new(HashMap::new()),
@@ -4609,6 +5115,323 @@ mod tests {
             panic!("invalid password should fail");
         };
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    // Requirement: a fresh workspace requires setup. The first visitor creates
+    // the administrator account from the setup screen; that request logs them
+    // in, seeds the demo workspace once, and rejects any later attempt.
+    #[tokio::test]
+    async fn first_visitor_creates_the_admin_account_and_workspace() {
+        let state = test_state();
+        let response = setup_status(State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let status: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status["required"], true);
+
+        let response = create_initial_admin(
+            State(state.clone()),
+            Json(SetupRequest {
+                username: "admin".to_string(),
+                password: "secret".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cookie.starts_with("session="));
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let admin: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(admin["username"], "admin");
+        assert_eq!(admin["role"], "admin");
+
+        let users = state
+            .dependencies
+            .user_repository
+            .list_users()
+            .await
+            .unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].role, "admin");
+        let index = state
+            .dependencies
+            .document_repository
+            .list_documents(
+                None,
+                10,
+                &BTreeMap::from([("content_type".to_string(), "workspace-index".to_string())]),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(index.len(), 1);
+        let relations = state
+            .dependencies
+            .access_repository
+            .list_subject_relations(&SubjectId::user(users[0].id))
+            .await
+            .unwrap();
+        assert!(relations.iter().any(|relation| {
+            relation.object_type == "folder" && relation.object_id.as_str() == WORKSPACE_FOLDER
+        }));
+
+        let response = setup_status(State(state.clone())).await;
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let status: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status["required"], false);
+
+        let response = create_initial_admin(
+            State(state.clone()),
+            Json(SetupRequest {
+                username: "intruder".to_string(),
+                password: "secret".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    // Requirement: concurrent first-visitor requests cannot both become the
+    // administrator.
+    #[tokio::test]
+    async fn concurrent_setup_creates_exactly_one_admin() {
+        let state = test_state();
+        let first = create_initial_admin(
+            State(state.clone()),
+            Json(SetupRequest {
+                username: "first".to_string(),
+                password: "first-password".to_string(),
+            }),
+        );
+        let second = create_initial_admin(
+            State(state.clone()),
+            Json(SetupRequest {
+                username: "second".to_string(),
+                password: "second-password".to_string(),
+            }),
+        );
+        let (first, second) = tokio::join!(first, second);
+        let mut statuses = [first.status().as_u16(), second.status().as_u16()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [201, 409]);
+        let users = state
+            .dependencies
+            .user_repository
+            .list_users()
+            .await
+            .unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].role, "admin");
+    }
+
+    // Requirement: administrators create single-use invitation links with a
+    // chosen role. The link carries a URL-encoded code; the visitor redeems it
+    // to create their own account. Expired, cancelled, and already-used links
+    // are rejected. Any administrator can cancel an outstanding invitation.
+    #[tokio::test]
+    async fn invitations_create_members_and_can_be_cancelled() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let admin = User::builder()
+            .username("admin".to_string())
+            .password("secret".to_string())
+            .build()
+            .with_role("admin");
+        let admin_id = admin.id;
+        state
+            .dependencies
+            .user_repository
+            .create_user(&admin)
+            .await
+            .unwrap();
+        let caller = authenticated(admin_id, "admin", "admin");
+
+        let response = create_invitation(
+            State(state.clone()),
+            caller.clone(),
+            Json(CreateInvitationRequest {
+                role: "member".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created: Value = serde_json::from_slice(&bytes).unwrap();
+        let code = created["code"].as_str().unwrap().to_string();
+        let invitation_id =
+            InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
+        assert_eq!(created["invitation"]["role"], "member");
+        assert!(created["invitation"]["expires_at"].is_string());
+
+        let response = get_invitation(State(state.clone()), Path(code.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let details: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(details["role"], "member");
+
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(code.clone()),
+            Json(AcceptInvitationRequest {
+                username: "bob".to_string(),
+                password: "bob-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cookie.starts_with("session="));
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let bob: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bob["role"], "member");
+
+        // The same link cannot be redeemed twice.
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(code.clone()),
+            Json(AcceptInvitationRequest {
+                username: "carol".to_string(),
+                password: "carol-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // A second invitation can be cancelled before it is used.
+        let response = create_invitation(
+            State(state.clone()),
+            caller.clone(),
+            Json(CreateInvitationRequest {
+                role: "admin".to_string(),
+            }),
+        )
+        .await;
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created: Value = serde_json::from_slice(&bytes).unwrap();
+        let cancelled_id =
+            InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
+        let cancelled_code = created["code"].as_str().unwrap().to_string();
+        let response =
+            revoke_invitation(State(state.clone()), caller.clone(), Path(cancelled_id)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(cancelled_code),
+            Json(AcceptInvitationRequest {
+                username: "carol".to_string(),
+                password: "carol-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // Expired invitations are rejected by both validation and redemption.
+        let expired_code = "expired-invitation-code";
+        state
+            .dependencies
+            .invitation_repository
+            .create_invitation(
+                InvitationId::new(),
+                &hash_invitation_code(expired_code),
+                "member",
+                admin_id,
+                chrono::Utc::now() - chrono::Duration::days(1),
+            )
+            .await
+            .unwrap();
+        let response = get_invitation(State(state.clone()), Path(expired_code.to_string())).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(expired_code.to_string()),
+            Json(AcceptInvitationRequest {
+                username: "dave".to_string(),
+                password: "dave-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // A duplicate username does not burn the invitation; the visitor can
+        // retry with a different username while the link is still active.
+        let response = create_invitation(
+            State(state.clone()),
+            caller.clone(),
+            Json(CreateInvitationRequest {
+                role: "member".to_string(),
+            }),
+        )
+        .await;
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created: Value = serde_json::from_slice(&bytes).unwrap();
+        let retry_code = created["code"].as_str().unwrap().to_string();
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(retry_code.clone()),
+            Json(AcceptInvitationRequest {
+                username: "bob".to_string(),
+                password: "other-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = accept_invitation(
+            State(state.clone()),
+            Path(retry_code),
+            Json(AcceptInvitationRequest {
+                username: "erin".to_string(),
+                password: "erin-password".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let response = list_invitations(State(state.clone()), caller).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let invitations: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(invitations.as_array().unwrap().len(), 4);
+        assert!(
+            invitations
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|invitation| { invitation["id"] == json!(invitation_id.to_string()) })
+        );
+
+        // Members cannot create invitations.
+        let member = User::builder()
+            .username("member".to_string())
+            .password("secret".to_string())
+            .build();
+        let member_id = member.id;
+        state
+            .dependencies
+            .user_repository
+            .create_user(&member)
+            .await
+            .unwrap();
+        let response = create_invitation(
+            State(state.clone()),
+            authenticated(member_id, "member", "member"),
+            Json(CreateInvitationRequest {
+                role: "admin".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     // Requirement: any signed-in user can list, create, rename, reset, or
@@ -5859,6 +6682,8 @@ mod tests {
                 document_repository: documents.clone(),
                 session_repository: sessions,
                 access_repository: access,
+                onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             },
             std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
         );
@@ -6013,6 +6838,8 @@ mod tests {
                 document_repository: Arc::new(InMemoryDocumentRepository::default()),
                 session_repository: Arc::new(InMemorySessionRepository::default()),
                 access_repository: Arc::new(InMemoryAccessRepository::default()),
+                onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             },
             &dir,
         );
