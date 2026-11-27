@@ -15645,41 +15645,59 @@
           {#if !invitationsLoading && invitations.length === 0}
             <p class="settings-empty">No invitations yet.</p>
           {:else}
-            <ul class="user-list">
+            <ul class="invitation-list">
               {#each invitations as invitation (invitation.id)}
                 {@const status = invitationStatus(invitation)}
-                <li class="user-row">
-                  <div class="user-main">
-                    <div class="user-identity">
-                      <div class="user-name-line">
-                        <span
-                          class="role-badge"
-                          class:admin={invitation.role === 'admin'}
-                        >
-                          {roleLabel(invitation.role)}
-                        </span>
-                      </div>
-                      <div class="user-meta">
-                        {#if status === 'Active'}
-                          <span>
-                            Expires {formatTime(invitation.expires_at)}
-                          </span>
-                        {:else}
-                          <span>{status}</span>
-                        {/if}
-                      </div>
+                <li class="invitation-row">
+                  <span class="invitation-icon" aria-hidden="true">
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="15"
+                      height="15"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
+                      <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
+                    </svg>
+                  </span>
+                  <div class="invitation-info">
+                    <div class="invitation-title">
+                      <strong>{roleLabel(invitation.role)} invitation</strong>
+                      <span
+                        class="invitation-status"
+                        class:active={status === 'Active'}
+                        class:used={status === 'Used'}
+                        class:cancelled={status === 'Cancelled'}
+                        class:expired={status === 'Expired'}
+                      >
+                        {status}
+                      </span>
                     </div>
-                    {#if status === 'Active'}
-                      <div class="user-actions">
-                        <button
-                          class="secondary small danger-text"
-                          onclick={() => cancelInvitation(invitation)}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    {/if}
+                    <div class="invitation-meta">
+                      <span>Created {formatTime(invitation.created_at)}</span>
+                      {#if status === 'Active'}
+                        <span class="invitation-meta-dot">·</span>
+                        <span>Expires {formatTime(invitation.expires_at)}</span>
+                      {:else if invitation.used_at}
+                        <span class="invitation-meta-dot">·</span>
+                        <span>Used {formatTime(invitation.used_at)}</span>
+                      {/if}
+                    </div>
                   </div>
+                  {#if status === 'Active'}
+                    <div class="invitation-actions">
+                      <button
+                        class="secondary small danger-text"
+                        onclick={() => cancelInvitation(invitation)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  {/if}
                 </li>
               {/each}
             </ul>
