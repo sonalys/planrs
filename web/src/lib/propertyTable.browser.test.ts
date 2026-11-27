@@ -32,6 +32,18 @@ describe('Property table', () => {
     expect(getComputedStyle(typeSelect).paddingLeft).toBe('0px')
     expect(getComputedStyle(value).paddingLeft).toBe('3px')
 
+    const idleBorder = getComputedStyle(name).borderTopColor
+    name.focus()
+    expect(getComputedStyle(name).outlineStyle).toBe('none')
+    expect(getComputedStyle(name).borderTopColor).toBe(idleBorder)
+
+    const idleSelectBorder = getComputedStyle(typeSelect).borderTopColor
+    typeSelect.focus()
+    expect(getComputedStyle(typeSelect).outlineStyle).toBe('none')
+    expect(getComputedStyle(typeSelect).borderTopColor).toBe(
+      idleSelectBorder,
+    )
+
     section.remove()
   })
 })

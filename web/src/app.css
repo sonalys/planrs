@@ -1323,8 +1323,9 @@ button.folder-icon {
 .page-properties input:focus,
 .page-properties select:hover,
 .page-properties select:focus {
-  border-color: var(--border);
+  border-color: transparent;
   background: transparent;
+  box-shadow: none;
   outline: none;
 }
 
