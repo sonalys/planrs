@@ -4,6 +4,7 @@ import {
   parseTableCellFocusKey,
   TABLE_CELL_FOCUS_PREFIX,
   tableCellCanWrite,
+  tableCellClipboardHtml,
   tableCellClipboardText,
   tableCellConfig,
   tableCellFocusKey,
@@ -67,12 +68,10 @@ describe('table cell access', () => {
 
   it('only allows inline edits when the source document is writable', () => {
     const { config, row, column, source } = linkedTable()
-    expect(
-      tableCellCanWrite(config, row, column, (id) => id === source),
-    ).toBe(true)
-    expect(
-      tableCellCanWrite(config, row, column, () => false),
-    ).toBe(false)
+    expect(tableCellCanWrite(config, row, column, (id) => id === source)).toBe(
+      true,
+    )
+    expect(tableCellCanWrite(config, row, column, () => false)).toBe(false)
   })
 
   it('redacts cells whose source document is unreadable', () => {
@@ -80,9 +79,7 @@ describe('table cell access', () => {
     expect(
       tableCellRedacted(config, row, column, (id) => id === source, {}),
     ).toBe(false)
-    expect(
-      tableCellRedacted(config, row, column, () => false, {}),
-    ).toBe(true)
+    expect(tableCellRedacted(config, row, column, () => false, {})).toBe(true)
     expect(
       tableCellRedacted(config, row, column, () => true, { [source]: true }),
     ).toBe(true)
@@ -309,9 +306,9 @@ describe('table cell selection text', () => {
         { users: [{ id: userId, username: 'alice' }] },
       ),
     ).toBe('@alice')
-    expect(
-      tableCellSelectionText({ type: 'date', value: '2026-11-26' }),
-    ).toBe(new Date('2026-11-26T00:00:00').toLocaleDateString())
+    expect(tableCellSelectionText({ type: 'date', value: '2026-11-26' })).toBe(
+      new Date('2026-11-26T00:00:00').toLocaleDateString(),
+    )
   })
 
   it('declines references that are not readable and structured values', () => {
@@ -336,14 +333,29 @@ describe('table cell selection text', () => {
 describe('table cell clipboard text', () => {
   it('uses display text for simple values and fallbacks for structured ones', () => {
     expect(tableCellClipboardText('Roadmap')).toBe('Roadmap')
-    expect(
-      tableCellClipboardText({ type: 'integer', value: 12 }),
-    ).toBe('12')
+    expect(tableCellClipboardText({ type: 'integer', value: 12 })).toBe('12')
     expect(
       tableCellClipboardText({ type: 'list', value: ['one', 'two'] }),
     ).toBe('["one","two"]')
     expect(
       tableCellClipboardText({ type: 'dict', value: { key: 'value' } }),
     ).toBe('{"key":"value"}')
+  })
+
+  it('keeps references and users in the HTML flavour', () => {
+    expect(
+      tableCellClipboardHtml(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        { documents: [{ id: 'doc-1', title: 'Roadmap' }] },
+      ),
+    ).toBe(
+      '<span data-doc-ref="doc-1" data-doc-property="title" class="document-reference">Roadmap</span>',
+    )
+    expect(
+      tableCellClipboardHtml(
+        { type: 'user', value: { $user: 'user-1' } },
+        { users: [{ id: 'user-1', username: 'alice' }] },
+      ),
+    ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
   })
 })

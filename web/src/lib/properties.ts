@@ -242,3 +242,118 @@ export function defaultTablePropertyValue(type: string): unknown {
   }
   return { type: value, value: '' }
 }
+
+export interface PropertyClipboardLookups {
+  documents?: ReadonlyArray<{ id: string; title: string }>
+  users?: ReadonlyArray<{ id: string; username: string }>
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
+
+function escapeAttribute(text: string): string {
+  return escapeHtml(text).replaceAll("'", '&#39;')
+}
+
+function scalarPropertyHtml(
+  type: PropertyType,
+  input: unknown,
+  lookups: PropertyClipboardLookups,
+): string {
+  if (type === 'reference') {
+    const id = (input as { $ref?: unknown } | null)?.$ref
+    if (typeof id !== 'string' || id === '') return ''
+    const title =
+      lookups.documents?.find((document) => document.id === id)?.title ??
+      'Untitled'
+    return `<span data-doc-ref="${escapeAttribute(id)}" data-doc-property="title" class="document-reference">${escapeHtml(title)}</span>`
+  }
+  if (type === 'user') {
+    const id = (input as { $user?: unknown } | null)?.$user
+    if (typeof id !== 'string' || id === '') return ''
+    const username =
+      lookups.users?.find((user) => user.id === id)?.username ?? id
+    return `<span data-user-id="${escapeAttribute(id)}" class="user-mention">@${escapeHtml(username)}</span>`
+  }
+  if (type === 'date') {
+    const text = typeof input === 'string' ? input.trim() : ''
+    if (text === '') return ''
+    const date = new Date(`${text}T00:00:00`)
+    return escapeHtml(
+      Number.isNaN(date.getTime()) ? text : date.toLocaleDateString(),
+    )
+  }
+  if (type === 'url') {
+    const url = typeof input === 'string' ? input : ''
+    if (url === '') return ''
+    let href: string
+    try {
+      const parsed = new URL(url)
+      // Only http(s) links are safe to materialize as anchors; anything else
+      // stays escaped text so clipboard HTML cannot smuggle javascript: URLs.
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return escapeHtml(url)
+      }
+      href = parsed.toString()
+    } catch {
+      return escapeHtml(url)
+    }
+    return `<a href="${escapeAttribute(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`
+  }
+  return escapeHtml(propertyInputValue({ type, value: input }))
+}
+
+/**
+ * Rich HTML for a typed property, table cell, or checklist value. References
+ * and user tags become the same inline atoms the editor uses, so copying from
+ * a property or table cell pastes back as a real reference or mention instead
+ * of a bare link or string.
+ */
+export function propertyValueHtml(
+  value: unknown,
+  lookups: PropertyClipboardLookups = {},
+): string {
+  const entry = propertyEntry(value)
+  if (entry.type === 'list') {
+    const items = Array.isArray(entry.value) ? entry.value : []
+    if (items.length === 0) return ''
+    const rows = items
+      .map(
+        (item) =>
+          `<li>${scalarPropertyHtml(entry.itemType, item, lookups)}</li>`,
+      )
+      .join('')
+    return `<ul>${rows}</ul>`
+  }
+  if (entry.type === 'dict') {
+    const record =
+      entry.value &&
+      typeof entry.value === 'object' &&
+      !Array.isArray(entry.value)
+        ? (entry.value as Record<string, unknown>)
+        : {}
+    const rows = Object.entries(record)
+      .map(([key, item]) => {
+        const html =
+          item &&
+          typeof item === 'object' &&
+          !Array.isArray(item) &&
+          'type' in item
+            ? propertyValueHtml(item, lookups)
+            : escapeHtml(
+                typeof item === 'object'
+                  ? JSON.stringify(item)
+                  : String(item ?? ''),
+              )
+        return `<li><strong>${escapeHtml(key)}</strong>: ${html}</li>`
+      })
+      .join('')
+    return rows === '' ? '' : `<ul>${rows}</ul>`
+  }
+  return scalarPropertyHtml(entry.type, entry.value, lookups)
+}
