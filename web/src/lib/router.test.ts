@@ -3,6 +3,7 @@ import {
   invitationLink,
   invitationRouteHash,
   parseRoute,
+  SETTINGS_TABS,
   settingsRouteHash,
 } from './router'
 
@@ -32,7 +33,7 @@ describe('invitation routes', () => {
 
 describe('settings routes', () => {
   it('parses every settings tab from the deep link', () => {
-    for (const tab of ['user', 'users', 'offline'] as const) {
+    for (const tab of SETTINGS_TABS) {
       expect(parseRoute(settingsRouteHash(tab))).toEqual({
         folderKey: null,
         pageId: null,

@@ -22,6 +22,10 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   'offline',
 ]
 
+function isSettingsTab(value: string): value is SettingsTab {
+  return (SETTINGS_TABS as readonly string[]).includes(value)
+}
+
 export interface AppRoute {
   folderKey: FolderKey | null
   pageId: DocumentId | null
@@ -70,16 +74,14 @@ export function parseRoute(hash: string): AppRoute | null {
   }
   if (raw === '/settings' || raw.startsWith('/settings/')) {
     const tab = safeDecode(raw.slice('/settings'.length)).replace(/^\//, '')
-    const settingsTab: SettingsTab | null =
-      tab === '' || tab === 'user'
-        ? 'user'
-        : tab === 'users' || tab === 'members'
-          ? 'users'
-          : tab === 'offline'
-            ? 'offline'
-            : null
-    return settingsTab
-      ? { folderKey: null, pageId: null, focus: null, settingsTab }
+    const normalized = tab === '' ? 'user' : tab === 'members' ? 'users' : tab
+    return isSettingsTab(normalized)
+      ? {
+          folderKey: null,
+          pageId: null,
+          focus: null,
+          settingsTab: normalized,
+        }
       : null
   }
   if (raw.startsWith('/u/')) {
