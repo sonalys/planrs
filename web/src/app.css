@@ -1879,7 +1879,7 @@ tr.property-editing td {
 }
 
 .page-block-drag:hover {
-  background: var(--sidebar);
+  background: var(--hover);
   color: var(--text);
 }
 
@@ -3045,7 +3045,7 @@ tr.property-editing td {
 }
 
 .page-block:hover .page-block-actions-trigger,
-.page-block-actions:focus-within .page-block-actions-trigger,
+.page-block-actions-trigger:focus-visible,
 .page-block-actions.open .page-block-actions-trigger {
   opacity: 1;
   pointer-events: auto;
@@ -3102,9 +3102,10 @@ tr.property-editing td {
   }
 }
 
-/* Touch and narrow layouts cannot discover a hover-only trigger. Keep the
-   button visible and give it a comfortable tap target. */
-@media (max-width: 860px), (hover: none), (pointer: coarse) {
+/* Touch devices cannot discover a hover-only trigger. Keep the button visible
+   and give it a comfortable tap target. Narrow mouse layouts still use the
+   compact, hover-only trigger so it sits at the top of the lane. */
+@media (hover: none), (pointer: coarse) {
   .page-block-actions {
     right: -36px;
   }
@@ -3342,7 +3343,7 @@ tr.property-editing td {
   overflow-x: auto;
 }
 
-@media (max-width: 860px), (hover: none), (pointer: coarse) {
+@media (hover: none), (pointer: coarse) {
   .data-table-wrap {
     --row-handle-gutter: 36px;
   }
@@ -3509,8 +3510,8 @@ tr.property-editing td {
 }
 
 .table-column-handle:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .table-column-button {
@@ -3529,8 +3530,8 @@ tr.property-editing td {
 }
 
 .table-column-button:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .table-column-name {
@@ -3559,7 +3560,7 @@ tr.property-editing td {
 
 .table-cell:not(.is-editing):hover,
 .table-cell:not(.is-editing):focus {
-  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  background: var(--hover);
 }
 
 .table-cell:focus {
@@ -3719,7 +3720,7 @@ tr.property-editing td {
 }
 
 .table-row-drag:hover {
-  background: transparent;
+  background: var(--hover);
   color: var(--text);
 }
 
@@ -3784,8 +3785,8 @@ tr.property-editing td {
 }
 
 .table-cell-link-action:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .table-cell-setup {
@@ -3939,8 +3940,8 @@ tr.property-editing td {
 }
 
 .table-row-link-list button:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .link-block {
