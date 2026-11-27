@@ -193,6 +193,10 @@ impl WsClientMessage {
             | Self::AwarenessRequest { document_id } => *document_id,
         }
     }
+
+    fn is_awareness(&self) -> bool {
+        matches!(self, Self::Awareness { .. } | Self::AwarenessRequest { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
@@ -2441,8 +2445,8 @@ async fn run_websocket_session(
                 let Some(incoming) = incoming else { break Ok(()) };
                 match incoming {
                     Ok(Message::Text(text)) => {
-                        let span = ws_message_span(session_id, actor_id, "text", text.len());
                         let mut session = WsSession {
+                            session_id,
                             state: &state,
                             principal: &principal,
                             actor_id,
@@ -2450,10 +2454,7 @@ async fn run_websocket_session(
                             subscriptions: &mut subscriptions,
                             assemblers: &mut assemblers,
                         };
-                        let keep_open = session
-                            .handle_text(&mut socket, text.as_str())
-                            .instrument(span)
-                            .await;
+                        let keep_open = session.handle_text(&mut socket, text.as_str()).await;
                         if !keep_open {
                             break Ok(());
                         }
@@ -2461,6 +2462,7 @@ async fn run_websocket_session(
                     Ok(Message::Binary(frame)) => {
                         let span = ws_message_span(session_id, actor_id, "binary", frame.len());
                         let mut session = WsSession {
+                            session_id,
                             state: &state,
                             principal: &principal,
                             actor_id,
@@ -2489,6 +2491,7 @@ async fn run_websocket_session(
                 let Some(event) = event else { break Ok(()) };
                 let span = ws_event_span(session_id, actor_id, &event);
                 let mut session = WsSession {
+                    session_id,
                     state: &state,
                     principal: &principal,
                     actor_id,
@@ -2519,6 +2522,7 @@ async fn run_websocket_session(
 }
 
 struct WsSession<'a> {
+    session_id: &'a str,
     state: &'a AppState,
     principal: &'a AccessPrincipal,
     actor_id: Option<UserId>,
@@ -2573,6 +2577,15 @@ impl WsSession<'_> {
                     .is_ok();
             }
         };
+        if message.is_awareness() {
+            self.dispatch_text(socket, message).await
+        } else {
+            let span = ws_message_span(self.session_id, self.actor_id, "text", text.len());
+            self.dispatch_text(socket, message).instrument(span).await
+        }
+    }
+
+    async fn dispatch_text(&mut self, socket: &mut WebSocket, message: WsClientMessage) -> bool {
         match message {
             WsClientMessage::Subscribe { document_id, mode } => {
                 if let Err(error) = activate_subscription(
@@ -3880,6 +3893,122 @@ mod tests {
     };
 
     type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    #[test]
+    fn websocket_message_spans_are_explicit_roots() {
+        use std::sync::{Arc, Mutex};
+
+        use tracing::subscriber::with_default;
+        use tracing_subscriber::{
+            Layer, layer::Context as LayerContext, layer::SubscriberExt, registry::LookupSpan,
+        };
+
+        #[derive(Clone, Default)]
+        struct RecordedSpans(Arc<Mutex<Vec<(String, bool, bool)>>>);
+
+        impl<S> Layer<S> for RecordedSpans
+        where
+            S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+        {
+            fn on_new_span(
+                &self,
+                attrs: &tracing::span::Attributes<'_>,
+                _id: &tracing::Id,
+                _ctx: LayerContext<'_, S>,
+            ) {
+                self.0.lock().unwrap().push((
+                    attrs.metadata().name().to_string(),
+                    attrs.is_contextual(),
+                    attrs.parent().is_some(),
+                ));
+            }
+        }
+
+        let recorded = RecordedSpans::default();
+        let subscriber = tracing_subscriber::registry().with(recorded.clone());
+        with_default(subscriber, || {
+            let session = tracing::info_span!("websocket.session");
+            session.in_scope(|| {
+                let _ = ws_message_span("session-id", None, "text", 4);
+                let _ = ws_event_span(
+                    "session-id",
+                    None,
+                    &HubEvent::AccessChanged {
+                        document_id: None,
+                        relations: None,
+                    },
+                );
+            });
+        });
+
+        let spans = recorded.0.lock().unwrap();
+        for name in ["ws.message", "ws.event"] {
+            let (_, contextual, has_parent) = spans
+                .iter()
+                .find(|(span, _, _)| span == name)
+                .unwrap_or_else(|| panic!("{name} span was not recorded"));
+            assert!(!contextual, "{name} must not be contextual");
+            assert!(!has_parent, "{name} must not have a parent id");
+        }
+    }
+
+    #[test]
+    fn websocket_event_spans_skip_cheap_relay_events() {
+        let document_id = DocumentId::new();
+        let update = HubEvent::Update {
+            document_id,
+            mode: WsSubscriptionMode::Stream,
+            event: DocumentUpdate {
+                id: 1,
+                actor_id: UserId::new(),
+                created_at: chrono::Utc::now(),
+                update: Vec::new(),
+                section_changes: Vec::new(),
+            },
+        };
+        assert!(ws_event_span("session-id", None, &update).is_none());
+        assert!(
+            ws_event_span(
+                "session-id",
+                None,
+                &HubEvent::Awareness {
+                    document_id,
+                    event: AwarenessEvent::Request,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            ws_event_span(
+                "session-id",
+                None,
+                &HubEvent::Resync {
+                    document_id,
+                    mode: WsSubscriptionMode::Stream,
+                },
+            )
+            .is_some()
+        );
+        assert!(
+            ws_event_span(
+                "session-id",
+                None,
+                &HubEvent::AccessChanged {
+                    document_id: Some(document_id),
+                    relations: None,
+                },
+            )
+            .is_some()
+        );
+        assert!(WsClientMessage::AwarenessRequest { document_id: None }.is_awareness());
+        assert!(
+            !WsClientMessage::GetSection {
+                document_id: None,
+                section: "tree".to_string(),
+            }
+            .is_awareness()
+        );
+    }
 
     async fn connect_client(url: &str, session_token: &str) -> ClientSocket {
         let mut request = url.into_client_request().unwrap();

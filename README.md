@@ -94,12 +94,14 @@ folder access) wrapping the underlying `authz.check` resolver span. The engine
 also emits `authz.list_objects` and `authz.list_subjects` spans from its list
 APIs.
 
-WebSocket traffic is traced per message instead of nesting every message under
-the long-lived connection span. Each client frame produces a `ws.message` root
-span and starts a new trace, as do resync and access-change events (`ws.event`).
-The `websocket.session` span covers the connection lifecycle and no longer
-accumulates per-message work; its `session_id` attribute correlates the
-per-message traces with the connection.
+WebSocket traffic is traced per operation instead of nesting everything under
+the long-lived connection span. Each inbound client text or binary message
+produces a `ws.message` root span and starts a new trace, except awareness
+frames, which stay on the session span. Resync and access-change events produce
+a `ws.event` root span; outbound update and awareness relay stays on the
+session span and is intentionally not traced per frame. The `websocket.session`
+span covers the connection lifecycle, and its `session_id` attribute correlates
+the per-operation traces with the connection.
 
 Domain mutations emit structured audit events on the `audit` target, including
 the acting user and the affected document, user, or access relation:
