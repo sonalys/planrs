@@ -90,8 +90,9 @@ CRDT work is instrumented too: restoring snapshot plus update tails, applying
 updates, validating and encoding state, taking snapshots, and page-section reads
 and writes each produce a `crdt.*` span below the request or repository span.
 ReBAC checks produce `rebac.*` spans (engine build, access check, document and
-folder access) wrapping the underlying `authz.check`, `authz.list_objects`, and
-`authz.list_subjects` resolver spans.
+folder access) wrapping the underlying `authz.check` resolver span. The engine
+also emits `authz.list_objects` and `authz.list_subjects` spans from its list
+APIs.
 
 Domain mutations emit structured audit events on the `audit` target, including
 the acting user and the affected document, user, or access relation:

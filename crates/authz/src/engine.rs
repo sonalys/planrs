@@ -156,14 +156,7 @@ impl Engine {
         object: &Object,
         contextual: &[RelationshipTuple],
     ) -> Result<bool> {
-        let context = parse_context(contextual)?;
-        let resolver = Resolver {
-            engine: self,
-            context: &context,
-            limits: Limits::default(),
-            count_terminal_userset: false,
-        };
-        resolver.check_at(subject, relation, object, &[])
+        self.check_with_tuples_and_limits(subject, relation, object, contextual, Limits::default())
     }
 
     /// Check using explicit limits. Mostly useful for tests and for list
@@ -280,6 +273,20 @@ impl Engine {
         self.list_objects_page_with_tuples(subject, relation, object_type, limit, after, &[])
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.list_objects",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object_type,
+                limit = ?limit,
+                after = ?after,
+                contextual_tuples = contextual.len()
+            )
+        )
+    )]
     pub fn list_objects_page_with_tuples(
         &self,
         subject: &Subject,
@@ -356,6 +363,22 @@ impl Engine {
         self.list_subjects_page_with_tuples(object, relation, filters, limit, after, &[])
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.list_subjects",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object.type_name,
+                object_id = %object.id,
+                filters = filters.len(),
+                limit = ?limit,
+                after = ?after,
+                contextual_tuples = contextual.len()
+            )
+        )
+    )]
     pub fn list_subjects_page_with_tuples(
         &self,
         object: &Object,
