@@ -605,6 +605,8 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     try {
       await seedWorkspaceCore(documents, cachedRelations())
       const document = await workspaceCoreDocument(id)
+      // The core filters its list to the offline set, but references, views,
+      // and checklist items still need metadata for cached linked documents.
       return document ?? documents.find((entry) => entry.id === id) ?? null
     } catch {
       return documents.find((document) => document.id === id) ?? null

@@ -135,6 +135,12 @@ interface Waiter<T> {
 
 const DOCUMENT_ID_BYTES = 16
 const OFFLINE_GRACE_MS = 1_200
+/**
+ * Section subscribers power reference labels, checklists, and table cells.
+ * They must render from cache promptly when the network is unreachable, even
+ * if `navigator.onLine` still reports a connection.
+ */
+const SECTION_OFFLINE_GRACE_MS = 300
 const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 15_000
 
@@ -291,6 +297,7 @@ class DocumentHub {
   private connecting = false
   private connectionStatus: SocketStatus = 'offline'
   private connectionDetail = ''
+  private offlineKnown = false
   private readonly onlineHandler = () => this.reconnectNow()
   private readonly connectionHandlers = new Set<
     (status: SocketStatus, detail: string) => void
@@ -376,12 +383,42 @@ class DocumentHub {
     )
   }
 
+  /** Whether the shared transport is known to be unusable right now. */
+  isOffline(): boolean {
+    return this.offlineKnown
+  }
+
   /** Reconnect after login/logout so the socket uses the new identity. */
   reconnect(): void {
+    // A deliberate reconnect must wait for the server again; do not carry the
+    // previous offline decision into the sockets created afterwards.
+    this.offlineKnown = false
     this.closeSocket()
     if (this.hasSubscribers()) {
       this.ensureSocket()
     }
+  }
+
+  /**
+   * Mark the transport unusable when the app layer has already established
+   * that the network is down. Existing and future sockets fall back to the
+   * local cache, and a later server frame still supersedes it.
+   */
+  markTransportOffline(detail = 'network unavailable'): void {
+    this.markOffline(detail)
+  }
+
+  /**
+   * Clear a previous offline decision once the app layer is online again. An
+   * already-open transport should stop reporting itself as offline.
+   */
+  markTransportOnline(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.offlineKnown = false
+      this.setConnectionStatus('open')
+      return
+    }
+    if (this.hasSubscribers()) this.reconnectNow()
   }
 
   subscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
@@ -642,6 +679,7 @@ class DocumentHub {
     ws.onopen = () => {
       if (this.ws !== ws) return
       this.connecting = false
+      this.offlineKnown = false
       this.reconnectDelay = RECONNECT_BASE_MS
       this.setConnectionStatus('open')
       this.forEachSocket((socket) => {
@@ -656,6 +694,9 @@ class DocumentHub {
       if (this.ws !== ws) return
       this.setConnectionStatus('error')
       this.forEachSocket((socket) => socket.hubStatus('error'))
+      // `onclose` can arrive much later on a flaky mobile connection. Let
+      // subscribers read their local cache as soon as the transport errors.
+      this.markOffline('connection error')
     }
     ws.onclose = (event) => {
       if (this.ws !== ws) return
@@ -674,10 +715,17 @@ class DocumentHub {
     this.ws = null
     this.connecting = false
     if (ws && ws.readyState === WebSocket.OPEN) ws.close()
-    this.markOffline()
+    // Closing because nobody subscribes is not proof that the network is
+    // down. Preserve the current offline decision for future sockets.
+    this.notifyOffline()
   }
 
   private markOffline(detail = ''): void {
+    this.offlineKnown = true
+    this.notifyOffline(detail)
+  }
+
+  private notifyOffline(detail = ''): void {
     this.setConnectionStatus('offline', detail)
     this.forEachSocket((socket) => socket.hubOffline())
   }
@@ -1010,7 +1058,15 @@ export class DocumentSocket {
     this.closedByUser = false
     this.subscribed = false
     this.initialBytes = null
+    const offline = hub.isOffline()
     hub.subscribe(this, this.documentId, this.mode)
+    if (offline) {
+      // Local-first: a socket created while the transport is known to be down
+      // must render cached state immediately instead of waiting for a failed
+      // connection attempt.
+      void this.useOfflineState()
+      return
+    }
     this.hubStartGraceTimer()
   }
 
@@ -1166,11 +1222,14 @@ export class DocumentSocket {
   hubStartGraceTimer(): void {
     if (this.closedByUser || this.initialBytes) return
     this.clearGrace()
-    if (this.mode.kind === 'sections') return
+    const delay =
+      this.mode.kind === 'sections'
+        ? SECTION_OFFLINE_GRACE_MS
+        : OFFLINE_GRACE_MS
     this.graceTimer = setTimeout(() => {
       this.graceTimer = null
       if (!this.initialBytes) void this.useOfflineState()
-    }, OFFLINE_GRACE_MS)
+    }, delay)
   }
 
   hubOffline(): void {
@@ -1450,6 +1509,20 @@ export function subscribeConnectionStatus(
 /** Force a fresh authenticated connection (login, logout, public mode). */
 export function reconnectAccess(): void {
   hub.reconnect()
+}
+
+/**
+ * Tell the transport that the app already knows the network is unavailable.
+ * Sockets immediately serve their cached state while a reconnect stays
+ * possible in the background.
+ */
+export function markTransportOffline(): void {
+  hub.markTransportOffline()
+}
+
+/** Tell the transport that app-level connectivity has returned. */
+export function markTransportOnline(): void {
+  hub.markTransportOnline()
 }
 
 export function parseSections(text: string): string[] {

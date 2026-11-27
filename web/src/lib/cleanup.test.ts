@@ -81,6 +81,7 @@ describe('pruneWorkspaceCaches', () => {
       [staleId]: { read: false, write: false },
     })
     cacheJson('offlineDocuments', [keepId, staleId])
+    cacheJson('offlineDependencies', [keepId, staleId])
     cacheJson('offlineRecent', [
       { id: keepId, accessedAt: 1 },
       { id: staleId, accessedAt: 2 },
@@ -98,6 +99,7 @@ describe('pruneWorkspaceCaches', () => {
       [keepId]: { read: true, write: true },
     })
     expect(readJson('offlineDocuments', [])).toEqual([keepId])
+    expect(readJson('offlineDependencies', [])).toEqual([keepId])
     expect(readJson('offlineRecent', [])).toEqual([
       { id: keepId, accessedAt: 1 },
     ])

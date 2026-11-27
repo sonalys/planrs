@@ -23,6 +23,7 @@
     queuePropertyPatch,
     readCachedState,
     readJson,
+    readOfflineDependencyIds,
     readOfflineDocumentLimit,
     readOfflineDocumentUsage,
     readOfflinePagePolicies,
@@ -30,6 +31,7 @@
     readRecentOfflineDocuments,
     removePropertyPatch,
     touchRecentDocument,
+    writeOfflineDependencyIds,
     writeOfflineDocumentIds,
     writeOfflinePagePolicies,
     writeRecentOfflineDocuments,
@@ -191,6 +193,7 @@
     REDACTED_REFERENCE,
     type PageReference,
   } from './lib/references'
+  import { linkedDocumentIds } from './lib/offlineLinks'
   import { positionFloatingPanel } from './lib/floatingPanel'
   import {
     adjacentTableCell,
@@ -237,6 +240,8 @@
   } from './lib/checklist'
   import {
     DocumentSocket,
+    markTransportOffline,
+    markTransportOnline,
     parseSections,
     reconnectAccess,
     subscribeConnectionStatus,
@@ -473,6 +478,9 @@
   let documents = $state<DocumentSummary[]>(
     readJson<DocumentSummary[]>('documents', []),
   )
+  // True only while `documents` mirrors a full online list. The offline view
+  // is deliberately filtered and must not replace the cached full list.
+  let documentsComplete = $state(false)
   let selectedId = $state<DocumentId | null>(null)
   let pageCanWrite = $state(true)
   let pageAccessCache = $state<
@@ -495,6 +503,9 @@
   let offlineDocumentIds = $derived(
     effectiveOfflineDocumentIds(offlineRecent, offlinePolicies),
   )
+  // Linked pages (reference targets, view sources, checklist items, table
+  // cells) kept cached and authorized alongside the rotation.
+  let offlineDependencyIds = $state<DocumentId[]>(readOfflineDependencyIds())
   let offlineLimit = $state(readOfflineDocumentLimit())
   let offlineStatus = $state<
     Record<DocumentId, 'idle' | 'caching' | 'cached' | 'error'>
@@ -547,6 +558,15 @@
       showNotice(`Access change rejected: ${errorText(error)}`)
       void refreshAccessRelations(true)
     },
+  })
+
+  // When an API call has proven the network is down, stop waiting on the
+  // WebSocket and let reference, checklist, and table subscriptions read the
+  // local cache immediately. Clear that state when connectivity returns so an
+  // already-open socket is not left reporting itself as offline.
+  $effect(() => {
+    if (networkOnline) markTransportOnline()
+    else markTransportOffline()
   })
   const cachedRouteHash = readCachedRoute()
   const parsedHashRoute = location.hash ? parseRoute(location.hash) : null
@@ -1974,6 +1994,9 @@
   ): void {
     const subject = session?.user_id ?? (publicMode ? '*' : '')
     const keep = new Set<DocumentId>(offlineDocumentIds)
+    for (const id of offlineDependencyIds) {
+      if (offlinePolicyFor(id) !== 'excluded') keep.add(id)
+    }
     if (
       !offlineCacheConfigured &&
       offlineRecent.length === 0 &&
@@ -2066,6 +2089,64 @@
   }
 
   /**
+   * Remember the documents linked from the open page so their cached state
+   * and authorization metadata survive for offline use.
+   */
+  function rememberOfflineDependencies(
+    ids: readonly DocumentId[],
+    prefetch = true,
+  ): void {
+    const known = new Set(offlineDependencyIds)
+    const added: DocumentId[] = []
+    for (const id of ids) {
+      if (id === selectedId || id === indexId || known.has(id)) continue
+      if (offlinePolicyFor(id) === 'excluded') continue
+      known.add(id)
+      added.push(id)
+    }
+    if (added.length === 0) return
+    offlineDependencyIds = [...offlineDependencyIds, ...added]
+    writeOfflineDependencyIds(offlineDependencyIds)
+    persistOfflineAccess()
+    if (prefetch && networkOnline) void prefetchOfflineDocuments(added)
+  }
+
+  function currentPageDependencies(): DocumentId[] {
+    if (!selectedId) return []
+    return linkedDocumentIds(
+      snapshot,
+      Object.values(richTextReferences),
+      linkedChecklistAnnotations,
+      viewLink,
+      tableConfig,
+      viewTableConfig,
+    )
+  }
+
+  let offlineDependencyTimer: ReturnType<typeof setTimeout> | null = null
+  $effect(() => {
+    // Track every input that can reveal a new linked document.
+    void snapshot
+    void richTextReferences
+    void linkedChecklistAnnotations
+    void viewLink
+    void tableConfig
+    void viewTableConfig
+    void selectedId
+    if (offlineDependencyTimer) clearTimeout(offlineDependencyTimer)
+    offlineDependencyTimer = setTimeout(() => {
+      offlineDependencyTimer = null
+      rememberOfflineDependencies(currentPageDependencies())
+    }, 200)
+    return () => {
+      if (offlineDependencyTimer) {
+        clearTimeout(offlineDependencyTimer)
+        offlineDependencyTimer = null
+      }
+    }
+  })
+
+  /**
    * Keep the last opened pages available offline. Opening a page moves it to
    * the newest end of the rotation; the oldest auto pages are evicted once the
    * configured limit is exceeded. Pinned and excluded pages are not counted.
@@ -2075,6 +2156,7 @@
     offlineRecent = touchRecentDocument(offlineRecent, id)
     persistOfflineSet()
     persistOfflineAccess()
+    rememberOfflineDependencies(currentPageDependencies())
     void readCachedState(id)
       .then((state) => {
         offlineStatus = { ...offlineStatus, [id]: state ? 'cached' : 'error' }
@@ -2096,6 +2178,12 @@
 
     if (policy === 'excluded') {
       offlineRecent = offlineRecent.filter((entry) => entry.id !== pageId)
+      if (offlineDependencyIds.includes(pageId)) {
+        offlineDependencyIds = offlineDependencyIds.filter(
+          (id) => id !== pageId,
+        )
+        writeOfflineDependencyIds(offlineDependencyIds)
+      }
       if (pageId === selectedId) {
         showNotice(
           'Its cached copy will be removed when you navigate away.',
@@ -2138,6 +2226,14 @@
   /** Remove cached copies of pages the user excluded, once they are closed. */
   async function cleanupExcludedOfflinePages(): Promise<void> {
     let removed = false
+    const keptDependencies = offlineDependencyIds.filter(
+      (id) => offlinePolicyFor(id) !== 'excluded',
+    )
+    if (keptDependencies.length !== offlineDependencyIds.length) {
+      offlineDependencyIds = keptDependencies
+      writeOfflineDependencyIds(offlineDependencyIds)
+      removed = true
+    }
     for (const [id, policy] of Object.entries(offlinePolicies)) {
       if (policy !== 'excluded' || id === selectedId || !isDocumentId(id)) {
         continue
@@ -2152,6 +2248,7 @@
   }
 
   let offlineTrimPromise: Promise<void> | null = null
+  let offlinePrefetchQueue: Promise<void> = Promise.resolve()
 
   async function trimOfflineRotation(): Promise<void> {
     if (offlineTrimPromise) return offlineTrimPromise
@@ -2168,6 +2265,8 @@
       for (const entry of candidates) {
         if (remaining <= offlineLimit) break
         if (entry.id === selectedId || entry.id === indexId) continue
+        // A page referenced by a kept page must stay cached for offline links.
+        if (offlineDependencyIds.includes(entry.id)) continue
         const current = offlineRecent.find((item) => item.id === entry.id)
         // A page may have been pinned, excluded, or removed while this pass
         // was running; it no longer counts toward the auto-page limit.
@@ -2219,22 +2318,42 @@
    * example after the browser reclaimed storage or the user cleared site data.
    */
   async function warmOfflineCache(): Promise<void> {
-    if (!networkOnline || offlineDocumentIds.length === 0) return
+    if (
+      !networkOnline ||
+      (offlineDocumentIds.length === 0 && offlineDependencyIds.length === 0)
+    ) {
+      return
+    }
     const cached = new Set(await listCachedDocumentIds())
     // Pinned pages are in the set without necessarily appearing in the
-    // rotation, so warm the whole effective set.
-    const missing = offlineDocumentIds.filter((id) => !cached.has(id))
+    // rotation, and linked pages are needed by references, views, and
+    // checklists even though they are not sidebar entries.
+    const missing = [...offlineDocumentIds, ...offlineDependencyIds].filter(
+      (id) => !cached.has(id),
+    )
     if (missing.length > 0) await prefetchOfflineDocuments(missing)
   }
 
   /**
-   * Download pages into IndexedDB. Sequential on purpose: a burst of
-   * full-state downloads would compete with the editor's own socket.
+   * Download pages into IndexedDB. Calls are serialized so a burst of full
+   * state downloads cannot compete with the editor's own socket.
    */
-  async function prefetchOfflineDocuments(ids: DocumentId[]): Promise<void> {
+  function prefetchOfflineDocuments(ids: DocumentId[]): Promise<void> {
+    const next = offlinePrefetchQueue.then(() =>
+      prefetchOfflineDocumentsNow(ids),
+    )
+    offlinePrefetchQueue = next.catch(() => undefined)
+    return next
+  }
+
+  async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
     if (!networkOnline || ids.length === 0) return
     const seen = new Set<DocumentId>()
-    for (const id of ids) {
+    const queue = [...ids]
+    // Follow the link graph so a pinned or recently opened page also brings
+    // its references, linked checklist items, view source, and table cells.
+    while (queue.length > 0 && seen.size < 500) {
+      const id = queue.shift()!
       if (seen.has(id) || offlinePolicyFor(id) === 'excluded') continue
       seen.add(id)
       offlineStatus = { ...offlineStatus, [id]: 'caching' }
@@ -2244,12 +2363,16 @@
         },
       })
       let excludedDuringLoad = false
+      let linked: DocumentId[] = []
       try {
         socket.connect()
-        await socket.waitForInitial(20_000)
+        const initial = await socket.waitForInitial(20_000)
         excludedDuringLoad = offlinePolicyFor(id) === 'excluded'
         if (!excludedDuringLoad) {
           offlineStatus = { ...offlineStatus, [id]: 'cached' }
+          const document = new WasmCrdtDocument()
+          document.loadSnapshot(initial)
+          linked = linkedDocumentIds(parseSnapshot(document))
         }
       } catch {
         offlineStatus = { ...offlineStatus, [id]: 'error' }
@@ -2263,6 +2386,13 @@
         const nextStatus = { ...offlineStatus }
         delete nextStatus[id]
         offlineStatus = nextStatus
+        continue
+      }
+      if (linked.length > 0) {
+        rememberOfflineDependencies(linked, false)
+        for (const dependency of linked) {
+          if (!seen.has(dependency)) queue.push(dependency)
+        }
       }
     }
     persistOfflineAccess()
@@ -2302,6 +2432,12 @@
         return
       }
       offlineRecent = offlineRecent.filter((entry) => entry.id !== id)
+      if (offlineDependencyIds.includes(id)) {
+        offlineDependencyIds = offlineDependencyIds.filter(
+          (entry) => entry !== id,
+        )
+        writeOfflineDependencyIds(offlineDependencyIds)
+      }
       persistOfflineSet()
       const nextStatus = { ...offlineStatus }
       delete nextStatus[id]
@@ -2326,6 +2462,7 @@
     offlineStorageError = ''
     try {
       const keep = new Set<string>(offlineDocumentIds)
+      for (const id of offlineDependencyIds) keep.add(id)
       if (indexId) keep.add(indexId)
       const removed = await pruneSyncedOfflineDocuments(keep)
       await loadOfflineStorage()
@@ -2355,6 +2492,8 @@
       const cached = new Set(await listCachedDocumentIds())
       offlineRecent = offlineRecent.filter((entry) => cached.has(entry.id))
       offlinePolicies = {}
+      offlineDependencyIds = []
+      writeOfflineDependencyIds([])
       writeOfflinePagePolicies({})
       persistOfflineSet()
       offlineStatus = {}
@@ -3594,10 +3733,14 @@
     const cachedTree = indexReady ? indexTree : null
     const cachedIndexId = indexId
     const cachedIndexTitle = indexTitle
+    const complete = documentsComplete
     if (workspaceCacheTimer) clearTimeout(workspaceCacheTimer)
     workspaceCacheTimer = setTimeout(() => {
       workspaceCacheTimer = null
-      cacheJson('documents', cachedDocuments)
+      // While offline `documents` only holds the filtered sidebar subset.
+      // Keep the full online list so reference targets and page metadata are
+      // still available on the next offline boot.
+      if (complete) cacheJson('documents', cachedDocuments)
       cacheJson('pageTitles', cachedTitles)
       if (cachedTree) cacheJson('indexTree', cachedTree)
       if (cachedIndexId) cacheJson('indexId', cachedIndexId)
@@ -8062,10 +8205,14 @@
       const all = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
       documents = all
       documentsSyncedAt = Date.now()
+      // WorkspaceClient switches to the local adapter (and flips
+      // `networkOnline`) when the remote list fails, so only a still-online
+      // result is a complete server snapshot.
+      documentsComplete = networkOnline
       // A local fallback may have returned only the offline subset; never
       // overwrite the full cache with it.
-      if (networkOnline) cacheJson('documents', all)
-      if (networkOnline) syncPageTitles(all)
+      if (documentsComplete) cacheJson('documents', all)
+      if (documentsComplete) syncPageTitles(all)
       rebuildAccessControl()
       if (offlineCacheConfigured || offlineDocumentIds.length > 0) {
         persistOfflineAccess()
@@ -8082,6 +8229,7 @@
       applyOfflineAccessContext()
       documents = filterReadableDocuments(offlineFilteredDocuments(cached))
       documentsSyncedAt = Date.now()
+      documentsComplete = false
       rebuildAccessControl()
       return documents
     }
@@ -10756,6 +10904,10 @@
         keepDocumentIds.has(entry.id) &&
         offlinePolicyFor(entry.id) !== 'excluded',
     )
+    offlineDependencyIds = offlineDependencyIds.filter((id) =>
+      keepDocumentIds.has(id),
+    )
+    writeOfflineDependencyIds(offlineDependencyIds)
     offlinePolicies = Object.fromEntries(
       Object.entries(offlinePolicies).filter(([id]) =>
         keepDocumentIds.has(id),
@@ -10940,6 +11092,13 @@
   }
 
   function handleBrowserOffline(): void {
+    // Flush the last full list before replacing it with the filtered subset.
+    if (workspaceCacheTimer) {
+      clearTimeout(workspaceCacheTimer)
+      workspaceCacheTimer = null
+    }
+    if (documentsComplete) cacheJson('documents', documents)
+    documentsComplete = false
     networkOnline = false
     // Restrict the sidebar to the rotating offline set as soon as the
     // connection drops.

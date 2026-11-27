@@ -28,6 +28,8 @@ const OFFLINE_RECENT_KEY = 'offlineRecent'
 const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
 const OFFLINE_POLICIES_KEY = 'offlinePolicies'
 const OFFLINE_LIMIT_KEY = 'offlineLimit'
+const OFFLINE_DEPENDENCIES_KEY = 'offlineDependencies'
+const OFFLINE_DEPENDENCY_LIMIT = 2_000
 
 const DEFAULT_OFFLINE_DOCUMENT_LIMIT = 30
 export const OFFLINE_DOCUMENT_LIMIT_OPTIONS = [10, 25, 30, 50, 100] as const
@@ -526,6 +528,38 @@ export function writeOfflineDocumentIds(ids: readonly string[]): void {
   cacheJson(OFFLINE_DOCUMENTS_KEY, ids)
 }
 
+/**
+ * Documents linked from cached pages (references, views, checklist items, and
+ * table cells). They are not part of the sidebar rotation, but their cached
+ * state and authorization metadata must survive so links resolve offline.
+ */
+export function readOfflineDependencyIds(): DocumentId[] {
+  const stored = readJson<unknown>(OFFLINE_DEPENDENCIES_KEY, null)
+  if (!Array.isArray(stored)) return []
+  const ids: DocumentId[] = []
+  const seen = new Set<DocumentId>()
+  for (const value of stored) {
+    if (!isDocumentId(value) || seen.has(value)) continue
+    seen.add(value)
+    ids.push(value)
+  }
+  return ids
+}
+
+export function writeOfflineDependencyIds(ids: readonly string[]): void {
+  const unique: DocumentId[] = []
+  const seen = new Set<DocumentId>()
+  for (const value of ids) {
+    if (!isDocumentId(value) || seen.has(value)) continue
+    seen.add(value)
+    unique.push(value)
+  }
+  cacheJson(
+    OFFLINE_DEPENDENCIES_KEY,
+    unique.slice(-OFFLINE_DEPENDENCY_LIMIT),
+  )
+}
+
 function recentDocumentEntry(
   value: unknown,
 ): RecentOfflineDocument | null {
@@ -783,6 +817,7 @@ const LEGACY_WORKSPACE_KEYS = [
   'offlineDocuments',
   'offlineRecent',
   'offlinePolicies',
+  'offlineDependencies',
   'pageAccess',
   'indexId',
   'indexTitle',
