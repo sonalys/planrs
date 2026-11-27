@@ -1337,13 +1337,28 @@ button.folder-icon {
 /* Line the draft row up with the text in existing property rows instead of
    adding another inset on top of the table cell padding. */
 .new-property-row td:first-child input,
-.new-property-row td:nth-child(2) .select-control.inline select {
+.new-property-row td:nth-child(2) .select-control.inline select,
+.property-name-input {
   padding-left: 0;
 }
 
 .new-property-row td:nth-child(3) input,
 .new-property-row td:nth-child(3) select {
   padding-left: 3px;
+}
+
+/* Tint the whole draft row instead of each field so placeholder text keeps
+   its contrast against the row background. */
+.new-property-row:hover,
+.new-property-row:focus-within {
+  background: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
+.new-property-row input:hover,
+.new-property-row input:focus,
+.new-property-row select:hover,
+.new-property-row select:focus {
+  background: transparent;
 }
 
 .page-properties .select-control,

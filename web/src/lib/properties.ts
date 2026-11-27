@@ -101,6 +101,20 @@ export function propertyInputValue(value: unknown): string {
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
 }
 
+export function renamePropertyKey(
+  properties: Record<string, unknown>,
+  from: string,
+  to: string,
+): Record<string, unknown> | null {
+  if (from === to) return { ...properties }
+  if (!(from in properties) || to in properties) return null
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(properties)) {
+    next[key === from ? to : key] = value
+  }
+  return next
+}
+
 export function propertyValueAtPath(
   properties: Record<string, unknown>,
   path: string,
