@@ -10,6 +10,7 @@
     options: SelectOption[]
     ariaLabel: string
     disabled?: boolean
+    variant?: 'default' | 'inline'
     onchange: (value: string) => void
   }
 
@@ -18,11 +19,12 @@
     options,
     ariaLabel,
     disabled = false,
+    variant = 'default',
     onchange,
   }: Props = $props()
 </script>
 
-<div class="select-control" class:disabled>
+<div class="select-control" class:disabled class:inline={variant === 'inline'}>
   <select
     {value}
     {disabled}
@@ -72,6 +74,10 @@
 
   .select-control select::-ms-expand {
     display: none;
+  }
+
+  .select-control.inline select {
+    padding-left: 0;
   }
 
   .select-control.disabled .select-chevron {
