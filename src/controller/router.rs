@@ -27,6 +27,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use tower_http::services::{ServeDir, ServeFile};
+use tracing::Instrument;
 
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta, Role},
@@ -2308,7 +2309,7 @@ async fn websocket(
 #[tracing::instrument(
     name = "websocket.session",
     skip(socket, state, principal),
-    fields(actor_id = ?actor_id)
+    fields(actor_id = ?actor_id, session_id = tracing::field::Empty)
 )]
 async fn websocket_session(
     socket: WebSocket,
@@ -2316,22 +2317,27 @@ async fn websocket_session(
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
 ) {
+    let session_id = Uuid::now_v7().to_string();
+    tracing::Span::current().record("session_id", session_id.as_str());
     let started = Instant::now();
     tracing::info!(
         target: "session",
         event = "session.opened",
         kind = "websocket",
+        session_id = %session_id,
         actor_id = ?actor_id,
         subject_id = %principal.subject_id,
         "WebSocket session opened"
     );
-    let result = run_websocket_session(socket, state, principal.clone(), actor_id).await;
+    let result =
+        run_websocket_session(socket, state, principal.clone(), actor_id, &session_id).await;
     let duration_ms = started.elapsed().as_millis() as u64;
     match result {
         Ok(()) => tracing::info!(
             target: "session",
             event = "session.closed",
             kind = "websocket",
+            session_id = %session_id,
             actor_id = ?actor_id,
             subject_id = %principal.subject_id,
             duration_ms,
@@ -2341,6 +2347,7 @@ async fn websocket_session(
             target: "session",
             event = "session.closed",
             kind = "websocket",
+            session_id = %session_id,
             actor_id = ?actor_id,
             subject_id = %principal.subject_id,
             duration_ms,
@@ -2355,6 +2362,7 @@ async fn run_websocket_session(
     state: Arc<AppState>,
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
+    session_id: &str,
 ) -> Result<(), String> {
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
     let mut subscriptions: HashMap<(DocumentId, WsSubscriptionMode), Subscription> = HashMap::new();
@@ -2433,141 +2441,39 @@ async fn run_websocket_session(
                 let Some(incoming) = incoming else { break Ok(()) };
                 match incoming {
                     Ok(Message::Text(text)) => {
-                        let message: WsClientMessage = match serde_json::from_str(text.as_str()) {
-                            Ok(message) => message,
-                            Err(error) => {
-                                if send_error(&mut socket, None, format!("Invalid message: {error}")).await.is_err() {
-                                    break Ok(());
-                                }
-                                continue;
-                            }
+                        let span = ws_message_span(session_id, actor_id, "text", text.len());
+                        let mut session = WsSession {
+                            state: &state,
+                            principal: &principal,
+                            actor_id,
+                            events_tx: &events_tx,
+                            subscriptions: &mut subscriptions,
+                            assemblers: &mut assemblers,
                         };
-                        match message {
-                            WsClientMessage::Subscribe { document_id, mode } => {
-                                if let Err(error) = activate_subscription(
-                                    &state,
-                                    &mut socket,
-                                    &principal,
-                                    &events_tx,
-                                    &mut subscriptions,
-                                    document_id,
-                                    mode,
-                                )
-                                .await
-                                    && send_error(&mut socket, Some(document_id), error).await.is_err()
-                                {
-                                    break Ok(());
-                                }
-                            }
-                            WsClientMessage::Unsubscribe { document_id, mode } => {
-                                if let Some(subscription) = subscriptions.remove(&(document_id, mode)) {
-                                    subscription.task.abort();
-                                }
-                                if !subscriptions.values().any(|subscription| subscription.document_id == document_id) {
-                                    assemblers.remove(&document_id);
-                                }
-                            }
-                            command => {
-                                let command_document_id = command.document_id();
-                                if let Err(error) = handle_ws_command(
-                                    &state,
-                                    &mut socket,
-                                    &principal,
-                                    &mut subscriptions,
-                                    actor_id,
-                                    command,
-                                )
-                                .await
-                                    && send_error(&mut socket, command_document_id, error).await.is_err()
-                                {
-                                    break Ok(());
-                                }
-                            }
+                        let keep_open = session
+                            .handle_text(&mut socket, text.as_str())
+                            .instrument(span)
+                            .await;
+                        if !keep_open {
+                            break Ok(());
                         }
                     }
                     Ok(Message::Binary(frame)) => {
-                        if frame.len() < DOCUMENT_ID_BYTES {
-                            if send_error(&mut socket, None, "Missing document id in binary frame".to_string()).await.is_err() {
-                                break Ok(());
-                            }
-                            continue;
-                        }
-                        let document_id = match Uuid::from_slice(&frame[..DOCUMENT_ID_BYTES]) {
-                            Ok(document_id) => DocumentId::from(document_id),
-                            Err(error) => {
-                                if send_error(&mut socket, None, format!("Invalid document id: {error}")).await.is_err() {
-                                    break Ok(());
-                                }
-                                continue;
-                            }
+                        let span = ws_message_span(session_id, actor_id, "binary", frame.len());
+                        let mut session = WsSession {
+                            state: &state,
+                            principal: &principal,
+                            actor_id,
+                            events_tx: &events_tx,
+                            subscriptions: &mut subscriptions,
+                            assemblers: &mut assemblers,
                         };
-                        let has_writable_mode = subscriptions.values().any(|subscription| {
-                            subscription.document_id == document_id
-                                && subscription.mode.accepts_writes()
-                        });
-                        if !has_writable_mode {
-                            if send_error(&mut socket, Some(document_id), "Forbidden".to_string()).await.is_err() {
-                                break Ok(());
-                            }
-                            assemblers.remove(&document_id);
-                            continue;
-                        }
-                        match revalidate_write_access(&state, &principal, document_id, &mut subscriptions).await {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                if send_error(&mut socket, Some(document_id), "Forbidden".to_string()).await.is_err() {
-                                    break Ok(());
-                                }
-                                assemblers.remove(&document_id);
-                                continue;
-                            }
-                            Err(error) => {
-                                if send_error(&mut socket, Some(document_id), error).await.is_err() {
-                                    break Ok(());
-                                }
-                                assemblers.remove(&document_id);
-                                continue;
-                            }
-                        }
-                        let assembler = assemblers.entry(document_id).or_default();
-                        match assembler.push(&frame[DOCUMENT_ID_BYTES..]) {
-                            Ok(Some(update)) => {
-                                let Some(actor_id) = actor_id else {
-                                    if send_error(&mut socket, Some(document_id), "Authentication required".to_string()).await.is_err() {
-                                        break Ok(());
-                                    }
-                                    assemblers.remove(&document_id);
-                                    continue;
-                                };
-                                match persist_update(&state, document_id, actor_id, &update).await {
-                                    Ok(Some(event)) => {
-                                        if send_ws_message(
-                                            &mut socket,
-                                            &WsServerMessage::UpdateAck {
-                                                document_id,
-                                                id: event.id,
-                                            },
-                                        )
-                                        .await
-                                        .is_err()
-                                        {
-                                            break Ok(());
-                                        }
-                                    }
-                                    Ok(None) => {}
-                                    Err(message) => {
-                                        if send_error(&mut socket, Some(document_id), message).await.is_err() {
-                                            break Ok(());
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(message) => {
-                                if send_error(&mut socket, Some(document_id), message).await.is_err() {
-                                    break Ok(());
-                                }
-                            }
+                        let keep_open = session
+                            .handle_binary(&mut socket, &frame[..])
+                            .instrument(span)
+                            .await;
+                        if !keep_open {
+                            break Ok(());
                         }
                     }
                     Ok(Message::Ping(payload)) => {
@@ -2581,47 +2487,26 @@ async fn run_websocket_session(
             }
             event = events_rx.recv() => {
                 let Some(event) = event else { break Ok(()) };
-                match event {
-                    HubEvent::AccessChanged {
-                        document_id: Some(document_id),
-                        ..
-                    } => {
-                        if let Err(error) = revalidate_document_access(
-                            &state,
-                            &mut socket,
-                            &principal,
-                            &mut subscriptions,
-                            document_id,
-                        )
-                        .await
-                        {
-                            tracing::debug!(%error, "Document access revalidation failed");
-                            break Ok(());
-                        }
+                let span = ws_event_span(session_id, actor_id, &event);
+                let mut session = WsSession {
+                    state: &state,
+                    principal: &principal,
+                    actor_id,
+                    events_tx: &events_tx,
+                    subscriptions: &mut subscriptions,
+                    assemblers: &mut assemblers,
+                };
+                let keep_open = match span {
+                    Some(span) => {
+                        session
+                            .handle_event(&mut socket, event)
+                            .instrument(span)
+                            .await
                     }
-                    HubEvent::AccessChanged {
-                        document_id: None,
-                        relations: Some(relations),
-                    } => {
-                        if let Err(error) = apply_access_relations(
-                            &mut socket,
-                            &principal,
-                            &mut subscriptions,
-                            relations,
-                        )
-                        .await
-                        {
-                            tracing::debug!(%error, "Access relation update failed");
-                            break Ok(());
-                        }
-                    }
-                    HubEvent::AccessChanged { .. } => {}
-                    event => {
-                        if let Err(error) = deliver_hub_event(&state, &mut socket, event).await {
-                            tracing::debug!(%error, "WebSocket send failed");
-                            break Ok(());
-                        }
-                    }
+                    None => session.handle_event(&mut socket, event).await,
+                };
+                if !keep_open {
+                    break Ok(());
                 }
             }
         }
@@ -2631,6 +2516,253 @@ async fn run_websocket_session(
         subscription.task.abort();
     }
     result
+}
+
+struct WsSession<'a> {
+    state: &'a AppState,
+    principal: &'a AccessPrincipal,
+    actor_id: Option<UserId>,
+    events_tx: &'a tokio::sync::mpsc::Sender<HubEvent>,
+    subscriptions: &'a mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    assemblers: &'a mut HashMap<DocumentId, UpdateAssembler>,
+}
+
+fn ws_message_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    kind: &str,
+    bytes: usize,
+) -> tracing::Span {
+    tracing::info_span!(
+        parent: None,
+        "ws.message",
+        session_id = %session_id,
+        actor_id = ?actor_id,
+        kind = %kind,
+        bytes,
+    )
+}
+
+fn ws_event_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    event: &HubEvent,
+) -> Option<tracing::Span> {
+    let (kind, document_id) = match event {
+        HubEvent::Update { .. } | HubEvent::Awareness { .. } => return None,
+        HubEvent::Resync { document_id, .. } => ("resync", Some(*document_id)),
+        HubEvent::AccessChanged { document_id, .. } => ("access_changed", *document_id),
+    };
+    Some(tracing::info_span!(
+        parent: None,
+        "ws.event",
+        session_id = %session_id,
+        actor_id = ?actor_id,
+        kind = %kind,
+        document_id = ?document_id,
+    ))
+}
+
+impl WsSession<'_> {
+    async fn handle_text(&mut self, socket: &mut WebSocket, text: &str) -> bool {
+        let message: WsClientMessage = match serde_json::from_str(text) {
+            Ok(message) => message,
+            Err(error) => {
+                return send_error(socket, None, format!("Invalid message: {error}"))
+                    .await
+                    .is_ok();
+            }
+        };
+        match message {
+            WsClientMessage::Subscribe { document_id, mode } => {
+                if let Err(error) = activate_subscription(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.events_tx,
+                    self.subscriptions,
+                    document_id,
+                    mode,
+                )
+                .await
+                    && send_error(socket, Some(document_id), error).await.is_err()
+                {
+                    return false;
+                }
+            }
+            WsClientMessage::Unsubscribe { document_id, mode } => {
+                if let Some(subscription) = self.subscriptions.remove(&(document_id, mode)) {
+                    subscription.task.abort();
+                }
+                if !self
+                    .subscriptions
+                    .values()
+                    .any(|subscription| subscription.document_id == document_id)
+                {
+                    self.assemblers.remove(&document_id);
+                }
+            }
+            command => {
+                let command_document_id = command.document_id();
+                if let Err(error) = handle_ws_command(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.subscriptions,
+                    self.actor_id,
+                    command,
+                )
+                .await
+                    && send_error(socket, command_document_id, error)
+                        .await
+                        .is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    async fn handle_binary(&mut self, socket: &mut WebSocket, frame: &[u8]) -> bool {
+        if frame.len() < DOCUMENT_ID_BYTES {
+            return send_error(
+                socket,
+                None,
+                "Missing document id in binary frame".to_string(),
+            )
+            .await
+            .is_ok();
+        }
+        let document_id = match Uuid::from_slice(&frame[..DOCUMENT_ID_BYTES]) {
+            Ok(document_id) => DocumentId::from(document_id),
+            Err(error) => {
+                return send_error(socket, None, format!("Invalid document id: {error}"))
+                    .await
+                    .is_ok();
+            }
+        };
+        let has_writable_mode = self.subscriptions.values().any(|subscription| {
+            subscription.document_id == document_id && subscription.mode.accepts_writes()
+        });
+        if !has_writable_mode {
+            if send_error(socket, Some(document_id), "Forbidden".to_string())
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            self.assemblers.remove(&document_id);
+            return true;
+        }
+        match revalidate_write_access(self.state, self.principal, document_id, self.subscriptions)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                if send_error(socket, Some(document_id), "Forbidden".to_string())
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+                self.assemblers.remove(&document_id);
+                return true;
+            }
+            Err(error) => {
+                if send_error(socket, Some(document_id), error).await.is_err() {
+                    return false;
+                }
+                self.assemblers.remove(&document_id);
+                return true;
+            }
+        }
+        let assembler = self.assemblers.entry(document_id).or_default();
+        match assembler.push(&frame[DOCUMENT_ID_BYTES..]) {
+            Ok(Some(update)) => {
+                let Some(actor_id) = self.actor_id else {
+                    if send_error(
+                        socket,
+                        Some(document_id),
+                        "Authentication required".to_string(),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return false;
+                    }
+                    self.assemblers.remove(&document_id);
+                    return true;
+                };
+                match persist_update(self.state, document_id, actor_id, &update).await {
+                    Ok(Some(event)) => {
+                        return send_ws_message(
+                            socket,
+                            &WsServerMessage::UpdateAck {
+                                document_id,
+                                id: event.id,
+                            },
+                        )
+                        .await
+                        .is_ok();
+                    }
+                    Ok(None) => {}
+                    Err(message) => {
+                        return send_error(socket, Some(document_id), message).await.is_ok();
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(message) => {
+                return send_error(socket, Some(document_id), message).await.is_ok();
+            }
+        }
+        true
+    }
+
+    async fn handle_event(&mut self, socket: &mut WebSocket, event: HubEvent) -> bool {
+        match event {
+            HubEvent::AccessChanged {
+                document_id: Some(document_id),
+                ..
+            } => {
+                if let Err(error) = revalidate_document_access(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.subscriptions,
+                    document_id,
+                )
+                .await
+                {
+                    tracing::debug!(%error, "Document access revalidation failed");
+                    return false;
+                }
+                true
+            }
+            HubEvent::AccessChanged {
+                document_id: None,
+                relations: Some(relations),
+            } => {
+                if let Err(error) =
+                    apply_access_relations(socket, self.principal, self.subscriptions, relations)
+                        .await
+                {
+                    tracing::debug!(%error, "Access relation update failed");
+                    return false;
+                }
+                true
+            }
+            HubEvent::AccessChanged { .. } => true,
+            event => {
+                if let Err(error) = deliver_hub_event(self.state, socket, event).await {
+                    tracing::debug!(%error, "WebSocket send failed");
+                    return false;
+                }
+                true
+            }
+        }
+    }
 }
 
 async fn activate_subscription(

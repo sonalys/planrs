@@ -94,6 +94,13 @@ folder access) wrapping the underlying `authz.check` resolver span. The engine
 also emits `authz.list_objects` and `authz.list_subjects` spans from its list
 APIs.
 
+WebSocket traffic is traced per message instead of nesting every message under
+the long-lived connection span. Each client frame produces a `ws.message` root
+span and starts a new trace, as do resync and access-change events (`ws.event`).
+The `websocket.session` span covers the connection lifecycle and no longer
+accumulates per-message work; its `session_id` attribute correlates the
+per-message traces with the connection.
+
 Domain mutations emit structured audit events on the `audit` target, including
 the acting user and the affected document, user, or access relation:
 
@@ -123,8 +130,8 @@ closes:
 ```text
 session event=session.opened kind=auth actor_id=... username=...
 session event=session.closed kind=auth actor_id=... user_id=... username=... count=... reason=user_deleted
-session event=session.opened kind=websocket actor_id=... subject_id=...
-session event=session.closed kind=websocket actor_id=... subject_id=... duration_ms=...
+session event=session.opened kind=websocket session_id=... actor_id=... subject_id=...
+session event=session.closed kind=websocket session_id=... actor_id=... subject_id=... duration_ms=...
 ```
 
 OTLP export uses gRPC and is enabled when an endpoint is configured through the
