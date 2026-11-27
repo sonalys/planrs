@@ -2,15 +2,23 @@ import { describe, expect, it } from 'vitest'
 import { indexStateWithFolder } from '../test/crdtFixtures'
 import { documentId } from './ids'
 import {
+  cacheJson,
   cacheLocalUpdate,
+  clampOfflineDocumentLimit,
   forgetDocument,
+  forgetSyncedDocument,
   listCachedDocumentIds,
   newUpdateKey,
   pendingDocumentUpdateCount,
   pruneOfflineDocuments,
+  pruneSyncedOfflineDocuments,
   readCachedState,
+  readJson,
+  readOfflineDocumentUsage,
   readPendingUpdates,
+  readRecentOfflineDocuments,
   removePendingUpdates,
+  touchRecentDocument,
 } from './offline'
 
 describe('pending document update count', () => {
@@ -69,5 +77,107 @@ describe('pruneOfflineDocuments', () => {
     expect(cached).toContain(keepId)
     expect(cached).not.toContain(staleId)
     expect(await readPendingUpdates(staleId)).toEqual([])
+  })
+})
+
+describe('offline rotation', () => {
+  it('moves a touched page to the newest end', () => {
+    const first = documentId('0190a000-0000-7000-8000-000000000217')
+    const second = documentId('0190a000-0000-7000-8000-000000000218')
+
+    const entries = touchRecentDocument(
+      [
+        { id: first, accessedAt: 1 },
+        { id: second, accessedAt: 2 },
+      ],
+      first,
+      3,
+    )
+
+    expect(entries.map((entry) => entry.id)).toEqual([second, first])
+    expect(entries.at(-1)?.accessedAt).toBe(3)
+  })
+
+  it('migrates the legacy pin list into access order', () => {
+    localStorage.clear()
+    const first = documentId('0190a000-0000-7000-8000-000000000219')
+    const second = documentId('0190a000-0000-7000-8000-00000000021a')
+    cacheJson('offlineDocuments', [first, second, 'not-a-document'])
+
+    const entries = readRecentOfflineDocuments()
+
+    expect(entries.map((entry) => entry.id)).toEqual([first, second])
+    expect(readJson('offlineDocuments', [])).toEqual([first, second])
+    expect(readJson<unknown[]>('offlineRecent', [])).toHaveLength(2)
+  })
+
+  it('clamps the rotation limit', () => {
+    expect(clampOfflineDocumentLimit(0)).toBe(1)
+    expect(clampOfflineDocumentLimit(25.9)).toBe(25)
+    expect(clampOfflineDocumentLimit('not a number')).toBe(30)
+    expect(clampOfflineDocumentLimit(10_000)).toBe(500)
+  })
+
+  it('reports state and pending update sizes per document', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000021b')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const key = newUpdateKey()
+    await cacheLocalUpdate(id, key, update)
+    await waitForStateFlush()
+
+    const usage = await readOfflineDocumentUsage()
+    const entry = usage.find((item) => item.id === id)
+
+    expect(entry?.stateBytes).toBeGreaterThan(0)
+    expect(entry?.pendingCount).toBe(1)
+    expect(entry?.pendingBytes).toBeGreaterThan(0)
+  })
+})
+
+describe('synced-only eviction', () => {
+  it('keeps documents with unsynced updates', async () => {
+    const pendingId = documentId('0190a000-0000-7000-8000-00000000021c')
+    const syncedId = documentId('0190a000-0000-7000-8000-00000000021d')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(pendingId, newUpdateKey(), update)
+    const syncedKey = newUpdateKey()
+    await cacheLocalUpdate(syncedId, syncedKey, update)
+    await removePendingUpdates(syncedId, [syncedKey])
+    await waitForStateFlush()
+
+    expect(await forgetSyncedDocument(pendingId)).toBe(false)
+    const removed = await pruneSyncedOfflineDocuments(new Set())
+    const cached = await listCachedDocumentIds()
+
+    expect(removed).toContain(syncedId)
+    expect(removed).not.toContain(pendingId)
+    expect(cached).toContain(pendingId)
+    expect(cached).not.toContain(syncedId)
+  })
+})
+
+describe('offline rotation loading', () => {
+  it('deduplicates the stored rotation and trims migrated pins', () => {
+    localStorage.clear()
+    const first = documentId('0190a000-0000-7000-8000-00000000021e')
+    const second = documentId('0190a000-0000-7000-8000-00000000021f')
+    cacheJson('offlineRecent', [
+      { id: first, accessedAt: 5 },
+      { id: first, accessedAt: 9 },
+      { id: second, accessedAt: 7 },
+    ])
+
+    expect(readRecentOfflineDocuments().map((entry) => entry.id)).toEqual([
+      second,
+      first,
+    ])
+
+    localStorage.clear()
+    cacheJson('offlineLimit', 1)
+    cacheJson('offlineDocuments', [first, second])
+
+    expect(readRecentOfflineDocuments().map((entry) => entry.id)).toEqual([
+      second,
+    ])
   })
 })

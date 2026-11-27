@@ -610,12 +610,19 @@ The app is local-first:
   page filtering and read-only gating use the same relationship model as the
   API. Relation snapshots are pushed over the WebSocket on connect and whenever
   an admin changes a grant, so there is no polling loop.
-- **Settings → Offline** pins pages to this device. Selected pages and their
-  direct references are downloaded into IndexedDB; while disconnected only the
-  pinned set (and ancestors needed for inheritance) is exposed. The selection,
+- Pages rotate through an **offline cache of recently opened documents**.
+  Opening a page moves it to the newest end of the rotation, and the oldest
+  pages are evicted once the configured limit (default 30) is exceeded, so
+  the pages you were just using stay available without an explicit download
+  step. Pages with unsynced edits are never evicted. While disconnected only
+  the rotation (and ancestors needed for inheritance) is exposed. The rotation,
   relation snapshot, and document/ancestor metadata are persisted in an
   `offlineAccess` record so the WASM model can authorize reads and writes
-  without a server.
+  without a server. The page toolbar shows whether the current page is cached,
+  and **Settings → Offline** lists cached pages with their sizes, lets you
+  change the rotation limit, remove individual copies, prune pages outside the
+  rotation, or clear the offline cache. Clearing keeps pages with unsynced
+  edits and the workspace index.
 - Workspace reads go through `WorkspaceClient` in
   `web/src/lib/workspaceSocket.ts`. The remote adapter posts GraphQL queries
   and mutations to `POST /api/graphql`; the local adapter executes the same schema

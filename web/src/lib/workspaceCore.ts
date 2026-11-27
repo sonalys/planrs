@@ -117,10 +117,19 @@ export async function seedWorkspaceCore(
   relations: AccessRelation[],
   force = false,
 ): Promise<void> {
+  const storedOfflineSet = readJson<unknown>('offlineDocuments', [])
+  const offlineSet = Array.isArray(storedOfflineSet)
+    ? storedOfflineSet.filter(
+        (id): id is string => typeof id === 'string',
+      )
+    : []
+  // The rotation changes the offline set without touching document state, so
+  // include it or the core keeps serving the previous page filter.
+  const offlineSignature = [...offlineSet].sort().join(',')
   const signature = `${documents.length}:${documents.reduce(
     (max, document) => Math.max(max, Date.parse(document.updated_at) || 0),
     0,
-  )}:${relations.map(relationKey).sort().join(',')}`
+  )}:${relations.map(relationKey).sort().join(',')}:${offlineSignature}`
   if (!force && signature === seededSignature) return
   if (seedPromise) await seedPromise
   if (!force && signature === seededSignature) return
@@ -133,7 +142,6 @@ export async function seedWorkspaceCore(
       null,
     )
     const role = offlineAccess?.role ?? session?.role ?? 'member'
-    const offlineSet = readJson<string[]>('offlineDocuments', [])
     core.importWorkspace(
       JSON.stringify(documents),
       JSON.stringify(relations),
