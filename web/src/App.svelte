@@ -59,18 +59,13 @@
   import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
   import FieldDropdown from './lib/FieldDropdown.svelte'
   import Select from './lib/Select.svelte'
-  import InlineForm from './lib/InlineForm.svelte'
   import PopupForm from './lib/PopupForm.svelte'
   import PageTitle from './lib/PageTitle.svelte'
   import Icon from './lib/Icon.svelte'
-  import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
   import ShareDialog from './lib/ShareDialog.svelte'
   import RemoteTextSelection from './lib/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
-  import ChecklistBlock from './lib/ChecklistBlock.svelte'
-  import TableBlock from './lib/TableBlock.svelte'
-  import ViewTableBlock from './lib/ViewTableBlock.svelte'
   import SearchPicker from './lib/SearchPicker.svelte'
   import { createDraft, sameRecord } from './lib/draft.svelte'
   import PageToc from './lib/PageToc.svelte'
@@ -84,6 +79,11 @@
   import SetupScreen from './lib/SetupScreen.svelte'
   import SignInScreen from './lib/SignInScreen.svelte'
   import Topbar from './lib/Topbar.svelte'
+  import Sidebar from './lib/Sidebar.svelte'
+  import PageMeta from './lib/PageMeta.svelte'
+  import PageProperties from './lib/PageProperties.svelte'
+  import PageSections from './lib/PageSections.svelte'
+  import type { ContextTarget } from './lib/contextTarget'
   import type { ConfirmOptions } from './lib/confirm'
   import {
     createTable,
@@ -118,7 +118,6 @@
     tryColumnId,
     tryDocumentId,
     tryFolderKey,
-    trySectionId,
     tryTableRowKey,
     tryUserId,
     uuidv7,
@@ -139,7 +138,6 @@
   import { committedTitle } from './lib/pageTitle'
   import { sameValue } from './lib/equality'
   import {
-    preserveTextSelection,
     selectAllScope,
     selectAllSelectionScope,
     selectAllWithin,
@@ -363,7 +361,6 @@
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
-  const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
 
   interface LocalAuth {
     user_id: UserId
@@ -373,32 +370,17 @@
     verifier: string
   }
 
-  type ContextTarget =
-    | { kind: 'page'; pageId: DocumentId; folderId: string }
-    | { kind: 'offline-page'; pageId: DocumentId }
-    | { kind: 'pages'; pageIds: DocumentId[] }
-    | { kind: 'folder'; folderId: string }
-    | { kind: 'folders'; folderIds: string[] }
-    | { kind: 'root' }
-
-
   const PAGE_CONTENT_TYPE = 'page'
   const INDEX_CONTENT_TYPE = 'workspace-index'
   const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
     value: type,
     label: type,
   }))
-  const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
-    (widest, option) =>
-      option.label.length > widest.length ? option.label : widest,
-    '',
-  )
   const INDEX_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     title: 'string',
     tree: 'string',
     scratch: 'string',
   }
-  const TRASH_RETENTION_DAYS = 30
   const DEV_TOOLS_ENABLED =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('devtools')
@@ -13129,21 +13111,6 @@
 
 {#snippet trashIcon()}<Icon name="trash" />{/snippet}
 
-{#snippet personLink(person: ActivityPerson | null | undefined)}
-  {#if person && person.id !== '*' && person.username}
-    <button
-      type="button"
-      class="inline-user-link"
-      onclick={() => openUserProfile(person.id)}
-    >
-      {activityName(person)}
-    </button>
-  {:else}
-    {activityName(person)}
-  {/if}
-{/snippet}
-
-{#snippet closeIcon()}<Icon name="close" />{/snippet}
 
 {#snippet offlinePolicyItems(pageId: DocumentId)}
   {@const policy = offlinePolicyFor(pageId)}
@@ -13236,20 +13203,6 @@
         </button>
       {/if}
     </div>
-  {/if}
-{/snippet}
-
-{#snippet pageSectionDeleteButton(key: PageSectionKey)}
-  {#if pageReorderMode && pageCanWrite}
-    <button
-      type="button"
-      class="page-block-arrange-delete"
-      title="Delete section"
-      aria-label="Delete section"
-      onclick={() => confirmRemoveSection(key)}
-    >
-      {@render trashIcon()}
-    </button>
   {/if}
 {/snippet}
 
@@ -13433,459 +13386,83 @@
   class:sidebar-open={mobileSidebarOpen}
   style={`--sidebar-width: ${sidebarWidth}px`}
 >
-  <aside
-    id="primary-sidebar"
-    class="sidebar"
-    class:mobile-open={mobileSidebarOpen}
-  >
-    <button
-      type="button"
-      class="sidebar-mobile-close"
-      aria-label="Close sidebar"
-      onclick={() => (mobileSidebarOpen = false)}
-    >
-      {@render closeIcon()}
-    </button>
-    <div class="workspace-brand">
-      <div class="workspace-mark">p</div>
-      <div>
-        <strong>{workspaceTitle}</strong>
-        <span class="workspace-subtitle">Workspace</span>
-      </div>
-    </div>
-
-    {#if session || publicMode}
-      {#if session}
-        <button
-          class="new-page-button"
-          onclick={() => void newPage()}
-          disabled={creatingPage ||
-            !selectedFolder ||
-            !canCreateFolderKey(selectedFolder.filter.folder)}
-        >
-          <span class="plus">+</span>
-          <span>{creatingPage ? 'Creating page…' : 'New page'}</span>
-        </button>
-        <div class="sidebar-search">
-          <svg
-            class="sidebar-search-icon"
-            viewBox="0 0 24 24"
-            width="13"
-            height="13"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <circle cx="11" cy="11" r="7" />
-            <path d="m16.5 16.5 4 4" />
-          </svg>
-          <input
-            type="text"
-            value={documentSearchQuery}
-            oninput={(event) => (documentSearchQuery = event.currentTarget.value)}
-            onkeydown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault()
-                clearDocumentSearch()
-              }
-            }}
-            placeholder="Search pages and folders"
-            aria-label="Search pages and folders"
-            autocomplete="off"
-          />
-          {#if documentSearchQuery !== ''}
-            <button
-              type="button"
-              class="sidebar-search-clear"
-              aria-label="Clear search"
-              onclick={clearDocumentSearch}
-            >
-              ×
-            </button>
-          {/if}
-        </div>
-      {/if}
-
-      <div
-        class="sidebar-section-header"
-        class:drop-target-root={dropTargetId === 'root'}
-        role="group"
-        aria-label="Pages"
-        title={dragging?.kind === 'folders'
-          ? 'Drop here to move the folders to the top level'
-          : undefined}
-        ondragover={dragOverRoot}
-        ondrop={dropOnRoot}
-        oncontextmenu={(event) =>
-          openContextMenu(event, { kind: 'root' })}
-      >
-        <span class="sidebar-section-label">
-          {dragging?.kind === 'folders' ? 'Drop for top level' : 'Pages'}
-        </span>
-        {#if isAdmin}
-          <button
-            class="sidebar-icon-action"
-            title="New folder"
-            aria-label="New folder"
-            onclick={() => startCreateFolder('root')}
-            disabled={!indexReady}
-          >
-            +
-          </button>
-        {/if}
-      </div>
-      <nav
-        class="page-list"
-        aria-label="Pages"
-        onscroll={closeContextMenu}
-        oncontextmenu={(event) =>
-          openContextMenu(event, { kind: 'root' })}
-      >
-        {#if indexError}
-          <div class="sidebar-placeholder error-text">{indexError}</div>
-        {:else if !indexReady}
-          <div class="sidebar-placeholder">Connecting page index…</div>
-        {:else if sidebarRows.length === 0}
-          <div class="sidebar-placeholder">
-            {searchActive
-              ? 'No readable pages match.'
-              : 'The page index has no folders.'}
-          </div>
-        {:else}
-          {#each sidebarRows as row (row.id)}
-            {#if row.kind === 'folder'}
-              {#if renamingFolderId === row.folder.id}
-                <InlineForm
-                  initialValue={row.folder.name}
-                  ariaLabel="Folder name"
-                  icon={row.folder.icon}
-                  confirmLabel="Save rename"
-                  cancelLabel="Cancel rename"
-                  style={`padding-left: ${8 + row.depth * 14}px`}
-                  onsubmit={(name) => void saveFolderRename(name)}
-                  oncancel={cancelFolderEdit}
-                />
-              {:else}
-                <div
-                  class="folder-row"
-                  class:drop-target={dropTargetId === row.folder.id}
-                  class:selected-folder={row.folder.id === selectedFolderId}
-                  class:checked={selectedFolderIds.includes(row.folder.id)}
-                  class:dragging={dragging?.kind === 'folders' &&
-                    dragging.ids.includes(row.folder.id)}
-                  role="group"
-                  aria-label={`Folder ${row.folder.name}`}
-                  ondragover={(event) =>
-                    dragOverFolder(event, row.folder.id)}
-                  ondrop={(event) => dropOnFolder(event, row.folder)}
-                  oncontextmenu={(event) =>
-                    openFolderContextMenu(event, row.folder.id)}
-                >
-                  <div
-                    class="page-list-item folder-main"
-                    style={`padding-left: ${8 + row.depth * 14}px`}
-                    role="button"
-                    tabindex="0"
-                    aria-label={`Folder ${row.folder.name}`}
-                    draggable={isAdmin}
-                    ondragstart={(event) =>
-                      beginFolderDrag(event, row.folder.id)}
-                    onclick={(event) =>
-                      handleFolderClick(event, row.folder)}
-                    ondblclick={() => {
-                      if (isAdmin) startFolderRename(row.folder)
-                    }}
-                    onkeydown={(event) => {
-                      if (event.target !== event.currentTarget) return
-                      if (event.key !== 'Enter' && event.key !== ' ') return
-                      event.preventDefault()
-                      handleFolderClick(event, row.folder)
-                    }}
-                  >
-                    {#if isAdmin}
-                      <button
-                        type="button"
-                        class="page-list-icon folder-icon"
-                        title="Change folder icon"
-                        aria-label={`Change icon for ${row.folder.name}`}
-                        onclick={(event) => {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          openFolderIconPicker(event, row.folder.id)
-                        }}
-                      >
-                        {row.folder.icon}
-                      </button>
-                    {:else}
-                      <span
-                        class="page-list-icon folder-icon static"
-                        aria-hidden="true"
-                      >
-                        {row.folder.icon}
-                      </span>
-                    {/if}
-                    <span class="page-list-title">{row.folder.name}</span>
-                    {#if selectedFolderIds.includes(row.folder.id)}
-                      <span class="selection-check" aria-hidden="true">✓</span>
-                    {/if}
-                  </div>
-                  {#if folderMenuVisible(row.folder)}
-                    <SidebarMenuButton
-                      label={`Folder menu for ${row.folder.name}`}
-                      title="Folder menu"
-                      onopen={(event) =>
-                        openFolderContextMenu(event, row.folder.id)}
-                    />
-                  {/if}
-                </div>
-              {/if}
-            {:else if row.kind === 'new-folder'}
-              <InlineForm
-                initialValue=""
-                ariaLabel="New folder name"
-                placeholder="Folder name"
-                icon="📁"
-                confirmLabel="Create folder"
-                cancelLabel="Cancel"
-                style={`padding-left: ${8 + row.depth * 14}px`}
-                onsubmit={(name) => void createFolder(row.parentId, name)}
-                oncancel={cancelFolderEdit}
-              />
-            {:else}
-              {#if renamingPageId === row.page.id}
-                <InlineForm
-                  initialValue={pageTitle(row.page.id)}
-                  ariaLabel="Page title"
-                  confirmLabel="Save title"
-                  cancelLabel="Cancel rename"
-                  style={`padding-left: ${8 + row.depth * 14}px`}
-                  onsubmit={(title) => void savePageRename(title)}
-                  oncancel={cancelPageRename}
-                />
-              {:else}
-                <div
-                  class="page-row"
-                  class:selected={row.page.id === selectedId}
-                  class:checked={selectedPageIds.includes(row.page.id)}
-                  class:dragging={dragging?.kind === 'pages' &&
-                    dragging.ids.includes(row.page.id)}
-                >
-                  <button
-                    class="page-list-item"
-                    style={`padding-left: ${8 + row.depth * 14}px`}
-                    draggable={isAdmin ||
-                      (!!session && canWriteReference(row.page.id))}
-                    ondragstart={(event) =>
-                      beginPageDrag(event, row.page.id)}
-                    ondblclick={() => {
-                      if (isAdmin || canWriteReference(row.page.id)) {
-                        startPageRename(row.page.id)
-                      }
-                    }}
-                    oncontextmenu={(event) =>
-                      openPageContextMenu(event, row.page.id, row.folderId)}
-                    onclick={(event) =>
-                      handlePageClick(event, row.page.id, row.folderId)}
-                  >
-                    <span class="page-list-title">{pageTitle(row.page.id)}</span>
-                    {#if selectedPageIds.includes(row.page.id)}
-                      <span class="selection-check" aria-hidden="true">✓</span>
-                    {/if}
-                  </button>
-                  {#if pageMenuVisible(row.page.id, row.folderId)}
-                    <SidebarMenuButton
-                      label={`Page menu for ${pageTitle(row.page.id)}`}
-                      title="Page menu"
-                      onopen={(event) =>
-                        openPageContextMenu(event, row.page.id, row.folderId)}
-                    />
-                  {/if}
-                </div>
-              {/if}
-            {/if}
-          {/each}
-          {#if treeResolving}
-            <div class="sidebar-placeholder">Resolving folders…</div>
-          {/if}
-        {/if}
-      </nav>
-
-      <div class="sidebar-trash" class:expanded={trashOpen}>
-        <button
-          type="button"
-          class="sidebar-section-header trash-toggle"
-          aria-expanded={trashOpen}
-          aria-controls="sidebar-trash-panel"
-          onclick={() => void toggleTrash()}
-        >
-          <span class="trash-toggle-label">
-            <svg
-              viewBox="0 0 24 24"
-              width="13"
-              height="13"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3 6h18" />
-              <path d="M8 6V4h8v2" />
-              <path d="M19 6l-1 14H6L5 6" />
-              <path d="M10 11v5M14 11v5" />
-            </svg>
-            <span class="sidebar-section-label">Trash</span>
-          </span>
-          {#if trashLoading}
-            <span class="trash-count">…</span>
-          {:else if trashDocuments.length > 0}
-            <span class="trash-count">{trashDocuments.length}</span>
-          {/if}
-          <span class="trash-chevron" aria-hidden="true">▸</span>
-        </button>
-        {#if trashOpen}
-          <div class="sidebar-trash-panel" id="sidebar-trash-panel">
-            {#if trashLoading && trashDocuments.length === 0}
-              <p class="sidebar-placeholder">Loading trash…</p>
-            {:else if trashError}
-              <p class="sidebar-placeholder error-text">{trashError}</p>
-            {:else if trashGroups.length === 0}
-              <p class="sidebar-placeholder">The trash is empty.</p>
-            {:else}
-              {#each trashGroups as group (group.key)}
-                <div class="trash-group">
-                  <div class="trash-group-label">
-                    <span>{group.label}</span>
-                    <span>{group.items.length}</span>
-                  </div>
-                  {#each group.items as page (page.id)}
-                    <div class="trash-row">
-                      <button
-                        type="button"
-                        class="trash-row-open"
-                        title="Open trashed page"
-                        onclick={() => void openTrashedPage(page)}
-                      >
-                        <span class="trash-row-title">
-                          {documentDisplayTitle(page)}
-                        </span>
-                        <span class="trash-row-meta">
-                          {page.deleted_at
-                            ? `Deleted ${formatTime(page.deleted_at)}`
-                            : 'Deleted'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        class="tree-action trash-restore"
-                        title="Restore page"
-                        aria-label={`Restore ${documentDisplayTitle(page)}`}
-                        onclick={() => void restoreTrashedPage(page.id)}
-                      >
-                        ↺
-                      </button>
-                    </div>
-                  {/each}
-                </div>
-              {/each}
-            {/if}
-            <p class="sidebar-placeholder small">
-              Pages are permanently removed after {TRASH_RETENTION_DAYS} days.
-            </p>
-          </div>
-        {/if}
-      </div>
-
-      <div class="sidebar-footer">
-        <div class="sidebar-user-row">
-          <button
-            type="button"
-            class="sidebar-user"
-            title={session ? `View ${displayUsername()}'s profile` : undefined}
-            disabled={!session}
-            onclick={() => openUserProfile(session?.user_id)}
-          >
-            <span class="avatar" aria-hidden="true">
-              {displayUsername().slice(0, 1).toUpperCase()}
-            </span>
-            <span class="sidebar-user-name">
-              {displayUsername()}
-            </span>
-          </button>
-          <details
-            class="connection-menu"
-            open={connectionMenuOpen}
-            ontoggle={handleConnectionToggle}
-          >
-            <summary
-              class="connection-trigger"
-              title={transportDetail || connectionDetail || connectionLabel}
-              aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
-            >
-              <span
-                class="connection-dot"
-                class:online={connectionOnline}
-                aria-hidden="true"
-              ></span>
-            </summary>
-            <div class="connection-popover" role="status" aria-live="polite">
-              <strong>{connectionLabel}</strong>
-              <p>{pendingSyncLabel}</p>
-              {#if transportDetail || connectionDetail}
-                <p class="muted small">{transportDetail || connectionDetail}</p>
-              {/if}
-            </div>
-          </details>
-        </div>
-        {#if session}
-        <button
-          class="sidebar-action with-icon"
-          onclick={() => openSettings('user')}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-            />
-          </svg>
-          <span>Settings</span>
-        </button>
-        {:else}
-        <button class="sidebar-action with-icon" onclick={leavePublicMode}>
-          <span>Sign in</span>
-        </button>
-        {/if}
-      </div>
-    {:else}
-      <div class="sidebar-placeholder">Sign in to see pages.</div>
-    {/if}
-    <button
-      type="button"
-      class="sidebar-resizer"
-      aria-label={`Resize sidebar (${sidebarWidth}px)`}
-      title="Drag to resize sidebar; double-click to reset"
-      onpointerdown={beginSidebarResize}
-      onpointermove={moveSidebarResize}
-      onpointerup={endSidebarResize}
-      onpointercancel={endSidebarResize}
-      onlostpointercapture={endSidebarResize}
-      ondblclick={resetSidebarWidth}
-      onkeydown={handleSidebarResizeKeydown}
-    ></button>
-  </aside>
+  <Sidebar
+    bind:mobileSidebarOpen
+    bind:documentSearchQuery
+    {connectionDetail}
+    {connectionLabel}
+    {connectionMenuOpen}
+    {connectionOnline}
+    {creatingPage}
+    {dragging}
+    {dropTargetId}
+    {indexError}
+    {indexReady}
+    {isAdmin}
+    {pendingSyncLabel}
+    {publicMode}
+    {renamingFolderId}
+    {renamingPageId}
+    {searchActive}
+    {selectedFolder}
+    {selectedFolderId}
+    {selectedFolderIds}
+    {selectedId}
+    {selectedPageIds}
+    {session}
+    {sidebarRows}
+    {sidebarWidth}
+    {transportDetail}
+    {trashDocuments}
+    {trashError}
+    {trashGroups}
+    {trashLoading}
+    {trashOpen}
+    {treeResolving}
+    {workspaceTitle}
+    {beginFolderDrag}
+    {beginPageDrag}
+    {beginSidebarResize}
+    {cancelFolderEdit}
+    {cancelPageRename}
+    {canCreateFolderKey}
+    {canWriteReference}
+    {clearDocumentSearch}
+    {closeContextMenu}
+    {createFolder}
+    {displayUsername}
+    {documentDisplayTitle}
+    {dragOverFolder}
+    {dragOverRoot}
+    {dropOnFolder}
+    {dropOnRoot}
+    {endSidebarResize}
+    {folderMenuVisible}
+    {handleConnectionToggle}
+    {handleFolderClick}
+    {handlePageClick}
+    {handleSidebarResizeKeydown}
+    {leavePublicMode}
+    {moveSidebarResize}
+    {newPage}
+    {openContextMenu}
+    {openFolderContextMenu}
+    {openFolderIconPicker}
+    {openPageContextMenu}
+    {openSettings}
+    {openTrashedPage}
+    {openUserProfile}
+    {pageMenuVisible}
+    {pageTitle}
+    {resetSidebarWidth}
+    {restoreTrashedPage}
+    {saveFolderRename}
+    {savePageRename}
+    {startCreateFolder}
+    {startFolderRename}
+    {startPageRename}
+    {toggleTrash}
+  />
 
   {#if mobileSidebarOpen}
     <button
@@ -14033,838 +13610,150 @@
         {#if !initialLoaded}
           <div class="page-loading">Loading page…</div>
         {:else}
-          <div class="page-meta">
-            {#if pageActivity?.author}
-              <span>
-                Created by {@render personLink(pageActivity.author)}
-                {#if pageActivity.author_at}
-                  at {formatTime(pageActivity.author_at)}
-                {/if}
-              </span>
-            {/if}
-            {#if pageActivity?.last_editor}
-              <span>
-                Updated by {@render personLink(pageActivity.last_editor)}
-                {#if pageActivity.last_editor_at}
-                  at {formatTime(pageActivity.last_editor_at)}
-                {/if}
-              </span>
-            {:else if pageEditedLabel && !selectedDeletedAt}
-              <span>Updated {pageEditedLabel}</span>
-            {/if}
-            {#if selectedDeletedAt}
-              <span>
-                <strong class="trash-meta-label">In Trash</strong>
-                ·
-                {#if pageActivity?.deleted_by}
-                  Deleted by {@render personLink(pageActivity.deleted_by)}
-                {:else}
-                  Deleted
-                {/if}
-                at {formatTime(selectedDeletedAt)}
-              </span>
-              <span>
-                This page is read-only.
-                {#if session && (isAdmin || canWriteReference(selectedId))}
-                  <button
-                    class="meta-action"
-                    disabled={!networkOnline}
-                    onclick={() => {
-                      if (selectedId) void restoreTrashedPage(selectedId)
-                    }}
-                  >
-                    Restore
-                  </button>
-                {/if}
-              </span>
-            {:else if !pageCanWrite}
-              <span class="muted">Read-only</span>
-            {/if}
-          </div>
+          <PageMeta
+            {pageActivity}
+            {pageEditedLabel}
+            {selectedDeletedAt}
+            {session}
+            {isAdmin}
+            {canWriteReference}
+            {selectedId}
+            {networkOnline}
+            {restoreTrashedPage}
+            {pageCanWrite}
+            {activityName}
+            {openUserProfile}
+          />
 
           {#if userPageProperties.length > 0 || pageCanWrite}
-            <section
-              class="page-properties"
-              class:collapsed={!propertiesOpen}
-              aria-label="Page properties"
-            >
-              <h2>
-                <button
-                  type="button"
-                  class="page-properties-toggle"
-                  aria-expanded={propertiesOpen}
-                  aria-controls="page-properties-table"
-                  onclick={() => toggleProperties()}
-                >
-                  <svg
-                    class="properties-chevron"
-                    viewBox="0 0 16 16"
-                    width="12"
-                    height="12"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M6 4l4 4-4 4" />
-                  </svg>
-                  <span>Properties</span>
-                </button>
-              </h2>
-              {#if propertiesOpen}
-                <table id="page-properties-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Type</th>
-                      <th>Value</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each userPageProperties as [name, value] (name)}
-                      {@const entry = propertyEntry(value)}
-                      <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-                      <tr
-                        data-property-row={name}
-                        class:property-editing={editingProperty === name}
-                        class:property-row-editable={pageCanWrite &&
-                          editingProperty !== name}
-                        onclick={(event) => beginPropertyRowEdit(event, name)}
-                        onfocusout={(event) =>
-                          handlePropertyRowFocusOut(event, name)}
-                        onkeydown={(event) => {
-                          if (
-                            editingProperty === name &&
-                            event.key === 'Escape'
-                          ) {
-                            event.preventDefault()
-                            finishPropertyEdit()
-                          }
-                        }}
-                      >
-                        <td data-property-name-cell>
-                          {#if editingProperty === name && pageCanWrite}
-                            <input
-                              class="property-name-input"
-                              data-property-name-input={name}
-                              bind:value={propertyNameDraft}
-                              size={Math.max(1, name.length)}
-                              aria-label={`Property name ${name}`}
-                              onfocusout={(event) => {
-                                const related = event.relatedTarget as
-                                  | HTMLElement
-                                  | null
-                                const keepEditing =
-                                  related !== null &&
-                                  event.currentTarget
-                                    .closest('tr')
-                                    ?.contains(related) === true
-                                void renamePageProperty(
-                                  name,
-                                  event.currentTarget.value,
-                                  keepEditing,
-                                )
-                              }}
-                              onkeydown={(event) => {
-                                if (event.key === 'Enter') {
-                                  event.preventDefault()
-                                  void renamePageProperty(
-                                    name,
-                                    event.currentTarget.value,
-                                    true,
-                                  )
-                                } else if (event.key === 'Escape') {
-                                  event.preventDefault()
-                                  propertyNameDraft = name
-                                  finishPropertyEdit()
-                                }
-                              }}
-                            />
-                          {:else}
-                            <code>{name}</code>
-                          {/if}
-                        </td>
-                        <td>
-                          <span class="property-type-cell">
-                            <span
-                              class="property-type-reserve"
-                              aria-hidden="true"
-                            >
-                              {PROPERTY_TYPE_RESERVE}
-                            </span>
-                            {#if editingProperty === name && pageCanWrite}
-                              <Select
-                                ariaLabel={`Type of ${name}`}
-                                value={entry.type}
-                                options={PROPERTY_TYPE_OPTIONS}
-                                onchange={(value) =>
-                                  void changePropertyType(
-                                    name,
-                                    value as PropertyType,
-                                  )}
-                              />
-                            {:else}
-                              <span
-                                class="property-type-label"
-                                title={entry.type}
-                              >
-                                {entry.type}
-                              </span>
-                            {/if}
-                          </span>
-                        </td>
-                        <td class="property-value-cell">
-                          {#if editingProperty === name && pageCanWrite}
-                            <div
-                              class="property-editor-shell"
-                              data-property-editor={name}
-                            >
-                              <PropertyValueEditor
-                                value={value}
-                                documents={linkOptions}
-                                users={propertyUserOptions}
-                                readOnly={!pageCanWrite}
-                                showType={false}
-                                loadReferenceTarget={(id) =>
-                                  loadReferenceTarget(id as DocumentId)}
-                                onchange={(next) =>
-                                  void savePageProperties({ [name]: next })}
-                              />
-                            </div>
-                          {:else}
-                            <PropertyValueDisplay
-                              {value}
-                              documents={propertyDocumentOptions}
-                              users={propertyUserOptions}
-                              referenceValues={referenceValues}
-                              onOpenDocument={(id, section, property) =>
-                                void openDocumentReference(id, section, property)}
-                              onOpenUser={openUserProfile}
-                            />
-                          {/if}
-                        </td>
-                        <td>
-                          {#if editingProperty === name && pageCanWrite}
-                            <button
-                              class="row-action property-row-delete"
-                              title={`Delete property ${name}`}
-                              aria-label={`Delete property ${name}`}
-                              onclick={() => confirmRemovePageProperty(name)}
-                            >
-                              {@render trashIcon()}
-                            </button>
-                          {:else if pageCanWrite}
-                            <button
-                              class="row-action property-row-edit"
-                              title={`Edit ${name}`}
-                              aria-label={`Edit ${name}`}
-                              onclick={(event) => {
-                                event.stopPropagation()
-                                void startPropertyEdit(name)
-                              }}
-                            >
-                              {@render pencilIcon()}
-                            </button>
-                          {/if}
-                        </td>
-                      </tr>
-                    {/each}
-                    {#if pageCanWrite}
-                      <tr class="new-property-row">
-                        <td>
-                          <input
-                            bind:value={newPropertyName}
-                            size="1"
-                            placeholder="Name"
-                            aria-label="New property name"
-                            onkeydown={(event) => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault()
-                                void addPageProperty()
-                              }
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <span class="property-type-cell">
-                            <span
-                              class="property-type-reserve"
-                              aria-hidden="true"
-                            >
-                              {PROPERTY_TYPE_RESERVE}
-                            </span>
-                            <Select
-                              ariaLabel="New property type"
-                              variant="inline"
-                              value={newPropertyType}
-                              options={PROPERTY_TYPE_OPTIONS}
-                              onchange={(value) =>
-                                (newPropertyType = value as PropertyType)}
-                            />
-                          </span>
-                        </td>
-                        <td class="property-value-cell">
-                          {#if newPropertyType === 'reference'}
-                            <PropertyValueEditor
-                              value={{
-                                type: 'reference',
-                                value: newPropertyReference,
-                              }}
-                              documents={linkOptions}
-                              users={propertyUserOptions}
-                              showType={false}
-                              loadReferenceTarget={(id) =>
-                                loadReferenceTarget(id as DocumentId)}
-                              onchange={(next) => {
-                                const entry = propertyEntry(next)
-                                newPropertyReference = entry.value
-                                const reference = entry.value as {
-                                  $ref?: unknown
-                                } | null
-                                newPropertyValue =
-                                  typeof reference?.$ref === 'string'
-                                    ? reference.$ref
-                                    : ''
-                              }}
-                            />
-                          {:else if newPropertyType === 'user'}
-                            <Select
-                              ariaLabel="New property value"
-                              value={newPropertyValue}
-                              options={[
-                                { value: '', label: 'Choose a user…' },
-                                ...propertyUserOptions.map((option) => ({
-                                  value: option.id,
-                                  label: `@${option.username}`,
-                                })),
-                              ]}
-                              onchange={(value) => (newPropertyValue = value)}
-                            />
-                          {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
-                            <span class="muted small">
-                              Add, then fill the children below.
-                            </span>
-                          {:else}
-                            <input
-                              type={newPropertyType === 'date'
-                                ? 'date'
-                                : 'text'}
-                              bind:value={newPropertyValue}
-                              placeholder="value"
-                              aria-label="New property value"
-                              onkeydown={(event) => {
-                                if (event.key === 'Enter') {
-                                  event.preventDefault()
-                                  void addPageProperty()
-                                }
-                              }}
-                            />
-                          {/if}
-                        </td>
-                        <td>
-                          <button
-                            class="secondary small"
-                            onclick={() => void addPageProperty()}
-                            disabled={newPropertyName.trim() === ''}
-                          >
-                            Add
-                          </button>
-                        </td>
-                      </tr>
-                    {/if}
-                  </tbody>
-                </table>
-              {/if}
-            </section>
+            <PageProperties
+              bind:propertyNameDraft
+              bind:newPropertyName
+              bind:newPropertyType
+              bind:newPropertyValue
+              bind:newPropertyReference
+              properties={userPageProperties}
+              {pageCanWrite}
+              {propertiesOpen}
+              {editingProperty}
+              {linkOptions}
+              {propertyUserOptions}
+              {propertyDocumentOptions}
+              {referenceValues}
+              onOpenDocument={(
+                id: DocumentId,
+                section: string | null | undefined,
+                property: string | null | undefined,
+              ) => void openDocumentReference(id, section, property)}
+              onOpenUser={openUserProfile}
+              {loadReferenceTarget}
+              {toggleProperties}
+              {beginPropertyRowEdit}
+              {handlePropertyRowFocusOut}
+              {finishPropertyEdit}
+              {renamePageProperty}
+              {changePropertyType}
+              {savePageProperties}
+              {confirmRemovePageProperty}
+              {startPropertyEdit}
+              {addPageProperty}
+            />
           {/if}
 
           {#if isTemplatePage}
-            {#if pageCanWrite && pageSections.length > 0}
-              {#if pageReorderMode}
-                <div
-                  class="page-reorder-bar"
-                  role="region"
-                  aria-label="Section arrangement"
-                >
-                  <span class="page-reorder-hint">
-                    <span class="page-reorder-mark">
-                      {@render gripIcon()}
-                    </span>
-                    <span>Drag a grip to reorder.</span>
-                    <span class="muted page-reorder-keys">
-                      ↑/↓ selects a section, Alt+↑/↓ moves it.
-                    </span>
-                  </span>
-                  <span
-                    class="page-reorder-target"
-                    title={arrangeActiveEntry
-                      ? pageSectionLabel(arrangeActiveEntry)
-                      : ''}
-                  >
-                    {arrangeActiveEntry
-                      ? pageSectionLabel(arrangeActiveEntry)
-                      : 'Choose a section'}
-                  </span>
-                  <div class="page-reorder-actions">
-                    {#if arrangeActiveEntry?.type === 'view'}
-                      <button
-                        type="button"
-                        class="page-reorder-action"
-                        title="Change linked source"
-                        aria-label="Change linked source"
-                        onclick={() => {
-                          if (!arrangeActiveSection) return
-                          const id = trySectionId(arrangeActiveSection)
-                          if (id) openViewSourceEditor(id)
-                        }}
-                      >
-                        <Icon name="clip" />
-                      </button>
-                    {/if}
-                    <button
-                      type="button"
-                      class="page-reorder-action page-reorder-delete"
-                      title="Delete section"
-                      aria-label="Delete section"
-                      disabled={!arrangeActiveSection}
-                      onclick={() => {
-                        if (arrangeActiveSection) {
-                          confirmRemoveSection(arrangeActiveSection)
-                        }
-                      }}
-                    >
-                      <Icon name="trash" />
-                    </button>
-                    <button
-                      type="button"
-                      class="secondary small page-reorder-done"
-                      onclick={togglePageReorderMode}
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-              {:else}
-                <div class="page-arrange-row">
-                  <button
-                    type="button"
-                    class="page-reorder-toggle"
-                    onclick={togglePageReorderMode}
-                  >
-                    {@render gripIcon()}
-                    <span>Arrange sections</span>
-                  </button>
-                </div>
-              {/if}
-            {/if}
-            {#each pageSections as section, index (section.id)}
-              {@render pageSectionDropzone(index)}
-              {#if section.type === 'checklist' ||
-                (section.type === 'view' && !viewTableSourceId)}
-                <section
-                  class="block checklist-block page-block"
-                  class:view-block={section.type === 'view'}
-                  class:dragging={pageSectionDrag === section.id}
-                  class:arrange-active={pageReorderMode &&
-                    arrangeActiveSection === section.id}
-                  data-page-section={section.id}
-                  role="group"
-                  aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSectionBody(event, index)}
-                  ondrop={(event) => dropPageSectionBody(event, index)}
-                >
-                  {@render pageSectionRail(section.id)}
-                  <div
-                    class="page-block-content"
-                    data-focus-key={section.id}
-                    inert={pageReorderMode}
-                  >
-                    <ChecklistBlock
-                      items={checklistItems}
-                      draft={checklistDraft}
-                      supported={checklistSupported}
-                      labelName={checklistLabelName}
-                      editor={checklistEntryEditor}
-                      dragKey={checklistDragKey}
-                      drop={checklistDrop}
-                      dropActive={checklistDragSection === section.id}
-                      canWriteSource={() =>
-                        pageCanWrite && checklistSourceCanWrite()}
-                      itemCanWrite={checklistItemCanWrite}
-                      collaborationFor={collaborationFor}
-                      remoteSelections={remoteSelections}
-                      linkOptions={linkOptions}
-                      currentUser={currentUserSummary}
-                      users={userDirectory}
-                      referenceValues={referenceValues}
-                      resolveReferenceValue={resolveReferenceValue}
-                      resolveReferencePropertyValue={resolveReferencePropertyValue}
-                      openDocumentReference={openDocumentReference}
-                      openUser={openUserProfile}
-                      loadReferenceTarget={loadReferenceTarget}
-                      onToggle={(item) => void toggleChecklist(item)}
-                      onSaveLabel={(item, html) =>
-                        void saveChecklistLabel(item, html)}
-                      onEdit={openEditChecklistEntryEditor}
-                      onRemove={(item) => void removeChecklistItem(item)}
-                      onEnterItem={(item) => addChecklistItemAfter(item)}
-                      onDraftEnter={(html) =>
-                        handleChecklistDraftEnter(section.id, html)}
-                      onDraftLabel={(html) => {
-                        if (checklistDraft) checklistDraft.label = html
-                      }}
-                      onDraftBlur={(html) => void commitChecklistDraft(html)}
-                      onReferencesChange={(item, ids) =>
-                        updateRichTextReferences(
-                          `checklist:${item.targetId}`,
-                          ids,
-                        )}
-                      onFocusAdjacent={(item, direction) =>
-                        focusAdjacentChecklistEntry(item, direction, section.id)}
-                      onDragStart={(event, key) =>
-                        beginChecklistDrag(event, key, section.id)}
-                      onDragEnd={endChecklistDrag}
-                      onSlotDragOver={(event, index) =>
-                        dragOverChecklistSlot(event, section.id, index)}
-                      onSlotDrop={(event, index) =>
-                        dropChecklistSlot(event, section.id, index)}
-                      onReorderKeydown={(event, key) =>
-                        handleChecklistReorderKeydown(event, key)}
-                      editorPanel={checklistEntryEditorPanel}
-                    />
-                </div>
-                {@render pageSectionDeleteButton(section.id)}
-                </section>
-              {:else if section.type === 'view'}
-                <section
-                  class="block table-block page-block view-block"
-                  class:dragging={pageSectionDrag === section.id}
-                  class:arrange-active={pageReorderMode &&
-                    arrangeActiveSection === section.id}
-                  data-page-section={section.id}
-                  role="group"
-                  aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSectionBody(event, index)}
-                  ondrop={(event) => dropPageSectionBody(event, index)}
-                >
-                  {@render pageSectionRail(section.id)}
-                  <div
-                    class="page-block-content"
-                    data-focus-key={section.id}
-                    inert={pageReorderMode}
-                  >
-                    <ViewTableBlock
-                      table={viewDataTable}
-                      config={viewTableConfig}
-                      status={viewTableStatus}
-                      error={viewTableError}
-                    />
-                  </div>
-                  {@render pageSectionDeleteButton(section.id)}
-                </section>
-              {:else if section.type === 'table'}
-                <section
-                  class="block table-block page-block"
-                  class:dragging={pageSectionDrag === section.id}
-                  class:arrange-active={pageReorderMode &&
-                    arrangeActiveSection === section.id}
-                  data-page-section={section.id}
-                  role="group"
-                  aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSectionBody(event, index)}
-                  ondrop={(event) => dropPageSectionBody(event, index)}
-                >
-                  {@render pageSectionRail(section.id)}
-                  <div
-                    class="page-block-content"
-                    data-focus-key={section.id}
-                    inert={pageReorderMode}
-                  >
-                    <TableBlock
-                      table={dataTable}
-                      pageCanWrite={pageCanWrite}
-                      dragEnabled={pageCanWrite && tableCellEdit === null}
-                      columnDrag={tableColumnDrag}
-                      columnDrop={tableColumnDrop}
-                      rowDrag={tableRowDrag}
-                      rowDrop={tableRowDrop}
-                      onColumnDragStart={(event, columnId) =>
-                        beginTableColumnDrag(event, columnId as ColumnId)}
-                      onColumnDragEnd={endTableColumnDrag}
-                      onColumnDragOver={(event, columnId) =>
-                        dragOverTableColumn(event, columnId)}
-                      onColumnDrop={(event, columnId) =>
-                        dropTableColumn(event, columnId)}
-                      onRowDragStart={(event, rowRef) =>
-                        beginTableRowDrag(event, rowRef)}
-                      onRowDragEnd={endTableRowDrag}
-                      onRowDragOver={(event, rowRef) =>
-                        dragOverTableRow(event, rowRef)}
-                      onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
-                    />
-                  </div>
-                  {@render tableColumnEditorPanel()}
-                  {@render tableCellSetupPanel()}
-                  {@render pageSectionDeleteButton(section.id)}
-                </section>
-              {:else if section.type === 'heading'}
-                {@const headingLevel = section.level ?? 2}
-                {@const headingValue =
-                  headingDrafts.value[section.id] ?? section.value ?? ''}
-                {@const headingSelections = remoteSelections[section.id] ?? []}
-                <section
-                  class="block heading-block page-block"
-                  class:dragging={pageSectionDrag === section.id}
-                  class:arrange-active={pageReorderMode &&
-                    arrangeActiveSection === section.id}
-                  data-page-section={section.id}
-                  role="group"
-                  aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSectionBody(event, index)}
-                  ondrop={(event) => dropPageSectionBody(event, index)}
-                >
-                  {@render pageSectionRail(section.id)}
-                  <div class="page-block-content" inert={pageReorderMode}>
-                    <div class="heading-editor" data-focus-key={section.id}>
-                      <div
-                        class={`heading-field level-${headingLevel}`}
-                        class:read-only={!pageCanWrite}
-                      >
-                        <RemoteTextSelection
-                          text={headingValue}
-                          selections={headingSelections}
-                        />
-                        {#if pageCanWrite}
-                          <input
-                            class="heading-input"
-                            class:level-1={headingLevel === 1}
-                            class:level-2={headingLevel === 2}
-                            class:level-3={headingLevel === 3}
-                            data-heading-level={headingLevel}
-                            data-selection-key={section.id}
-                            value={headingValue}
-                            placeholder="Heading"
-                            aria-label={`Heading ${headingLevel}`}
-                            use:preserveTextSelection
-                            oninput={(event) =>
-                              scheduleHeadingSave(
-                                section.id,
-                                event.currentTarget.value,
-                              )}
-                            onblur={(event) =>
-                              saveHeadingSection(
-                                section.id,
-                                event.currentTarget.value,
-                              )}
-                            onkeydown={(event) => {
-                              if (event.key === 'Escape') {
-                                event.preventDefault()
-                                event.currentTarget.blur()
-                                return
-                              }
-                              if (
-                                (event.key === 'ArrowUp' ||
-                                  event.key === 'ArrowDown') &&
-                                !event.shiftKey &&
-                                !event.ctrlKey &&
-                                !event.metaKey &&
-                                !event.altKey &&
-                                event.currentTarget.selectionStart ===
-                                  event.currentTarget.selectionEnd
-                              ) {
-                                const moved = focusAdjacentPageSection(
-                                  section.id,
-                                  event.key === 'ArrowUp' ? -1 : 1,
-                                )
-                                if (moved) {
-                                  event.preventDefault()
-                                  return
-                                }
-                              }
-                              if (
-                                event.key !== 'Enter' ||
-                                event.shiftKey ||
-                                event.ctrlKey ||
-                                event.metaKey ||
-                                event.altKey ||
-                                !pageCanWrite
-                              ) {
-                                return
-                              }
-                              event.preventDefault()
-                              event.currentTarget.blur()
-                              void addSectionAfter(section.id)
-                            }}
-                          />
-                        {:else}
-                          <div
-                            class="heading-input read-only"
-                            class:level-1={headingLevel === 1}
-                            class:level-2={headingLevel === 2}
-                            class:level-3={headingLevel === 3}
-                            data-heading-level={headingLevel}
-                            data-selection-key={section.id}
-                            aria-label={`Heading ${headingLevel}`}
-                          >
-                            {headingValue}
-                          </div>
-                        {/if}
-                      </div>
-                      {#if pageCanWrite}
-                        <div class="heading-level-menu">
-                          <button
-                            type="button"
-                            class="heading-level-trigger"
-                            title="Heading level"
-                            aria-label={`Heading level: H${headingLevel}`}
-                            aria-haspopup="menu"
-                          >
-                            H{headingLevel}
-                          </button>
-                          <div
-                            class="heading-level-options"
-                            role="menu"
-                            aria-label="Heading level"
-                          >
-                            {#each HEADING_LEVELS as level (level)}
-                              <button
-                                type="button"
-                                class:active={headingLevel === level}
-                                role="menuitemradio"
-                                aria-checked={headingLevel === level}
-                                title={`Heading ${level}`}
-                                aria-label={`Heading ${level}`}
-                                onmousedown={(event) =>
-                                  event.preventDefault()}
-                                onclick={() =>
-                                  void setHeadingLevel(section, level)}
-                              >
-                                H{level}
-                              </button>
-                            {/each}
-                          </div>
-                        </div>
-                      {/if}
-                    </div>
-                  </div>
-                  {@render pageSectionDeleteButton(section.id)}
-                </section>
-              {:else}
-                <section
-                  class="block text-block page-block"
-                  class:dragging={pageSectionDrag === section.id}
-                  class:arrange-active={pageReorderMode &&
-                    arrangeActiveSection === section.id}
-                  data-page-section={section.id}
-                  role="group"
-                  aria-label={pageSectionLabel(section)}
-                  ondragover={(event) =>
-                    dragOverPageSectionBody(event, index)}
-                  ondrop={(event) => dropPageSectionBody(event, index)}
-                >
-                  {@render pageSectionRail(section.id)}
-                  <div class="page-block-content" inert={pageReorderMode}>
-                  <div
-                    class="section-editor"
-                    data-focus-key={section.id}
-                    data-page-section={section.id}
-                  >
-                    {#await import('./lib/RichTextEditor.svelte')}
-                      <div class="rich-text-loading" aria-hidden="true"></div>
-                    {:then { default: RichTextEditor }}
-                      <RichTextEditor
-                        value={sectionDrafts.value[section.id] ?? section.value ?? ''}
-                        collaboration={collaborationFor(section.id)}
-                        readOnly={!pageCanWrite}
-                        placeholder="Type / for commands, or start writing…"
-                        ariaLabel="Text section"
-                        referenceOptions={linkOptions}
-                      users={userDirectory}
-                      currentUser={currentUserSummary}
-                      referenceValueResolver={resolveReferenceValue}
-                      referencePropertyValueResolver={resolveReferencePropertyValue}
-                      onOpenReference={openDocumentReference}
-                      onOpenUser={openUserProfile}
-                      loadReferenceTarget={loadReferenceTarget}
-                      referenceValues={referenceValues}
-                        onreferenceschange={(ids) =>
-                          updateRichTextReferences(section.id, ids)}
-                        onEnterAtEnd={() => void addSectionAfter(section.id)}
-                        sectionCommands={editorSectionCommands}
-                        onSectionCommand={(commandId, html) =>
-                          applyTextSectionCommand(section.id, commandId, html)}
-                        onNavigateSection={(direction) => {
-                          focusAdjacentPageSection(
-                            section.id,
-                            direction === 'previous' ? -1 : 1,
-                          )
-                        }}
-                        onchange={(html) => {
-                          if (collabDoc) {
-                            if (sectionDrafts.value[section.id] === html) return
-                            sectionDrafts.value = {
-                              ...sectionDrafts.value,
-                              [section.id]: html,
-                            }
-                          } else {
-                            scheduleSectionSave(section.id, html)
-                          }
-                        }}
-                        onblur={(html) => saveSection(section.id, html)}
-                      />
-                    {/await}
-                  </div>
-                  </div>
-                  {@render pageSectionDeleteButton(section.id)}
-                </section>
-              {/if}
-              {#if newSectionAfterKey === section.id && !pageReorderMode}
-                <div class="block new-block-draft">
-                  <input
-                    class="new-block-input"
-                    bind:value={newSectionDraft.value}
-                    use:focusOnMount
-                    placeholder="Type / for commands, or start writing…"
-                    aria-label="New section"
-                    oninput={() => (newSectionMenuIndex = 0)}
-                    onblur={() => void commitNewSection()}
-                    onkeydown={handleNewSectionKeydown}
-                  />
-                  {#if newSectionDraft.value.trim().startsWith('/')}
-                    <div
-                      class="new-block-menu"
-                      role="listbox"
-                      tabindex="-1"
-                      aria-label="Section types"
-                      onmousedown={(event) => event.preventDefault()}
-                    >
-                      {#each availableNewSectionCommands() as command, index (command.command)}
-                        <button
-                          type="button"
-                          class:active={index === newSectionMenuIndex}
-                          onmouseenter={() => (newSectionMenuIndex = index)}
-                          onclick={() => chooseNewSectionCommand(command.command)}
-                        >
-                          <span class="new-block-menu-icon">{command.icon}</span>
-                          <span>{command.label}</span>
-                        </button>
-                      {:else}
-                        <div class="new-block-empty">No sections found</div>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-              {/if}
-            {/each}
-            {@render viewSourceEditorPanel()}
-            {@render pageSectionDropzone(pageSections.length)}
+            <PageSections
+              {pageSections}
+              {viewTableSourceId}
+              {pageCanWrite}
+              {pageReorderMode}
+              {checklistItems}
+              {checklistDraft}
+              {checklistSupported}
+              {checklistLabelName}
+              {checklistDragKey}
+              {checklistDrop}
+              {checklistDragSection}
+              {checklistItemCanWrite}
+              {checklistSourceCanWrite}
+              {collaborationFor}
+              {remoteSelections}
+              {linkOptions}
+              {currentUserSummary}
+              {userDirectory}
+              {referenceValues}
+              {resolveReferenceValue}
+              {resolveReferencePropertyValue}
+              {openDocumentReference}
+              {openUserProfile}
+              {loadReferenceTarget}
+              {dataTable}
+              {viewDataTable}
+              {viewTableConfig}
+              {viewTableStatus}
+              {viewTableError}
+              {tableColumnDrag}
+              {tableColumnDrop}
+              {tableRowDrag}
+              {tableRowDrop}
+              {tableCellEdit}
+              {newSectionAfterKey}
+              {newSectionDraft}
+              bind:newSectionMenuIndex
+              {pageSectionDrag}
+              {sectionDrafts}
+              {headingDrafts}
+              {collabDoc}
+              {editorSectionCommands}
+              {availableNewSectionCommands}
+              {arrangeActiveSection}
+              {arrangeActiveEntry}
+              {openViewSourceEditor}
+              {confirmRemoveSection}
+              {dragOverPageSectionBody}
+              {dropPageSectionBody}
+              rail={pageSectionRail}
+              dropzone={pageSectionDropzone}
+              tableColumnEditor={tableColumnEditorPanel}
+              tableCellSetup={tableCellSetupPanel}
+              viewSourceEditor={viewSourceEditorPanel}
+              {checklistEntryEditor}
+              checklistEntryEditorPanel={checklistEntryEditorPanel}
+              {addChecklistItemAfter}
+              {addSectionAfter}
+              {applyTextSectionCommand}
+              {beginChecklistDrag}
+              {beginTableColumnDrag}
+              {beginTableRowDrag}
+              {chooseNewSectionCommand}
+              {commitChecklistDraft}
+              {commitNewSection}
+              {dragOverChecklistSlot}
+              {dragOverTableColumn}
+              {dragOverTableRow}
+              {dropChecklistSlot}
+              {dropTableColumn}
+              {dropTableRow}
+              {endChecklistDrag}
+              {endTableColumnDrag}
+              {endTableRowDrag}
+              {focusAdjacentChecklistEntry}
+              {focusAdjacentPageSection}
+              {handleChecklistDraftEnter}
+              {handleChecklistReorderKeydown}
+              {handleNewSectionKeydown}
+              {openEditChecklistEntryEditor}
+              {pageSectionLabel}
+              {removeChecklistItem}
+              {saveChecklistLabel}
+              {saveHeadingSection}
+              {saveSection}
+              {scheduleHeadingSave}
+              {scheduleSectionSave}
+              {setHeadingLevel}
+              {toggleChecklist}
+              {togglePageReorderMode}
+              {updateRichTextReferences}
+            />
           {:else}
             <section class="block legacy-block">
               <div class="block-heading">

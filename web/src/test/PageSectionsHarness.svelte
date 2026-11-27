@@ -1,0 +1,156 @@
+<script lang="ts">
+  import type { ComponentProps } from 'svelte'
+  import PageSections from '../lib/PageSections.svelte'
+  import { createDraft } from '../lib/draft.svelte'
+  import type { SectionCommand } from '../lib/sectionCommands'
+  import type { PageSectionEntry } from '../lib/types'
+
+  interface Props {
+    sections: PageSectionEntry[]
+    newSectionAfterKey: string | null
+    commands?: SectionCommand[]
+    initialIndex?: number
+    onToggleArrange?: () => void
+  }
+
+  let {
+    sections,
+    newSectionAfterKey,
+    commands = [],
+    initialIndex = 0,
+    onToggleArrange,
+  }: Props = $props()
+
+  // The harness only seeds the initial values; the component owns the rest.
+  // svelte-ignore state_referenced_locally
+  let newSectionMenuIndex = $state(initialIndex)
+  const newSectionDraft = createDraft('/')
+  const sectionDrafts = createDraft<Record<string, string>>({})
+  const headingDrafts = createDraft<Record<string, string>>({})
+
+  type PageSectionsProps = ComponentProps<typeof PageSections>
+  type HarnessProps = Omit<
+    PageSectionsProps,
+    | 'newSectionMenuIndex'
+    | 'rail'
+    | 'dropzone'
+    | 'tableColumnEditor'
+    | 'tableCellSetup'
+    | 'viewSourceEditor'
+    | 'checklistEntryEditorPanel'
+  >
+
+  const pageProps: HarnessProps = {
+    // svelte-ignore state_referenced_locally
+    pageSections: sections,
+    viewTableSourceId: null,
+    pageCanWrite: true,
+    pageReorderMode: false,
+    arrangeActiveSection: null,
+    arrangeActiveEntry: null,
+    checklistItems: [],
+    checklistDraft: null,
+    checklistSupported: false,
+    checklistLabelName: 'Label',
+    checklistDragKey: null,
+    checklistDrop: null,
+    checklistDragSection: null,
+    checklistItemCanWrite: () => false,
+    checklistSourceCanWrite: () => false,
+    collaborationFor: () => undefined as never,
+    remoteSelections: {},
+    linkOptions: [],
+    currentUserSummary: null as never,
+    userDirectory: [],
+    referenceValues: {},
+    resolveReferenceValue: async () => '',
+    resolveReferencePropertyValue: async () => '',
+    openDocumentReference: async () => {},
+    openUserProfile: () => {},
+    loadReferenceTarget: async () => ({
+      properties: [],
+      sections: [],
+    }),
+    dataTable: null as never,
+    viewDataTable: null as never,
+    viewTableConfig: null,
+    viewTableStatus: 'idle',
+    viewTableError: '',
+    tableColumnDrag: null,
+    tableColumnDrop: null,
+    tableRowDrag: null,
+    tableRowDrop: null,
+    tableCellEdit: null,
+    // svelte-ignore state_referenced_locally
+    newSectionAfterKey,
+    newSectionDraft,
+    pageSectionDrag: null,
+    sectionDrafts,
+    headingDrafts,
+    collabDoc: null,
+    editorSectionCommands: [],
+    availableNewSectionCommands: () => commands,
+    checklistEntryEditor: null,
+    addChecklistItemAfter: () => {},
+    addSectionAfter: async () => {},
+    applyTextSectionCommand: () => {},
+    beginChecklistDrag: () => {},
+    beginTableColumnDrag: () => {},
+    beginTableRowDrag: () => {},
+    chooseNewSectionCommand: () => {},
+    commitChecklistDraft: async () => {},
+    commitNewSection: async () => {},
+    dragOverChecklistSlot: () => {},
+    dragOverTableColumn: () => {},
+    dragOverTableRow: () => {},
+    dropChecklistSlot: () => {},
+    dropTableColumn: () => {},
+    dropTableRow: () => {},
+    endChecklistDrag: () => {},
+    endTableColumnDrag: () => {},
+    endTableRowDrag: () => {},
+    focusAdjacentChecklistEntry: () => {},
+    focusAdjacentPageSection: () => false,
+    handleChecklistDraftEnter: () => {},
+    handleChecklistReorderKeydown: () => {},
+    handleNewSectionKeydown: () => {},
+    openEditChecklistEntryEditor: () => {},
+    pageSectionLabel: (section) =>
+      typeof section === 'string' ? section : section.id,
+    removeChecklistItem: async () => {},
+    saveChecklistLabel: async () => {},
+    saveHeadingSection: () => {},
+    saveSection: () => {},
+    scheduleHeadingSave: () => {},
+    scheduleSectionSave: () => {},
+    setHeadingLevel: async () => {},
+    toggleChecklist: async () => {},
+    // svelte-ignore state_referenced_locally
+    togglePageReorderMode: onToggleArrange ?? (() => {}),
+    openViewSourceEditor: () => {},
+    confirmRemoveSection: () => {},
+    dragOverPageSectionBody: () => {},
+    dropPageSectionBody: () => {},
+    updateRichTextReferences: () => {},
+  }
+</script>
+
+{#snippet rail(_key: string)}{/snippet}
+{#snippet dropzone(_index: number)}{/snippet}
+{#snippet tableColumnEditor()}{/snippet}
+{#snippet tableCellSetup()}{/snippet}
+{#snippet viewSourceEditor()}{/snippet}
+{#snippet checklistEntryEditorPanel()}{/snippet}
+
+<PageSections
+  {...pageProps}
+  bind:newSectionMenuIndex
+  {rail}
+  {dropzone}
+  {tableColumnEditor}
+  {tableCellSetup}
+  {viewSourceEditor}
+  checklistEntryEditorPanel={checklistEntryEditorPanel}
+/>
+
+<p data-testid="index">{newSectionMenuIndex}</p>
