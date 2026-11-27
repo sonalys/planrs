@@ -1674,14 +1674,15 @@ tr.property-editing td {
   --heading-level-width: 38px;
   position: relative;
   flex: 0 0 auto;
-  align-self: flex-start;
+  align-self: stretch;
 }
 
 .heading-level-trigger {
   display: grid;
   place-items: center;
   width: var(--heading-level-width);
-  height: 24px;
+  height: 100%;
+  min-height: 24px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 4px;
