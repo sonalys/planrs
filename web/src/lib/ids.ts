@@ -182,6 +182,12 @@ export function subjectId(value: string): SubjectId {
   return userId(value)
 }
 
+/**
+ * Relation object ids are document UUIDs, folder UUID paths, or system
+ * resources such as `workspace`. Folder permission checks still validate the
+ * key themselves, so legacy and system ids can pass through without granting
+ * access.
+ */
 export function accessObjectId(value: string): DocumentId | FolderKey {
-  return tryDocumentId(value) ?? folderKey(value)
+  return tryDocumentId(value) ?? tryFolderKey(value) ?? (value as FolderKey)
 }

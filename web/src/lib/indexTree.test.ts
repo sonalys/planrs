@@ -6,6 +6,7 @@ import {
   RESOURCES_FOLDER_KEY,
 } from './indexTree'
 import {
+  accessObjectId,
   folderKey,
   isUuidFolderPath,
   tryFolderKey,
@@ -52,5 +53,10 @@ describe('folder keys', () => {
     expect(tryFolderKey(`/${WORKSPACE_FOLDER_KEY}/`)).toBe(
       WORKSPACE_FOLDER_KEY,
     )
+  })
+
+  it('passes system relation ids through without treating them as folders', () => {
+    expect(accessObjectId('workspace')).toBe('workspace')
+    expect(accessObjectId(WORKSPACE_FOLDER_KEY)).toBe(WORKSPACE_FOLDER_KEY)
   })
 })
