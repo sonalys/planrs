@@ -1,7 +1,31 @@
 <script lang="ts">
+  import Select from './Select.svelte'
   import { isRoleSubject, roleSubject, tryUserId } from './ids'
   import type { UserId } from './ids'
   import type { UserSummary } from './types'
+
+  const PUBLIC_OPTIONS = [
+    { value: '', label: 'Restricted' },
+    { value: 'viewer', label: 'Anyone with link can view' },
+    { value: 'editor', label: 'Anyone with link can edit' },
+  ]
+
+  const ROLE_OPTIONS = [
+    { value: '', label: 'No role access' },
+    { value: 'viewer', label: 'Can view' },
+    { value: 'editor', label: 'Can edit' },
+  ]
+
+  const USER_OPTIONS = [
+    { value: '', label: 'Remove access' },
+    { value: 'viewer', label: 'Can view' },
+    { value: 'editor', label: 'Can edit' },
+  ]
+
+  const NEW_USER_OPTIONS = [
+    { value: 'viewer', label: 'Can view' },
+    { value: 'editor', label: 'Can edit' },
+  ]
 
   interface Props {
     publicRelation: string
@@ -86,19 +110,13 @@
   const memberRole = $derived(relations[roleSubject('member')] ?? '')
 
   const publicTitle = $derived(
-    publicRelation === ''
-      ? 'Restricted'
-      : publicRelation === 'blocked'
-        ? 'Blocked'
-        : 'Anyone with the link',
+    publicRelation === '' ? 'Restricted' : 'Anyone with the link',
   )
 
   const publicHint = $derived(
     publicRelation === ''
       ? 'Only people with direct access can open this'
-      : publicRelation === 'blocked'
-        ? 'Link access is denied'
-        : 'Public link access',
+      : 'Public link access',
   )
 
   function addUser(user: UserSummary): void {
@@ -118,17 +136,13 @@
       <strong>{publicTitle}</strong>
       <span class="muted small">{publicHint}</span>
     </div>
-    <select
-      aria-label="General access"
+    <Select
+      ariaLabel="General access"
       value={publicRelation}
+      options={PUBLIC_OPTIONS}
       disabled={saving}
-      onchange={(event) => onPublicChange(event.currentTarget.value)}
-    >
-      <option value="">Restricted</option>
-      <option value="viewer">Anyone with link can view</option>
-      <option value="editor">Anyone with link can edit</option>
-      <option value="blocked">Blocked</option>
-    </select>
+      onchange={onPublicChange}
+    />
   </div>
 </section>
 
@@ -147,18 +161,13 @@
         <strong>Members</strong>
         <span class="muted small">Everyone with the member role</span>
       </div>
-      <select
-        aria-label="Access for members"
+      <Select
+        ariaLabel="Access for members"
         value={memberRole}
+        options={ROLE_OPTIONS}
         disabled={saving}
-        onchange={(event) =>
-          onRoleChange('member', event.currentTarget.value)}
-      >
-        <option value="">No role access</option>
-        <option value="viewer">Can view</option>
-        <option value="editor">Can edit</option>
-        <option value="blocked">Blocked</option>
-      </select>
+        onchange={(value) => onRoleChange('member', value)}
+      />
     </li>
   </ul>
 </section>
@@ -185,18 +194,13 @@
               {grant.workspaceRole}{grant.isCurrent ? ' · you' : ''}
             </span>
           </div>
-          <select
-            aria-label={`Role for ${grant.username}`}
+          <Select
+            ariaLabel={`Role for ${grant.username}`}
             value={grant.relation}
+            options={USER_OPTIONS}
             disabled={saving}
-            onchange={(event) =>
-              onUserChange(grant.id, event.currentTarget.value)}
-          >
-            <option value="">Remove access</option>
-            <option value="viewer">Can view</option>
-            <option value="editor">Can edit</option>
-            <option value="blocked">Blocked</option>
-          </select>
+            onchange={(value) => onUserChange(grant.id, value)}
+          />
         </li>
       {/each}
     </ul>
@@ -215,15 +219,13 @@
       bind:value={query}
       disabled={saving}
     />
-    <select
-      aria-label="Role for new people"
-      bind:value={newRole}
+    <Select
+      ariaLabel="Role for new people"
+      value={newRole}
+      options={NEW_USER_OPTIONS}
       disabled={saving}
-    >
-      <option value="viewer">Can view</option>
-      <option value="editor">Can edit</option>
-      <option value="blocked">Blocked</option>
-    </select>
+      onchange={(value) => (newRole = value)}
+    />
   </div>
   {#if loading}
     <p class="muted small share-hint">Loading members…</p>

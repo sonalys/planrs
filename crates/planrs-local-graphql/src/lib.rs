@@ -316,7 +316,7 @@ impl LocalDatabase {
         if !matches!(object_type, "document" | "folder") {
             return Err("Invalid object type".to_string());
         }
-        if !matches!(relation, "" | "viewer" | "editor" | "blocked") {
+        if !matches!(relation, "" | "viewer" | "editor") {
             return Err("Invalid relation".to_string());
         }
         let key = format!("{subject_id}|{object_type}|{object_id}");

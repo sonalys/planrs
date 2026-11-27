@@ -4575,6 +4575,11 @@ button:disabled {
   font-size: 12px;
 }
 
+.share-add-controls .select-control,
+.share-add-controls .select-control select {
+  flex: none;
+}
+
 .share-search {
   flex: 1;
   min-width: 0;
@@ -4645,12 +4650,31 @@ button:disabled {
   font-size: 12px;
 }
 
+.share-row .select-control {
+  min-width: 190px;
+}
+
+.share-row .select-control select,
+.share-add-controls .select-control select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  padding-right: 34px;
+  background-image: none;
+}
+
+.share-row .select-control .select-chevron,
+.share-add-controls .select-control .select-chevron {
+  right: 12px;
+}
+
 @media (max-width: 520px) {
   .share-row {
     flex-wrap: wrap;
   }
 
-  .share-row select {
+  .share-row select,
+  .share-row .select-control {
     width: 100%;
   }
 
@@ -4658,7 +4682,8 @@ button:disabled {
     flex-wrap: wrap;
   }
 
-  .share-add-controls select {
+  .share-add-controls select,
+  .share-add-controls .select-control {
     width: 100%;
   }
 }

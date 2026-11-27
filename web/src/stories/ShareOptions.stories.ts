@@ -54,18 +54,17 @@ export const ShowsAccessOptions: Story = {
       'Restricted',
       'Anyone with link can view',
       'Anyone with link can edit',
-      'Blocked',
     ])
     await expect(
       within(bobSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['Remove access', 'Can view', 'Can edit', 'Blocked'])
+    ).toEqual(['Remove access', 'Can view', 'Can edit'])
     await expect(
       within(memberSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual(['No role access', 'Can view', 'Can edit', 'Blocked'])
+    ).toEqual(['No role access', 'Can view', 'Can edit'])
   },
 }
 
@@ -105,13 +104,13 @@ export const SearchesPeopleToAdd: Story = {
 
     await userEvent.selectOptions(
       canvas.getByRole('combobox', { name: 'Role for new people' }),
-      'blocked',
+      'editor',
     )
     await userEvent.type(
       canvas.getByRole('searchbox', { name: 'Search people' }),
       'bob',
     )
     await userEvent.click(await canvas.findByRole('button', { name: /bob/ }))
-    await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'blocked')
+    await expect(args.onUserChange).toHaveBeenCalledWith(bob, 'editor')
   },
 }

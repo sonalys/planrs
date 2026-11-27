@@ -274,12 +274,11 @@ mutation {
 }
 ```
 
-Relations are `viewer` (read), `editor` (read + write), and `blocked` (deny).
-A subject can also be a workspace role: `role:member` applies a grant to every
-member, while `role:admin` is stored for completeness even though admins keep
-their implicit full access. Explicit user grants are applied before role grants,
-so a user block can override a member grant. Admins can manage relations for
-every object.
+Relations are grants: `viewer` (read), `editor` (read + write), `owner` (write
+plus sharing control), and `admin` on the workspace system resource. A subject
+can also be a workspace role: `role:member` applies a grant to every member,
+and `role:admin` carries the workspace admin grants. Role and user grants are
+combined; there is no deny relation. To remove access, remove the grant.
 
 Public link access uses the wildcard subject `*`:
 
@@ -294,34 +293,36 @@ mutation {
 }
 ```
 
-`viewer` makes the page (or everything under a folder) readable without an
-user, while `editor` also allows edits. A `blocked` tuple still wins over an
-inherited grant. Public guests see only public documents; they cannot read the
-workspace index, manage users, or change access relations. The share dialog
-exposes these choices as “Anyone with the link”. Authorization changes go
-through GraphQL mutations: they are never stored in CRDT documents and
-therefore require a connection.
+`viewer` makes the page (or everything under a folder) readable to the public,
+while `editor` also allows edits. Public guests see only documents granted to
+the public subject; they cannot manage users or change access relations. The
+share dialog exposes these choices as “Anyone with the link”. Authorization
+changes go through GraphQL mutations: they are never stored in CRDT documents
+and therefore require a connection.
 
 The shared engine in `crates/planrs-auth` implements a relationship-based
-access model: direct grants plus computed `can_read`/`can_write`, inheritance
-through folder and document parents, and exclusion through `blocked`. The model
-is embedded in the crate as `AUTH_MODEL`.
+access model: direct grants plus computed `can_read`/`can_write`, and
+inheritance through folder and document parents. Relations only grant access;
+documents opt out of inheritance by being private. The model is embedded in the
+crate as `AUTH_MODEL`.
 
 Resolution rules:
 
-1. Admins always have write access.
-2. A direct document relation wins over inherited folder access.
-3. Folder access is inherited by descendants using the `folder` property key
+1. Relations only grant access. Every applicable user, role, folder, or parent
+   grant is combined; there is no explicit deny.
+2. Folder access is inherited by descendants using the `folder` property key
    path (`workspace/projects` inherits from `workspace`).
-4. A `blocked` relation stops inheritance at that object.
-5. Checklist pages created by the current frontend are ordinary pages with a
+3. A document with `private: true` ignores folder and parent inheritance. Its
+   owner and any direct grants can still read it, and only the owner can change
+   its sharing.
+4. The `owner` relation always grants write access to the author.
+5. Admins are ordinary relation subjects: `role:admin` holds the workspace
+   system admin grant and an editor grant on the workspace tree.
+6. Checklist pages created by the current frontend are ordinary pages with a
    `parent` document id and inherit that page's access. Legacy checklist
    documents without a parent remain readable/writable for authenticated users.
-6. The workspace index document is readable by every authenticated user but
-   writable only by admins.
-7. A document with `private: true` ignores folder and parent inheritance. Its
-   owner and any direct grants can still read it, and only the owner (or an
-   admin) can change its sharing.
+7. The workspace index document is readable by every authenticated user;
+   writing it requires an explicit editor or owner grant.
 
 The GraphQL `relations` query returns the caller's own tuples; anonymous
 callers receive the public (`*`) tuples. The web client caches this plus its
@@ -621,7 +622,7 @@ coordinates. Onboarding seeds a demo workspace with a welcome page, a feature
 tour, a project hub, a launch checklist, and a shared-resources folder. The
 Project hub renders the launch checklist as a live view, the welcome page uses
 inline references and typed properties, and the Resources folder demonstrates
-folder-level public access with a blocked private page.
+folder-level public access with a private page that opts out of inheritance.
 
 The **Dev tools** drawer keeps the lower-level console: section inspector,
 subscription modes, reference diagnostics, event history, protocol log, stress

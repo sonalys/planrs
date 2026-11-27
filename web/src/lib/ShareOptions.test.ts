@@ -48,7 +48,7 @@ describe('ShareOptions', () => {
     const publicSelect = screen.getByRole('combobox', {
       name: 'General access',
     })
-    expect(within(publicSelect).getAllByRole('option')).toHaveLength(4)
+    expect(within(publicSelect).getAllByRole('option')).toHaveLength(3)
     expect(publicSelect).toHaveValue('')
 
     await fireEvent.change(publicSelect, { target: { value: 'editor' } })
@@ -79,7 +79,7 @@ describe('ShareOptions', () => {
   it('shows only the people with direct grants for the object', () => {
     setup({
       publicRelation: 'viewer',
-      relations: { [bob]: 'editor', [carol]: 'blocked' },
+      relations: { [bob]: 'editor', [carol]: 'viewer' },
     })
 
     expect(
@@ -93,7 +93,7 @@ describe('ShareOptions', () => {
     ).toHaveValue('editor')
     expect(
       screen.getByRole('combobox', { name: 'Role for carol' }),
-    ).toHaveValue('blocked')
+    ).toHaveValue('viewer')
   })
 
   it('changes or removes a direct grant', async () => {
@@ -122,7 +122,7 @@ describe('ShareOptions', () => {
 
     await userEvent.selectOptions(
       screen.getByRole('combobox', { name: 'Role for new people' }),
-      'blocked',
+      'editor',
     )
     await userEvent.type(
       screen.getByRole('searchbox', { name: 'Search people' }),
@@ -133,7 +133,7 @@ describe('ShareOptions', () => {
     expect(within(result).getByText('carol')).toBeInTheDocument()
 
     await userEvent.click(result)
-    expect(onUserChange).toHaveBeenCalledWith(carol, 'blocked')
+    expect(onUserChange).toHaveBeenCalledWith(carol, 'editor')
   })
 
   it('explains when a search has no matches', async () => {

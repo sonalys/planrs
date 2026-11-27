@@ -1262,9 +1262,7 @@
     }
     return items
   })
-  let isAdmin = $derived(
-    accessControl ? accessControl.isAdmin() : session?.role === 'admin',
-  )
+  let isAdmin = $derived(accessControl?.isAdmin() ?? false)
   let isGuest = $derived(publicMode && !session)
 
   function log(entry: LogEntry): void {
@@ -1973,7 +1971,6 @@
   }
 
   function canWriteFolderKey(key: string | null | undefined): boolean {
-    if (isAdmin) return true
     if (!key) return false
     const control = createAccessControl()
     if (!control) return false
@@ -8497,11 +8494,7 @@
           const applied = { ...shareRelations }
           delete applied[subject]
           shareRelations = applied
-        } else if (
-          relation === 'viewer' ||
-          relation === 'editor' ||
-          relation === 'blocked'
-        ) {
+        } else if (relation === 'viewer' || relation === 'editor') {
           await workspace.setRelation(
             subjectValue,
             target.kind,

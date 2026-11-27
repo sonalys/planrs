@@ -71,8 +71,8 @@
       <h2>Share “{shareTarget.label}”</h2>
       <p class="muted small">
         {shareTarget.kind === 'folder'
-          ? 'Folder access is inherited by subfolders and pages. Blocked entries stop inheritance.'
-          : 'Document access overrides inherited folder access.'}
+          ? 'Folder access is inherited by subfolders and pages.'
+          : 'Private documents ignore inherited folder access.'}
       </p>
     </div>
     <button

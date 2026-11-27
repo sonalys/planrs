@@ -117,7 +117,7 @@ export interface UserActivityEntry {
   activity_count: number
 }
 
-export type AccessGrant = 'viewer' | 'editor' | 'blocked'
+export type AccessGrant = 'viewer' | 'editor'
 
 export interface AccessRelation {
   subject_id: SubjectId

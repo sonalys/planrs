@@ -496,10 +496,10 @@ bar, **Share page** in a page context menu, or **Share folder** in a folder
 context menu. The dialog separates public and person-level grants:
 
 - **General access** chooses the public role: Restricted, anyone with the link
-  can view or edit, or Blocked.
-- **Role permissions** shows the workspace roles: admins always have full
-  access, while the member role can be set to no role access, can view, can
-  edit, or blocked for this object.
+  can view or edit.
+- **Role permissions** shows the workspace roles: admins carry the workspace
+  admin grants, while the member role can be set to no role access, can view,
+  or can edit for this object.
 - **People with direct access** shows only the explicit user grants for this
   object,
   including grants whose user is no longer in the cached member list, and lets
@@ -513,11 +513,11 @@ Each direct grant can be set to:
   folder or parent access.
 - **Can view** — read-only access.
 - **Can edit** — read and write access.
-- **Blocked** — deny access and stop inheritance.
 
 Folder grants inherit to descendant folders and to pages with that folder
-property. A direct document grant overrides inherited folder access. New pages
-created in a folder, and new subfolders, automatically inherit those folder
+property. Relations only grant access, so a page hides inherited access by
+being marked private. New pages created in a folder, and new subfolders,
+automatically inherit those folder
 relations. Checklist documents created by this frontend carry a `parent`
 document id and inherit the parent page.
 
@@ -721,9 +721,9 @@ workspace contains:
 The demo covers multiple text sections, a linked checklist view, a document-backed
 table with per-cell property links, inline page and property references, all
 property types, and folder-level sharing. The
-Resources folder is public to anyone with the link, while Private notes has a
-blocked public relation, so guests see its reference redacted and cannot open
-it. The welcome page is selected on first load.
+Resources folder is public to anyone with the link, while Private notes is a
+private document, so guests see its reference redacted and cannot open it. The
+welcome page is selected on first load.
 
 The database uses one baseline migration; recreate the Postgres volume when
 the pre-release schema changes instead of carrying legacy rows forward. The

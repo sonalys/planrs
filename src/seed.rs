@@ -89,6 +89,26 @@ pub async fn create_starter_workspace(
 
 impl Seeder<'_> {
     async fn run(&self) -> Result<SeedResult, String> {
+        // Admins are regular relation subjects too. The system tuple carries
+        // workspace management capabilities; the folder grant gives them
+        // content access without a code-level admin bypass.
+        self.access
+            .set_relation(
+                &SubjectId::role("admin"),
+                "system",
+                crate::auth::WORKSPACE_SYSTEM,
+                "admin",
+            )
+            .await?;
+        self.access
+            .set_relation(
+                &SubjectId::role("admin"),
+                "folder",
+                WORKSPACE_FOLDER,
+                "editor",
+            )
+            .await?;
+
         let launch = self
             .create_page(PageSpec {
                 folder: PROJECTS_FOLDER,
@@ -258,21 +278,24 @@ impl Seeder<'_> {
                 title: "Private notes",
                 icon: "🔒",
                 sections: vec![
-                    text("<p>This page lives in a publicly shared folder but is <strong>blocked</strong> for the public subject. Only workspace members can read it. Open it as a guest to see the reference redact.</p>"),
+                    text("<p>This page lives in a publicly shared folder but is <strong>private</strong>. Only its owner can read it, regardless of folder access. Open it as a guest to see the reference redact.</p>"),
                     checklist_section(),
                 ],
                 checklist: ChecklistSpec::Items(vec![
-                    ("Confirm the public block", false),
-                    ("Ask an admin for access", false),
+                    ("Confirm the private page stays hidden", false),
+                    ("Ask the owner for access", false),
                 ]),
                 user_properties: properties(json!({
-                    "Visibility": { "type": "string", "value": "Workspace only" },
+                    "Visibility": { "type": "string", "value": "Owner only" },
                 })),
             })
             .await?;
+        self.documents
+            .update_document_properties(private_notes.id, &json!({ "private": true }))
+            .await?;
 
         let shared_intro = format!(
-            "<p>This page lives in a folder shared with <strong>anyone who has the link</strong>. The {} page in the same folder is blocked for public access, so guests see it as <em>Redacted</em>.</p>",
+            "<p>This page lives in a folder shared with <strong>anyone who has the link</strong>. The {} page in the same folder is private, so guests see it as <em>Redacted</em>.</p>",
             reference(private_notes.id, "🔒 Private notes", None),
         );
         let shared = self
@@ -314,7 +337,7 @@ impl Seeder<'_> {
                         reference(private_notes.id, "🔒 Private notes", None),
                     )),
                     heading(2, "Sharing model"),
-                    text("<p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> overrides that with a blocked public relation. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>"),
+                    text("<p>The <strong>Resources</strong> folder is shared with anyone who has the link. <strong>Private notes</strong> opts out of that inheritance. Everything else is workspace-only. Access checks run in the WASM ReBAC core offline and on the server online.</p>"),
                     checklist_section(),
                 ],
                 checklist: ChecklistSpec::Items(vec![
@@ -359,14 +382,6 @@ impl Seeder<'_> {
 
         self.access
             .set_relation(&SubjectId::public(), "folder", RESOURCES_FOLDER, "viewer")
-            .await?;
-        self.access
-            .set_relation(
-                &SubjectId::public(),
-                "document",
-                &private_notes.id.to_string(),
-                "blocked",
-            )
             .await?;
 
         let index = self.create_index().await?;
@@ -531,6 +546,14 @@ impl Seeder<'_> {
                 .map_err(|error| error.to_string())?;
         }
         self.append(&index.id, document).await?;
+        self.access
+            .set_relation(
+                &SubjectId::role("admin"),
+                "document",
+                &index.id.to_string(),
+                "editor",
+            )
+            .await?;
         Ok(index)
     }
 
@@ -699,8 +722,20 @@ mod tests {
                 && relation.object_id.as_str() == RESOURCES_FOLDER
                 && relation.relation == "viewer"
         }));
-        assert!(public_relations.iter().any(|relation| {
-            relation.object_type == "document" && relation.relation == "blocked"
+        let private_notes = pages
+            .iter()
+            .find(|page| page.properties["title"] == json!("🔒 Private notes"))
+            .unwrap();
+        assert_eq!(private_notes.properties["private"], json!(true));
+
+        let admin_relations = access
+            .list_subject_relations(&SubjectId::role("admin"))
+            .await
+            .unwrap();
+        assert!(admin_relations.iter().any(|relation| {
+            relation.object_type == "system"
+                && relation.object_id.as_str() == crate::auth::WORKSPACE_SYSTEM
+                && relation.relation == "admin"
         }));
     }
 

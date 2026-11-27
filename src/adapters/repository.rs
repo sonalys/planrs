@@ -183,19 +183,11 @@ impl AccessRepository for InMemoryAccessRepository {
     ) -> Result<Vec<UserId>, String> {
         let prefix = format!("{workspace_folder}/");
         let relations = self.relations.lock().await;
-        let blocked: HashSet<&str> = relations
-            .iter()
-            .filter_map(|((subject, kind, id), relation)| {
-                (kind == "folder" && id == workspace_folder && relation == "blocked")
-                    .then_some(subject.as_str())
-            })
-            .collect();
         let mut member_ids = relations
             .iter()
             .filter_map(|((subject, kind, id), relation)| {
                 if kind != "folder"
                     || subject == crate::auth::PUBLIC_SUBJECT
-                    || blocked.contains(subject.as_str())
                     || (relation != "viewer" && relation != "editor")
                 {
                     return None;

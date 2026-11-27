@@ -284,12 +284,6 @@ pub struct AuthenticatedUser {
     pub role: String,
 }
 
-impl AuthenticatedUser {
-    fn is_admin(&self) -> bool {
-        self.role == "admin"
-    }
-}
-
 #[derive(Clone)]
 struct AccessPrincipal {
     subject_id: SubjectId,
@@ -315,10 +309,6 @@ impl AccessPrincipal {
             role: Role::parse(&user.role),
             role_name: user.role.clone(),
         }
-    }
-
-    fn is_admin(&self) -> bool {
-        self.role.is_admin()
     }
 }
 
@@ -346,8 +336,10 @@ async fn list_users(
     let Some(Extension(user)) = user else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !user.is_admin() {
-        return StatusCode::FORBIDDEN.into_response();
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
     }
     match state.dependencies.user_repository.list_users().await {
         Ok(users) => Json(users).into_response(),
@@ -366,8 +358,10 @@ async fn list_roles(
     let Some(Extension(user)) = user else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !user.is_admin() {
-        return StatusCode::FORBIDDEN.into_response();
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
     }
     match state.dependencies.user_repository.list_roles().await {
         Ok(roles) => Json(roles).into_response(),
@@ -387,8 +381,10 @@ async fn create_user(
     let Some(Extension(user)) = user else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !user.is_admin() {
-        return StatusCode::FORBIDDEN.into_response();
+    match workspace_admin_capability(&state, &user).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
     }
     let actor_id = user.user_id;
     let username = payload.username.trim().to_string();
@@ -479,7 +475,11 @@ async fn update_user(
     if payload.username.is_none() && payload.password.is_none() && payload.role.is_none() {
         return (StatusCode::BAD_REQUEST, "Nothing to update").into_response();
     }
-    if current.user_id != user_id && !current.is_admin() {
+    let can_manage = match workspace_admin_capability(&state, &current).await {
+        Ok(can_manage) => can_manage,
+        Err(response) => return *response,
+    };
+    if current.user_id != user_id && !can_manage {
         return StatusCode::FORBIDDEN.into_response();
     }
     let actor_id = current.user_id;
@@ -518,7 +518,7 @@ async fn update_user(
     };
     let role = match payload.role {
         Some(role) => {
-            if !current.is_admin() {
+            if !can_manage {
                 return StatusCode::FORBIDDEN.into_response();
             }
             if current.user_id == user_id {
@@ -598,8 +598,10 @@ async fn delete_user(
     let Some(Extension(current)) = current else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !current.is_admin() {
-        return StatusCode::FORBIDDEN.into_response();
+    match workspace_admin_capability(&state, &current).await {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return *response,
     }
     if current.user_id == user_id {
         return (StatusCode::BAD_REQUEST, "You cannot remove your own user").into_response();
@@ -665,6 +667,67 @@ fn folder_access(
     AccessControl::new(principal.role, relations.to_vec(), []).folder_access(key)
 }
 
+/// Builds the principal's relation snapshot without document metadata. Used
+/// for workspace-wide capabilities so checks go through the same ReBAC engine
+/// as document access.
+async fn principal_control(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> Result<AccessControl, String> {
+    let relations = effective_relations(state, principal).await?;
+    Ok(AccessControl::new(principal.role, relations, []))
+}
+
+async fn can_manage_workspace(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> Result<bool, String> {
+    Ok(principal_control(state, principal)
+        .await?
+        .can_manage_folders())
+}
+
+async fn workspace_admin_capability(
+    state: &AppState,
+    user: &AuthenticatedUser,
+) -> Result<bool, Box<Response>> {
+    let principal = AccessPrincipal::from_user(user);
+    can_manage_workspace(state, &principal)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Failed to evaluate workspace capability");
+            Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        })
+}
+
+/// Grants every admin role editor access to a newly created system document.
+async fn grant_admin_editor(
+    state: &AppState,
+    object_type: &str,
+    object_id: &str,
+) -> Result<(), String> {
+    let mut subjects = vec![SubjectId::role("admin")];
+    for role in state
+        .dependencies
+        .user_repository
+        .list_roles()
+        .await?
+        .into_iter()
+        .filter(|role| role.is_admin && role.name != "admin")
+    {
+        subjects.push(SubjectId::role(&role.name));
+    }
+    for subject in subjects {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&subject, object_type, object_id, "editor")
+            .await?;
+        publish_subject_relations(state, &subject).await?;
+    }
+    Ok(())
+}
+
 /// Admins can manage any grant. Document owners can manage grants on their own
 /// documents; folder sharing stays admin-only.
 async fn can_manage_relations(
@@ -673,22 +736,39 @@ async fn can_manage_relations(
     object_type: &str,
     object_id: &str,
 ) -> Result<bool, String> {
-    if principal.is_admin() {
-        return Ok(true);
-    }
+    let workspace_admin = can_manage_workspace(state, principal).await?;
     if object_type != "document" {
-        return Ok(false);
+        return Ok(workspace_admin);
     }
+    let private = match DocumentId::parse(object_id) {
+        Ok(document_id) => state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await?
+            .is_some_and(|document| {
+                document
+                    .properties
+                    .get("private")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            }),
+        Err(_) => false,
+    };
     let relation = state
         .dependencies
         .access_repository
         .get_relation(&principal.subject_id, object_type, object_id)
         .await?;
-    Ok(relation.as_deref() == Some("owner"))
+    // Private documents are owner-managed even for admins, so an admin cannot
+    // grant themselves access to a document they were not invited to.
+    if private {
+        return Ok(relation.as_deref() == Some("owner"));
+    }
+    Ok(workspace_admin || relation.as_deref() == Some("owner"))
 }
 
 /// User-specific grants plus grants addressed to the user's workspace role.
-/// User grants come first so an explicit block or grant overrides the role.
 async fn effective_relations_for(
     state: &AppState,
     subject_id: &SubjectId,
@@ -739,14 +819,6 @@ async fn document_access_context(
     document: &ports::repository::DocumentSummary,
 ) -> Result<(AccessControl, Vec<DocumentMeta>), String> {
     let document_meta = DocumentMeta::from_properties(document.id, &document.properties);
-    // Admins bypass relationship checks entirely; the document metadata is
-    // still returned so callers have a uniform shape.
-    if principal.is_admin() {
-        return Ok((
-            AccessControl::new(principal.role, Vec::new(), []),
-            vec![document_meta],
-        ));
-    }
     let relations = effective_relations(state, principal).await?;
     let mut documents = vec![document_meta];
     let mut visited = HashSet::new();
@@ -924,17 +996,18 @@ async fn create_document_service(
         return Err(ServiceError::Forbidden);
     }
     if matches!(content_type, "workspace-index" | "access-index") {
-        if !principal.is_admin() {
+        if !can_manage_workspace(state, principal)
+            .await
+            .map_err(service_backend)?
+        {
             return Err(ServiceError::Forbidden);
         }
     } else if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
-        if !principal.is_admin() {
-            let relations = effective_relations(state, principal)
-                .await
-                .map_err(service_backend)?;
-            if !folder_access(principal, &relations, folder).can_write() {
-                return Err(ServiceError::Forbidden);
-            }
+        let relations = effective_relations(state, principal)
+            .await
+            .map_err(service_backend)?;
+        if !folder_access(principal, &relations, folder).can_write() {
+            return Err(ServiceError::Forbidden);
         }
     } else if let Some(parent) = properties.get("parent").and_then(Value::as_str) {
         let parent_id = DocumentId::parse(parent)
@@ -945,7 +1018,10 @@ async fn create_document_service(
             Ok(Some(_)) | Ok(None) => return Err(ServiceError::NotFound),
             Err(error) => return Err(service_backend(error)),
         }
-    } else if !principal.is_admin() {
+    } else if !can_manage_workspace(state, principal)
+        .await
+        .map_err(service_backend)?
+    {
         return Err(ServiceError::Forbidden);
     }
     let document = state
@@ -954,9 +1030,8 @@ async fn create_document_service(
         .create_document(&properties)
         .await
         .map_err(service_backend)?;
-    // Record ownership for authenticated creators. Ownership grants access
-    // only when the document is private, but it lets authors manage sharing
-    // for any document they created.
+    // Record ownership for authenticated creators. Ownership is a relation
+    // grant: it always allows access and lets authors manage sharing.
     if principal.subject_id.user_id().is_some() {
         state
             .dependencies
@@ -970,6 +1045,11 @@ async fn create_document_service(
             .await
             .map_err(service_backend)?;
         publish_subject_relations(state, &principal.subject_id)
+            .await
+            .map_err(service_backend)?;
+    }
+    if content_type == "workspace-index" {
+        grant_admin_editor(state, "document", &document.id.to_string())
             .await
             .map_err(service_backend)?;
     }
@@ -1030,21 +1110,18 @@ async fn update_document_properties_service(
                 "The private property must be a boolean".to_string(),
             ));
         }
-        if !principal.is_admin() {
-            let relation = state
-                .dependencies
-                .access_repository
-                .get_relation(&principal.subject_id, "document", &document_id.to_string())
-                .await
-                .map_err(service_backend)?;
-            if relation.as_deref() != Some("owner") {
-                return Err(ServiceError::Forbidden);
-            }
+        let relation = state
+            .dependencies
+            .access_repository
+            .get_relation(&principal.subject_id, "document", &document_id.to_string())
+            .await
+            .map_err(service_backend)?;
+        // Privacy is owner-managed, including for admins.
+        if relation.as_deref() != Some("owner") {
+            return Err(ServiceError::Forbidden);
         }
     }
-    if let Some(folder) = properties.get("folder").and_then(Value::as_str)
-        && !principal.is_admin()
-    {
+    if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
         let relations = effective_relations(state, principal)
             .await
             .map_err(service_backend)?;
@@ -1170,17 +1247,15 @@ async fn restore_document_service(
     Ok(restored)
 }
 
-/// Filters documents the principal is allowed to read. Admin users bypass
-/// the relation graph.
+/// Filters documents the principal is allowed to read. Admins bypass ordinary
+/// folder checks but must still be excluded from private documents they do not
+/// own.
 #[tracing::instrument(name = "access.filter_documents", skip_all)]
 async fn filter_readable_documents(
     state: &AppState,
     principal: &AccessPrincipal,
     mut documents: Vec<ports::repository::DocumentSummary>,
 ) -> Result<Vec<ports::repository::DocumentSummary>, String> {
-    if principal.is_admin() {
-        return Ok(documents);
-    }
     let relations = effective_relations(state, principal).await?;
     let control = AccessControl::new(
         principal.role,
@@ -1348,11 +1423,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .transpose()
             .map_err(|_| workspace_invalid("Invalid activity cursor"))?;
         let limit = page_size(query.limit);
-        let fetch_limit = if self.principal.is_admin() {
-            i64::from(limit) + 1
-        } else {
-            i64::from(limit) * 4 + 1
-        };
+        let fetch_limit = i64::from(limit) * 4 + 1;
         let mut activity = self
             .state
             .dependencies
@@ -1394,11 +1465,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         let before = parse_created_document_cursor(query.before.as_deref())
             .map_err(|_| workspace_invalid("Invalid document cursor"))?;
         let limit = page_size(query.limit);
-        let fetch_limit = if self.principal.is_admin() {
-            i64::from(limit) + 1
-        } else {
-            i64::from(limit) * 4 + 1
-        };
+        let fetch_limit = i64::from(limit) * 4 + 1;
         let mut documents = self
             .state
             .dependencies
@@ -1427,7 +1494,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         if !valid_object_type(&input.object_type) {
             return Err(workspace_invalid("Invalid object type"));
         }
-        if !matches!(input.relation.as_str(), "viewer" | "editor" | "blocked") {
+        if !matches!(input.relation.as_str(), "viewer" | "editor") {
             return Err(workspace_invalid("Invalid relation"));
         }
         if !can_manage_relations(
@@ -1441,7 +1508,10 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         {
             return Err(WorkspaceError::Unauthorized);
         }
-        if !self.principal.is_admin() {
+        if !can_manage_workspace(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?
+        {
             let existing = self
                 .state
                 .dependencies
@@ -1499,7 +1569,10 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         {
             return Err(WorkspaceError::Unauthorized);
         }
-        if !self.principal.is_admin() {
+        if !can_manage_workspace(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?
+        {
             let existing = self
                 .state
                 .dependencies
@@ -2800,24 +2873,22 @@ async fn apply_access_relations(
     relations: Vec<crate::auth::AccessRelation>,
 ) -> Result<(), String> {
     let mut revoked = Vec::new();
-    if !principal.is_admin() {
-        for (key, subscription) in subscriptions.iter_mut() {
-            let control = AccessControl::new(
-                principal.role,
-                relations.clone(),
-                subscription.metas.clone(),
-            );
-            let access = subscription
-                .metas
-                .first()
-                .map(|meta| effective_access(control.document_access(meta), subscription.deleted))
-                .unwrap_or(AccessLevel::None);
-            if access.can_read() {
-                subscription.can_write = access.can_write();
-                subscription.last_access_check = Instant::now();
-            } else {
-                revoked.push(key.clone());
-            }
+    for (key, subscription) in subscriptions.iter_mut() {
+        let control = AccessControl::new(
+            principal.role,
+            relations.clone(),
+            subscription.metas.clone(),
+        );
+        let access = subscription
+            .metas
+            .first()
+            .map(|meta| effective_access(control.document_access(meta), subscription.deleted))
+            .unwrap_or(AccessLevel::None);
+        if access.can_read() {
+            subscription.can_write = access.can_write();
+            subscription.last_access_check = Instant::now();
+        } else {
+            revoked.push(key.clone());
         }
     }
     for key in revoked {
@@ -3668,6 +3739,22 @@ mod tests {
         })
     }
 
+    /// Grants the same relation capabilities a real admin role receives at
+    /// seed time, so tests do not rely on a code-level admin bypass.
+    async fn grant_admin_relations(state: &AppState) {
+        for (object_type, object_id, relation) in [
+            ("system", crate::auth::WORKSPACE_SYSTEM, "admin"),
+            ("folder", "workspace", "editor"),
+        ] {
+            state
+                .dependencies
+                .access_repository
+                .set_relation(&SubjectId::role("admin"), object_type, object_id, relation)
+                .await
+                .unwrap();
+        }
+    }
+
     /// Live server backed by the in-memory repositories. Keeping the state
     /// handle lets tests publish access events and inspect persisted CRDT
     /// state exactly as the running server would.
@@ -3730,6 +3817,9 @@ mod tests {
                 .create_session(&hash_session_token(&token), user.id)
                 .await
                 .unwrap();
+            if role == "admin" {
+                grant_admin_relations(&self.state).await;
+            }
             (user.id, token)
         }
 
@@ -3984,6 +4074,7 @@ mod tests {
     #[tokio::test]
     async fn users_can_be_managed() {
         let state = test_state();
+        grant_admin_relations(&state).await;
         let alice = User::builder()
             .username("alice".to_string())
             .password("secret".to_string())
@@ -4049,6 +4140,7 @@ mod tests {
     #[tokio::test]
     async fn graphql_serves_documents_and_relations() {
         let state = test_state();
+        grant_admin_relations(&state).await;
         let document = state
             .dependencies
             .document_repository
@@ -4114,8 +4206,9 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
         let relations = body["data"]["relations"].as_array().unwrap();
-        assert_eq!(relations.len(), 1);
-        assert_eq!(relations[0]["relation"], "viewer");
+        assert!(relations.iter().any(|relation| {
+            relation["subjectId"] == user_id.to_string() && relation["relation"] == "viewer"
+        }));
 
         let response = execute_graphql(
             State(state.clone()),
@@ -4146,12 +4239,18 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
-        assert!(body["data"]["relations"].as_array().unwrap().is_empty());
+        let relations = body["data"]["relations"].as_array().unwrap();
+        assert!(
+            relations
+                .iter()
+                .all(|relation| relation["subjectId"] != user_id.to_string())
+        );
     }
 
     #[tokio::test]
     async fn graphql_documents_can_be_created_updated_trashed_and_restored() {
         let state = test_state();
+        grant_admin_relations(&state).await;
         let user = Some(Extension(AuthenticatedUser {
             user_id: UserId::new(),
             username: "alice".to_string(),
@@ -4276,7 +4375,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rebac_relations_are_inherited_and_blocked() {
+    async fn rebac_relations_are_inherited_and_combined() {
         let state = test_state();
         let page = state
             .dependencies
@@ -4297,6 +4396,7 @@ mod tests {
             role: Role::Admin,
             role_name: Role::Admin.as_str().to_string(),
         };
+        grant_admin_relations(&state).await;
 
         assert_eq!(
             document_access(&state, &member, &page).await.unwrap(),
@@ -4328,42 +4428,10 @@ mod tests {
             document_access(&state, &member, &page).await.unwrap(),
             AccessLevel::Write
         );
-
-        state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &member.subject_id,
-                "folder",
-                "workspace/projects",
-                "blocked",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            document_access(&state, &member, &page).await.unwrap(),
-            AccessLevel::None
-        );
-
-        state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &member.subject_id,
-                "document",
-                &page.id.to_string(),
-                "viewer",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            document_access(&state, &member, &page).await.unwrap(),
-            AccessLevel::Read
-        );
     }
 
     #[tokio::test]
-    async fn dynamic_role_relations_apply_and_user_blocks_override_them() {
+    async fn dynamic_role_relations_apply() {
         let state = test_state();
         let page = state
             .dependencies
@@ -4412,38 +4480,16 @@ mod tests {
             AccessLevel::Write
         );
 
-        // An explicit user block wins over the role grant.
+        // User and role grants are combined; the higher grant wins.
         state
             .dependencies
             .access_repository
-            .set_relation(
-                &member.subject_id,
-                "folder",
-                "workspace/projects",
-                "blocked",
-            )
+            .set_relation(&member.subject_id, "folder", "workspace/projects", "viewer")
             .await
             .unwrap();
         assert_eq!(
             document_access(&state, &member, &page).await.unwrap(),
-            AccessLevel::None
-        );
-
-        // A direct document grant wins over the role block.
-        state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &member.subject_id,
-                "document",
-                &page.id.to_string(),
-                "viewer",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            document_access(&state, &member, &page).await.unwrap(),
-            AccessLevel::Read
+            AccessLevel::Write
         );
     }
 
@@ -4487,22 +4533,6 @@ mod tests {
             document_access(&state, &anonymous, &page).await.unwrap(),
             AccessLevel::Write
         );
-
-        state
-            .dependencies
-            .access_repository
-            .set_relation(
-                &SubjectId::public(),
-                "document",
-                &page.id.to_string(),
-                "blocked",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            document_access(&state, &anonymous, &page).await.unwrap(),
-            AccessLevel::None
-        );
     }
 
     #[tokio::test]
@@ -4522,6 +4552,7 @@ mod tests {
             role: Role::Admin,
             role_name: Role::Admin.as_str().to_string(),
         };
+        grant_admin_relations(&state).await;
         assert_eq!(
             document_access(&state, &admin, &page).await.unwrap(),
             AccessLevel::Write
@@ -5540,13 +5571,12 @@ mod tests {
         let section = next_text_of_type(&mut socket, "section").await;
         assert_eq!(section["value"], json!("Original"));
 
-        // Blocking the folder revokes the inherited subscription entirely.
+        // Removing the folder grant revokes the inherited subscription.
         backend()
-            .set_relation(SetRelationInput {
+            .delete_relation(DeleteRelationInput {
                 subject_id: SubjectId::user(bob_id),
                 object_type: "folder".to_string(),
                 object_id: ObjectId::folder("workspace/team"),
-                relation: "blocked".to_string(),
             })
             .await
             .unwrap();
@@ -5697,6 +5727,7 @@ mod tests {
     #[tokio::test]
     async fn document_mutations_require_write_access_on_target_and_folder() {
         let state = test_state();
+        grant_admin_relations(&state).await;
         let member_id = UserId::new();
         let admin_id = UserId::new();
         let member = member_principal(member_id);
@@ -6019,6 +6050,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
         let state = test_state();
+        grant_admin_relations(&state).await;
         let member_id = UserId::new();
         let admin_id = UserId::new();
         let member = member_principal(member_id);
@@ -6175,6 +6207,7 @@ mod tests {
     #[tokio::test]
     async fn user_and_relation_endpoints_require_admin_privileges() {
         let state = test_state();
+        grant_admin_relations(&state).await;
         let admin = User::builder()
             .username("admin".to_string())
             .password("admin-password".to_string())

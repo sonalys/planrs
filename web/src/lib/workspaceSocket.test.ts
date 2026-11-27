@@ -81,7 +81,7 @@ describe('WorkspaceClient object relations', () => {
       subject_id: member,
       object_type: 'document',
       object_id: doc,
-      relation: 'blocked',
+      relation: 'viewer',
     })
     updateObjectRelationsCache({
       kind: 'delete_relation',

@@ -19,7 +19,7 @@ pub mod relation {
     pub const OWNER: &str = "owner";
     pub const VIEWER: &str = "viewer";
     pub const EDITOR: &str = "editor";
-    pub const BLOCKED: &str = "blocked";
+    pub const ADMIN: &str = "admin";
     pub const CAN_READ: &str = "can_read";
     pub const CAN_WRITE: &str = "can_write";
     pub const PARENT: &str = "parent";
@@ -29,7 +29,11 @@ pub mod relation {
 pub mod object {
     pub const DOCUMENT: &str = "document";
     pub const FOLDER: &str = "folder";
+    pub const SYSTEM: &str = "system";
 }
+
+/// The single system resource that carries workspace-wide capabilities.
+pub const WORKSPACE_SYSTEM: &str = "workspace";
 
 /// Wildcard subject used for public/link access tuples.
 pub const PUBLIC_SUBJECT: &str = "*";
@@ -43,28 +47,31 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// subject can read or write an object. The extra relations encode the
 /// precedence planrs has always used:
 ///
-/// * a local relation wins over inherited folder/parent access,
-/// * the nearest folder relation wins,
-/// * a document's folder takes precedence over its parent document, and
-/// * a private document ignores inherited access unless the owner shares it.
+/// Relations only grant access; there is no deny relation. Inheritance is a
+/// union of every applicable grant, and a private document simply opts out of
+/// folder/parent inheritance.
 ///
-/// The `legacy` relation is reserved for parentless checklist documents that
-/// authenticated users can still edit. `owner` records the author and only
-/// grants access while `private` is set; it also authorizes sharing.
+/// `owner` records the author and always grants access. `private` disables
+/// inherited access but does not affect direct grants. The `legacy` relation
+/// is reserved for parentless checklist documents that authenticated users can
+/// still edit. Workspace-wide management capabilities live on the system
+/// resource, so admins also need relation grants rather than code bypasses.
 pub const AUTH_MODEL: &str = r#"model
   schema 1.1
 
 type user
+
+type system
+  relations
+    define admin: [user]
 
 type folder
   relations
     define parent: [folder]
     define viewer: [user]
     define editor: [user]
-    define blocked: [user]
-    define local_any: viewer or editor or blocked
-    define can_read: ((viewer or editor) or (parent->can_read but not local_any)) but not blocked
-    define can_write: (editor or (parent->can_write but not local_any)) but not blocked
+    define can_read: viewer or editor or parent->can_read
+    define can_write: editor or parent->can_write
 
 type document
   relations
@@ -74,15 +81,13 @@ type document
     define private: [user]
     define viewer: [user]
     define editor: [user]
-    define blocked: [user]
     define legacy: [user]
-    define local_any: viewer or editor or blocked
     define folder_read: folder->can_read
     define folder_write: folder->can_write
     define parent_read: parent->can_read
     define parent_write: parent->can_write
-    define can_read: ((viewer or editor or (owner and private)) or (((folder_read or parent_read) but not private) but not local_any)) but not blocked
-    define can_write: ((editor or (owner and private)) or (((folder_write or (parent_write but not folder_read)) but not private) but not local_any) or (legacy but not folder_read but not local_any but not private)) but not blocked
+    define can_read: owner or viewer or editor or legacy or ((folder_read or parent_read) but not private)
+    define can_write: owner or editor or legacy or ((folder_write or parent_write) but not private)
 "#;
 
 /// The subject used for every tuple in the per-principal snapshot.
@@ -247,13 +252,6 @@ impl DocumentMeta {
 /// the server.
 pub struct AccessControl {
     role: Role,
-    /// First access relation per object after the caller's user/role grants
-    /// are merged. User grants come first, so an explicit user relation wins
-    /// over the role relation for the same object. Ownership is tracked
-    /// separately because it is a marker, not an access grant.
-    direct: HashMap<(String, String), String>,
-    /// Documents the current principal owns.
-    owners: HashSet<String>,
     documents: HashMap<DocumentId, DocumentMeta>,
     engine: Engine,
 }
@@ -268,54 +266,43 @@ impl AccessControl {
             .into_iter()
             .map(|document| (document.id, document))
             .collect();
-        let mut direct: HashMap<(String, String), String> = HashMap::new();
-        let mut owners = HashSet::new();
-        for relation in relations {
-            let object_id = relation.object_id.to_string();
-            if relation.relation == relation::OWNER {
-                if relation.object_type == object::DOCUMENT {
-                    owners.insert(object_id);
-                }
-                continue;
-            }
-            direct
-                .entry((relation.object_type, object_id))
-                .or_insert(relation.relation);
-        }
-        let engine = build_engine(role, &documents, &direct, &owners);
+        let engine = build_engine(role, relations, &documents);
         Self {
             role,
-            direct,
-            owners,
             documents,
             engine,
         }
     }
 
-    fn is_owner(&self, document_id: &str) -> bool {
-        self.owners.contains(document_id)
+    fn system_admin(&self) -> bool {
+        self.check(
+            &principal(),
+            relation::ADMIN,
+            &AuthzObject::new(object::SYSTEM, WORKSPACE_SYSTEM),
+            &[],
+        )
     }
 
     pub fn is_admin(&self) -> bool {
-        self.role.is_admin()
+        self.system_admin()
     }
 
     pub fn can_manage_users(&self) -> bool {
-        self.is_admin()
+        self.system_admin()
     }
 
     pub fn can_manage_folders(&self) -> bool {
-        self.is_admin()
+        self.system_admin()
     }
 
     pub fn can_share(&self) -> bool {
-        self.is_admin()
+        self.system_admin()
     }
 
     pub fn relation_access(relation: &str) -> AccessLevel {
         match relation {
             relation::VIEWER => AccessLevel::Read,
-            relation::EDITOR => AccessLevel::Write,
+            relation::EDITOR | relation::OWNER => AccessLevel::Write,
             _ => AccessLevel::None,
         }
     }
@@ -334,9 +321,6 @@ impl AccessControl {
     }
 
     pub fn folder_access(&self, key: &str) -> AccessLevel {
-        if self.is_admin() {
-            return AccessLevel::Write;
-        }
         let key = normalize_folder(key);
         if key.is_empty() {
             return AccessLevel::None;
@@ -348,41 +332,7 @@ impl AccessControl {
     }
 
     pub fn document_access(&self, document: &DocumentMeta) -> AccessLevel {
-        if self.is_admin() {
-            return AccessLevel::Write;
-        }
-        // The workspace index is not grantable: authenticated users can always
-        // read it, while public guests never can.
-        if document.content_type == "workspace-index" {
-            return if self.role.is_public() {
-                AccessLevel::None
-            } else {
-                AccessLevel::Read
-            };
-        }
-        // The owner of a private document always keeps access, even if a role
-        // or folder grant would otherwise deny or downgrade it.
-        if document.private && self.is_owner(&document.id.to_string()) {
-            return AccessLevel::Write;
-        }
-        // A direct document relation wins over folder and parent inheritance.
-        // `blocked` is a relation too, and stops resolution immediately.
-        if let Some(relation) = self.direct_relation(object::DOCUMENT, &document.id.to_string()) {
-            return Self::relation_access(relation);
-        }
-        let access = self.document_access_with_engine(document);
-        if access != AccessLevel::None {
-            return access;
-        }
-        // Legacy checklist child documents predate the parent property. They
-        // are not listed directly and are only useful through a page.
-        if document.parent.is_none()
-            && document.content_type == "checklist"
-            && !self.role.is_public()
-        {
-            return AccessLevel::Write;
-        }
-        access
+        self.document_access_with_engine(document)
     }
 
     pub fn document_access_by_id(&self, id: DocumentId) -> AccessLevel {
@@ -418,12 +368,6 @@ impl AccessControl {
 
     pub fn can_write_folder(&self, key: &str) -> bool {
         self.folder_access(key).can_write()
-    }
-
-    fn direct_relation(&self, object_type: &str, object_id: &str) -> Option<&str> {
-        self.direct
-            .get(&(object_type.to_string(), object_id.to_string()))
-            .map(String::as_str)
     }
 
     fn document_access_with_engine(&self, document: &DocumentMeta) -> AccessLevel {
@@ -490,6 +434,27 @@ impl AccessControl {
                 format!("{}:{id}", object::DOCUMENT),
             ));
         }
+        if !self.role.is_public() {
+            // System pages and legacy checklist items are represented as
+            // ordinary grants so the resolver has no special cases.
+            if document.content_type == "workspace-index" {
+                context.push(RelationshipTuple::new(
+                    principal().to_string_form(),
+                    relation::VIEWER,
+                    format!("{}:{id}", object::DOCUMENT),
+                ));
+            }
+            if document.content_type == "checklist"
+                && document.parent.is_none()
+                && document.folder.is_none()
+            {
+                context.push(RelationshipTuple::new(
+                    principal().to_string_form(),
+                    LEGACY,
+                    format!("{}:{id}", object::DOCUMENT),
+                ));
+            }
+        }
         if document.private {
             context.push(RelationshipTuple::new(
                 principal().to_string_form(),
@@ -509,88 +474,65 @@ impl AccessControl {
 /// the workspace index and legacy checklist documents.
 fn build_engine(
     role: Role,
+    relations: Vec<AccessRelation>,
     documents: &HashMap<DocumentId, DocumentMeta>,
-    direct: &HashMap<(String, String), String>,
-    owners: &HashSet<String>,
 ) -> Engine {
     let subject = principal();
     let mut store = MemoryStore::new();
     let mut folders: HashSet<String> = HashSet::new();
 
-    for document_id in owners {
-        store.insert(AuthzTuple::new(
-            subject.clone(),
-            relation::OWNER,
-            AuthzObject::new(object::DOCUMENT, document_id),
-        ));
-    }
-
-    for ((object_type, object_id), relation) in direct {
-        if object_type == object::FOLDER {
-            folders.insert(normalize_folder(object_id));
+    for relation in relations {
+        if relation.object_type == object::FOLDER {
+            folders.insert(normalize_folder(relation.object_id.as_str()));
         }
-        if object_type == object::DOCUMENT
-            && DocumentId::parse(object_id)
-                .ok()
-                .and_then(|id| documents.get(&id))
-                .is_some_and(|document| document.content_type == "workspace-index")
-        {
-            // The index is not grantable; a synthetic relation is added below.
-            continue;
-        }
-        let relation = match relation.as_str() {
-            relation::VIEWER | relation::EDITOR | relation::BLOCKED => relation.clone(),
-            // Direct relations are constrained by the database, but treating
-            // an unknown relation as a block preserves the old "first relation
-            // decides" behavior if one ever slips through.
-            _ => relation::BLOCKED.to_string(),
-        };
-        let object_id = if object_type == object::FOLDER {
-            folder_id(object_id)
+        let object_id = if relation.object_type == object::FOLDER {
+            folder_id(relation.object_id.as_str())
         } else {
-            object_id.clone()
+            relation.object_id.to_string()
         };
         store.insert(AuthzTuple::new(
             subject.clone(),
-            relation,
-            AuthzObject::new(object_type, object_id),
+            relation.relation,
+            AuthzObject::new(relation.object_type, object_id),
         ));
     }
 
     for document in documents.values() {
         let id = document.id.to_string();
-        match document.content_type.as_str() {
-            "workspace-index" => {
-                if !role.is_public() {
-                    store.insert(AuthzTuple::new(
-                        subject.clone(),
-                        relation::VIEWER,
-                        AuthzObject::new(object::DOCUMENT, &id),
-                    ));
-                }
-                // The index ignores folder and parent inheritance entirely.
-                continue;
-            }
-            "checklist"
-                if document.parent.is_none()
-                    && !role.is_public()
-                    && !direct.contains_key(&(object::DOCUMENT.to_string(), id.clone())) =>
-            {
-                store.insert(AuthzTuple::new(
-                    subject.clone(),
-                    LEGACY,
-                    AuthzObject::new(object::DOCUMENT, &id),
-                ));
-            }
-            _ => {}
+        if !role.is_public() && document.content_type == "workspace-index" {
+            // Every authenticated user can read the workspace index. Writing
+            // it requires an explicit editor/owner relation.
+            store.insert(AuthzTuple::new(
+                subject.clone(),
+                relation::VIEWER,
+                AuthzObject::new(object::DOCUMENT, &id),
+            ));
         }
-
+        if !role.is_public()
+            && document.content_type == "checklist"
+            && document.parent.is_none()
+            && document.folder.is_none()
+        {
+            // Parentless, folderless checklist items predate the parent
+            // property. They are not listed directly and are only useful
+            // through a page.
+            store.insert(AuthzTuple::new(
+                subject.clone(),
+                LEGACY,
+                AuthzObject::new(object::DOCUMENT, &id),
+            ));
+        }
         if document.private {
             store.insert(AuthzTuple::new(
                 subject.clone(),
                 "private",
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
+        }
+
+        if document.content_type == "workspace-index" {
+            // The index does not inherit folder or parent access.
+            continue;
         }
 
         if let Some(folder) = document.folder.as_deref() {

@@ -10,6 +10,15 @@ fn relation(relation: &str, object_type: &str, object_id: &str) -> AccessRelatio
     }
 }
 
+fn role_relation(role: &str, relation: &str, object_type: &str, object_id: &str) -> AccessRelation {
+    AccessRelation {
+        subject_id: SubjectId::role(role),
+        object_type: object_type.to_string(),
+        object_id: ObjectId::from(object_id),
+        relation: relation.to_string(),
+    }
+}
+
 fn document(
     id: DocumentId,
     content_type: &str,
@@ -29,37 +38,64 @@ fn member(relations: Vec<AccessRelation>, documents: Vec<DocumentMeta>) -> Acces
     AccessControl::new(Role::Member, relations, documents)
 }
 
+/// Admins are ordinary relation subjects: a system admin grant and a folder
+/// editor grant. There is no role-based access path in the resolver.
+fn admin_relations() -> Vec<AccessRelation> {
+    vec![
+        role_relation("admin", "admin", "system", "workspace"),
+        role_relation("admin", "editor", "folder", "workspace"),
+    ]
+}
+
+fn admin(documents: Vec<DocumentMeta>) -> AccessControl {
+    AccessControl::new(Role::Admin, admin_relations(), documents)
+}
+
 #[test]
 fn model_declares_the_expected_relations() {
     for fragment in [
         "type user",
+        "type system",
         "type folder",
         "type document",
+        "define owner: [user]",
+        "define private: [user]",
+        "define admin: [user]",
         "define can_read:",
         "define can_write:",
         "parent->can_read",
         "parent->can_write",
-        "but not blocked",
-        "define blocked: [user]",
+        "but not private",
     ] {
         assert!(
             AUTH_MODEL.contains(fragment),
             "authorization model is missing {fragment}"
         );
     }
+    assert!(
+        !AUTH_MODEL.contains("blocked"),
+        "relations only authorize; the model must not contain a deny relation"
+    );
 }
 
 #[test]
-fn roles_expose_admin_capabilities() {
-    let admin = AccessControl::new(Role::Admin, vec![], []);
+fn admin_capabilities_come_from_relations() {
+    let admin = admin(vec![]);
     assert!(admin.is_admin());
     assert!(admin.can_manage_users());
     assert!(admin.can_manage_folders());
     assert!(admin.can_share());
     assert!(admin.can_read_folder("workspace"));
     assert!(admin.can_write_folder("workspace"));
-    assert!(admin.can_read_document(&document(DocumentId::new(), "page", None, None)));
-    assert!(admin.can_write_document(&document(DocumentId::new(), "page", None, None)));
+    let page = document(DocumentId::new(), "page", Some("workspace"), None);
+    assert!(admin.can_read_document(&page));
+    assert!(admin.can_write_document(&page));
+
+    // The role label alone grants nothing.
+    let role_only = AccessControl::new(Role::Admin, vec![], []);
+    assert!(!role_only.is_admin());
+    assert!(!role_only.can_manage_users());
+    assert_eq!(role_only.folder_access("workspace"), AccessLevel::None);
 
     let member = member(vec![], vec![]);
     assert!(!member.is_admin());
@@ -90,53 +126,28 @@ fn folder_relations_inherit_to_descendants() {
     );
     assert!(editor.can_read_document(&doc));
     assert!(editor.can_write_document(&doc));
-
-    let blocked = member(
-        vec![
-            relation("editor", "folder", "workspace"),
-            relation("blocked", "folder", "workspace/projects"),
-        ],
-        vec![doc.clone()],
-    );
-    assert!(!blocked.can_read_document(&doc));
-    assert!(!blocked.can_write_document(&doc));
 }
 
 #[test]
-fn document_relations_override_inherited_folder_access() {
+fn document_relations_combine_with_inherited_access() {
     let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
     let document_id = doc.id.to_string();
 
-    let downgraded = member(
+    // Relations authorize; a local viewer does not deny an inherited editor.
+    let combined = member(
         vec![
             relation("editor", "folder", "workspace"),
             relation("viewer", "document", &document_id),
         ],
         vec![doc.clone()],
     );
-    assert_eq!(
-        downgraded.document_access(&doc),
-        AccessLevel::Read,
-        "a direct viewer should override inherited editor access"
-    );
+    assert_eq!(combined.document_access(&doc), AccessLevel::Write);
 
-    let upgraded = member(
-        vec![
-            relation("blocked", "folder", "workspace"),
-            relation("editor", "document", &document_id),
-        ],
+    let viewer = member(
+        vec![relation("viewer", "document", &document_id)],
         vec![doc.clone()],
     );
-    assert_eq!(upgraded.document_access(&doc), AccessLevel::Write);
-
-    let blocked = member(
-        vec![
-            relation("editor", "folder", "workspace"),
-            relation("blocked", "document", &document_id),
-        ],
-        vec![doc.clone()],
-    );
-    assert_eq!(blocked.document_access(&doc), AccessLevel::None);
+    assert_eq!(viewer.document_access(&doc), AccessLevel::Read);
 }
 
 #[test]
@@ -158,12 +169,6 @@ fn parent_document_relations_inherit_to_child_documents() {
     );
     assert!(editor.can_read_document(&child));
     assert!(editor.can_write_document(&child));
-
-    let blocked_parent = member(
-        vec![relation("blocked", "document", &page_id.to_string())],
-        vec![page.clone(), child.clone()],
-    );
-    assert!(!blocked_parent.can_read_document(&child));
 }
 
 #[test]
@@ -189,7 +194,9 @@ fn index_and_legacy_checklist_rules_are_preserved() {
     assert_eq!(control.document_access(&index), AccessLevel::Read);
     assert_eq!(control.document_access(&legacy_item), AccessLevel::Write);
 
-    let admin = AccessControl::new(Role::Admin, vec![], vec![]);
+    let mut admin_relations = admin_relations();
+    admin_relations.push(relation("editor", "document", &index.id.to_string()));
+    let admin = AccessControl::new(Role::Admin, admin_relations, vec![index.clone()]);
     assert_eq!(admin.document_access(&index), AccessLevel::Write);
 
     let public = AccessControl::new(
@@ -225,17 +232,6 @@ fn public_wildcard_subject_uses_the_same_model() {
         vec![doc.clone()],
     );
     assert!(editor.can_write_document(&doc));
-
-    let blocked = AccessControl::new(
-        Role::Member,
-        vec![
-            public_relation("editor", "folder", "workspace"),
-            public_relation("blocked", "folder", "workspace/public"),
-        ],
-        vec![doc.clone()],
-    );
-    assert!(!blocked.can_read_document(&doc));
-    assert!(!blocked.can_write_document(&doc));
 }
 
 #[test]
@@ -263,30 +259,30 @@ fn document_metadata_is_read_from_properties() {
 }
 
 #[test]
-fn nearest_folder_relation_wins() {
+fn folder_grants_are_combined() {
     let doc = document(DocumentId::new(), "page", Some("workspace/projects"), None);
 
-    let viewer = member(
+    let editor = member(
         vec![
             relation("editor", "folder", "workspace"),
             relation("viewer", "folder", "workspace/projects"),
         ],
         vec![doc.clone()],
     );
-    assert_eq!(viewer.document_access(&doc), AccessLevel::Read);
+    assert_eq!(editor.document_access(&doc), AccessLevel::Write);
 
-    let editor = member(
+    let viewer = member(
         vec![
             relation("viewer", "folder", "workspace"),
             relation("editor", "folder", "workspace/projects"),
         ],
         vec![doc.clone()],
     );
-    assert_eq!(editor.document_access(&doc), AccessLevel::Write);
+    assert_eq!(viewer.document_access(&doc), AccessLevel::Write);
 }
 
 #[test]
-fn folder_access_precedes_parent_document_access() {
+fn folder_and_parent_grants_are_combined() {
     let parent_id = DocumentId::new();
     let parent = document(parent_id, "page", None, None);
     let child = document(
@@ -296,58 +292,28 @@ fn folder_access_precedes_parent_document_access() {
         Some(parent_id),
     );
 
-    let read_only_folder = member(
+    let control = member(
         vec![
             relation("viewer", "folder", "workspace"),
             relation("editor", "document", &parent_id.to_string()),
         ],
-        vec![parent.clone(), child.clone()],
-    );
-    assert_eq!(read_only_folder.document_access(&child), AccessLevel::Read);
-
-    // A blocked folder has no access level, so it falls through to the parent
-    // document exactly as the previous resolver did.
-    let blocked_folder = member(
-        vec![
-            relation("blocked", "folder", "workspace"),
-            relation("editor", "document", &parent_id.to_string()),
-        ],
         vec![parent, child.clone()],
     );
-    assert_eq!(blocked_folder.document_access(&child), AccessLevel::Write);
+    assert_eq!(control.document_access(&child), AccessLevel::Write);
 }
 
 #[test]
-fn legacy_checklists_do_not_override_folder_access() {
-    let item = document(DocumentId::new(), "checklist", Some("workspace"), None);
-
+fn legacy_checklists_only_fill_in_without_folder_or_parent() {
+    let with_folder = document(DocumentId::new(), "checklist", Some("workspace"), None);
     let viewer = member(
         vec![relation("viewer", "folder", "workspace")],
-        vec![item.clone()],
+        vec![with_folder.clone()],
     );
-    assert_eq!(viewer.document_access(&item), AccessLevel::Read);
+    assert_eq!(viewer.document_access(&with_folder), AccessLevel::Read);
 
-    let blocked = member(
-        vec![relation("blocked", "folder", "workspace")],
-        vec![item.clone()],
-    );
-    assert_eq!(blocked.document_access(&item), AccessLevel::Write);
-}
-
-#[test]
-fn workspace_index_ignores_explicit_relations_for_public() {
-    let index = document(DocumentId::new(), "workspace-index", None, None);
-    let public = AccessControl::new(
-        Role::Public,
-        vec![AccessRelation {
-            subject_id: SubjectId::public(),
-            object_type: "document".to_string(),
-            object_id: ObjectId::from(index.id.to_string()),
-            relation: "editor".to_string(),
-        }],
-        vec![index.clone()],
-    );
-    assert_eq!(public.document_access(&index), AccessLevel::None);
+    let orphan = document(DocumentId::new(), "checklist", None, None);
+    let orphan_control = member(vec![], vec![orphan.clone()]);
+    assert_eq!(orphan_control.document_access(&orphan), AccessLevel::Write);
 }
 
 #[test]
@@ -391,33 +357,30 @@ fn private_documents_only_allow_the_owner_and_explicit_shares() {
         vec![doc.clone()],
     );
     assert_eq!(shared.document_access(&doc), AccessLevel::Read);
+
+    // The admin role carries no special bypass: without an owner or direct
+    // grant, an admin is denied too.
+    let admin = admin(vec![doc.clone()]);
+    assert_eq!(admin.document_access(&doc), AccessLevel::None);
 }
 
 #[test]
-fn private_owner_access_survives_a_blocked_folder() {
-    let id = DocumentId::new();
-    let mut doc = document(id, "page", Some("workspace"), None);
-    doc.private = true;
-
-    let owner = member(
-        vec![
-            relation("owner", "document", &id.to_string()),
-            relation("blocked", "folder", "workspace"),
-        ],
-        vec![doc.clone()],
-    );
-    assert_eq!(owner.document_access(&doc), AccessLevel::Write);
-}
-
-#[test]
-fn private_documents_do_not_inherit_from_parent_documents() {
+fn private_documents_ignore_folder_and_parent_inheritance() {
     let parent_id = DocumentId::new();
     let parent = document(parent_id, "page", None, None);
-    let mut child = document(DocumentId::new(), "page", None, Some(parent_id));
+    let mut child = document(
+        DocumentId::new(),
+        "page",
+        Some("workspace"),
+        Some(parent_id),
+    );
     child.private = true;
 
     let control = member(
-        vec![relation("editor", "document", &parent_id.to_string())],
+        vec![
+            relation("editor", "folder", "workspace"),
+            relation("editor", "document", &parent_id.to_string()),
+        ],
         vec![parent, child.clone()],
     );
     assert_eq!(control.document_access(&child), AccessLevel::None);

@@ -302,10 +302,6 @@ impl AccessRepository for PostgresRepository {
                AND subject_id <> '*' \
                AND subject_id NOT LIKE 'role:%' \
                AND relation IN ('viewer', 'editor') \
-               AND subject_id NOT IN ( \
-                 SELECT subject_id FROM access_relations \
-                 WHERE object_type = 'folder' AND object_id = $1 AND relation = 'blocked' \
-               ) \
              ORDER BY subject_id ASC",
         )
         .bind(workspace_folder)

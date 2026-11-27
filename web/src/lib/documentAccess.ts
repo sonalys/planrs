@@ -56,18 +56,21 @@ export interface ReadableDocumentsContext {
  */
 export function filterReadableDocuments(
   source: DocumentSummary[],
-  { role, relations, isGuest, control }: ReadableDocumentsContext,
+  { relations, isGuest, control }: ReadableDocumentsContext,
 ): DocumentSummary[] {
-  if (role === 'admin') return source
-  if (relations.length === 0) return isGuest ? [] : source
-  if (!control) return source
+  if (isGuest) return []
+  if (!control || relations.length === 0) {
+    // Without a relation snapshot we cannot resolve ownership, so keep the
+    // local list but never show private documents optimistically.
+    return source.filter((document) => document.properties.private !== true)
+  }
   return source.filter((document) => {
     try {
       return control.canReadDocument(
         JSON.stringify(documentMeta(document.id, document.properties)),
       )
     } catch {
-      return true
+      return document.properties.private !== true
     }
   })
 }

@@ -39,7 +39,7 @@ interface LocalRelation {
   subjectId: string
   objectType: 'document' | 'folder'
   objectId: string
-  relation: 'viewer' | 'editor' | 'blocked'
+  relation: 'viewer' | 'editor'
 }
 
 let corePromise: Promise<WorkspaceCore> | null = null

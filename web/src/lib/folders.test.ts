@@ -11,6 +11,7 @@ import type { AccessRelation, DocumentSummary } from './types'
 import { initWasm } from './wasm'
 
 const MEMBER = userId('0190a000-0000-7000-8000-000000000401')
+const ADMIN = userId('0190a000-0000-7000-8000-000000000405')
 const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000000402')
 const PRIVATE_PAGE = documentId('0190a000-0000-7000-8000-000000000403')
 const NESTED_PAGE = documentId('0190a000-0000-7000-8000-000000000404')
@@ -19,13 +20,19 @@ function page(
   id: ReturnType<typeof documentId>,
   title: string,
   folder: string,
+  isPrivate = false,
 ): DocumentSummary {
   return {
     id,
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-02T00:00:00Z',
     deleted_at: null,
-    properties: { content_type: 'page', folder, title },
+    properties: {
+      content_type: 'page',
+      folder,
+      title,
+      ...(isPrivate ? { private: true } : {}),
+    },
   }
 }
 
@@ -41,12 +48,6 @@ const RELATIONS: AccessRelation[] = [
     object_type: 'folder',
     object_id: folderKey('workspace/public'),
     relation: 'editor',
-  },
-  {
-    subject_id: MEMBER,
-    object_type: 'folder',
-    object_id: folderKey('workspace/private'),
-    relation: 'blocked',
   },
 ]
 
@@ -83,8 +84,8 @@ describe('resolved folder tree visibility', () => {
     await initWasm()
     const workspacePages = [
       page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(PRIVATE_PAGE, 'Private page', 'workspace/private'),
-      page(NESTED_PAGE, 'Nested private page', 'workspace/private/child'),
+      page(PRIVATE_PAGE, 'Private page', 'workspace/private', true),
+      page(NESTED_PAGE, 'Nested private page', 'workspace/private/child', true),
     ]
     const control = createDocumentAccessControl(
       'member',
@@ -121,11 +122,11 @@ describe('resolved folder tree visibility', () => {
     expect(privateFolders.flatMap((folder) => folder.pages)).toEqual([])
   })
 
-  it('does not hide documents from admins', async () => {
+  it('hides private documents from admins without ownership', async () => {
     await initWasm()
     const workspacePages = [
       page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
-      page(PRIVATE_PAGE, 'Private page', 'workspace/private'),
+      page(PRIVATE_PAGE, 'Private page', 'workspace/private', true),
     ]
     const readable = filterReadableDocuments(workspacePages, {
       role: 'admin',
@@ -134,9 +135,38 @@ describe('resolved folder tree visibility', () => {
       control: null,
     })
     const { resolvedPageIds } = resolveFolderTree(TREE, readable)
-    expect(resolvedPageIds).toEqual(
-      [PUBLIC_PAGE, PRIVATE_PAGE].sort(),
+    expect(resolvedPageIds).toEqual([PUBLIC_PAGE])
+  })
+
+  it('shows private documents to their owner', async () => {
+    await initWasm()
+    const workspacePages = [
+      page(PUBLIC_PAGE, 'Public page', 'workspace/public'),
+      page(PRIVATE_PAGE, 'Private page', 'workspace/private', true),
+    ]
+    const relations: AccessRelation[] = [
+      {
+        subject_id: ADMIN,
+        object_type: 'document',
+        object_id: PRIVATE_PAGE,
+        relation: 'owner',
+      },
+    ]
+    const control = createDocumentAccessControl(
+      'admin',
+      relations,
+      workspacePages.map((entry) => documentMeta(entry.id, entry.properties)),
     )
+    const readable = filterReadableDocuments(workspacePages, {
+      role: 'admin',
+      relations,
+      isGuest: false,
+      control,
+    })
+    expect(readable.map((entry) => entry.id)).toEqual([
+      PUBLIC_PAGE,
+      PRIVATE_PAGE,
+    ])
   })
 
   it('shows no documents to guests without relations', async () => {
