@@ -83,6 +83,12 @@
     type HeaderContext,
   } from '@tanstack/svelte-table'
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
+  import { nextFolderDocumentIndex } from './lib/folderNavigation'
+  import {
+    SECTION_COMMANDS,
+    filterSectionCommands,
+    type SectionCommandId,
+  } from './lib/sectionCommands'
   import { fuzzyScore } from './lib/search'
   import {
     replaceDirectoryUser,
@@ -366,62 +372,6 @@
   const DEV_TOOLS_ENABLED =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('devtools')
-  const NEW_SECTION_COMMANDS = [
-    {
-      command: 'text',
-      type: 'text',
-      label: 'Text',
-      icon: '¶',
-      aliases: 'text paragraph p',
-    },
-    {
-      command: 'heading1',
-      type: 'heading',
-      level: 1,
-      label: 'Heading 1',
-      icon: 'H1',
-      aliases: 'h1 heading1 heading-1 title',
-    },
-    {
-      command: 'heading2',
-      type: 'heading',
-      level: 2,
-      label: 'Heading 2',
-      icon: 'H2',
-      aliases: 'h2 heading2 heading-2 subtitle',
-    },
-    {
-      command: 'heading3',
-      type: 'heading',
-      level: 3,
-      label: 'Heading 3',
-      icon: 'H3',
-      aliases: 'h3 heading3 heading-3',
-    },
-    {
-      command: 'checklist',
-      type: 'checklist',
-      label: 'Checklist',
-      icon: '☑',
-      aliases: 'checklist todo task',
-    },
-    {
-      command: 'view',
-      type: 'view',
-      label: 'View',
-      icon: '▤',
-      aliases: 'view linked table checklist',
-    },
-    {
-      command: 'table',
-      type: 'table',
-      label: 'Table',
-      icon: '▦',
-      aliases: 'table grid',
-    },
-  ] as const
-  type NewSectionCommand = (typeof NEW_SECTION_COMMANDS)[number]
-  type NewSectionCommandId = NewSectionCommand['command']
   const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     checklist: 'array',
     scratch: 'string',
@@ -968,6 +918,13 @@
       : null,
   )
   let pageSections = $derived(snapshot.page_sections ?? [])
+  let editorSectionCommands = $derived(
+    SECTION_COMMANDS.filter(
+      (command) =>
+        command.command !== 'table' ||
+        !pageSections.some((section) => section.type === 'table'),
+    ),
+  )
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
     if (
@@ -3128,6 +3085,44 @@
       id: page.id,
       label: pageTitle(page.id),
     }))
+  }
+
+  let folderDocumentFocusKey: string | null = null
+  $effect(() => {
+    const folderId = selectedFolderId
+    if (!folderId || selectedId) {
+      if (selectedId) folderDocumentFocusKey = null
+      return
+    }
+    if (folderDocumentFocusKey === folderId) return
+    const first = selectedFolder?.pages[0]
+    if (!first) return
+    folderDocumentFocusKey = folderId
+    void tick().then(() => {
+      if (selectedId || selectedFolderId !== folderId) return
+      document
+        .querySelector<HTMLElement>(
+          `.folder-document[data-page-id="${CSS.escape(first.id)}"]`,
+        )
+        ?.focus()
+    })
+  })
+
+  function handleFolderDocumentKeydown(
+    event: KeyboardEvent,
+    index: number,
+  ): void {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.folder-document-list .folder-document',
+      ),
+    )
+    if (buttons.length === 0) return
+    event.preventDefault()
+    const offset = event.key === 'ArrowDown' ? 1 : -1
+    const next = nextFolderDocumentIndex(index, buttons.length, offset)
+    if (next >= 0) buttons[next]?.focus()
   }
 
   function focusOnMount(node: HTMLElement): void {
@@ -7146,20 +7141,17 @@
     if (!draft.startsWith('/')) return []
     const query = draft.slice(1).trim().toLowerCase()
     const hasTable = pageSections.some((section) => section.type === 'table')
-    return NEW_SECTION_COMMANDS.filter((command) => {
-      if (command.command === 'table' && hasTable) return false
-      if (query === '') return true
-      return `${command.label} ${command.aliases}`
-        .toLowerCase()
-        .includes(query)
-    })
+    const commands = SECTION_COMMANDS.filter(
+      (command) => command.command !== 'table' || !hasTable,
+    )
+    return filterSectionCommands(commands, query)
   }
 
   async function insertBuiltInBlockAfter(
-    commandId: NewSectionCommandId,
+    commandId: SectionCommandId,
     afterKey: PageSectionKey,
   ): Promise<void> {
-    const command = NEW_SECTION_COMMANDS.find(
+    const command = SECTION_COMMANDS.find(
       (entry) => entry.command === commandId,
     )
     if (!command) return
@@ -7234,11 +7226,38 @@
     )
   }
 
-  function chooseNewSectionCommand(commandId: NewSectionCommandId): void {
+  function chooseNewSectionCommand(commandId: SectionCommandId): void {
     const afterKey = newSectionAfterKey
     cancelNewSection()
     if (!afterKey) return
     void insertBuiltInBlockAfter(commandId, afterKey)
+  }
+
+  /**
+   * Runs a slash command typed directly inside a text section. The editor has
+   * already removed the `/query` text before calling this.
+   */
+  function applyTextSectionCommand(
+    sectionId: PageSectionKey,
+    commandId: SectionCommandId,
+    html: string,
+  ): void {
+    if (!requirePageWrite()) return
+    const command = SECTION_COMMANDS.find(
+      (entry) => entry.command === commandId,
+    )
+    if (!command || command.type === 'text') return
+    const beforeIds = new Set(pageSections.map((section) => section.id))
+    void insertBuiltInBlockAfter(commandId, sectionId).then(() => {
+      const inserted = pageSections.some(
+        (section) => !beforeIds.has(section.id),
+      )
+      if (!inserted || !isRichTextEmpty(html)) return
+      // The source text held only the command; drop it so the page does not
+      // keep an empty text block above the inserted section.
+      const source = findPageSection(sectionId)
+      if (source?.type === 'text') void removeSection(source)
+    })
   }
 
   async function commitNewSection(): Promise<void> {
@@ -10867,6 +10886,7 @@
         icon: '📄',
         intro: '',
         checklist: [],
+        includeChecklist: false,
         properties: { ...folder.filter },
       })
       await resolvePageTree(true)
@@ -12095,7 +12115,8 @@
       closeContextMenu()
     }}
   >
-    <span>Rotate with recent pages</span>
+    <Icon name="clock" />
+    <span class="context-menu-label">Rotate with recent pages</span>
     {#if policy === 'auto'}
       <span class="menu-check" aria-hidden="true">✓</span>
     {/if}
@@ -12109,7 +12130,8 @@
       closeContextMenu()
     }}
   >
-    <span>Always keep offline</span>
+    <Icon name="pin" />
+    <span class="context-menu-label">Always keep offline</span>
     {#if policy === 'pinned'}
       <span class="menu-check" aria-hidden="true">✓</span>
     {/if}
@@ -12123,7 +12145,8 @@
       closeContextMenu()
     }}
   >
-    <span>Never cache offline</span>
+    <Icon name="cloud-off" />
+    <span class="context-menu-label">Never cache offline</span>
     {#if policy === 'excluded'}
       <span class="menu-check" aria-hidden="true">✓</span>
     {/if}
@@ -12155,6 +12178,7 @@
 {/snippet}
 
 {#snippet pageSectionRail(key: PageSectionKey)}
+  {@const section = findPageSection(key)}
   {#if pageCanWrite}
     <div class="page-block-rail">
       <button
@@ -12170,15 +12194,22 @@
       >
         {@render gripIcon()}
       </button>
-      <button
-        type="button"
-        class="page-block-add"
-        title="Add section below"
-        aria-label="Add section below"
-        onclick={() => startNewSectionAfter(key)}
-      >
-        {@render plusIcon()}
-      </button>
+      {#if section &&
+      section.type !== 'text' &&
+      section.type !== 'heading' &&
+      section.type !== 'checklist' &&
+      section.type !== 'table' &&
+      section.view?.section !== 'checklist'}
+        <button
+          type="button"
+          class="page-block-add"
+          title="Add section below"
+          aria-label="Add section below"
+          onclick={() => startNewSectionAfter(key)}
+        >
+          {@render plusIcon()}
+        </button>
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -12974,12 +13005,15 @@
               </p>
             {:else}
               <ul class="folder-document-list">
-                {#each selectedFolder.pages as page (page.id)}
+                {#each selectedFolder.pages as page, index (page.id)}
                   <li>
                     <button
                       type="button"
                       class="folder-document"
+                      data-page-id={page.id}
                       onclick={() => void openDocumentReference(page.id)}
+                      onkeydown={(event) =>
+                        handleFolderDocumentKeydown(event, index)}
                     >
                       <span class="folder-document-title"
                         >{pageTitle(page.id)}</span
@@ -13652,7 +13686,7 @@
                         value={sectionDrafts.value[section.id] ?? section.value ?? ''}
                         collaboration={collaborationFor(section.id)}
                         readOnly={!pageCanWrite}
-                        placeholder="Type something…"
+                        placeholder="Type / for commands, or start writing…"
                         ariaLabel="Text section"
                         referenceOptions={linkOptions}
                       users={userDirectory}
@@ -13666,6 +13700,9 @@
                         onreferenceschange={(ids) =>
                           updateRichTextReferences(section.id, ids)}
                         onEnterAtEnd={() => void addSectionAfter(section.id)}
+                        sectionCommands={editorSectionCommands}
+                        onSectionCommand={(commandId, html) =>
+                          applyTextSectionCommand(section.id, commandId, html)}
                         onNavigateSection={(direction) => {
                           focusAdjacentPageSection(
                             section.id,
@@ -13819,6 +13856,19 @@
         !!pageFolder &&
         canWriteFolderKey(pageFolder.filter.folder) &&
         !creatingPage}
+      {#if canRenamePage}
+        <button
+          role="menuitem"
+          onclick={() => {
+            const pageId = target.pageId
+            closeContextMenu()
+            startPageRename(pageId)
+          }}
+        >
+          <Icon name="pencil" />
+          Rename page
+        </button>
+      {/if}
       {#if pageWritable}
         <button
           role="menuitem"
@@ -13830,31 +13880,8 @@
             emojiDrawer.openAt(x, y, { kind: 'page', pageId })
           }}
         >
+          <Icon name="palette" />
           Change icon
-        </button>
-      {/if}
-      {#if canSharePage(target.pageId)}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageId = target.pageId
-            sharePageById(pageId)
-            setTimeout(closeContextMenu, 0)
-          }}
-        >
-          Share page
-        </button>
-      {/if}
-      {#if canRenamePage}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageId = target.pageId
-            closeContextMenu()
-            startPageRename(pageId)
-          }}
-        >
-          Rename page
         </button>
       {/if}
       {#if canCreatePageHere}
@@ -13866,14 +13893,30 @@
             newPageInFolder(folderId)
           }}
         >
+          <Icon name="page" />
           New page
         </button>
       {/if}
       <hr />
       <div class="context-menu-title">Offline cache</div>
       {@render offlinePolicyItems(target.pageId)}
-      {#if pageWritable}
+      {#if pageWritable || canSharePage(target.pageId)}
         <hr />
+      {/if}
+      {#if canSharePage(target.pageId)}
+        <button
+          role="menuitem"
+          onclick={() => {
+            const pageId = target.pageId
+            sharePageById(pageId)
+            setTimeout(closeContextMenu, 0)
+          }}
+        >
+          <Icon name="share" />
+          Share page
+        </button>
+      {/if}
+      {#if pageWritable}
         <button
           role="menuitem"
           class="danger"
@@ -13883,6 +13926,7 @@
             confirmTrashPage(pageId)
           }}
         >
+          <Icon name="trash" />
           Move to trash
         </button>
       {/if}
@@ -13897,6 +13941,7 @@
           openSettings('offline')
         }}
       >
+        <Icon name="settings" />
         Manage offline storage
       </button>
     {:else if menu.target.kind === 'pages'}
@@ -13913,8 +13958,21 @@
             void duplicatePages(pageIds)
           }}
         >
+          <Icon name="copy" />
           Duplicate {target.pageIds.length} pages
         </button>
+      {/if}
+      <button
+        role="menuitem"
+        onclick={() => {
+          closeContextMenu()
+          clearSelection()
+        }}
+      >
+        <Icon name="close" />
+        Clear selection
+      </button>
+      {#if pagesWritable}
         <hr />
         <button
           role="menuitem"
@@ -13925,18 +13983,10 @@
             confirmTrashPages(pageIds)
           }}
         >
+          <Icon name="trash" />
           Move {target.pageIds.length} pages to trash
         </button>
       {/if}
-      <button
-        role="menuitem"
-        onclick={() => {
-          closeContextMenu()
-          clearSelection()
-        }}
-      >
-        Clear selection
-      </button>
     {:else if menu.target.kind === 'folders'}
       {@const target = menu.target as {
         kind: 'folders'
@@ -13950,7 +14000,18 @@
           void duplicateFolders(folderIds)
         }}
       >
+        <Icon name="copy" />
         Duplicate {target.folderIds.length} folders
+      </button>
+      <button
+        role="menuitem"
+        onclick={() => {
+          closeContextMenu()
+          clearSelection()
+        }}
+      >
+        <Icon name="close" />
+        Clear selection
       </button>
       <hr />
       <button
@@ -13962,16 +14023,8 @@
           confirmDeleteFolders(folderIds)
         }}
       >
+        <Icon name="trash" />
         Delete {target.folderIds.length} folders
-      </button>
-      <button
-        role="menuitem"
-        onclick={() => {
-          closeContextMenu()
-          clearSelection()
-        }}
-      >
-        Clear selection
       </button>
     {:else if menu.target.kind === 'folder'}
       {@const target = menu.target as {
@@ -13993,30 +14046,6 @@
         !!folder &&
         !creatingPage &&
         (target.folderId.includes('.') || indexTree.nodes.length > 1)}
-      {#if canNewPage}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderId = target.folderId
-            closeContextMenu()
-            newPageInFolder(folderId)
-          }}
-        >
-          New page
-        </button>
-      {/if}
-      {#if canNewSubfolder}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderId = target.folderId
-            closeContextMenu()
-            startCreateFolder(folderId)
-          }}
-        >
-          New subfolder
-        </button>
-      {/if}
       {#if canRenameFolder}
         <button
           role="menuitem"
@@ -14027,6 +14056,7 @@
             startFolderRename(selected)
           }}
         >
+          <Icon name="pencil" />
           Rename folder
         </button>
       {/if}
@@ -14041,8 +14071,40 @@
             emojiDrawer.openAt(x, y, { kind: 'folder', folderId })
           }}
         >
+          <Icon name="palette" />
           Change icon
         </button>
+      {/if}
+      {#if canNewPage}
+        <button
+          role="menuitem"
+          onclick={() => {
+            const folderId = target.folderId
+            closeContextMenu()
+            newPageInFolder(folderId)
+          }}
+        >
+          <Icon name="page" />
+          New page
+        </button>
+      {/if}
+      {#if canNewSubfolder}
+        <button
+          role="menuitem"
+          onclick={() => {
+            const folderId = target.folderId
+            closeContextMenu()
+            startCreateFolder(folderId)
+          }}
+        >
+          <Icon name="folder-plus" />
+          New subfolder
+        </button>
+      {/if}
+      {#if isAdmin || canDeleteFolder}
+        <hr />
+      {/if}
+      {#if isAdmin}
         <button
           role="menuitem"
           onclick={() => {
@@ -14052,11 +14114,9 @@
             setTimeout(closeContextMenu, 0)
           }}
         >
+          <Icon name="share" />
           Share folder
         </button>
-      {/if}
-      {#if canDeleteFolder}
-        <hr />
       {/if}
       {#if canDeleteFolder}
         <button
@@ -14069,6 +14129,7 @@
             confirmDeleteFolder(selected)
           }}
         >
+          <Icon name="trash" />
           Delete folder
         </button>
       {/if}
@@ -14088,6 +14149,7 @@
             void newPage()
           }}
         >
+          <Icon name="page" />
           New page
         </button>
       {/if}
@@ -14099,6 +14161,7 @@
             startCreateFolder('root')
           }}
         >
+          <Icon name="folder-plus" />
           New folder
         </button>
       {/if}
@@ -14110,6 +14173,7 @@
             selectAllItems()
           }}
         >
+          <Icon name="check" />
           Select all
         </button>
       {/if}
@@ -14121,6 +14185,7 @@
             void refreshWorkspace()
           }}
         >
+          <Icon name="refresh" />
           Resolve folders
         </button>
       {/if}
