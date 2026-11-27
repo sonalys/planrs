@@ -73,6 +73,31 @@ describe('Page block rails', () => {
     pageElement.remove()
   })
 
+  it('keeps drop slots the same size when they become active', async () => {
+    const pageElement = document.createElement('div')
+    pageElement.className = 'page reordering'
+    const idleZone = document.createElement('div')
+    idleZone.className = 'page-section-dropzone available'
+    const activeZone = document.createElement('div')
+    activeZone.className = 'page-section-dropzone available active'
+    pageElement.append(idleZone, activeZone)
+    const idleSlot = document.createElement('div')
+    idleSlot.className = 'check-slot available'
+    const activeSlot = document.createElement('div')
+    activeSlot.className = 'check-slot available active'
+    pageElement.append(idleSlot, activeSlot)
+    document.body.append(pageElement)
+
+    expect(getComputedStyle(activeZone).height).toBe(
+      getComputedStyle(idleZone).height,
+    )
+    expect(getComputedStyle(activeSlot).height).toBe(
+      getComputedStyle(idleSlot).height,
+    )
+
+    pageElement.remove()
+  })
+
   it('centers the arrange control and keeps bar actions compact', async () => {
     await page.viewport(1024, 768)
     const row = document.createElement('div')

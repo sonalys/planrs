@@ -2319,19 +2319,20 @@ tr.property-editing td {
 }
 
 .page-section-dropzone.active {
-  height: 28px;
+  height: 16px;
 }
 
 .page-section-dropzone.active::before {
   content: '';
   position: absolute;
-  top: 13px;
+  top: 50%;
   right: 0;
   left: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+  transform: translateY(-50%);
 }
 
 .page-block-drag,
@@ -3659,19 +3660,20 @@ tr.property-editing td {
 }
 
 .check-slot.active {
-  height: 22px;
+  height: 12px;
 }
 
 .check-slot.active::before {
   content: '';
   position: absolute;
-  top: 10px;
+  top: 50%;
   right: 0;
   left: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+  transform: translateY(-50%);
 }
 
 .check-row {

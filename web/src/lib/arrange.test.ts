@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeMoveOffset, arrangeSelectionOffset } from './arrange'
-
+import {
+  arrangeMoveOffset,
+  arrangeSelectionOffset,
+  nearestDropCenter,
+} from './arrange'
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
 }
@@ -55,5 +58,20 @@ describe('arrangeMoveOffset', () => {
     expect(
       arrangeMoveOffset(keydown({ key: 'Enter', altKey: true })),
     ).toBeNull()
+  })
+})
+
+describe('nearestDropCenter', () => {
+  it('uses only the vertical distance to pick a slot', () => {
+    const centers = [100, 200, 300]
+    expect(nearestDropCenter(centers, 95)).toBe(0)
+    expect(nearestDropCenter(centers, 160)).toBe(1)
+    expect(nearestDropCenter(centers, 260)).toBe(2)
+    expect(nearestDropCenter(centers, -40)).toBe(0)
+    expect(nearestDropCenter(centers, 900)).toBe(2)
+  })
+
+  it('falls back to the first slot when there are none', () => {
+    expect(nearestDropCenter([], 120)).toBe(0)
   })
 })

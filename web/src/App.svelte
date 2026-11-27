@@ -256,6 +256,7 @@
   import {
     arrangeMoveOffset,
     arrangeSelectionOffset,
+    nearestDropCenter,
   } from './lib/arrange'
   import {
     moveItemByOffset,
@@ -8467,6 +8468,65 @@
     dropPageSectionAt(pageSectionDropIndexAt(event, index))
   }
 
+  /* The slots below the pointer decide where a dragged block lands, so the
+     page-wide handlers only look at the vertical position. */
+  function pageSectionDropIndexAtY(clientY: number): number {
+    let index = 0
+    for (const section of pageSections) {
+      const element = document.querySelector<HTMLElement>(
+        `section[data-page-section="${CSS.escape(section.id)}"]`,
+      )
+      if (element) {
+        const rect = element.getBoundingClientRect()
+        if (clientY < rect.top + rect.height / 2) return index
+      }
+      index += 1
+    }
+    return index
+  }
+
+  function checklistDropIndexAtY(clientY: number): number | null {
+    if (!checklistDragSection) return null
+    const section = document.querySelector<HTMLElement>(
+      `section[data-page-section="${CSS.escape(checklistDragSection)}"]`,
+    )
+    const slots = section?.querySelectorAll<HTMLElement>('.check-slot')
+    if (!slots || slots.length === 0) return null
+    const centers = Array.from(slots, (slot) => {
+      const rect = slot.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    })
+    return nearestDropCenter(centers, clientY)
+  }
+
+  function handlePageDragOver(event: DragEvent): void {
+    if (!pageSectionDrag && !checklistDragKey) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    if (pageSectionDrag) {
+      pageSectionDrop = { index: pageSectionDropIndexAtY(event.clientY) }
+      return
+    }
+    const index = checklistDropIndexAtY(event.clientY)
+    if (index !== null) checklistDrop = { index }
+  }
+
+  function handlePageDrop(event: DragEvent): void {
+    if (pageSectionDrag) {
+      event.preventDefault()
+      event.stopPropagation()
+      dropPageSectionAt(
+        pageSectionDrop?.index ?? pageSectionDropIndexAtY(event.clientY),
+      )
+      return
+    }
+    if (!checklistDragKey || !checklistDragSection) return
+    event.preventDefault()
+    event.stopPropagation()
+    const index = checklistDrop?.index ?? checklistDropIndexAtY(event.clientY)
+    if (index !== null) dropChecklistSlot(event, checklistDragSection, index)
+  }
+
   async function movePageSection(
     key: PageSectionKey,
     offset: number,
@@ -13901,7 +13961,7 @@
     ></button>
   {/if}
 
-  <main class="main">
+  <main class="main" ondragover={handlePageDragOver} ondrop={handlePageDrop}>
     <Topbar
       {mobileSidebarOpen}
       {breadcrumbItems}
