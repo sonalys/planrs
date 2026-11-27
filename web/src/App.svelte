@@ -13239,17 +13239,22 @@
   {/if}
 {/snippet}
 
-{#snippet pageSectionDeleteButton(key: PageSectionKey)}
+{#snippet pageSectionArrangeChrome(key: PageSectionKey)}
   {#if pageReorderMode && pageCanWrite}
-    <button
-      type="button"
-      class="page-block-arrange-delete"
-      title="Delete section"
-      aria-label="Delete section"
-      onclick={() => confirmRemoveSection(key)}
-    >
-      {@render trashIcon()}
-    </button>
+    {#if arrangeActiveSection === key}
+      <div class="page-block-arrange-frame" aria-hidden="true"></div>
+    {/if}
+    <div class="page-block-rail-right">
+      <button
+        type="button"
+        class="page-block-arrange-delete"
+        title="Delete section"
+        aria-label="Delete section"
+        onclick={() => confirmRemoveSection(key)}
+      >
+        {@render trashIcon()}
+      </button>
+    </div>
   {/if}
 {/snippet}
 
@@ -14398,16 +14403,6 @@
                       ↑/↓ selects a section, Alt+↑/↓ moves it.
                     </span>
                   </span>
-                  <span
-                    class="page-reorder-target"
-                    title={arrangeActiveEntry
-                      ? pageSectionLabel(arrangeActiveEntry)
-                      : ''}
-                  >
-                    {arrangeActiveEntry
-                      ? pageSectionLabel(arrangeActiveEntry)
-                      : 'Choose a section'}
-                  </span>
                   <div class="page-reorder-actions">
                     {#if arrangeActiveEntry?.type === 'view'}
                       <button
@@ -14537,7 +14532,7 @@
                       editorPanel={checklistEntryEditorPanel}
                     />
                 </div>
-                {@render pageSectionDeleteButton(section.id)}
+                {@render pageSectionArrangeChrome(section.id)}
                 </section>
               {:else if section.type === 'view'}
                 <section
@@ -14565,7 +14560,7 @@
                       error={viewTableError}
                     />
                   </div>
-                  {@render pageSectionDeleteButton(section.id)}
+                  {@render pageSectionArrangeChrome(section.id)}
                 </section>
               {:else if section.type === 'table'}
                 <section
@@ -14611,7 +14606,7 @@
                   </div>
                   {@render tableColumnEditorPanel()}
                   {@render tableCellSetupPanel()}
-                  {@render pageSectionDeleteButton(section.id)}
+                  {@render pageSectionArrangeChrome(section.id)}
                 </section>
               {:else if section.type === 'heading'}
                 {@const headingLevel = section.level ?? 2}
@@ -14754,7 +14749,7 @@
                       {/if}
                     </div>
                   </div>
-                  {@render pageSectionDeleteButton(section.id)}
+                  {@render pageSectionArrangeChrome(section.id)}
                 </section>
               {:else}
                 <section
@@ -14822,7 +14817,7 @@
                     {/await}
                   </div>
                   </div>
-                  {@render pageSectionDeleteButton(section.id)}
+                  {@render pageSectionArrangeChrome(section.id)}
                 </section>
               {/if}
               {#if newSectionAfterKey === section.id && !pageReorderMode}
