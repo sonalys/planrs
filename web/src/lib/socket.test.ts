@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId } from './ids'
 import { DocumentSocket } from './socket'
 import { referenceSection, type PageReference } from './references'
-import { snapshotFromState } from './offline'
+import {
+  cacheLocalUpdate,
+  newUpdateKey,
+  readPendingUpdates,
+  snapshotFromState,
+} from './offline'
 import { indexTreeOf, indexStateWithFolder } from '../test/crdtFixtures'
 import { renameResolvedFolders, treeStructureKey } from './indexTree'
 import { resolveFolderTree } from './folders'
@@ -364,6 +369,112 @@ describe('document sockets', () => {
         document_id: target,
         update: 'BQYH',
       })
+    })
+  })
+
+  it('replays a pending offline update when write access is still present', async () => {
+    const indexId = documentId('0190a000-0000-7000-8000-000000000210')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(indexId, newUpdateKey(), rename.update)
+
+    open(
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => true,
+      }),
+    )
+
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: indexId,
+      scope: 'stream',
+      last_event_id: 0,
+    })
+    transport.receiveBinary(binaryFrame(indexId, rename.initial))
+
+    await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
+    const [frame] = transport.binaryFrames()
+    expect([...frame.subarray(0, 16)]).toEqual([...documentIdBytes(indexId)])
+    expect([...frame.subarray(16)]).toEqual([...rename.update])
+  })
+
+  it('holds queued offline updates when the fresh access snapshot is read-only', async () => {
+    const indexId = documentId('0190a000-0000-7000-8000-000000000211')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(indexId, newUpdateKey(), rename.update)
+
+    // The client reconnects with a pending edit from when it had write
+    // access, but the socket now reports the authoritative read-only grant.
+    const socket = open(
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => false,
+      }),
+    )
+
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: indexId,
+      scope: 'stream',
+      last_event_id: 0,
+    })
+    transport.receiveBinary(binaryFrame(indexId, rename.initial))
+
+    await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(transport.binaryFrames()).toHaveLength(0)
+    // The edit stays durable so it can sync if write access is restored; it is
+    // not silently replayed under an outdated authorization decision.
+    expect(await readPendingUpdates(indexId)).toHaveLength(1)
+  })
+
+  it('surfaces a rejected stale write and drops the document subscription', async () => {
+    const indexId = documentId('0190a000-0000-7000-8000-000000000212')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    const errors: string[] = []
+    const statuses: string[] = []
+    const socket = open(
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => true,
+        onError(message) {
+          errors.push(message)
+        },
+        onStatus(status, detail) {
+          statuses.push(`${status}:${detail ?? ''}`)
+        },
+      }),
+    )
+
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: indexId,
+      scope: 'stream',
+      last_event_id: 0,
+    })
+    transport.receiveBinary(binaryFrame(indexId, rename.initial))
+    await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
+
+    socket.sendUpdate(rename.update)
+    await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
+
+    transport.receiveJSON({
+      type: 'error',
+      document_id: indexId,
+      message: 'Forbidden',
+    })
+
+    await vi.waitFor(() => {
+      expect(errors).toContain('Forbidden')
+      expect(
+        statuses.some(
+          (status) =>
+            status === 'closed:The document is no longer available',
+        ),
+      ).toBe(true)
     })
   })
 

@@ -3652,7 +3652,7 @@ async fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crdt::CrdtDocument;
+    use crate::crdt::{CrdtDocument, SetSection};
     use crate::{
         adapters::repository::{
             InMemoryAccessRepository, InMemoryDocumentRepository, InMemorySessionRepository,
@@ -3754,6 +3754,32 @@ mod tests {
             .document
             .snapshot()
             .unwrap()
+    }
+
+    /// Builds the incremental update an offline client would queue locally:
+    /// it is based on the last state the client saw, before any authorization
+    /// change, and only touches the page title.
+    async fn queued_title_update(
+        state: &AppState,
+        document_id: DocumentId,
+        value: &str,
+    ) -> Vec<u8> {
+        let mut document = state
+            .dependencies
+            .document_repository
+            .load_document(document_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let before = document.state_vector();
+        document
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!(value),
+            })
+            .unwrap();
+        document.encode_state_since(&before)
     }
 
     fn text_with_reference(section_id: &str, target_id: &str, label: &str) -> Value {
@@ -5553,6 +5579,159 @@ mod tests {
         assert_eq!(
             expect_error(&mut socket).await["message"],
             json!("Subscribe to the document before sending commands")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Original"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Shared page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+
+        // Bob edits while authorized, but disconnects before the edit reaches
+        // the server. The queued update below is exactly what the local-first
+        // client would replay on reconnect.
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let _initial = subscribe_stream(&mut socket, page.id).await;
+        let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
+        socket.close(None).await.unwrap();
+
+        // The admin downgrades Bob while his socket is gone, so no
+        // access_changed event can correct his stale local authorization.
+        let admin = admin_principal(admin_id);
+        ServerWorkspaceBackend {
+            state: &server.state,
+            principal: &admin,
+        }
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+
+        // On reconnect the client still sends its queued write before applying
+        // the fresh read-only snapshot. The server must validate against the
+        // current relations and reject it.
+        let mut socket = server.connect(&bob_token).await;
+        let _initial = subscribe_stream(&mut socket, page.id).await;
+        send_binary_frame(&mut socket, page.id, &offline_update).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
+        );
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Original")),
+            "a stale offline write must not be persisted"
+        );
+
+        // The same socket still allows reads and reports the authoritative
+        // value, so the client can roll its optimistic state back.
+        send_json(
+            &mut socket,
+            json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+        )
+        .await;
+        let section = next_text_of_type(&mut socket, "section").await;
+        assert_eq!(section["value"], json!("Original"));
+
+        // Regranting editor lets a later reconnect apply the same pending
+        // update; the rejection only reflects the authorization at write time.
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let _initial = subscribe_stream(&mut socket, page.id).await;
+        send_binary_frame(&mut socket, page.id, &offline_update).await;
+        let _update = receive_binary(&mut socket).await;
+        assert_eq!(
+            server.snapshot_section(page.id, "title").await,
+            Some(json!("Offline edit"))
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_rejects_queued_offline_update_after_access_revocation() {
+        let server = TestServer::start().await;
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": "workspace",
+                "title": "Shared page"
+            }))
+            .await;
+        seed_page_shape(&server.state, page.id, "Original").await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+
+        let mut socket = server.connect(&bob_token).await;
+        consume_initial_access(&mut socket).await;
+        let _initial = subscribe_stream(&mut socket, page.id).await;
+        let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
+        socket.close(None).await.unwrap();
+
+        let admin = admin_principal(admin_id);
+        ServerWorkspaceBackend {
+            state: &server.state,
+            principal: &admin,
+        }
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+        })
+        .await
+        .unwrap();
+
+        // Without read access the subscription itself is denied, so a queued
+        // update can never be applied.
+        let mut socket = server.connect(&bob_token).await;
+        let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+        assert_eq!(denied["type"], json!("error"));
+        assert_eq!(denied["message"], json!("Document not found"));
+
+        send_binary_frame(&mut socket, page.id, &offline_update).await;
+        assert_eq!(
+            expect_error(&mut socket).await["message"],
+            json!("Forbidden")
         );
         assert_eq!(
             server.snapshot_section(page.id, "title").await,

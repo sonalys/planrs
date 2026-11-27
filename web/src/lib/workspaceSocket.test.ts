@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, userId } from './ids'
 import {
   enqueueMutation,
+  readMutations,
   readObjectRelationsCache,
   updateObjectRelationsCache,
 } from './workspaceQueue'
@@ -14,6 +15,7 @@ vi.mock('./workspaceCore', () => ({
   workspaceCoreRelations: vi.fn(async () => []),
 }))
 
+import { ApiError } from './api'
 import { graphqlRequest } from './graphql'
 import { WorkspaceClient } from './workspaceSocket'
 import { workspaceCoreRelations } from './workspaceCore'
@@ -91,5 +93,76 @@ describe('WorkspaceClient object relations', () => {
     })
 
     expect(readObjectRelationsCache('document', doc)).toEqual([])
+  })
+})
+
+describe('WorkspaceClient relation outbox', () => {
+  it('replays an offline relation edit and clears it once accepted', async () => {
+    let online = false
+    const rejected = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onMutationRejected: rejected,
+    })
+
+    await client.setRelation(member, 'document', doc, 'editor')
+    expect(readMutations()).toHaveLength(1)
+
+    online = true
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({ setRelation: true })
+    await client.flushMutations()
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readMutations()).toEqual([])
+    expect(rejected).not.toHaveBeenCalled()
+  })
+
+  it('drops an offline relation edit rejected because authorization changed', async () => {
+    let online = false
+    const rejected = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onMutationRejected: rejected,
+    })
+
+    // Queued while the client still believed it could manage sharing.
+    await client.setRelation(member, 'document', doc, 'owner')
+    expect(readMutations()).toHaveLength(1)
+
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(403, 'Unauthorized'),
+    )
+    await client.flushMutations()
+
+    // The optimistic queue entry is rolled back by being discarded; the caller
+    // then refreshes the authoritative relation snapshot.
+    expect(readMutations()).toEqual([])
+    expect(rejected).toHaveBeenCalledTimes(1)
+    expect(rejected.mock.calls[0]?.[0]).toBeInstanceOf(ApiError)
+  })
+
+  it('keeps an offline relation edit queued on a network failure', async () => {
+    let online = false
+    const rejected = vi.fn()
+    const offline = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onMutationRejected: rejected,
+      onOffline: offline,
+    })
+
+    await client.deleteRelation(member, 'document', doc)
+    expect(readMutations()).toHaveLength(1)
+
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new TypeError('Failed to fetch'),
+    )
+    await client.flushMutations()
+
+    expect(offline).toHaveBeenCalledTimes(1)
+    expect(rejected).not.toHaveBeenCalled()
+    expect(readMutations()).toHaveLength(1)
   })
 })
