@@ -824,6 +824,24 @@ const LEGACY_WORKSPACE_KEYS = [
   'indexTree',
 ]
 
+async function deleteOfflineDatabase(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return
+  if (database) {
+    try {
+      ;(await database).close()
+    } catch {
+      // The connection may already be closed or interrupted.
+    }
+    database = null
+  }
+  await new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase(DB_NAME)
+    request.onsuccess = () => resolve()
+    request.onerror = () => resolve()
+    request.onblocked = () => resolve()
+  })
+}
+
 /**
  * Drop workspace data written by older, incompatible schemas. Authentication
  * and UI preferences are preserved so the user only loses derived workspace
@@ -836,13 +854,35 @@ export async function resetLegacyWorkspaceCaches(): Promise<void> {
     localStorage.removeItem(`${JSON_PREFIX}${key}`)
   }
   localStorage.removeItem('planrs:route')
-  if (typeof indexedDB !== 'undefined') {
-    await new Promise<void>((resolve) => {
-      const request = indexedDB.deleteDatabase(DB_NAME)
-      request.onsuccess = () => resolve()
-      request.onerror = () => resolve()
-      request.onblocked = () => resolve()
-    })
-  }
+  await deleteOfflineDatabase()
   localStorage.setItem(DATA_VERSION_KEY, DATA_VERSION)
+}
+
+const WORKSPACE_RESET_KEYS = [
+  ...LEGACY_WORKSPACE_KEYS,
+  'propertyPatches',
+  'userSummaries',
+  'session',
+  'localAuth',
+]
+
+/**
+ * Drop every workspace cache on this device. Called when the server reports
+ * that onboarding has not run yet: any cached document, route, or account
+ * belongs to a previous database and must not leak into the new workspace.
+ * UI preferences such as sidebar width stay intact.
+ */
+export async function resetWorkspaceCaches(): Promise<void> {
+  if (typeof localStorage !== 'undefined') {
+    for (const key of WORKSPACE_RESET_KEYS) {
+      localStorage.removeItem(`${JSON_PREFIX}${key}`)
+    }
+    for (const prefix of ['profileActivity:', 'profileDocuments:']) {
+      for (const key of listJsonKeys(prefix)) {
+        localStorage.removeItem(`${JSON_PREFIX}${key}`)
+      }
+    }
+    localStorage.removeItem('planrs:route')
+  }
+  await deleteOfflineDatabase()
 }

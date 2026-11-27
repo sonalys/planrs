@@ -24,6 +24,7 @@ import {
   readRecentOfflineDocuments,
   removeJson,
   removePendingUpdates,
+  resetWorkspaceCaches,
   touchRecentDocument,
   writeOfflineDependencyIds,
   writeOfflineDocumentIds,
@@ -312,5 +313,25 @@ describe('effectiveOfflineDocumentIds', () => {
 
     expect(ids).toEqual(expect.arrayContaining([autoId, pinnedOnlyId]))
     expect(ids).not.toContain(excludedId)
+  })
+})
+
+describe('resetWorkspaceCaches', () => {
+  it('drops cached workspace/auth data but keeps UI preferences', async () => {
+    localStorage.clear()
+    cacheJson('documents', [{ id: 'stale' }])
+    cacheJson('session', { user_id: 'stale' })
+    cacheJson('localAuth', { username: 'stale' })
+    cacheJson('sidebarWidth', 320)
+    localStorage.setItem('planrs:route', '#/p/stale')
+
+    await resetWorkspaceCaches()
+
+    expect(readJson('documents', null)).toBeNull()
+    expect(readJson('session', null)).toBeNull()
+    expect(readJson('localAuth', null)).toBeNull()
+    expect(readJson('sidebarWidth', null)).toBe(320)
+    expect(localStorage.getItem('planrs:route')).toBeNull()
+    expect(await listCachedDocumentIds()).toEqual([])
   })
 })

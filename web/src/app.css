@@ -5596,11 +5596,16 @@ button:disabled {
 
 .settings-page-content {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 14px;
-  padding: 20px 0 0;
+  min-height: 50vh;
+  padding: 20px;
   overflow: visible;
-  background: transparent;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: var(--bg);
 }
 
 .settings-close {
@@ -6037,13 +6042,16 @@ button:disabled {
 }
 
 .you-pill {
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 9px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
 }
 
