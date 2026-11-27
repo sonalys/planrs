@@ -154,6 +154,37 @@ function pruneProfilePages(
   }
 }
 
+/**
+ * Prune the rotation and rewrite the id-only `offlineDocuments` mirror from
+ * it, so the app and the local workspace always filter the same page set.
+ * Legacy caches without a rotation prune the id list directly.
+ */
+function pruneOfflineRotation(options: PruneWorkspaceCachesOptions): void {
+  const recent = readJson<unknown>('offlineRecent', null)
+  if (!Array.isArray(recent)) {
+    pruneList(
+      'offlineDocuments',
+      (id) =>
+        typeof id === 'string' && options.keepDocumentIds.has(id),
+    )
+    return
+  }
+  const kept = recent.filter((entry) => {
+    const id =
+      entry && typeof entry === 'object'
+        ? (entry as Record<string, unknown>).id
+        : null
+    return typeof id === 'string' && options.keepDocumentIds.has(id)
+  })
+  if (kept.length === 0) removeJson('offlineRecent')
+  else if (kept.length !== recent.length) cacheJson('offlineRecent', kept)
+  const ids = kept
+    .map((entry) => (entry as Record<string, unknown>).id)
+    .filter((id): id is string => typeof id === 'string')
+  if (ids.length === 0) removeJson('offlineDocuments')
+  else cacheJson('offlineDocuments', ids)
+}
+
 function pruneRelationAndDocumentCaches(
   options: PruneWorkspaceCachesOptions,
 ): void {
@@ -169,10 +200,7 @@ function pruneRelationAndDocumentCaches(
     const id = documentIdOf(patch)
     return id !== null && keepDocumentIds.has(id)
   })
-  pruneList(
-    'offlineDocuments',
-    (id) => typeof id === 'string' && keepDocumentIds.has(id),
-  )
+  pruneOfflineRotation(options)
   pruneList('accessRelations', (relation) =>
     relationIsValid(relation, options),
   )

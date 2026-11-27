@@ -11,14 +11,25 @@
   import { CHUNK_SIZE } from './lib/chunks'
   import {
     cacheJson,
+    clampOfflineDocumentLimit,
+    forgetSyncedDocument,
     isNetworkError,
+    listCachedDocumentIds,
+    OFFLINE_DOCUMENT_LIMIT_OPTIONS,
     pendingDocumentUpdateCount,
+    pruneSyncedOfflineDocuments,
     queuePropertyPatch,
-    readCachedSnapshot,
     readCachedState,
     readJson,
+    readOfflineDocumentLimit,
+    readOfflineDocumentUsage,
     readPropertyPatches,
+    readRecentOfflineDocuments,
     removePropertyPatch,
+    touchRecentDocument,
+    writeRecentOfflineDocuments,
+    type OfflineDocumentUsage,
+    type RecentOfflineDocument,
   } from './lib/offline'
   import {
     forgetUserLocalData,
@@ -191,7 +202,13 @@
   } from './lib/tableCells'
   import { avatarColor } from './lib/avatar'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
-  import { displayValue, formatTime, logTone, updateBytes } from './lib/format'
+  import {
+    displayValue,
+    formatBytes,
+    formatTime,
+    logTone,
+    updateBytes,
+  } from './lib/format'
   import { moveItemByOffset, reorderItems } from './lib/reorder'
   import {
     checklistEntryMapping,
@@ -447,9 +464,13 @@
   let pageAccessCache = $state<
     Record<DocumentId, { read: boolean; write: boolean }>
   >(readJson('pageAccess', {}))
-  let offlineDocumentIds = $state<DocumentId[]>(
-    readJson<string[]>('offlineDocuments', []).filter(isDocumentId),
+  // Pages rotate through the offline cache by access time. `offlineDocuments`
+  // is still written from this list for the local workspace and WASM core.
+  let offlineRecent = $state<RecentOfflineDocument[]>(
+    readRecentOfflineDocuments(),
   )
+  let offlineDocumentIds = $derived(offlineRecent.map((entry) => entry.id))
+  let offlineLimit = $state(readOfflineDocumentLimit())
   let offlineStatus = $state<
     Record<DocumentId, 'idle' | 'caching' | 'cached' | 'error'>
   >({})
@@ -555,7 +576,16 @@
   let documentSearchQuery = $state('')
 
   let settingsOpen = $state(false)
-  let settingsTab = $state<'user' | 'users'>('user')
+  let settingsTab = $state<'user' | 'users' | 'offline'>('user')
+  let offlineStorage = $state<OfflineDocumentUsage[]>([])
+  let offlineStorageLoading = $state(false)
+  let offlineStorageError = $state('')
+  let offlineStorageNotice = $state('')
+  let offlineStorageQuota = $state<{
+    usage: number
+    quota: number
+  } | null>(null)
+  let offlineStorageBusy = $state<string | null>(null)
   // Keep the last member list so the share dialog still lists people offline.
   let managedUsers = $state<UserSummary[]>(
     readJson<UserSummary[]>('userSummaries', []),
@@ -748,18 +778,51 @@
     selectedId ? offlineDocumentIds.includes(selectedId) : false,
   )
   let selectedOfflineStatus = $derived(
-    selectedId ? (offlineStatus[selectedId] ?? 'idle') : 'idle',
+    selectedId
+      ? (offlineStatus[selectedId] ??
+          (selectedOffline ? 'cached' : 'idle'))
+      : 'idle',
   )
   let selectedOfflineLabel = $derived(
     !selectedOffline
       ? networkOnline
-        ? 'Save page for offline use'
-        : 'Reconnect to save this page offline'
+        ? 'Will be available offline after it loads'
+        : 'Not cached for offline use'
       : selectedOfflineStatus === 'caching'
         ? 'Saving page for offline use…'
         : selectedOfflineStatus === 'error'
-          ? 'Offline copy failed. Click to remove.'
-          : 'Available offline. Click to remove.',
+          ? 'Offline copy failed; open the page again when online'
+          : session
+            ? 'Available offline · Manage offline pages'
+            : 'Available offline',
+  )
+  let offlineStorageRows = $derived.by(() => {
+    const access = new Map<string, number>(
+      offlineRecent.map((entry) => [entry.id, entry.accessedAt]),
+    )
+    return [...offlineStorage]
+      .map((entry) => ({
+        ...entry,
+        accessedAt: access.get(entry.id) ?? entry.updatedAt,
+        inRotation: access.has(entry.id),
+        isIndex: entry.id === indexId,
+        title:
+          entry.id === indexId
+            ? 'Workspace index'
+            : isDocumentId(entry.id)
+              ? pageTitle(entry.id)
+              : entry.id,
+      }))
+      .sort((left, right) => right.accessedAt - left.accessedAt)
+  })
+  let offlineStoragePageCount = $derived(
+    offlineStorage.filter((entry) => entry.id !== indexId).length,
+  )
+  let offlineStorageBytes = $derived(
+    offlineStorage.reduce(
+      (total, entry) => total + entry.stateBytes + entry.pendingBytes,
+      0,
+    ),
   )
   let propertiesOpen = $state(readJson<boolean>('propertiesOpen', true))
   let pageProperties = $derived.by(() => {
@@ -1719,8 +1782,8 @@
   /**
    * Persist the exact authorization context used for offline reads: the
    * authoritative relation list plus the document/ancestor metadata needed by
-   * the WASM model. Selecting documents narrows this snapshot; with no
-   * selection we keep every page that has already been cached.
+   * the WASM model. The rotating offline set narrows this snapshot; with an
+   * empty rotation we keep every page that has already been cached.
    */
   function persistOfflineAccess(
     relations: AccessRelation[] = accessRelations,
@@ -1784,8 +1847,8 @@
   }
 
   /**
-   * When an offline set exists, only selected pages (and the ancestors needed
-   * to resolve inheritance) are exposed while disconnected.
+   * While disconnected, expose only the rotating offline set (and the
+   * ancestors needed to resolve inheritance).
    */
   function offlineFilteredDocuments(
     cached: DocumentSummary[],
@@ -1796,65 +1859,95 @@
     return cached.filter((document) => keep.has(document.id))
   }
 
-  function toggleOfflineDocument(id: DocumentId): void {
-    const next = offlineDocumentIds.includes(id)
-      ? offlineDocumentIds.filter((item) => item !== id)
-      : [...offlineDocumentIds, id]
-    offlineDocumentIds = next
-    cacheJson('offlineDocuments', next)
+  /**
+   * Keep the last opened pages available offline. Opening a page moves it to
+   * the newest end of the rotation; the oldest pages are evicted once the
+   * configured limit is exceeded.
+   */
+  function recordOfflineAccess(id: DocumentId): void {
+    offlineRecent = touchRecentDocument(offlineRecent, id)
+    writeRecentOfflineDocuments(offlineRecent)
     persistOfflineAccess()
-    if (next.includes(id) && networkOnline) {
-      void prefetchOfflineDocuments([id])
-    }
+    void readCachedState(id)
+      .then((state) => {
+        offlineStatus = { ...offlineStatus, [id]: state ? 'cached' : 'error' }
+      })
+      .catch(() => {
+        offlineStatus = { ...offlineStatus, [id]: 'error' }
+      })
+    void trimOfflineRotation()
   }
 
-  function toggleSelectedOffline(): void {
-    const id = selectedId
-    if (!id) return
-    if (!selectedOffline && !networkOnline) {
-      showNotice('Reconnect to save this page for offline use.')
-      return
-    }
-    toggleOfflineDocument(id)
-  }
+  let offlineTrimPromise: Promise<void> | null = null
 
-  function collectReferenceIds(
-    value: unknown,
-    out: Set<DocumentId> = new Set(),
-  ): Set<DocumentId> {
-    if (Array.isArray(value)) {
-      for (const item of value) collectReferenceIds(item, out)
-      return out
-    }
-    if (!value || typeof value !== 'object') return out
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      if (
-        (key === '$ref' || key === 'targetId') &&
-        typeof item === 'string' &&
-        item.trim() !== ''
-      ) {
-        const id = tryDocumentId(item.trim())
-        if (id) out.add(id)
-      } else {
-        collectReferenceIds(item, out)
+  async function trimOfflineRotation(): Promise<void> {
+    if (offlineTrimPromise) return offlineTrimPromise
+    offlineTrimPromise = (async () => {
+      if (offlineRecent.length <= offlineLimit) return
+      const candidates = [...offlineRecent].sort(
+        (left, right) => left.accessedAt - right.accessedAt,
+      )
+      const evictedIds = new Set<DocumentId>()
+      for (const entry of candidates) {
+        if (offlineRecent.length - evictedIds.size <= offlineLimit) break
+        if (entry.id === selectedId || entry.id === indexId) continue
+        // Skip pages that were touched again while older candidates were
+        // being evicted.
+        if (
+          offlineRecent.find((current) => current.id === entry.id)
+            ?.accessedAt !== entry.accessedAt
+        ) {
+          continue
+        }
+        // Never drop a page with local edits that have not reached the server.
+        if (await forgetSyncedDocument(entry.id)) evictedIds.add(entry.id)
       }
-    }
-    return out
+      if (evictedIds.size === 0) return
+      offlineRecent = offlineRecent.filter(
+        (entry) => !evictedIds.has(entry.id),
+      )
+      writeRecentOfflineDocuments(offlineRecent)
+      const nextStatus = { ...offlineStatus }
+      for (const id of evictedIds) delete nextStatus[id]
+      offlineStatus = nextStatus
+      persistOfflineAccess()
+      if (settingsOpen && settingsTab === 'offline') {
+        void loadOfflineStorage()
+      }
+    })().finally(() => {
+      offlineTrimPromise = null
+    })
+    return offlineTrimPromise
+  }
+
+  function setOfflineLimit(value: unknown): void {
+    const next = clampOfflineDocumentLimit(value)
+    offlineLimit = next
+    cacheJson('offlineLimit', next)
+    void trimOfflineRotation()
   }
 
   /**
-   * Download the selected pages (and their direct references) into
-   * IndexedDB. Sequential on purpose: a burst of full-state downloads would
-   * compete with the editor's own socket.
+   * Re-download recently opened pages that are missing from IndexedDB, for
+   * example after the browser reclaimed storage or the user cleared site data.
    */
-  async function prefetchOfflineDocuments(
-    ids: DocumentId[] = offlineDocumentIds,
-  ): Promise<void> {
+  async function warmOfflineCache(): Promise<void> {
+    if (!networkOnline || offlineRecent.length === 0) return
+    const cached = new Set(await listCachedDocumentIds())
+    const missing = offlineRecent
+      .map((entry) => entry.id)
+      .filter((id) => !cached.has(id))
+    if (missing.length > 0) await prefetchOfflineDocuments(missing)
+  }
+
+  /**
+   * Download pages into IndexedDB. Sequential on purpose: a burst of
+   * full-state downloads would compete with the editor's own socket.
+   */
+  async function prefetchOfflineDocuments(ids: DocumentId[]): Promise<void> {
     if (!networkOnline || ids.length === 0) return
-    const queue = [...ids]
     const seen = new Set<DocumentId>()
-    while (queue.length > 0 && seen.size < 250) {
-      const id = queue.shift()!
+    for (const id of ids) {
       if (seen.has(id)) continue
       seen.add(id)
       offlineStatus = { ...offlineStatus, [id]: 'caching' }
@@ -1867,12 +1960,6 @@
         socket.connect()
         await socket.waitForInitial(20_000)
         offlineStatus = { ...offlineStatus, [id]: 'cached' }
-        const snapshot = await readCachedSnapshot(id)
-        if (snapshot) {
-          for (const ref of collectReferenceIds(snapshot)) {
-            if (!seen.has(ref) && !queue.includes(ref)) queue.push(ref)
-          }
-        }
       } catch {
         offlineStatus = { ...offlineStatus, [id]: 'error' }
       } finally {
@@ -1880,6 +1967,115 @@
       }
     }
     persistOfflineAccess()
+  }
+
+  async function loadOfflineStorage(): Promise<void> {
+    if (offlineStorageLoading) return
+    offlineStorageLoading = true
+    offlineStorageError = ''
+    try {
+      offlineStorage = await readOfflineDocumentUsage()
+      const manager =
+        typeof navigator === 'undefined' ? null : navigator.storage
+      if (manager?.estimate) {
+        const estimate = await manager.estimate()
+        offlineStorageQuota = {
+          usage: estimate.usage ?? 0,
+          quota: estimate.quota ?? 0,
+        }
+      }
+    } catch (error) {
+      offlineStorageError = errorText(error)
+    } finally {
+      offlineStorageLoading = false
+    }
+  }
+
+  async function removeOfflinePage(id: string): Promise<void> {
+    if (!isDocumentId(id) || id === indexId) return
+    offlineStorageBusy = id
+    offlineStorageNotice = ''
+    offlineStorageError = ''
+    try {
+      if (!(await forgetSyncedDocument(id))) {
+        offlineStorageNotice =
+          'That page has unsynced edits and stays cached until they sync.'
+        return
+      }
+      offlineRecent = offlineRecent.filter((entry) => entry.id !== id)
+      writeRecentOfflineDocuments(offlineRecent)
+      const nextStatus = { ...offlineStatus }
+      delete nextStatus[id]
+      offlineStatus = nextStatus
+      persistOfflineAccess()
+      await loadOfflineStorage()
+      offlineStorageNotice = 'Removed the offline copy.'
+    } catch (error) {
+      offlineStorageError = errorText(error)
+    } finally {
+      offlineStorageBusy = null
+    }
+  }
+
+  /** Drop cached documents that are no longer part of the rotation. */
+  async function pruneUnusedOfflinePages(): Promise<void> {
+    offlineStorageBusy = 'prune'
+    offlineStorageNotice = ''
+    offlineStorageError = ''
+    try {
+      const keep = new Set<string>(offlineDocumentIds)
+      if (indexId) keep.add(indexId)
+      const removed = await pruneSyncedOfflineDocuments(keep)
+      await loadOfflineStorage()
+      offlineStorageNotice =
+        removed.length > 0
+          ? `Removed ${removed.length} unused offline ${
+              removed.length === 1 ? 'copy' : 'copies'
+            }.`
+          : 'Every cached page is part of the rotation.'
+    } catch (error) {
+      offlineStorageError = errorText(error)
+    } finally {
+      offlineStorageBusy = null
+    }
+  }
+
+  async function clearOfflinePages(): Promise<void> {
+    offlineStorageBusy = 'clear'
+    offlineStorageError = ''
+    offlineStorageNotice = ''
+    try {
+      const keep = new Set<string>()
+      // The workspace index is not a page; keep its state for offline boot.
+      if (indexId) keep.add(indexId)
+      // Unsynced documents are retained by the safe prune.
+      await pruneSyncedOfflineDocuments(keep)
+      const cached = new Set(await listCachedDocumentIds())
+      offlineRecent = offlineRecent.filter((entry) => cached.has(entry.id))
+      writeRecentOfflineDocuments(offlineRecent)
+      offlineStatus = {}
+      persistOfflineAccess()
+      await loadOfflineStorage()
+      const keptPages = [...cached].filter((id) => id !== indexId).length
+      offlineStorageNotice =
+        keptPages > 0
+          ? `Cleared offline pages; kept ${keptPages} with unsynced edits.`
+          : 'Offline pages cleared.'
+    } catch (error) {
+      offlineStorageError = errorText(error)
+    } finally {
+      offlineStorageBusy = null
+    }
+  }
+
+  function confirmClearOfflinePages(): void {
+    requestConfirm({
+      title: 'Clear offline pages?',
+      message:
+        'Cached page copies will be removed from this device. Pages with unsynced edits stay so no work is lost.',
+      confirmLabel: 'Clear offline pages',
+      action: clearOfflinePages,
+    })
   }
 
   function documentSummary(documentId: DocumentId): DocumentSummary | null {
@@ -3512,6 +3708,7 @@
       createCollaboration(initial, token, nextSocket)
       initialLoaded = true
       refreshSnapshot()
+      recordOfflineAccess(id)
     } catch (error) {
       if (token !== connectToken) return
       editorError = errorText(error)
@@ -8462,7 +8659,7 @@
     await loadTrash()
   }
 
-  function openSettings(tab: 'user' | 'users' = 'user'): void {
+  function openSettings(tab: 'user' | 'users' | 'offline' = 'user'): void {
     if (!session) return
     mobileSidebarOpen = false
     trashOpen = false
@@ -8473,8 +8670,12 @@
     passwordError = ''
     profilePassword = ''
     profilePasswordConfirm = ''
+    offlineStorageError = ''
+    offlineStorageNotice = ''
     if (settingsTab === 'user') {
       profileUsername = session?.username ?? ''
+    } else if (settingsTab === 'offline') {
+      void loadOfflineStorage()
     } else {
       void loadUsers()
     }
@@ -9990,6 +10191,7 @@
       await connectIndex(documentId(indexInfo.id))
       void loadTrash()
       void cleanupDanglingWorkspaceData()
+      void warmOfflineCache()
     } catch (error) {
       indexError = errorText(error)
     }
@@ -10055,9 +10257,10 @@
         keepDocumentIds.has(id),
       ),
     ) as Record<DocumentId, { read: boolean; write: boolean }>
-    offlineDocumentIds = offlineDocumentIds.filter((id) =>
-      keepDocumentIds.has(id),
+    offlineRecent = offlineRecent.filter((entry) =>
+      keepDocumentIds.has(entry.id),
     )
+    writeRecentOfflineDocuments(offlineRecent)
     offlineAccessMetas = offlineAccessMetas.filter((meta) =>
       keepDocumentIds.has(meta.id),
     )
@@ -10223,12 +10426,14 @@
       await refreshAccessRelations(true)
       await flushQueuedProperties()
       await resolvePageTree(true)
+      await warmOfflineCache()
     })()
   }
 
   function handleBrowserOffline(): void {
     networkOnline = false
-    // Honor the user's offline set as soon as the connection drops.
+    // Restrict the sidebar to the rotating offline set as soon as the
+    // connection drops.
     documents = filterReadableDocuments(offlineFilteredDocuments(documents))
     rebuildAccessControl()
   }
@@ -11755,11 +11960,11 @@
               class="icon-button borderless offline-toggle"
               class:active={selectedOffline}
               class:error={selectedOffline && selectedOfflineStatus === 'error'}
-              disabled={selectedOfflineStatus === 'caching'}
+              class:caching={selectedOfflineStatus === 'caching'}
               title={selectedOfflineLabel}
               aria-label={selectedOfflineLabel}
-              aria-pressed={selectedOffline}
-              onclick={toggleSelectedOffline}
+              disabled={!session}
+              onclick={session ? () => openSettings('offline') : undefined}
             >
               {@render offlineIcon(selectedOffline)}
             </button>
@@ -13166,6 +13371,20 @@
       >
         User
       </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={settingsTab === 'offline'}
+        class:active={settingsTab === 'offline'}
+        onclick={() => {
+          settingsTab = 'offline'
+          offlineStorageError = ''
+          offlineStorageNotice = ''
+          void loadOfflineStorage()
+        }}
+      >
+        Offline
+      </button>
       {#if isAdmin}
         <button
           type="button"
@@ -13331,6 +13550,152 @@
               user keeps document history.
             </p>
           {/if}
+        </section>
+      {:else if settingsTab === 'offline'}
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Offline pages</h3>
+              <p class="muted small">
+                Recently opened pages stay on this device, up to your limit.
+              </p>
+            </div>
+            <button
+              class="secondary small"
+              onclick={() => void loadOfflineStorage()}
+              disabled={offlineStorageLoading}
+            >
+              {offlineStorageLoading ? 'Checking…' : 'Refresh'}
+            </button>
+          </div>
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span>Pages cached</span>
+              <strong>{offlineStoragePageCount}</strong>
+            </div>
+            <div class="settings-row">
+              <span>Offline data</span>
+              <strong>{formatBytes(offlineStorageBytes)}</strong>
+            </div>
+            {#if offlineStorageQuota && offlineStorageQuota.quota > 0}
+              <div class="settings-row">
+                <span>Site storage</span>
+                <strong>
+                  {formatBytes(offlineStorageQuota.usage)} of {formatBytes(
+                    offlineStorageQuota.quota,
+                  )}
+                </strong>
+              </div>
+            {/if}
+          </div>
+          <label class="settings-limit">
+            Keep the last
+            <select
+              value={offlineLimit}
+              onchange={(event) => setOfflineLimit(event.currentTarget.value)}
+            >
+              {#each OFFLINE_DOCUMENT_LIMIT_OPTIONS as option}
+                <option value={option}>{option} pages</option>
+              {/each}
+              {#if !(OFFLINE_DOCUMENT_LIMIT_OPTIONS as readonly number[]).includes(offlineLimit)}
+                <option value={offlineLimit}>{offlineLimit} pages</option>
+              {/if}
+            </select>
+            offline
+          </label>
+          <p class="muted small">
+            Pages with unsynced edits stay until they reach the server. The
+            workspace index is kept so offline startup still works.
+          </p>
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Cached pages</h3>
+              <p class="muted small">Most recently opened first.</p>
+            </div>
+            <button
+              class="secondary small"
+              onclick={() => void pruneUnusedOfflinePages()}
+              disabled={offlineStorageBusy !== null}
+            >
+              {offlineStorageBusy === 'prune' ? 'Pruning…' : 'Prune unused'}
+            </button>
+          </div>
+          {#if offlineStorageError}
+            <p class="error small" role="alert">{offlineStorageError}</p>
+          {/if}
+          {#if offlineStorageNotice}
+            <p class="muted small" role="status" aria-live="polite">
+              {offlineStorageNotice}
+            </p>
+          {/if}
+          {#if offlineStorageLoading}
+            <p class="muted small">Checking local storage…</p>
+          {:else if offlineStorageRows.length === 0}
+            <p class="settings-empty">No pages cached offline yet.</p>
+          {:else}
+            <ul class="offline-pages">
+              {#each offlineStorageRows as entry (entry.id)}
+                <li class="offline-page-row">
+                  <div class="offline-page-info">
+                    <span class="offline-page-title">{entry.title}</span>
+                    <span class="offline-page-meta">
+                      <span>
+                        {formatBytes(entry.stateBytes + entry.pendingBytes)}
+                      </span>
+                      {#if entry.pendingCount > 0}
+                        <span class="settings-status">
+                          {entry.pendingCount} unsynced
+                        </span>
+                      {:else if entry.isIndex}
+                        <span>Kept for offline startup</span>
+                      {:else if entry.inRotation}
+                        <span>
+                          Last opened {formatTime(
+                            new Date(entry.accessedAt).toISOString(),
+                          )}
+                        </span>
+                      {:else}
+                        <span>Not in rotation</span>
+                      {/if}
+                    </span>
+                  </div>
+                  {#if !entry.isIndex}
+                    <button
+                      class="secondary small"
+                      disabled={offlineStorageBusy !== null}
+                      aria-label={`Remove offline copy of ${entry.title}`}
+                      onclick={() => void removeOfflinePage(entry.id)}
+                    >
+                      {offlineStorageBusy === entry.id ? 'Removing…' : 'Remove'}
+                    </button>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Clear offline copies</h3>
+              <p class="muted small">
+                Pages with unsynced edits are kept so no work is lost.
+              </p>
+            </div>
+            <button
+              class="secondary small danger-text"
+              onclick={confirmClearOfflinePages}
+              disabled={offlineStorageBusy !== null}
+            >
+              {offlineStorageBusy === 'clear'
+                ? 'Clearing…'
+                : 'Clear offline pages'}
+            </button>
+          </div>
         </section>
       {:else if isAdmin}
         <section class="card settings-card">

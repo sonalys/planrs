@@ -80,6 +80,10 @@ describe('pruneWorkspaceCaches', () => {
       [staleId]: { read: false, write: false },
     })
     cacheJson('offlineDocuments', [keepId, staleId])
+    cacheJson('offlineRecent', [
+      { id: keepId, accessedAt: 1 },
+      { id: staleId, accessedAt: 2 },
+    ])
     queuePropertyPatch(keepId, { title: 'Kept page' })
     queuePropertyPatch(staleId, { title: 'Gone page' })
 
@@ -93,6 +97,9 @@ describe('pruneWorkspaceCaches', () => {
       [keepId]: { read: true, write: true },
     })
     expect(readJson('offlineDocuments', [])).toEqual([keepId])
+    expect(readJson('offlineRecent', [])).toEqual([
+      { id: keepId, accessedAt: 1 },
+    ])
     expect(readPropertyPatches().map((patch) => patch.id)).toEqual([keepId])
   })
 
@@ -263,5 +270,28 @@ describe('forgetUserLocalData', () => {
     expect(readObjectRelationsCache('document', keepId)).toEqual([
       relation(activeUser, 'document', keepId, 'owner'),
     ])
+  })
+})
+
+describe('offline rotation cleanup', () => {
+  it('rewrites the id mirror from the pruned rotation', async () => {
+    const keepId = documentId('0190a000-0000-7000-8000-000000000431')
+    const staleId = documentId('0190a000-0000-7000-8000-000000000432')
+    const orphanId = documentId('0190a000-0000-7000-8000-000000000433')
+    cacheJson('offlineRecent', [
+      { id: keepId, accessedAt: 1 },
+      { id: staleId, accessedAt: 2 },
+    ])
+    cacheJson('offlineDocuments', [staleId, orphanId])
+
+    await pruneWorkspaceCaches({
+      keepDocumentIds: new Set([keepId]),
+      folderKeys: new Set([WORKSPACE]),
+    })
+
+    expect(readJson('offlineRecent', [])).toEqual([
+      { id: keepId, accessedAt: 1 },
+    ])
+    expect(readJson('offlineDocuments', [])).toEqual([keepId])
   })
 })

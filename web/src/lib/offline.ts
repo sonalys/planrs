@@ -1,4 +1,4 @@
-import type { DocumentId } from './ids'
+import { isDocumentId, type DocumentId } from './ids'
 import type { Snapshot } from './types'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 
@@ -17,6 +17,32 @@ const PENDING = 'pending'
 const WORKSPACE_CORE = 'workspaceCore'
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const JSON_PREFIX = 'planrs:offline:'
+
+/**
+ * Pages opened on this device rotate through a fixed-size offline cache.
+ * `offlineRecent` keeps the access order used to evict the oldest pages;
+ * `offlineDocuments` mirrors the ids for the local workspace and core, which
+ * only need the current set.
+ */
+const OFFLINE_RECENT_KEY = 'offlineRecent'
+const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
+const OFFLINE_LIMIT_KEY = 'offlineLimit'
+
+const DEFAULT_OFFLINE_DOCUMENT_LIMIT = 30
+export const OFFLINE_DOCUMENT_LIMIT_OPTIONS = [10, 25, 30, 50, 100] as const
+
+export interface RecentOfflineDocument {
+  id: DocumentId
+  accessedAt: number
+}
+
+export interface OfflineDocumentUsage {
+  id: string
+  stateBytes: number
+  pendingCount: number
+  pendingBytes: number
+  updatedAt: number
+}
 
 export interface PendingUpdate {
   key: string
@@ -353,24 +379,6 @@ export function removePendingUpdates(
   return withLock(id, () => deleteRecords(PENDING, keys))
 }
 
-export async function readCachedSnapshot(
-  id: string,
-): Promise<Snapshot | null> {
-  const state = await readCachedState(id)
-  if (!state) return null
-  // A reload can happen before the coalesced state write lands. Local edits are
-  // still durable in the pending queue, so fold them back in before reading.
-  const pending = await readPendingUpdates(id)
-  const merged =
-    pending.length > 0
-      ? await mergedState(
-          state,
-          pending.map((entry) => entry.update),
-        )
-      : state
-  return snapshotFromState(merged)
-}
-
 export async function snapshotFromState(state: Uint8Array): Promise<Snapshot> {
   await initWasm()
   const document = new WasmCrdtDocument()
@@ -422,6 +430,125 @@ export function listJsonKeys(prefix = ''): string[] {
   return keys
 }
 
+export function clampOfflineDocumentLimit(value: unknown): number {
+  const numeric = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(numeric)) return DEFAULT_OFFLINE_DOCUMENT_LIMIT
+  return Math.max(1, Math.min(500, Math.floor(numeric)))
+}
+
+export function readOfflineDocumentLimit(): number {
+  return clampOfflineDocumentLimit(
+    readJson<unknown>(OFFLINE_LIMIT_KEY, DEFAULT_OFFLINE_DOCUMENT_LIMIT),
+  )
+}
+
+function recentDocumentEntry(
+  value: unknown,
+): RecentOfflineDocument | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  if (!isDocumentId(record.id)) return null
+  const accessedAt =
+    typeof record.accessedAt === 'number' && Number.isFinite(record.accessedAt)
+      ? record.accessedAt
+      : 0
+  return { id: record.id, accessedAt }
+}
+
+/**
+ * Load the rotating offline set. Older releases stored an explicit pin list in
+ * `offlineDocuments`; migrate it in access order on first read so previously
+ * pinned pages are not lost.
+ */
+export function readRecentOfflineDocuments(): RecentOfflineDocument[] {
+  const stored = readJson<unknown>(OFFLINE_RECENT_KEY, null)
+  if (Array.isArray(stored)) {
+    const byId = new Map<DocumentId, RecentOfflineDocument>()
+    for (const entry of stored.map(recentDocumentEntry)) {
+      if (entry) byId.set(entry.id, entry)
+    }
+    return [...byId.values()].sort(
+      (left, right) => left.accessedAt - right.accessedAt,
+    )
+  }
+
+  const legacy = readJson<unknown>(OFFLINE_DOCUMENTS_KEY, null)
+  if (!Array.isArray(legacy)) return []
+  const ids = legacy.filter(isDocumentId)
+  if (ids.length === 0) return []
+  const now = Date.now()
+  const entries = ids
+    .map((id, index) => ({
+      id,
+      accessedAt: now - (ids.length - index) * 1_000,
+    }))
+    .slice(-readOfflineDocumentLimit())
+  writeRecentOfflineDocuments(entries)
+  return entries
+}
+
+export function writeRecentOfflineDocuments(
+  entries: readonly RecentOfflineDocument[],
+): void {
+  cacheJson(OFFLINE_RECENT_KEY, entries)
+  // The local workspace and WASM core still read the id-only list.
+  cacheJson(
+    OFFLINE_DOCUMENTS_KEY,
+    entries.map((entry) => entry.id),
+  )
+}
+
+/** Move a page to the most-recent end of the rotation. */
+export function touchRecentDocument(
+  entries: readonly RecentOfflineDocument[],
+  id: DocumentId,
+  accessedAt = Date.now(),
+): RecentOfflineDocument[] {
+  return [...entries.filter((entry) => entry.id !== id), { id, accessedAt }]
+}
+
+/** Size of each page's CRDT state and unsynced update queue. */
+export async function readOfflineDocumentUsage(): Promise<
+  OfflineDocumentUsage[]
+> {
+  if (typeof indexedDB === 'undefined') return []
+  const db = await openDatabase()
+  return await new Promise<OfflineDocumentUsage[]>((resolve, reject) => {
+    const transaction = db.transaction([DOCUMENTS, PENDING], 'readonly')
+    const states = transaction.objectStore(DOCUMENTS).getAll()
+    const pending = transaction.objectStore(PENDING).getAll()
+    transaction.oncomplete = () => {
+      const usage = new Map<string, OfflineDocumentUsage>()
+      for (const record of states.result as DocumentRecord[]) {
+        usage.set(record.id, {
+          id: record.id,
+          stateBytes: record.state?.byteLength ?? 0,
+          pendingCount: 0,
+          pendingBytes: 0,
+          updatedAt: record.updatedAt ?? 0,
+        })
+      }
+      for (const update of pending.result as PendingUpdate[]) {
+        const entry = usage.get(update.id) ?? {
+          id: update.id,
+          stateBytes: 0,
+          pendingCount: 0,
+          pendingBytes: 0,
+          updatedAt: update.createdAt ?? 0,
+        }
+        entry.pendingCount += 1
+        entry.pendingBytes += update.update?.byteLength ?? 0
+        usage.set(update.id, entry)
+      }
+      resolve([...usage.values()])
+    }
+    transaction.onerror = () =>
+      reject(transaction.error ?? new Error('Offline usage read failed'))
+    transaction.onabort = () =>
+      reject(transaction.error ?? new Error('Offline usage read aborted'))
+  })
+}
+
 /** Ids of documents whose CRDT state is persisted in IndexedDB. */
 export async function listCachedDocumentIds(): Promise<string[]> {
   if (typeof indexedDB === 'undefined') return []
@@ -441,30 +568,60 @@ export async function listCachedDocumentIds(): Promise<string[]> {
 }
 
 /**
- * Drop every trace of a document that no longer exists on the server. Pending
- * local updates are discarded too: replaying them would only resurrect writes
- * for a document the user can no longer read.
+ * Remove a document's cached state and pending updates. With `keepPending`,
+ * abort before deleting anything when unsynced updates still exist.
  */
-export async function forgetDocument(id: string): Promise<void> {
-  stateCache.delete(id)
-  const timer = stateWriteTimers.get(id)
-  if (timer) {
-    clearTimeout(timer)
-    stateWriteTimers.delete(id)
+async function removeCachedDocument(
+  id: string,
+  keepPending: boolean,
+): Promise<boolean> {
+  const clearMemory = () => {
+    stateCache.delete(id)
+    const timer = stateWriteTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      stateWriteTimers.delete(id)
+    }
   }
-  if (typeof indexedDB === 'undefined') return
+  if (typeof indexedDB === 'undefined') {
+    clearMemory()
+    return true
+  }
   try {
-    await withLock(id, async () => {
+    return await withLock(id, async () => {
       const pending = await readPendingRaw(id)
+      // Rotation eviction must never discard an unsynced local edit. Check
+      // inside the document lock so a concurrent edit cannot slip in between.
+      if (keepPending && pending.length > 0) return false
+      clearMemory()
       await deleteRecords(
         PENDING,
         pending.map((entry) => entry.key),
       )
       await deleteRecords(DOCUMENTS, [id])
+      return true
     })
   } catch {
     // Offline storage is best-effort; a failed delete is retried next cleanup.
+    return false
   }
+}
+
+/**
+ * Drop every trace of a document that no longer exists on the server. Pending
+ * local updates are discarded too: replaying them would only resurrect writes
+ * for a document the user can no longer read.
+ */
+export async function forgetDocument(id: string): Promise<void> {
+  await removeCachedDocument(id, false)
+}
+
+/**
+ * Drop a cached document only when it has no unsynced updates. Returns false
+ * when the document was kept because local edits still need to sync.
+ */
+export function forgetSyncedDocument(id: string): Promise<boolean> {
+  return removeCachedDocument(id, true)
 }
 
 /** Remove cached documents absent from `keep` and return the removed ids. */
@@ -474,6 +631,23 @@ export async function pruneOfflineDocuments(
   const cached = await listCachedDocumentIds()
   const removed = cached.filter((id) => !keep.has(id))
   await Promise.all(removed.map((id) => forgetDocument(id)))
+  return removed
+}
+
+/**
+ * Prune like `pruneOfflineDocuments`, but keep any document that still has
+ * unsynced updates. Used by the offline storage UI so pruning never loses
+ * local work.
+ */
+export async function pruneSyncedOfflineDocuments(
+  keep: ReadonlySet<string>,
+): Promise<string[]> {
+  const cached = await listCachedDocumentIds()
+  const candidates = cached.filter((id) => !keep.has(id))
+  const removed: string[] = []
+  for (const id of candidates) {
+    if (await forgetSyncedDocument(id)) removed.push(id)
+  }
   return removed
 }
 
@@ -527,6 +701,7 @@ const LEGACY_WORKSPACE_KEYS = [
   'accessRelations',
   'offlineAccess',
   'offlineDocuments',
+  'offlineRecent',
   'pageAccess',
   'indexId',
   'indexTitle',
