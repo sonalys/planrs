@@ -23,6 +23,7 @@ describe('installTouchDrag', () => {
     for (const cleanup of cleanups.splice(0)) cleanup()
     document.body.replaceChildren()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it('drives the existing HTML5 drag handlers from a touch pointer', () => {
@@ -92,6 +93,102 @@ describe('installTouchDrag', () => {
     document.dispatchEvent(pointerEvent('pointermove', 10, 20))
     expect(dragStart).toHaveBeenCalledOnce()
     document.dispatchEvent(pointerEvent('pointerup', 10, 20))
+  })
+
+  it('starts a hold drag from inside an editor', () => {
+    vi.useFakeTimers()
+    const row = document.createElement('div')
+    row.dataset.touchDrag = 'hold'
+    const editor = document.createElement('div')
+    editor.contentEditable = 'true'
+    row.append(editor)
+    document.body.append(row)
+    const dragStart = vi.fn()
+    row.addEventListener('dragstart', dragStart)
+
+    const originalElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => document.body
+    cleanups.push(installTouchDrag())
+    cleanups.push(() => {
+      document.elementFromPoint = originalElementFromPoint
+    })
+
+    editor.dispatchEvent(pointerEvent('pointerdown', 10, 10))
+    vi.advanceTimersByTime(320)
+    expect(dragStart).not.toHaveBeenCalled()
+
+    document.dispatchEvent(pointerEvent('pointermove', 10, 20))
+    expect(dragStart).toHaveBeenCalledOnce()
+
+    document.dispatchEvent(pointerEvent('pointerup', 10, 20))
+  })
+
+  it('does not start a hold drag from an ignored control', () => {
+    vi.useFakeTimers()
+    const row = document.createElement('div')
+    row.dataset.touchDrag = 'hold'
+    const remove = document.createElement('button')
+    remove.dataset.touchDragIgnore = ''
+    row.append(remove)
+    document.body.append(row)
+    const dragStart = vi.fn()
+    row.addEventListener('dragstart', dragStart)
+    cleanups.push(installTouchDrag())
+
+    remove.dispatchEvent(pointerEvent('pointerdown', 10, 10))
+    vi.advanceTimersByTime(320)
+    document.dispatchEvent(pointerEvent('pointermove', 10, 20))
+
+    expect(dragStart).not.toHaveBeenCalled()
+  })
+
+  it('auto-scrolls a drag container when the pointer rests near an edge', () => {
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    Object.defineProperty(scroller, 'clientHeight', { value: 100 })
+    Object.defineProperty(scroller, 'scrollHeight', { value: 500 })
+    scroller.getBoundingClientRect = () =>
+      ({
+        top: 0,
+        bottom: 100,
+        left: 0,
+        right: 100,
+        width: 100,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect
+    const handle = document.createElement('div')
+    handle.draggable = true
+    handle.dataset.touchDrag = 'immediate'
+    scroller.append(handle)
+    document.body.append(scroller)
+
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback)
+      return frames.length
+    })
+    const cancel = vi.fn()
+    vi.stubGlobal('cancelAnimationFrame', cancel)
+
+    const originalElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => document.body
+    cleanups.push(installTouchDrag())
+    cleanups.push(() => {
+      document.elementFromPoint = originalElementFromPoint
+    })
+
+    handle.dispatchEvent(pointerEvent('pointerdown', 10, 95))
+    document.dispatchEvent(pointerEvent('pointermove', 10, 95))
+
+    expect(frames).toHaveLength(1)
+    frames.shift()?.(0)
+    expect(scroller.scrollTop).toBeGreaterThan(0)
+
+    document.dispatchEvent(pointerEvent('pointerup', 10, 95))
+    expect(cancel).toHaveBeenCalled()
   })
 
   it('does not drop onto the drag source itself', () => {

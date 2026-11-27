@@ -60,7 +60,7 @@
     onDragEnd: () => void
     onDragOver: (event: DragEvent, key: string) => void
     onDrop: (event: DragEvent, key: string) => void
-    onHandleKeydown: (event: KeyboardEvent, key: string) => void
+    onReorderKeydown: (event: KeyboardEvent, key: string) => void
     editorPanel: Snippet
   }
 
@@ -99,7 +99,7 @@
     onDragEnd,
     onDragOver,
     onDrop,
-    onHandleKeydown,
+    onReorderKeydown,
     editorPanel,
   }: Props = $props()
 
@@ -160,18 +160,42 @@
         selectionKey && item.label !== REDACTED_REFERENCE
           ? (remoteSelections[selectionKey] ?? [])
           : []}
+      <!-- The row is a touch-only drag source so desktop text selection stays
+           native; desktop reorders with Alt+↑/↓. It is also a focus fallback
+           after a keyboard reorder; the editor inside stays the primary focus
+           target. -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div
         class="check-row"
         role="listitem"
         data-checklist-key={item.key}
+        data-checklist-target={item.targetId}
+        data-touch-drag={itemCanWrite(item) && canWriteSource()
+          ? 'hold'
+          : undefined}
+        tabindex="-1"
         class:done={item.done}
         class:redacted={item.label === REDACTED_REFERENCE}
         class:dragging={dragKey === item.key}
         class:drop-before={drop?.key === item.key && !drop.after}
         class:drop-after={drop?.key === item.key && drop.after}
         title={item.label === REDACTED_REFERENCE ? REDACTED_REASON : item.error}
+        ondragstart={(event) => onDragStart(event, item.key)}
+        ondragend={onDragEnd}
         ondragover={(event) => onDragOver(event, item.key)}
         ondrop={(event) => onDrop(event, item.key)}
+        onkeydown={(event) => {
+          if (
+            !event.altKey ||
+            (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+          ) {
+            return
+          }
+          event.preventDefault()
+          event.stopPropagation()
+          onReorderKeydown(event, item.key)
+        }}
       >
         <input
           type="checkbox"
@@ -237,6 +261,7 @@
             type="button"
             class="row-action check-entry-props"
             class:active={editor?.mode === 'edit' && editor.key === item.key}
+            data-touch-drag-ignore
             title="Edit entry"
             aria-label="Edit entry"
             onclick={() => onEdit(item)}
@@ -245,27 +270,12 @@
           </button>
           <button
             class="row-action"
+            data-touch-drag-ignore
             title="Remove item"
             aria-label="Remove checklist item"
             onclick={() => onRemove(item)}
           >
             <Icon name="trash" />
-          </button>
-        {/if}
-        {#if itemCanWrite(item) && canWriteSource()}
-          <button
-            type="button"
-            class="check-drag"
-            draggable="true"
-            data-touch-drag="immediate"
-            data-checklist-handle={item.targetId}
-            title="Drag to reorder (Alt+↑/↓)"
-            aria-label="Reorder checklist item"
-            ondragstart={(event) => onDragStart(event, item.key)}
-            ondragend={onDragEnd}
-            onkeydown={(event) => onHandleKeydown(event, item.key)}
-          >
-            <Icon name="grip" />
           </button>
         {/if}
       </div>

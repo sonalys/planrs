@@ -65,7 +65,6 @@
   import Icon from './lib/Icon.svelte'
   import SidebarMenuButton from './lib/SidebarMenuButton.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
-  import SectionActionsMenu from './lib/SectionActionsMenu.svelte'
   import ShareDialog from './lib/ShareDialog.svelte'
   import RemoteTextSelection from './lib/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
@@ -764,8 +763,13 @@
     key: string
     after: boolean
   } | null>(null)
+  let pendingChecklistReorderFocus = $state<{
+    targetId: string
+    key: string
+  } | null>(null)
   let pageSectionDrag = $state<PageSectionKey | null>(null)
   let pageSectionDrop = $state<{ index: number } | null>(null)
+  let pageReorderMode = $state(false)
   let newSectionAfterKey = $state<PageSectionKey | null>(null)
   let newSectionDraft = createDraft('')
   let newSectionMenuIndex = $state(0)
@@ -3915,6 +3919,32 @@
     })
   })
 
+  $effect(() => {
+    // Leave layout mode when the page can no longer be edited or has no
+    // sections left to arrange.
+    if (!pageReorderMode) return
+    if (!pageCanWrite || pageSections.length === 0) pageReorderMode = false
+  })
+
+  $effect(() => {
+    // Linked checklists update from another document's socket. Wait for the
+    // moved row to reappear (its key includes the new index) before restoring
+    // focus, otherwise the re-render would drop it.
+    const pending = pendingChecklistReorderFocus
+    if (!pending) return
+    const ready = checklistItems.some(
+      (item) => item.key === pending.key && item.targetId === pending.targetId,
+    )
+    if (!ready) return
+    pendingChecklistReorderFocus = null
+    void tick().then(() => {
+      const row = document.querySelector<HTMLElement>(
+        `[data-checklist-target="${CSS.escape(pending.targetId)}"]`,
+      )
+      if (row && !row.contains(document.activeElement)) row.focus()
+    })
+  })
+
   let workspaceCacheTimer: ReturnType<typeof setTimeout> | null = null
   $effect(() => {
     const cachedDocuments = documents
@@ -4326,7 +4356,11 @@
     showRawSnapshot = false
     titleDraft.value = ''
     titleEditing = false
-    if (selectedId !== id) focusedSectionKey = null
+    if (selectedId !== id) {
+      focusedSectionKey = null
+      pageReorderMode = false
+      pendingChecklistReorderFocus = null
+    }
     selectedId = id
     mode = kind
     connectionStatus = 'connecting'
@@ -5602,7 +5636,16 @@
     column: TableColumnConfig,
   ): void {
     if (event.target !== event.currentTarget) return
-    if (event.altKey) return
+    if (event.altKey) {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault()
+        void moveTableColumn(column.id, event.key === 'ArrowLeft' ? -1 : 1)
+      }
+      return
+    }
 
     if (event.ctrlKey || event.metaKey) {
       if (event.key === 'c' || event.key === 'C') {
@@ -6413,12 +6456,6 @@
     )
     if (!columns) return
     await saveTableConfig({ ...tableConfig, columns })
-    await tick()
-    document
-      .querySelector<HTMLElement>(
-        `[data-table-column-drag="${CSS.escape(columnId)}"]`,
-      )
-      ?.focus()
   }
 
   function beginTableColumnDrag(
@@ -6486,7 +6523,7 @@
     void saveTableConfig({ ...tableConfig, columns })
   }
 
-  function handleTableColumnHandleKeydown(
+  function handleTableColumnReorderKeydown(
     event: KeyboardEvent,
     columnId: ColumnId,
   ): void {
@@ -6508,12 +6545,6 @@
     )
     if (!rows) return
     await saveTableConfig({ ...tableConfig, rows })
-    await tick()
-    document
-      .querySelector<HTMLElement>(
-        `[data-table-row-drag="${CSS.escape(rowRef)}"]`,
-      )
-      ?.focus()
   }
 
   function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
@@ -6572,16 +6603,6 @@
     )
     if (!rows) return
     void saveTableConfig({ ...tableConfig, rows })
-  }
-
-  function handleTableRowHandleKeydown(
-    event: KeyboardEvent,
-    rowRef: TableRowKey,
-  ): void {
-    if (!event.altKey) return
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-    event.preventDefault()
-    void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
   }
 
   function openTableCellSetup(
@@ -6887,14 +6908,16 @@
       return
     }
     if (checklistSourceId) {
+      const sourceIndex = linkedChecklistAnnotations.findIndex(
+        (annotation, index) => `linked:${index}:${annotation.$ref}` === sourceKey,
+      )
+      const targetIndex = linkedChecklistAnnotations.findIndex(
+        (annotation, index) => `linked:${index}:${annotation.$ref}` === targetKey,
+      )
       const items = reorderItems(
         linkedChecklistAnnotations,
-        linkedChecklistAnnotations.findIndex(
-          (annotation) => `linked:${annotation.$ref}` === sourceKey,
-        ),
-        linkedChecklistAnnotations.findIndex(
-          (annotation) => `linked:${annotation.$ref}` === targetKey,
-        ),
+        sourceIndex,
+        targetIndex,
         after,
       )
       if (!items) return
@@ -6959,23 +6982,48 @@
       showWarning('You have read-only access to this checklist.')
       return
     }
-    const index = checklistRefs.findIndex((item) => item.key === key)
-    const targetId = checklistRefs[index]?.annotation.$ref
-    const items = moveItemByOffset(
-      checklistRefs.map((item) => item.annotation),
-      index,
-      offset,
-    )
-    if (!items || targetId === undefined) return
-    applySectionValues([['checklist', items]])
-    await tick()
-    const handle = document.querySelector<HTMLElement>(
-      `[data-checklist-handle="${CSS.escape(targetId)}"]`,
-    )
-    handle?.focus()
+    const targetId = checklistItems.find((item) => item.key === key)?.targetId
+    if (targetId === undefined) return
+    if (checklistSourceId) {
+      const index = linkedChecklistAnnotations.findIndex(
+        (_, itemIndex) => `linked:${itemIndex}:${targetId}` === key,
+      )
+      const moved = linkedChecklistAnnotations[index]
+      const items = moveItemByOffset(
+        linkedChecklistAnnotations,
+        index,
+        offset,
+      )
+      if (!items || moved === undefined) return
+      await updateLinkedChecklistArray(items)
+      const newIndex = items.indexOf(moved)
+      if (newIndex >= 0) {
+        pendingChecklistReorderFocus = {
+          targetId,
+          key: `linked:${newIndex}:${targetId}`,
+        }
+      }
+    } else {
+      const index = checklistRefs.findIndex((item) => item.key === key)
+      const moved = checklistRefs[index]?.annotation
+      const items = moveItemByOffset(
+        checklistRefs.map((item) => item.annotation),
+        index,
+        offset,
+      )
+      if (!items || moved === undefined) return
+      applySectionValues([['checklist', items]])
+      const newIndex = items.indexOf(moved)
+      if (newIndex >= 0) {
+        pendingChecklistReorderFocus = {
+          targetId,
+          key: referenceKey('checklist', newIndex, moved),
+        }
+      }
+    }
   }
 
-  function handleChecklistHandleKeydown(
+  function handleChecklistReorderKeydown(
     event: KeyboardEvent,
     key: string,
   ): void {
@@ -8225,6 +8273,12 @@
     })
   }
 
+  function togglePageReorderMode(): void {
+    if (!requirePageWrite()) return
+    pageReorderMode = !pageReorderMode
+    if (!pageReorderMode) endPageSectionDrag()
+  }
+
   function beginPageSectionDrag(
     event: DragEvent,
     key: PageSectionKey,
@@ -8923,6 +8977,8 @@
     }
     selectedId = null
     focusedSectionKey = null
+    pageReorderMode = false
+    pendingChecklistReorderFocus = null
     crdt = null
     initialLoaded = false
     pageActivity = null
@@ -12333,25 +12389,12 @@
       {#if pageCanWrite}
         <button
           type="button"
-          class="table-column-drag"
-          draggable="true"
-          data-touch-drag="immediate"
-          data-table-column-drag={column.id}
-          title={`Reorder column ${column.name} (Alt+←/→)`}
-          aria-label={`Reorder column ${column.name}`}
-          ondragstart={(event) => beginTableColumnDrag(event, column.id)}
-          ondragend={endTableColumnDrag}
-          onkeydown={(event) =>
-            handleTableColumnHandleKeydown(event, column.id)}
-        >
-          {@render gripIcon()}
-        </button>
-        <button
-          type="button"
           class="table-column-button"
           data-table-column={column.id}
           title="Edit column"
           aria-label={`Edit column ${column.name}`}
+          onkeydown={(event) =>
+            handleTableColumnReorderKeydown(event, column.id)}
           onclick={() => openEditTableColumn(column)}
         >
           <span class="table-column-name">{column.name}</span>
@@ -12371,6 +12414,7 @@
         type="button"
         class="table-column-handle"
         data-table-column-handle={columnIndex}
+        data-touch-drag-ignore
         title="Add column here"
         aria-label={`Add column after ${column.name}`}
         onclick={() =>
@@ -12403,24 +12447,11 @@
 {#snippet tableActionsSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
   {@const row = context.row.original}
   {#if pageCanWrite}
-    <button
-      type="button"
-      class="table-row-drag table-row-drag-outside"
-      draggable="true"
-      data-touch-drag="immediate"
-      data-table-row-drag={row.$ref}
-      title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
-      aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
-      ondragstart={(event) => beginTableRowDrag(event, row.$ref)}
-      ondragend={endTableRowDrag}
-      onkeydown={(event) => handleTableRowHandleKeydown(event, row.$ref)}
-    >
-      {@render gripIcon()}
-    </button>
     <div class="table-row-tools">
       <button
         type="button"
         class="row-action table-row-delete"
+        data-touch-drag-ignore
         title="Remove row"
         aria-label="Remove table row"
         onclick={() => void removeTableRow(row)}
@@ -12999,25 +13030,49 @@
 
 {#snippet clipIcon()}<Icon name="clip" />{/snippet}
 
-{#snippet pageSectionActions(
+{#snippet pageSectionModeActions(
   key: PageSectionKey,
   showViewLink = false,
 )}
-  {@const focusKey = pageSectionFocusKey(key)}
-  <SectionActionsMenu
-    focusKey={focusKey ?? ''}
-    viewLinkKey={key}
-    {showViewLink}
-    canWrite={pageCanWrite}
-    onViewLink={() => {
-      const id = trySectionId(key)
-      if (id) openViewSourceEditor(id)
-    }}
-    onCopyLink={() => {
-      if (focusKey) copySectionLink(focusKey)
-    }}
-    onRemove={() => confirmRemoveSection(key)}
-  />
+  {#if pageReorderMode}
+    {@const focusKey = pageSectionFocusKey(key)}
+    <div class="page-block-mode-toolbar">
+      {#if showViewLink}
+        <button
+          type="button"
+          class="page-block-mode-action"
+          title="Change linked source"
+          aria-label="Change linked source"
+          onclick={() => {
+            const id = trySectionId(key)
+            if (id) openViewSourceEditor(id)
+          }}
+        >
+          <Icon name="clip" />
+        </button>
+      {/if}
+      {#if focusKey}
+        <button
+          type="button"
+          class="page-block-mode-action"
+          title="Copy link to this section"
+          aria-label="Copy link to this section"
+          onclick={() => copySectionLink(focusKey)}
+        >
+          <Icon name="copy" />
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="page-block-mode-action page-block-mode-delete"
+        title="Delete section"
+        aria-label="Delete section"
+        onclick={() => confirmRemoveSection(key)}
+      >
+        <Icon name="trash" />
+      </button>
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet pageSectionRail(key: PageSectionKey)}
@@ -13030,6 +13085,7 @@
         draggable="true"
         data-touch-drag="immediate"
         data-page-block-handle={key}
+        tabindex={pageReorderMode ? 0 : -1}
         title={`Reorder ${pageSectionLabel(key)} (Alt+↑/↓)`}
         aria-label={`Reorder ${pageSectionLabel(key)}`}
         ondragstart={(event) => beginPageSectionDrag(event, key)}
@@ -13115,6 +13171,11 @@
       }
       if (settingsOpen) {
         closeSettings()
+        return
+      }
+      if (pageReorderMode) {
+        pageReorderMode = false
+        endPageSectionDrag()
         return
       }
       devToolsOpen = false
@@ -14224,7 +14285,7 @@
         class:toc-visible={tocAvailable}
         class:toc-open={tocAvailable && tocOpen}
       >
-      <article class="page">
+      <article class="page" class:reordering={pageReorderMode}>
         {#if initialLoaded}
           <PageTitle
             value={titleDraft.value}
@@ -14285,6 +14346,17 @@
               </span>
             {:else if !pageCanWrite}
               <span class="muted">Read-only</span>
+            {/if}
+            {#if isTemplatePage && pageCanWrite && pageSections.length > 0}
+              <button
+                type="button"
+                class="page-reorder-toggle"
+                aria-pressed={pageReorderMode}
+                onclick={togglePageReorderMode}
+              >
+                {@render gripIcon()}
+                <span>{pageReorderMode ? 'Done arranging' : 'Arrange sections'}</span>
+              </button>
             {/if}
           </div>
 
@@ -14565,6 +14637,27 @@
           {/if}
 
           {#if isTemplatePage}
+            {#if pageReorderMode}
+              <div
+                class="page-reorder-bar"
+                role="region"
+                aria-label="Section arrangement"
+              >
+                <span class="page-reorder-hint">
+                  Drag a section by its grip.
+                  <span class="muted page-reorder-keys">
+                    Alt+↑/↓ also moves sections.
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  class="secondary small page-reorder-done"
+                  onclick={togglePageReorderMode}
+                >
+                  Done
+                </button>
+              </div>
+            {/if}
             {#each pageSections as section, index (section.id)}
               {@render pageSectionDropzone(index)}
               {#if section.type === 'checklist' ||
@@ -14637,12 +14730,12 @@
                       onDragOver={(event, key) =>
                         dragOverChecklistRow(event, key)}
                       onDrop={(event, key) => dropChecklistRow(event, key)}
-                      onHandleKeydown={(event, key) =>
-                        handleChecklistHandleKeydown(event, key)}
+                      onReorderKeydown={(event, key) =>
+                        handleChecklistReorderKeydown(event, key)}
                       editorPanel={checklistEntryEditorPanel}
                     />
                 </div>
-                {@render pageSectionActions(section.id, section.type === 'view')}
+                {@render pageSectionModeActions(section.id, section.type === 'view')}
                 </section>
               {:else if section.type === 'view'}
                 <section
@@ -14669,7 +14762,7 @@
                       error={viewTableError}
                     />
                   </div>
-                  {@render pageSectionActions(section.id, section.type === 'view')}
+                  {@render pageSectionModeActions(section.id, section.type === 'view')}
                 </section>
               {:else if section.type === 'table'}
                 <section
@@ -14692,20 +14785,27 @@
                     <TableBlock
                       table={dataTable}
                       pageCanWrite={pageCanWrite}
+                      dragEnabled={pageCanWrite && tableCellEdit === null}
                       columnDrag={tableColumnDrag}
                       columnDrop={tableColumnDrop}
                       rowDrag={tableRowDrag}
                       rowDrop={tableRowDrop}
+                      onColumnDragStart={(event, columnId) =>
+                        beginTableColumnDrag(event, columnId as ColumnId)}
+                      onColumnDragEnd={endTableColumnDrag}
                       onColumnDragOver={(event, columnId) =>
                         dragOverTableColumn(event, columnId)}
                       onColumnDrop={(event, columnId) =>
                         dropTableColumn(event, columnId)}
+                      onRowDragStart={(event, rowRef) =>
+                        beginTableRowDrag(event, rowRef)}
+                      onRowDragEnd={endTableRowDrag}
                       onRowDragOver={(event, rowRef) =>
                         dragOverTableRow(event, rowRef)}
                       onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
                     />
                   </div>
-                  {@render pageSectionActions(section.id)}
+                  {@render pageSectionModeActions(section.id)}
                   {@render tableColumnEditorPanel()}
                   {@render tableCellSetupPanel()}
                 </section>
@@ -14853,7 +14953,7 @@
                       {/if}
                     </div>
                   </div>
-                  {@render pageSectionActions(section.id)}
+                  {@render pageSectionModeActions(section.id)}
                 </section>
               {:else}
                 <section
@@ -14923,7 +15023,7 @@
                     {/await}
                   </div>
                   </div>
-                  {@render pageSectionActions(section.id)}
+                  {@render pageSectionModeActions(section.id)}
                 </section>
               {/if}
               {#if newSectionAfterKey === section.id}

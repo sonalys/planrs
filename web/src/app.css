@@ -58,6 +58,10 @@ body.touch-dragging *,
   user-select: none;
 }
 
+.touch-drag-pending {
+  -webkit-touch-callout: none;
+}
+
 body.touch-dragging * {
   -webkit-touch-callout: none;
   cursor: grabbing;
@@ -1214,6 +1218,81 @@ button.folder-icon {
   font-size: 12px;
 }
 
+.page-reorder-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-top: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.page-reorder-toggle svg {
+  width: 10px;
+  height: 16px;
+}
+
+.page-reorder-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.page-reorder-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.page-reorder-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.page-reorder-bar {
+  position: sticky;
+  top: 52px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--page) 92%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.page-reorder-hint {
+  min-width: 0;
+}
+
+.page-reorder-done {
+  flex: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .page-reorder-toggle,
+  .page-reorder-done {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
+
+  .page-reorder-keys {
+    display: none;
+  }
+}
+
 .inline-user-link {
   padding: 0;
   border: 0;
@@ -1820,6 +1899,18 @@ tr.property-editing td {
   min-height: 1lh;
 }
 
+/* Reorder mode reserves a full 44px touch lane for each section grip and a
+   top action rail. */
+.page.reordering {
+  padding-left: 52px;
+}
+
+.page.reordering .page-block {
+  --rail-size: 44px;
+  --rail-gap: 8px;
+  padding-top: 52px;
+}
+
 .page-block.view-block {
   box-shadow: inset -2px 0 0 var(--accent);
   border-radius: 2px;
@@ -2101,7 +2192,7 @@ tr.property-editing td {
   min-height: 24px;
   /* The whole lane beside a section is draggable, with the grip centered in
      it. */
-  background: var(--sidebar);
+  background: transparent;
   cursor: grab;
 }
 
@@ -2120,6 +2211,22 @@ tr.property-editing td {
 .page-block-add:focus-visible {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* Reorder mode is the only place section grips are permanently visible, so
+   reading and writing keep the document width. */
+.page.reordering .page-block-drag {
+  opacity: 1;
+  min-height: 44px;
+  pointer-events: auto;
+}
+
+.page.reordering .page-block-drag:hover {
+  background: var(--hover);
+}
+
+.page.reordering .page-block-add {
+  display: none;
 }
 
 .page-block-add:hover {
@@ -2150,15 +2257,6 @@ tr.property-editing td {
   .page-block {
     --rail-size: 18px;
     --rail-gap: 4px;
-  }
-
-  .page-block::after {
-    right: -52px;
-    width: 52px;
-  }
-
-  .page-block-actions {
-    right: -22px;
   }
 }
 
@@ -3364,153 +3462,48 @@ tr.property-editing td {
 }
 
 .checklist {
-  /* Match the table row handle lane so checklist grips sit on the right and
-     line up with the section actions above them. */
-  --check-handle-gutter: 26px;
   display: flex;
   flex-direction: column;
-  width: calc(100% + var(--check-handle-gutter));
-  margin-right: calc(-1 * var(--check-handle-gutter));
-  padding-right: var(--check-handle-gutter);
 }
 
-.checklist-block {
-  --checklist-actions-clearance: 28px;
-}
-
-/* Keep the first row grip out of the section action lane. */
-.checklist-block:has(> .page-block-actions) .checklist {
-  padding-top: var(--checklist-actions-clearance);
-}
-
-@media (hover: none), (pointer: coarse) {
-  .checklist {
-    --check-handle-gutter: 36px;
-  }
-
-  .checklist-block {
-    --checklist-actions-clearance: 40px;
-  }
-}
-
-.page-block::after {
-  content: '';
+.page-block-mode-toolbar {
   position: absolute;
   top: 0;
-  right: -58px;
-  bottom: 0;
-  z-index: 0;
-  width: 58px;
-}
-
-.page-block-actions {
-  position: absolute;
-  top: 0;
-  right: -26px;
+  right: 0;
+  left: 0;
   z-index: 3;
   display: flex;
-  flex-direction: column;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  height: 44px;
 }
 
-/* An open menu must paint above the action triggers of later sections. */
-.page-block-actions.open {
-  z-index: 10;
-}
-
-.page-block-actions-trigger {
+.page-block-mode-action {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  line-height: 1;
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
 }
 
-.page-block:hover .page-block-actions-trigger,
-.page-block-actions-trigger:focus-visible,
-.page-block-actions.open .page-block-actions-trigger {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.page-block-actions-trigger:hover {
+.page-block-mode-action:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.page-block-actions-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: auto;
-  z-index: 5;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-  box-shadow: var(--shadow);
+.page-block-mode-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
-.page-block-actions-menu button {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  line-height: 1;
-  cursor: pointer;
-}
-
-.page-block-actions-menu button:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.page-block-actions-menu .page-block-remove:hover {
+.page-block-mode-delete:hover {
   color: var(--bad);
-}
-
-@media (max-width: 860px) {
-  .page-block-actions-menu {
-    left: auto;
-    right: 0;
-  }
-}
-
-/* Touch devices cannot discover a hover-only trigger. Keep the button visible
-   and give it a comfortable tap target. Narrow mouse layouts still use the
-   compact, hover-only trigger so it sits at the top of the lane. */
-@media (hover: none), (pointer: coarse) {
-  .page-block-actions {
-    right: -36px;
-  }
-
-  .page-block-actions-trigger,
-  .page-block-actions-menu button {
-    width: 36px;
-    height: 36px;
-  }
-
-  .page-block-actions-trigger {
-    opacity: 1;
-    pointer-events: auto;
-  }
 }
 
 .check-row {
@@ -3528,61 +3521,9 @@ tr.property-editing td {
   background: var(--hover);
 }
 
-.check-row.dragging {
-  opacity: 0.45;
-}
-
-.check-row.drop-before {
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.check-row.drop-after {
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-
-.check-drag {
-  position: absolute;
-  top: 0;
-  right: calc(-1 * var(--check-handle-gutter));
-  bottom: 0;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  width: var(--check-handle-gutter);
-  height: auto;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-left: 0;
-  border-radius: 0 5px 5px 0;
-  background: var(--sidebar);
-  color: var(--muted);
-  cursor: grab;
-  opacity: 0;
-  /* Keep the hidden grip hoverable so entering its gutter slot reveals it,
-     even though the pointer is outside the checklist row. */
-  pointer-events: auto;
-  touch-action: none;
-}
-
-.check-row:hover .check-drag,
-.check-row.dragging .check-drag,
-.check-drag:hover,
-.check-drag:focus-visible {
-  opacity: 1;
-}
-
-.check-drag:hover {
-  background: var(--sidebar);
-  color: var(--text);
-}
-
-.check-drag:active {
-  cursor: grabbing;
-}
-
-.check-drag:focus-visible {
+.check-row:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .check-row input[type='checkbox'] {
@@ -3732,19 +3673,8 @@ tr.property-editing td {
 }
 
 .data-table-wrap {
-  /* Match the right lane used by the section action buttons so the row grip
-     lines up with the actions above it. */
-  --row-handle-gutter: 26px;
-  width: calc(100% + var(--row-handle-gutter));
-  margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
-  padding-right: var(--row-handle-gutter);
+  margin: 6px 0;
   overflow-x: auto;
-}
-
-@media (hover: none), (pointer: coarse) {
-  .data-table-wrap {
-    --row-handle-gutter: 36px;
-  }
 }
 
 .data-table {
@@ -3831,50 +3761,6 @@ tr.property-editing td {
 
 .table-column-head {
   position: relative;
-}
-
-.table-column-drag {
-  position: absolute;
-  top: 50%;
-  left: 2px;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  cursor: grab;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.data-table thead th:hover .table-column-drag,
-.table-column-drag:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.table-column-drag:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.table-column-drag:active {
-  cursor: grabbing;
-}
-
-.table-column-drag:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.table-column-drag + .table-column-button {
-  padding-left: 22px;
 }
 
 .table-column-handle {
@@ -4058,7 +3944,7 @@ tr.property-editing td {
 }
 
 .data-table .table-tools-cell {
-  width: 54px;
+  width: 44px;
   padding: 0;
   text-align: center;
   vertical-align: middle;
@@ -4073,80 +3959,23 @@ tr.property-editing td {
   min-height: 30px;
 }
 
-.table-row-drag {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  cursor: grab;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.table-row-drag-outside {
-  position: absolute;
-  top: 0;
-  right: calc(-1 * var(--row-handle-gutter));
-  bottom: 0;
-  z-index: 3;
-  /* Sit flush against the row's right edge and span its full height, like the
-     contents tab does against the sidebar. */
-  width: var(--row-handle-gutter);
-  height: auto;
-  border: 1px solid var(--border);
-  border-left: 0;
-  border-radius: 0 5px 5px 0;
-  /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
-     even though the pointer is outside the table row. */
-  pointer-events: auto;
-}
-
-.table-row-drag-outside:hover {
-  opacity: 1;
-}
-
-.data-table tbody tr:hover .table-row-drag,
-.data-table tbody tr.dragging .table-row-drag,
-.table-row-drag:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.table-row-drag:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.table-row-drag:active {
-  cursor: grabbing;
-}
-
-.table-row-drag:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.page-block-drag,
-.table-column-drag,
-.table-row-drag {
+.page-block-drag {
   touch-action: none;
 }
 
-/* Touch devices cannot hover to reveal a block or table grip. Keep every
-   reorder handle discoverable and tappable instead. */
+/* Touch devices cannot hover to reveal a grip. Section grips wait for the
+   explicit reorder mode; rows and headers use long-press instead. */
 @media (hover: none), (pointer: coarse) {
-  .page-block-drag,
-  .check-drag,
-  .table-column-drag,
-  .table-row-drag {
-    opacity: 1;
-    pointer-events: auto;
+  .page-block-drag {
+    opacity: 0;
+    pointer-events: none;
   }
+}
+
+.check-row.touch-drag-pending,
+.data-table tbody tr.touch-drag-pending td,
+.data-table thead th.touch-drag-pending {
+  background: var(--hover);
 }
 
 .table-tools-cell .table-row-delete {
@@ -4230,7 +4059,7 @@ tr.property-editing td {
 
 .table-tools-head {
   position: relative;
-  width: 54px;
+  width: 44px;
   padding: 0;
 }
 

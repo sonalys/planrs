@@ -5,8 +5,8 @@ function rect(element: Element): DOMRect {
   return element.getBoundingClientRect()
 }
 
-describe('Page block lanes', () => {
-  it('reserves space for the rails and actions at mobile width', async () => {
+describe('Page block rails', () => {
+  it('keeps mobile section grips hidden until reorder mode', async () => {
     await page.viewport(414, 896)
     const pageElement = document.createElement('div')
     pageElement.className = 'page'
@@ -14,23 +14,55 @@ describe('Page block lanes', () => {
     block.className = 'page-block'
     const rail = document.createElement('div')
     rail.className = 'page-block-rail'
-    const actions = document.createElement('div')
-    actions.className = 'page-block-actions'
-    const trigger = document.createElement('button')
-    trigger.className = 'page-block-actions-trigger'
-    actions.append(trigger)
-    block.append(rail, actions)
+    const grip = document.createElement('button')
+    grip.className = 'page-block-drag'
+    rail.append(grip)
+    block.append(rail)
     pageElement.append(block)
     document.body.append(pageElement)
 
-    const pageRect = rect(pageElement)
-    expect(rect(rail).left).toBeGreaterThanOrEqual(pageRect.left)
-    expect(rect(actions).right).toBeLessThanOrEqual(pageRect.right)
+    expect(getComputedStyle(grip).opacity).toBe('0')
+    expect(rect(rail).left).toBeGreaterThanOrEqual(rect(pageElement).left)
+
+    pageElement.classList.add('reordering')
+
+    expect(getComputedStyle(grip).opacity).toBe('1')
+    expect(rect(grip).width).toBeGreaterThanOrEqual(44)
+    expect(rect(rail).left).toBeGreaterThanOrEqual(rect(pageElement).left)
 
     pageElement.remove()
   })
 
-  it('keeps checklist grips in the right gutter and visible on touch', async () => {
+  it('gives mode actions a full touch target', async () => {
+    await page.viewport(414, 896)
+    const action = document.createElement('button')
+    action.className = 'page-block-mode-action'
+    document.body.append(action)
+
+    expect(rect(action).width).toBeGreaterThanOrEqual(44)
+    expect(rect(action).height).toBeGreaterThanOrEqual(44)
+
+    action.remove()
+  })
+
+  it('drops the old table row grip gutter', async () => {
+    await page.viewport(414, 896)
+    const host = document.createElement('div')
+    host.style.width = '300px'
+    const wrap = document.createElement('div')
+    wrap.className = 'data-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'data-table'
+    wrap.append(table)
+    host.append(wrap)
+    document.body.append(host)
+
+    expect(Math.round(rect(wrap).width)).toBe(300)
+
+    host.remove()
+  })
+
+  it('drops the old checklist grip gutter', async () => {
     await page.viewport(414, 896)
     const host = document.createElement('div')
     host.style.width = '300px'
@@ -40,70 +72,13 @@ describe('Page block lanes', () => {
     row.className = 'check-row'
     const label = document.createElement('div')
     label.className = 'check-label-editor'
-    const handle = document.createElement('button')
-    handle.className = 'check-drag'
-    row.append(label, handle)
+    row.append(label)
     checklist.append(row)
     host.append(checklist)
     document.body.append(host)
 
-    const rowRect = rect(row)
-    const handleRect = rect(handle)
-    expect(handleRect.left).toBeGreaterThanOrEqual(rowRect.right)
-    expect(getComputedStyle(handle).opacity).toBe('1')
+    expect(Math.round(rect(checklist).width)).toBe(300)
 
     host.remove()
-  })
-
-  it('keeps the first checklist grip below the section action lane', async () => {
-    await page.viewport(414, 896)
-    const host = document.createElement('div')
-    host.style.width = '300px'
-    const block = document.createElement('section')
-    block.className = 'block checklist-block page-block'
-    const content = document.createElement('div')
-    content.className = 'page-block-content'
-    const checklist = document.createElement('div')
-    checklist.className = 'checklist'
-    const row = document.createElement('div')
-    row.className = 'check-row'
-    const handle = document.createElement('button')
-    handle.className = 'check-drag'
-    row.append(handle)
-    checklist.append(row)
-    content.append(checklist)
-    const actions = document.createElement('div')
-    actions.className = 'page-block-actions'
-    const trigger = document.createElement('button')
-    trigger.className = 'page-block-actions-trigger'
-    actions.append(trigger)
-    block.append(content, actions)
-    host.append(block)
-    document.body.append(host)
-
-    expect(rect(handle).top).toBeGreaterThanOrEqual(rect(trigger).bottom)
-
-    host.remove()
-  })
-
-  it('keeps an open actions menu above later triggers', async () => {
-    await page.viewport(414, 896)
-    const first = document.createElement('div')
-    first.className = 'page-block'
-    const openActions = document.createElement('div')
-    openActions.className = 'page-block-actions open'
-    first.append(openActions)
-    const second = document.createElement('div')
-    second.className = 'page-block'
-    const laterActions = document.createElement('div')
-    laterActions.className = 'page-block-actions'
-    second.append(laterActions)
-    document.body.append(first, second)
-
-    expect(getComputedStyle(openActions).zIndex).toBe('10')
-    expect(getComputedStyle(laterActions).zIndex).toBe('3')
-
-    first.remove()
-    second.remove()
   })
 })

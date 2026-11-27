@@ -11,12 +11,17 @@
   interface Props {
     config: TableSectionConfig
     pageCanWrite: boolean
+    dragEnabled: boolean
     columnDrag: ColumnId | null
     columnDrop: { columnId: string; after: boolean } | null
     rowDrag: TableRowKey | null
     rowDrop: { rowRef: TableRowKey; after: boolean } | null
+    onColumnDragStart: (event: DragEvent, columnId: string) => void
+    onColumnDragEnd: () => void
     onColumnDragOver: (event: DragEvent, columnId: string) => void
     onColumnDrop: (event: DragEvent, columnId: string) => void
+    onRowDragStart: (event: DragEvent, rowRef: TableRowKey) => void
+    onRowDragEnd: () => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
   }
@@ -24,12 +29,17 @@
   let {
     config,
     pageCanWrite,
+    dragEnabled,
     columnDrag,
     columnDrop,
     rowDrag,
     rowDrop,
+    onColumnDragStart,
+    onColumnDragEnd,
     onColumnDragOver,
     onColumnDrop,
+    onRowDragStart,
+    onRowDragEnd,
     onRowDragOver,
     onRowDrop,
   }: Props = $props()
@@ -56,12 +66,17 @@
 <TableBlock
   {table}
   {pageCanWrite}
+  {dragEnabled}
   {columnDrag}
   {columnDrop}
   {rowDrag}
   {rowDrop}
+  {onColumnDragStart}
+  {onColumnDragEnd}
   {onColumnDragOver}
   {onColumnDrop}
+  {onRowDragStart}
+  {onRowDragEnd}
   {onRowDragOver}
   {onRowDrop}
 />
