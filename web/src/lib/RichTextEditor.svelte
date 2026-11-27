@@ -1263,6 +1263,7 @@
   }
 
   function detectReferenceTrigger(current: Editor): void {
+    if (!current.isFocused) return
     if (referenceOpen && !referenceEditing) {
       const { from, to } = current.state.selection
       if (
@@ -1612,7 +1613,13 @@
           if (referenceOpen) {
             if (event.key === 'Escape') {
               event.preventDefault()
-              closeReferencePicker()
+              if (referenceStage === 'section') {
+                // Step back to the document list first, matching the picker's
+                // back button. Escape closes only from the root stage.
+                backToReferenceDocuments()
+              } else {
+                closeReferencePicker()
+              }
               return true
             }
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -1757,7 +1764,19 @@
         }
       },
       onFocus: () => onfocus?.(),
-      onBlur: ({ editor: current }) => onblur?.(current.getHTML()),
+      onBlur: ({ editor: current }) => {
+        onblur?.(current.getHTML())
+        // Tiptap reports a blur even when focus moves into the floating
+        // reference picker. Close only once focus has actually left the
+        // whole editor root; checklist labels and compact editors need this
+        // because their DOM blur path does not always emit focusout.
+        queueMicrotask(() => {
+          const active = document.activeElement
+          if (active instanceof Node && rootElement?.contains(active)) return
+          closeReferencePicker()
+          closeMentionPicker()
+        })
+      },
       onTransaction: () => {
         if (!syncing) revision += 1
       },

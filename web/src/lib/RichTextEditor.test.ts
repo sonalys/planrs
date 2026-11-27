@@ -193,4 +193,83 @@ describe('RichTextEditor', () => {
       expect(editorB).toHaveTextContent('Resolved title')
     })
   })
+
+  it('closes the reference picker when a compact checklist label blurs', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000096')
+    const onblur = vi.fn()
+    await setup({
+      value: '',
+      compact: true,
+      inlineOnly: true,
+      singleLine: true,
+      referenceOptions: [{ id: referenceId, title: 'Target page' }],
+      onblur,
+    })
+
+    await userEvent.keyboard('#')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+    expect(document.activeElement).toBe(outside)
+
+    await waitFor(() => expect(onblur).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Insert reference' })).toBeNull(),
+    )
+    outside.remove()
+  })
+
+  it('closes the reference picker on Escape from the document list', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000095')
+    await setup({
+      value: '',
+      compact: true,
+      inlineOnly: true,
+      singleLine: true,
+      referenceOptions: [{ id: referenceId, title: 'Target page' }],
+    })
+
+    await userEvent.keyboard('#')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Insert reference' })).toBeNull(),
+    )
+  })
+
+  it('steps back to document selection before closing on Escape', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000094')
+    await setup({
+      value: '',
+      compact: true,
+      inlineOnly: true,
+      singleLine: true,
+      referenceOptions: [{ id: referenceId, title: 'Target page' }],
+    })
+
+    await userEvent.keyboard('#')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+    await userEvent.keyboard('{Enter}')
+
+    await screen.findByRole('button', { name: '← Change' })
+    expect(screen.getByRole('dialog', { name: 'Insert reference' })).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'Search documents' })).toBeNull()
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Search documents' })).toBeTruthy(),
+    )
+    expect(screen.getByRole('dialog', { name: 'Insert reference' })).toBeTruthy()
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Insert reference' })).toBeNull(),
+    )
+  })
 })
