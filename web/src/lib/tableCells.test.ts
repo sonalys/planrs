@@ -19,6 +19,7 @@ import {
   tableCellSelectionText,
   tableCellSourceId,
   tableCellValueUnchanged,
+  tableDocValuesAfterSave,
   tableOwnedPageIds,
   tableRowBinding,
 } from './tableCells'
@@ -127,6 +128,24 @@ describe('table cell access', () => {
         },
       ),
     ).toEqual(new Set([rowPage, subscribedRowPage]))
+  })
+
+  it('keeps other row cell values when a saved snapshot is partial', () => {
+    const status = { type: 'string', value: 'In review' }
+    const due = { type: 'date', value: '2026-12-01' }
+    const next = { type: 'date', value: '2026-12-05' }
+
+    expect(
+      tableDocValuesAfterSave({ Status: status, Due: due }, null, 'Due', next),
+    ).toEqual({ Status: status, Due: next })
+    expect(
+      tableDocValuesAfterSave(
+        { Status: status, Due: due },
+        { Due: next, title: 'Release' },
+        'Due',
+        next,
+      ),
+    ).toEqual({ Status: status, Due: next, title: 'Release' })
   })
 
   it('turns fields from existing pages into page references only', () => {

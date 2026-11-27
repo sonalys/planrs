@@ -127,6 +127,12 @@
     return typeof input === 'string' ? input : String(input)
   }
 
+  /** Native date inputs only accept a complete `YYYY-MM-DD` value. */
+  function datePickerValue(input: unknown): string {
+    const raw = scalarText('date', input)
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : ''
+  }
+
   function handleTextKeydown(event: KeyboardEvent): void {
     const target = event.currentTarget as
       | HTMLInputElement
@@ -366,6 +372,35 @@
 </script>
 
 <div class="property-value-editor">
+  {#snippet datePicker(
+    input: unknown,
+    onselect: (raw: string) => void,
+    label: string,
+  )}
+    <label class="property-date-picker" title={label}>
+      <input
+        type="date"
+        value={datePickerValue(input)}
+        readonly={readOnly}
+        aria-label={label}
+        onchange={(event) => onselect(event.currentTarget.value)}
+      />
+      <span aria-hidden="true">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect x="3" y="5" width="18" height="16" rx="2" />
+          <path d="M16 3v4M8 3v4M3 11h18" />
+        </svg>
+      </span>
+    </label>
+  {/snippet}
+
   {#if showType}
     <Select
       ariaLabel="Property value type"
@@ -428,12 +463,31 @@
             disabled={readOnly}
             onchange={(value) => setListValue(index, value)}
           />
+        {:else if entry.itemType === 'date'}
+          <div class="property-date-editor">
+            <input
+              type="text"
+              value={scalarText(entry.itemType, item)}
+              readonly={readOnly}
+              placeholder="YYYY-MM-DD"
+              aria-label={`List item ${index + 1}`}
+              use:preserveTextSelection
+              onblur={(event) => setListValue(index, event.currentTarget.value)}
+              onkeydown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              }}
+            />
+            {@render datePicker(
+              item,
+              (raw) => setListValue(index, raw),
+              `Pick a date for list item ${index + 1}`,
+            )}
+          </div>
         {:else}
           <input
             type="text"
             value={scalarText(entry.itemType, item)}
             readonly={readOnly}
-            placeholder={entry.itemType === 'date' ? 'YYYY-MM-DD' : undefined}
             aria-label={`List item ${index + 1}`}
             use:preserveTextSelection
             onblur={(event) => setListValue(index, event.currentTarget.value)}
@@ -497,6 +551,20 @@
       onblur={(event) => setScalar(event.currentTarget.value)}
       onkeydown={handleTextKeydown}
     />
+  {:else if entry.type === 'date'}
+    <div class="property-date-editor">
+      <input
+        type="text"
+        value={scalarText(entry.type, entry.value)}
+        readonly={readOnly}
+        placeholder="YYYY-MM-DD"
+        aria-label="Property value"
+        use:preserveTextSelection
+        onblur={(event) => setScalar(event.currentTarget.value)}
+        onkeydown={handleTextKeydown}
+      />
+      {@render datePicker(entry.value, setScalar, 'Pick a date')}
+    </div>
   {:else if multiline && entry.type === 'string'}
     <textarea
       class="property-multiline"
@@ -513,7 +581,6 @@
       type="text"
       value={scalarText(entry.type as ListItemType, entry.value)}
       readonly={readOnly}
-      placeholder={entry.type === 'date' ? 'YYYY-MM-DD' : undefined}
       aria-label="Property value"
       use:preserveTextSelection
       onblur={(event) => setScalar(event.currentTarget.value)}

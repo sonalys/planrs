@@ -1609,6 +1609,64 @@ tr.property-editing td {
   margin-top: 5px;
 }
 
+.property-date-editor {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.property-date-editor > input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.property-date-picker {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.property-date-picker:hover,
+.property-date-picker:focus-within {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.property-date-picker input[type='date'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.property-date-picker > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.property-date-picker svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
+}
+
 .property-child-row input,
 .property-child-row select {
   flex: 1;

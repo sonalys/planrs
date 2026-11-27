@@ -225,6 +225,7 @@
     tableCellReferenceDisplay,
     tableCellSelectionText,
     tableCellValueUnchanged,
+    tableDocValuesAfterSave,
     tableOwnedPageIds,
     tableRowBinding,
     serializeTableCellClipboard,
@@ -5706,6 +5707,7 @@
     if (tableCellValueUnchanged(cell.path, existing, value, scalar)) return
     const next = tableCellNextValue(cell.path, existing, value, scalar)
     try {
+      let savedProperties: Record<string, unknown> | null = null
       await withDocumentSocket(
         cell.$ref,
         (document, socket) => {
@@ -5714,15 +5716,32 @@
             JSON.stringify(next),
           )
           if (update.length > 0) socket.sendUpdate(update)
+          try {
+            const section = JSON.parse(document.getSection('properties'))
+            if (
+              section &&
+              typeof section === 'object' &&
+              !Array.isArray(section)
+            ) {
+              savedProperties = section as Record<string, unknown>
+            }
+          } catch {
+            savedProperties = null
+          }
         },
         'properties',
       )
+      // The section event for this write can arrive with a stale projection.
+      // Keep the full properties map from the document we just edited so other
+      // cells in the same row never disappear.
       tableDocValues = {
         ...tableDocValues,
-        [cell.$ref]: {
-          ...(tableDocValues[cell.$ref] ?? {}),
-          [cell.path]: next,
-        },
+        [cell.$ref]: tableDocValuesAfterSave(
+          tableDocValues[cell.$ref],
+          savedProperties,
+          cell.path,
+          next,
+        ),
       }
       if (cell.path === 'title') {
         const title = typeof next === 'string' ? next : ''

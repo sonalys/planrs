@@ -1,16 +1,19 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PropertyValueEditor from './PropertyValueEditor.svelte'
+import PropertyValueEditorPairHarness from '../test/PropertyValueEditorPairHarness.svelte'
 
 /*
- * Requirements: dates are edited as selectable text (`YYYY-MM-DD`) rather than
- * a native date picker, including date values inside lists. The editor
- * validates and saves the text. Reference values open the same picker used by
- * rich text, so a reference can point at a page, section, or property.
+ * Requirements: dates are edited as selectable `YYYY-MM-DD` text with a native
+ * date picker beside the field, including date values inside lists. Both
+ * controls stay in sync with the committed value, and editing one item must
+ * not clear the other items. The editor validates and saves the text.
+ * Reference values open the same picker used by rich text, so a reference can
+ * point at a page, section, or property.
  */
 
 describe('PropertyValueEditor dates', () => {
-  it('uses a selectable text field instead of a native date picker', () => {
+  it('keeps a selectable text field and a date picker beside it', () => {
     render(PropertyValueEditor, {
       value: { type: 'date', value: '2026-11-26' },
       documents: [],
@@ -21,9 +24,12 @@ describe('PropertyValueEditor dates', () => {
     expect(input).toHaveAttribute('type', 'text')
     expect(input).toHaveAttribute('placeholder', 'YYYY-MM-DD')
     expect(input).toHaveValue('2026-11-26')
+    const picker = screen.getByLabelText('Pick a date')
+    expect(picker).toHaveAttribute('type', 'date')
+    expect(picker).toHaveValue('2026-11-26')
   })
 
-  it('uses text fields for dates inside lists too', () => {
+  it('uses text fields and date pickers for dates inside lists too', () => {
     render(PropertyValueEditor, {
       value: {
         type: 'list',
@@ -38,6 +44,12 @@ describe('PropertyValueEditor dates', () => {
     expect(first).toHaveAttribute('type', 'text')
     expect(first).toHaveAttribute('placeholder', 'YYYY-MM-DD')
     expect(first).toHaveValue('2026-11-26')
+    expect(
+      screen.getByLabelText('Pick a date for list item 1'),
+    ).toHaveValue('2026-11-26')
+    expect(
+      screen.getByLabelText('Pick a date for list item 2'),
+    ).toHaveValue('2026-12-01')
   })
 
   it('uses the rich text reference picker for page and property references', async () => {
@@ -123,5 +135,94 @@ describe('PropertyValueEditor dates', () => {
       type: 'date',
       value: '2026-12-01',
     })
+  })
+
+  it('keeps the text field and date picker in sync', async () => {
+    const onchange = vi.fn()
+    const { rerender } = render(PropertyValueEditor, {
+      value: { type: 'date', value: '2026-11-26' },
+      documents: [],
+      onchange,
+    })
+    const input = screen.getByRole('textbox', { name: 'Property value' })
+    const picker = screen.getByLabelText('Pick a date')
+
+    await fireEvent.change(input, { target: { value: '2026-12-01' } })
+    await fireEvent.blur(input)
+    await rerender({
+      value: { type: 'date', value: '2026-12-01' },
+      documents: [],
+      onchange,
+    })
+
+    expect(input).toHaveValue('2026-12-01')
+    expect(picker).toHaveValue('2026-12-01')
+
+    await fireEvent.change(picker, { target: { value: '2026-12-02' } })
+    await rerender({
+      value: { type: 'date', value: '2026-12-02' },
+      documents: [],
+      onchange,
+    })
+
+    expect(input).toHaveValue('2026-12-02')
+    expect(picker).toHaveValue('2026-12-02')
+  })
+
+  it('picking a date for one list item leaves the other items alone', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: {
+        type: 'list',
+        item_type: 'date',
+        value: ['2026-11-26', '2026-12-01'],
+      },
+      documents: [],
+      onchange,
+    })
+
+    const firstPicker = screen.getByLabelText('Pick a date for list item 1')
+    await fireEvent.change(
+      screen.getByLabelText('Pick a date for list item 2'),
+      { target: { value: '2026-12-05' } },
+    )
+
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'list',
+      item_type: 'date',
+      value: ['2026-11-26', '2026-12-05'],
+    })
+    expect(firstPicker).toHaveValue('2026-11-26')
+  })
+
+  it('editing one date cell does not clear the other cell', async () => {
+    const { container } = render(PropertyValueEditorPairHarness)
+    const first = within(container.querySelector('[data-cell="1"]') as HTMLElement)
+    const second = within(
+      container.querySelector('[data-cell="2"]') as HTMLElement,
+    )
+
+    expect(
+      second.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveValue('2026-12-01')
+
+    await fireEvent.change(
+      first.getByRole('textbox', { name: 'Property value' }),
+      { target: { value: '2026-12-03' } },
+    )
+    await fireEvent.blur(
+      first.getByRole('textbox', { name: 'Property value' }),
+    )
+
+    expect(
+      first.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveValue('2026-12-03')
+    expect(
+      first.getByLabelText('Pick a date'),
+    ).toHaveValue('2026-12-03')
+    expect(
+      second.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveValue('2026-12-01')
+    expect(second.getByLabelText('Pick a date')).toHaveValue('2026-12-01')
   })
 })
