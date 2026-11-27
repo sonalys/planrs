@@ -26,10 +26,13 @@ const JSON_PREFIX = 'planrs:offline:'
  */
 const OFFLINE_RECENT_KEY = 'offlineRecent'
 const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
+const OFFLINE_POLICIES_KEY = 'offlinePolicies'
 const OFFLINE_LIMIT_KEY = 'offlineLimit'
 
 const DEFAULT_OFFLINE_DOCUMENT_LIMIT = 30
 export const OFFLINE_DOCUMENT_LIMIT_OPTIONS = [10, 25, 30, 50, 100] as const
+
+export type OfflinePagePolicy = 'auto' | 'pinned' | 'excluded'
 
 export interface RecentOfflineDocument {
   id: DocumentId
@@ -442,6 +445,87 @@ export function readOfflineDocumentLimit(): number {
   )
 }
 
+export function normalizeOfflinePagePolicy(
+  value: unknown,
+): OfflinePagePolicy {
+  return value === 'pinned' || value === 'excluded' ? value : 'auto'
+}
+
+/**
+ * Per-page overrides for the rotation. Only non-default policies are stored:
+ * `auto` follows the rotation, `pinned` is always kept, and `excluded` is
+ * never kept.
+ */
+export function readOfflinePagePolicies(): Record<
+  string,
+  OfflinePagePolicy
+> {
+  const stored = readJson<unknown>(OFFLINE_POLICIES_KEY, null)
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+    return {}
+  }
+  const policies: Record<string, OfflinePagePolicy> = {}
+  for (const [id, value] of Object.entries(stored)) {
+    if (!isDocumentId(id)) continue
+    const policy = normalizeOfflinePagePolicy(value)
+    if (policy !== 'auto') policies[id] = policy
+  }
+  return policies
+}
+
+export function writeOfflinePagePolicies(
+  policies: Readonly<Record<string, OfflinePagePolicy>>,
+): void {
+  cacheJson(OFFLINE_POLICIES_KEY, policies)
+}
+
+/** The effective offline set implied by the rotation and page rules. */
+export function effectiveOfflineDocumentIds(
+  recent: readonly RecentOfflineDocument[],
+  policies: Readonly<Record<string, OfflinePagePolicy>>,
+): DocumentId[] {
+  const ids = new Set<DocumentId>()
+  for (const entry of recent) {
+    if ((policies[entry.id] ?? 'auto') !== 'excluded') ids.add(entry.id)
+  }
+  for (const [id, policy] of Object.entries(policies)) {
+    if (policy === 'pinned' && isDocumentId(id)) ids.add(id)
+  }
+  return [...ids]
+}
+
+/**
+ * Effective offline set for the local workspace. `null` means no set has been
+ * established yet, so legacy callers may fall back to every cached page. An
+ * empty array means the cache was cleared or every page is excluded.
+ */
+export function readOfflineDocumentIds(): DocumentId[] | null {
+  const stored = readJson<unknown>(OFFLINE_DOCUMENTS_KEY, null)
+  const recentRaw = readJson<unknown>(OFFLINE_RECENT_KEY, null)
+  const policies = readOfflinePagePolicies()
+  const hasRotation = Array.isArray(recentRaw)
+  const hasPolicies = Object.keys(policies).length > 0
+  // An empty legacy pin list (written before the rotation existed) still means
+  // "every cached page". A rotation or policy written by the new cache makes
+  // the empty set intentional.
+  if (!hasRotation && !hasPolicies) {
+    if (!Array.isArray(stored)) return null
+    const legacy = stored.filter(isDocumentId)
+    return legacy.length > 0 ? legacy : null
+  }
+  const recent = Array.isArray(recentRaw)
+    ? recentRaw
+        .map(recentDocumentEntry)
+        .filter((entry): entry is RecentOfflineDocument => entry !== null)
+    : []
+  return effectiveOfflineDocumentIds(recent, policies)
+}
+
+export function writeOfflineDocumentIds(ids: readonly string[]): void {
+  // The local workspace and WASM core read this id-only list.
+  cacheJson(OFFLINE_DOCUMENTS_KEY, ids)
+}
+
 function recentDocumentEntry(
   value: unknown,
 ): RecentOfflineDocument | null {
@@ -484,6 +568,7 @@ export function readRecentOfflineDocuments(): RecentOfflineDocument[] {
     }))
     .slice(-readOfflineDocumentLimit())
   writeRecentOfflineDocuments(entries)
+  writeOfflineDocumentIds(entries.map((entry) => entry.id))
   return entries
 }
 
@@ -491,11 +576,6 @@ export function writeRecentOfflineDocuments(
   entries: readonly RecentOfflineDocument[],
 ): void {
   cacheJson(OFFLINE_RECENT_KEY, entries)
-  // The local workspace and WASM core still read the id-only list.
-  cacheJson(
-    OFFLINE_DOCUMENTS_KEY,
-    entries.map((entry) => entry.id),
-  )
 }
 
 /** Move a page to the most-recent end of the rotation. */
@@ -702,6 +782,7 @@ const LEGACY_WORKSPACE_KEYS = [
   'offlineAccess',
   'offlineDocuments',
   'offlineRecent',
+  'offlinePolicies',
   'pageAccess',
   'indexId',
   'indexTitle',

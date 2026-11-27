@@ -5,20 +5,27 @@ import {
   cacheJson,
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
+  effectiveOfflineDocumentIds,
   forgetDocument,
   forgetSyncedDocument,
   listCachedDocumentIds,
   newUpdateKey,
+  normalizeOfflinePagePolicy,
   pendingDocumentUpdateCount,
   pruneOfflineDocuments,
   pruneSyncedOfflineDocuments,
   readCachedState,
   readJson,
+  readOfflineDocumentIds,
   readOfflineDocumentUsage,
+  readOfflinePagePolicies,
   readPendingUpdates,
   readRecentOfflineDocuments,
+  removeJson,
   removePendingUpdates,
   touchRecentDocument,
+  writeOfflineDocumentIds,
+  writeOfflinePagePolicies,
 } from './offline'
 
 describe('pending document update count', () => {
@@ -179,5 +186,96 @@ describe('offline rotation loading', () => {
     expect(readRecentOfflineDocuments().map((entry) => entry.id)).toEqual([
       second,
     ])
+  })
+})
+
+describe('offline page policies', () => {
+  it('normalizes unknown policy values to auto', () => {
+    expect(normalizeOfflinePagePolicy('pinned')).toBe('pinned')
+    expect(normalizeOfflinePagePolicy('excluded')).toBe('excluded')
+    expect(normalizeOfflinePagePolicy('auto')).toBe('auto')
+    expect(normalizeOfflinePagePolicy('nonsense')).toBe('auto')
+  })
+
+  it('stores only pinned and excluded overrides', () => {
+    localStorage.clear()
+    const pinned = documentId('0190a000-0000-7000-8000-000000000221')
+    const excluded = documentId('0190a000-0000-7000-8000-000000000222')
+    const auto = documentId('0190a000-0000-7000-8000-000000000223')
+
+    writeOfflinePagePolicies({
+      [pinned]: 'pinned',
+      [excluded]: 'excluded',
+      [auto]: 'auto',
+      'not-a-document': 'pinned',
+    })
+
+    expect(readOfflinePagePolicies()).toEqual({
+      [pinned]: 'pinned',
+      [excluded]: 'excluded',
+    })
+  })
+
+  it('distinguishes a missing offline set from a configured empty one', () => {
+    localStorage.clear()
+    const id = documentId('0190a000-0000-7000-8000-000000000224')
+
+    expect(readOfflineDocumentIds()).toBeNull()
+    writeOfflineDocumentIds([])
+    // An empty legacy pin list still means "all cached pages".
+    expect(readOfflineDocumentIds()).toBeNull()
+    writeOfflineDocumentIds([id])
+    expect(readOfflineDocumentIds()).toEqual([id])
+    // Once a rotation exists, an empty set is intentional, even when the
+    // id-only mirror is missing.
+    cacheJson('offlineRecent', [])
+    expect(readOfflineDocumentIds()).toEqual([])
+    removeJson('offlineDocuments')
+    expect(readOfflineDocumentIds()).toEqual([])
+  })
+})
+
+describe('effective offline set', () => {
+  it('adds pinned pages and drops excluded pages from a stale mirror', () => {
+    localStorage.clear()
+    const autoId = documentId('0190a000-0000-7000-8000-000000000225')
+    const pinnedId = documentId('0190a000-0000-7000-8000-000000000226')
+    const excludedId = documentId('0190a000-0000-7000-8000-000000000227')
+    cacheJson('offlineRecent', [
+      { id: autoId, accessedAt: 1 },
+      { id: excludedId, accessedAt: 2 },
+    ])
+    writeOfflinePagePolicies({
+      [pinnedId]: 'pinned',
+      [excludedId]: 'excluded',
+    })
+    writeOfflineDocumentIds([excludedId])
+
+    const ids = readOfflineDocumentIds()
+
+    expect(ids).toEqual(expect.arrayContaining([autoId, pinnedId]))
+    expect(ids).not.toContain(excludedId)
+  })
+})
+
+describe('effectiveOfflineDocumentIds', () => {
+  it('keeps recent pages unless excluded and always adds pinned pages', () => {
+    const autoId = documentId('0190a000-0000-7000-8000-000000000228')
+    const excludedId = documentId('0190a000-0000-7000-8000-000000000229')
+    const pinnedOnlyId = documentId('0190a000-0000-7000-8000-00000000022a')
+
+    const ids = effectiveOfflineDocumentIds(
+      [
+        { id: autoId, accessedAt: 1 },
+        { id: excludedId, accessedAt: 2 },
+      ],
+      {
+        [excludedId]: 'excluded',
+        [pinnedOnlyId]: 'pinned',
+      },
+    )
+
+    expect(ids).toEqual(expect.arrayContaining([autoId, pinnedOnlyId]))
+    expect(ids).not.toContain(excludedId)
   })
 })

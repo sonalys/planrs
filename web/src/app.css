@@ -5384,6 +5384,7 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   padding: 10px 0;
   border-top: 1px solid var(--border);
 }
@@ -5419,6 +5420,24 @@ button:disabled {
 
 .offline-page-row button {
   flex: 0 0 auto;
+}
+
+.offline-page-row .offline-policy-select {
+  width: auto;
+  min-width: 104px;
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+
+.context-menu button.menu-radio {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.context-menu .menu-check {
+  flex: 0 0 auto;
+  color: var(--good);
+  font-size: 11px;
 }
 
 .settings-section-head {

@@ -10,6 +10,7 @@ import {
   newUpdateKey,
   queuePropertyPatch,
   readJson,
+  readOfflineDocumentIds,
   readPropertyPatches,
 } from './offline'
 import {
@@ -274,6 +275,10 @@ describe('forgetUserLocalData', () => {
 })
 
 describe('offline rotation cleanup', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
   it('rewrites the id mirror from the pruned rotation', async () => {
     const keepId = documentId('0190a000-0000-7000-8000-000000000431')
     const staleId = documentId('0190a000-0000-7000-8000-000000000432')
@@ -293,5 +298,57 @@ describe('offline rotation cleanup', () => {
       { id: keepId, accessedAt: 1 },
     ])
     expect(readJson('offlineDocuments', [])).toEqual([keepId])
+  })
+})
+
+describe('offline policy cleanup', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('keeps pinned rules and includes them in the id mirror', async () => {
+    const autoId = documentId('0190a000-0000-7000-8000-000000000441')
+    const pinnedId = documentId('0190a000-0000-7000-8000-000000000442')
+    const excludedId = documentId('0190a000-0000-7000-8000-000000000444')
+    const staleId = documentId('0190a000-0000-7000-8000-000000000443')
+    cacheJson('offlineRecent', [
+      { id: autoId, accessedAt: 1 },
+      { id: excludedId, accessedAt: 2 },
+    ])
+    cacheJson('offlinePolicies', {
+      [pinnedId]: 'pinned',
+      [excludedId]: 'excluded',
+      [staleId]: 'excluded',
+    })
+    cacheJson('offlineDocuments', [pinnedId, excludedId])
+
+    await pruneWorkspaceCaches({
+      keepDocumentIds: new Set([autoId, pinnedId, excludedId]),
+      folderKeys: new Set([WORKSPACE]),
+    })
+
+    expect(readJson('offlinePolicies', {})).toEqual({
+      [pinnedId]: 'pinned',
+      [excludedId]: 'excluded',
+    })
+    expect(readJson('offlineDocuments', [])).toEqual(
+      expect.arrayContaining([autoId, pinnedId]),
+    )
+    expect(readJson('offlineDocuments', [])).not.toContain(excludedId)
+    expect(readJson('offlineDocuments', [])).not.toContain(staleId)
+  })
+
+  it('keeps a configured empty mirror empty', async () => {
+    cacheJson('offlineRecent', [])
+    cacheJson('offlineDocuments', [])
+
+    await pruneWorkspaceCaches({
+      keepDocumentIds: new Set(),
+      folderKeys: new Set([WORKSPACE]),
+    })
+
+    expect(readJson('offlineDocuments', null)).toEqual([])
+    expect(readJson('offlineRecent', null)).toEqual([])
+    expect(readOfflineDocumentIds()).toEqual([])
   })
 })

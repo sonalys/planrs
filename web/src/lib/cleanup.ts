@@ -3,8 +3,12 @@ import {
   listJsonKeys,
   pruneOfflineDocuments,
   readJson,
+  readOfflinePagePolicies,
   removeJson,
+  writeOfflineDocumentIds,
+  writeOfflinePagePolicies,
 } from './offline'
+import { isDocumentId } from './ids'
 import { pruneRelationCaches } from './workspaceQueue'
 
 /**
@@ -156,17 +160,45 @@ function pruneProfilePages(
 
 /**
  * Prune the rotation and rewrite the id-only `offlineDocuments` mirror from
- * it, so the app and the local workspace always filter the same page set.
- * Legacy caches without a rotation prune the id list directly.
+ * it plus the pages that are always kept, so the app and the local workspace
+ * always filter the same page set. Legacy caches without a rotation prune the
+ * id list directly.
  */
 function pruneOfflineRotation(options: PruneWorkspaceCachesOptions): void {
+  const policies = readOfflinePagePolicies()
+  const keptPolicies = Object.fromEntries(
+    Object.entries(policies).filter(([id]) =>
+      options.keepDocumentIds.has(id),
+    ),
+  )
+  if (
+    Object.keys(keptPolicies).length !== Object.keys(policies).length
+  ) {
+    writeOfflinePagePolicies(keptPolicies)
+  }
+  const pinned = Object.entries(keptPolicies)
+    .filter(([, policy]) => policy === 'pinned')
+    .map(([id]) => id)
+  const excluded = new Set(
+    Object.entries(keptPolicies)
+      .filter(([, policy]) => policy === 'excluded')
+      .map(([id]) => id),
+  )
+
   const recent = readJson<unknown>('offlineRecent', null)
   if (!Array.isArray(recent)) {
-    pruneList(
-      'offlineDocuments',
-      (id) =>
-        typeof id === 'string' && options.keepDocumentIds.has(id),
-    )
+    const legacy = readJson<unknown>('offlineDocuments', null)
+    const legacyIds = Array.isArray(legacy)
+      ? legacy.filter(
+          (id): id is string =>
+            isDocumentId(id) &&
+            options.keepDocumentIds.has(id) &&
+            !excluded.has(id),
+        )
+      : []
+    const ids = [...new Set([...legacyIds, ...pinned])]
+    if (ids.length === 0) removeJson('offlineDocuments')
+    else writeOfflineDocumentIds(ids)
     return
   }
   const kept = recent.filter((entry) => {
@@ -174,15 +206,21 @@ function pruneOfflineRotation(options: PruneWorkspaceCachesOptions): void {
       entry && typeof entry === 'object'
         ? (entry as Record<string, unknown>).id
         : null
-    return typeof id === 'string' && options.keepDocumentIds.has(id)
+    return (
+      typeof id === 'string' &&
+      options.keepDocumentIds.has(id) &&
+      !excluded.has(id)
+    )
   })
-  if (kept.length === 0) removeJson('offlineRecent')
-  else if (kept.length !== recent.length) cacheJson('offlineRecent', kept)
-  const ids = kept
+  // Keep the key even when empty: its presence marks the cache as configured
+  // so callers do not fall back to every cached page.
+  if (kept.length !== recent.length) cacheJson('offlineRecent', kept)
+  const recentIds = kept
     .map((entry) => (entry as Record<string, unknown>).id)
     .filter((id): id is string => typeof id === 'string')
-  if (ids.length === 0) removeJson('offlineDocuments')
-  else cacheJson('offlineDocuments', ids)
+  // Keep the configured-empty distinction: an empty mirror means "nothing is
+  // offline", not "fall back to every cached page".
+  writeOfflineDocumentIds([...new Set([...recentIds, ...pinned])])
 }
 
 function pruneRelationAndDocumentCaches(
