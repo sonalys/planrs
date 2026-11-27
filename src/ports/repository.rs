@@ -120,9 +120,6 @@ pub trait InvitationRepository: Sync + Send {
         code_hash: &str,
         user_id: UserId,
     ) -> Result<Option<Invitation>, String>;
-    /// Returns a consumed invite to the active pool after account creation
-    /// fails (for example when the chosen username is taken).
-    async fn release_invitation(&self, id: InvitationId) -> Result<(), String>;
     /// Cancels an active invite. Used or expired invites cannot be revoked.
     async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String>;
 }

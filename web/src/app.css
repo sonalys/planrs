@@ -160,6 +160,21 @@ pre {
   overflow: hidden;
 }
 
+.app-shell.auth-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app-shell.auth-mode .sidebar,
+.app-shell.auth-mode .sidebar-resizer,
+.app-shell.auth-mode .sidebar-backdrop,
+.app-shell.auth-mode .topbar {
+  display: none;
+}
+
+.app-shell.auth-mode .main {
+  background: var(--bg);
+}
+
 .app-shell.sidebar-resizing {
   cursor: col-resize;
   user-select: none;
@@ -4690,6 +4705,78 @@ tr.property-editing td {
 
 .login-card p {
   text-align: center;
+}
+
+.login-card form {
+  gap: 7px;
+}
+
+.login-card label {
+  gap: 3px;
+}
+
+.login-card input.invalid {
+  border-color: var(--bad);
+}
+
+.field-error {
+  min-height: 13px;
+  color: var(--bad);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 13px;
+}
+
+.password-progress {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--hover);
+}
+
+.password-progress span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--accent);
+  transition:
+    width 120ms ease,
+    background-color 120ms ease;
+}
+
+.password-progress span.ready {
+  background: var(--good);
+}
+
+.button-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.spinner {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  opacity: 0.9;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 1.6s;
+  }
 }
 
 form,

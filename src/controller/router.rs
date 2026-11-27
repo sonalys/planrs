@@ -1071,8 +1071,20 @@ async fn accept_invitation(
         .build()
         .with_role(&invitation.role);
     let user_id = user.id;
-    // Reserve the single use before creating the account so two visitors who
-    // open the same link at once cannot both redeem it.
+    // The invitation's `used_by` references the new account, so create the
+    // account first. If the link was redeemed concurrently, remove this
+    // losing account again and surface the invitation as unavailable.
+    match state.dependencies.user_repository.create_user(&user).await {
+        Ok(()) => {}
+        Err(error) if error == "Username already exists" => {
+            return (StatusCode::CONFLICT, error).into_response();
+        }
+        Err(error) => {
+            tracing::error!(%error, "Failed to create invited user");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+
     match state
         .dependencies
         .invitation_repository
@@ -1081,29 +1093,26 @@ async fn accept_invitation(
     {
         Ok(Some(_)) => {}
         Ok(None) => {
+            if let Err(error) = state
+                .dependencies
+                .user_repository
+                .soft_delete_user(user_id, user_id)
+                .await
+            {
+                tracing::error!(%error, "Failed to roll back duplicate invitation account");
+            }
             return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to consume invitation");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    }
-
-    match state.dependencies.user_repository.create_user(&user).await {
-        Ok(()) => {}
-        Err(error) => {
-            if let Err(release_error) = state
+            if let Err(cleanup_error) = state
                 .dependencies
-                .invitation_repository
-                .release_invitation(invitation.id)
+                .user_repository
+                .soft_delete_user(user_id, user_id)
                 .await
             {
-                tracing::error!(%release_error, "Failed to release invitation");
+                tracing::error!(%cleanup_error, "Failed to roll back invitation account");
             }
-            if error == "Username already exists" {
-                return (StatusCode::CONFLICT, error).into_response();
-            }
-            tracing::error!(%error, "Failed to create invited user");
+            tracing::error!(%error, "Failed to consume invitation");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }

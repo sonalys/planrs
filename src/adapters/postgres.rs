@@ -555,18 +555,6 @@ impl InvitationRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn release_invitation(&self, id: InvitationId) -> Result<(), String> {
-        sqlx::query(
-            "UPDATE invitations SET used_at = NULL, used_by = NULL \
-             WHERE id = $1 AND revoked_at IS NULL",
-        )
-        .bind(id.as_uuid())
-        .execute(&self.pool)
-        .await
-        .map(|_| ())
-        .map_err(|error| format!("Failed to release invitation: {error}"))
-    }
-
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String> {
         sqlx::query(

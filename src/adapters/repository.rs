@@ -410,21 +410,6 @@ impl InvitationRepository for InMemoryInvitationRepository {
         Ok(Some(stored.invitation.clone()))
     }
 
-    async fn release_invitation(&self, id: InvitationId) -> Result<(), String> {
-        let mut invitations = self.invitations.lock().await;
-        let Some(stored) = invitations
-            .iter_mut()
-            .find(|stored| stored.invitation.id == id)
-        else {
-            return Ok(());
-        };
-        if stored.invitation.revoked_at.is_none() {
-            stored.invitation.used_at = None;
-            stored.invitation.used_by = None;
-        }
-        Ok(())
-    }
-
     async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String> {
         let now = Utc::now();
         let mut invitations = self.invitations.lock().await;
