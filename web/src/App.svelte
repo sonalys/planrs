@@ -634,14 +634,19 @@
   let usersLoading = $state(false)
   let usersError = $state('')
   let roles = $state<RoleSummary[]>([])
-  let roleOptions = $derived(
-    roles.length > 0
-      ? roles
-      : [
-          { name: 'admin', is_admin: true },
-          { name: 'member', is_admin: false },
-        ],
-  )
+  let roleOptions = $derived.by(() => {
+    // Keep the built-in roles selectable even before the role list loads, and
+    // merge custom roles from the server without duplicating admin/member.
+    const merged = new Map<string, RoleSummary>([
+      ['admin', { name: 'admin', is_admin: true }],
+      ['member', { name: 'member', is_admin: false }],
+    ])
+    for (const role of roles) merged.set(role.name, role)
+    return [...merged.values()].sort((left, right) => {
+      if (left.is_admin !== right.is_admin) return left.is_admin ? -1 : 1
+      return left.name.localeCompare(right.name)
+    })
+  })
   let inviteRoleDraft = $state('member')
   let creatingInvitation = $state(false)
   let invitations = $state<InvitationSummary[]>([])
@@ -9859,13 +9864,15 @@
     if (!networkOnline) return
     try {
       roles = await api.listRoles()
-      if (
-        roles.length > 0 &&
-        !roles.some((role) => role.name === inviteRoleDraft)
-      ) {
-        inviteRoleDraft = roles.some((role) => role.name === 'member')
+      const available = new Set([
+        'admin',
+        'member',
+        ...roles.map((role) => role.name),
+      ])
+      if (!available.has(inviteRoleDraft)) {
+        inviteRoleDraft = available.has('member')
           ? 'member'
-          : roles[0].name
+          : [...available][0]
       }
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -15509,7 +15516,9 @@
                 <select bind:value={inviteRoleDraft}>
                   {#each roleOptions as role (role.name)}
                     <option value={role.name}>
-                      {role.name}{role.is_admin ? ' · admin' : ''}
+                      {role.name}{role.is_admin && role.name !== 'admin'
+                        ? ' (admin)'
+                        : ''}
                     </option>
                   {/each}
                 </select>
@@ -15553,8 +15562,8 @@
           {/if}
         </section>
 
-        <section class="settings-members">
-          <div class="settings-section-head">
+        <section class="card settings-card settings-members">
+          <div class="settings-card-head">
             <h3>
               Invitations
               <span class="count-pill">{invitations.length}</span>
@@ -15564,7 +15573,7 @@
             {/if}
           </div>
           {#if !invitationsLoading && invitations.length === 0}
-            <div class="card settings-empty">No invitations yet.</div>
+            <p class="settings-empty">No invitations yet.</p>
           {:else}
             <ul class="user-list">
               {#each invitations as invitation (invitation.id)}
@@ -15607,8 +15616,8 @@
           {/if}
         </section>
 
-        <section class="settings-members">
-          <div class="settings-section-head">
+        <section class="card settings-card settings-members">
+          <div class="settings-card-head">
             <h3>
               Members
               <span class="count-pill">{managedUsers.length}</span>
@@ -15621,7 +15630,7 @@
             <p class="error small">{usersError}</p>
           {/if}
           {#if !usersLoading && managedUsers.length === 0}
-            <div class="card settings-empty">No members yet.</div>
+            <p class="settings-empty">No members yet.</p>
           {:else}
             <ul class="user-list">
               {#each settingsUsers as user (user.id)}
