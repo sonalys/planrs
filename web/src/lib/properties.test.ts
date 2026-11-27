@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { propertyValueHtml } from './properties'
+import { propertyValueHtml, renamePropertyKey } from './properties'
 
 /*
  * Requirements: a page shows a table of CRDT-backed properties, including the
@@ -87,5 +87,27 @@ describe('propertyValueHtml', () => {
     ).toBe(
       '<ul><li><strong>owner</strong>: <span data-user-id="user-1" class="user-mention">@alice</span></li><li><strong>status</strong>: active</li></ul>',
     )
+  })
+})
+
+describe('renamePropertyKey', () => {
+  it('renames a property without changing its value or position', () => {
+    expect(
+      renamePropertyKey(
+        { alpha: 'one', beta: 'two', gamma: 'three' },
+        'beta',
+        'renamed',
+      ),
+    ).toEqual({ alpha: 'one', renamed: 'two', gamma: 'three' })
+  })
+
+  it('rejects collisions and missing names', () => {
+    expect(renamePropertyKey({ alpha: 'one' }, 'alpha', 'alpha')).toEqual({
+      alpha: 'one',
+    })
+    expect(
+      renamePropertyKey({ alpha: 'one', beta: 'two' }, 'alpha', 'beta'),
+    ).toBeNull()
+    expect(renamePropertyKey({ alpha: 'one' }, 'missing', 'beta')).toBeNull()
   })
 })

@@ -184,6 +184,7 @@
     propertyInputValue,
     propertyLabel,
     propertyValueAtPath,
+    renamePropertyKey,
     tableColumnType,
     INTERNAL_PROPERTY_KEYS,
     PROPERTY_TYPES,
@@ -712,6 +713,8 @@
   const sectionSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   let propertyDrafts = createDraft<Record<string, string>>({}, sameRecord)
   let editingProperty = $state<string | null>(null)
+  let propertyNameDraft = $state('')
+  let propertyRenamePending: string | null = null
   let newPropertyName = $state('')
   let newPropertyValue = $state('')
   let newPropertyType = $state<PropertyType>('string')
@@ -4138,6 +4141,8 @@
     headingDrafts.value = {}
     propertyDrafts.value = {}
     editingProperty = null
+    propertyNameDraft = ''
+    propertyRenamePending = null
     newPropertyName = ''
     newPropertyValue = ''
     newPropertyType = 'string'
@@ -6947,13 +6952,26 @@
     if (!pageCanWrite || editingProperty === name) return
     const target = event.target as HTMLElement | null
     if (target?.closest('a, button, input, select, textarea')) return
-    void startPropertyEdit(name)
+    const focusName = target?.closest('[data-property-name-cell]') !== null
+    void startPropertyEdit(name, focusName)
   }
 
-  async function startPropertyEdit(name: string): Promise<void> {
+  async function startPropertyEdit(
+    name: string,
+    focusName = false,
+  ): Promise<void> {
     if (!pageCanWrite) return
     editingProperty = name
+    propertyNameDraft = name
     await tick()
+    if (focusName) {
+      document
+        .querySelector<HTMLInputElement>(
+          `[data-property-name-input="${CSS.escape(name)}"]`,
+        )
+        ?.focus()
+      return
+    }
     const shell = document.querySelector<HTMLElement>(
       `[data-property-editor="${CSS.escape(name)}"]`,
     )
@@ -6966,6 +6984,67 @@
 
   function finishPropertyEdit(): void {
     editingProperty = null
+    propertyNameDraft = ''
+  }
+
+  async function renamePageProperty(
+    oldName: string,
+    rawName: string,
+    keepEditing: boolean,
+  ): Promise<void> {
+    if (propertyRenamePending !== null) return
+    const nextName = rawName.trim()
+    if (nextName === oldName) {
+      propertyNameDraft = oldName
+      if (!keepEditing && editingProperty === oldName) {
+        finishPropertyEdit()
+      }
+      return
+    }
+    if (nextName === '') {
+      propertyNameDraft = oldName
+      showNotice('Property names cannot be empty.')
+      return
+    }
+    if (INTERNAL_PROPERTY_KEYS.has(nextName)) {
+      propertyNameDraft = oldName
+      showNotice('That property name is reserved.')
+      return
+    }
+    if (nextName in pageProperties) {
+      propertyNameDraft = oldName
+      showNotice('That property already exists.')
+      return
+    }
+    const renamed = renamePropertyKey(pageProperties, oldName, nextName)
+    if (!renamed) {
+      propertyNameDraft = oldName
+      return
+    }
+    propertyRenamePending = oldName
+    try {
+      if (!(await savePageProperties(renamed))) {
+        propertyNameDraft = oldName
+        return
+      }
+      const drafts = { ...propertyDrafts.value }
+      if (Object.prototype.hasOwnProperty.call(drafts, oldName)) {
+        drafts[nextName] = drafts[oldName] ?? ''
+        delete drafts[oldName]
+        propertyDrafts.value = drafts
+      }
+      propertyNameDraft = nextName
+      if (keepEditing) {
+        await startPropertyEdit(nextName)
+      } else if (editingProperty === oldName) {
+        finishPropertyEdit()
+      }
+    } catch (error) {
+      propertyNameDraft = oldName
+      showNotice(errorText(error))
+    } finally {
+      propertyRenamePending = null
+    }
   }
 
   function propertyPathLabel(
@@ -8564,6 +8643,8 @@
     headingDrafts.value = {}
     propertyDrafts.value = {}
     editingProperty = null
+    propertyNameDraft = ''
+    propertyRenamePending = null
     newPropertyName = ''
     newPropertyValue = ''
     newPropertyType = 'string'
@@ -13240,6 +13321,7 @@
                         onclick={(event) => beginPropertyRowEdit(event, name)}
                         onfocusout={(event) => {
                           if (editingProperty !== name) return
+                          if (propertyRenamePending === name) return
                           if (
                             !event.currentTarget.contains(
                               event.relatedTarget as Node | null,
@@ -13258,7 +13340,47 @@
                           }
                         }}
                       >
-                        <td><code>{name}</code></td>
+                        <td data-property-name-cell>
+                          {#if editingProperty === name && pageCanWrite}
+                            <input
+                              class="property-name-input"
+                              data-property-name-input={name}
+                              bind:value={propertyNameDraft}
+                              aria-label={`Property name ${name}`}
+                              onfocusout={(event) => {
+                                const related = event.relatedTarget as
+                                  | HTMLElement
+                                  | null
+                                const keepEditing =
+                                  related !== null &&
+                                  event.currentTarget
+                                    .closest('tr')
+                                    ?.contains(related) === true
+                                void renamePageProperty(
+                                  name,
+                                  event.currentTarget.value,
+                                  keepEditing,
+                                )
+                              }}
+                              onkeydown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault()
+                                  void renamePageProperty(
+                                    name,
+                                    event.currentTarget.value,
+                                    true,
+                                  )
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault()
+                                  propertyNameDraft = name
+                                  finishPropertyEdit()
+                                }
+                              }}
+                            />
+                          {:else}
+                            <code>{name}</code>
+                          {/if}
+                        </td>
                         <td>
                           {#if editingProperty === name && pageCanWrite}
                             <Select
