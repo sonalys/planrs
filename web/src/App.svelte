@@ -1741,15 +1741,6 @@
     void copyLinkHash(hash, 'Folder link copied.')
   }
 
-  function copySectionLink(focusKey: string): void {
-    focusedSectionKey = focusKey
-    const folder = findFolderById(pageTree, selectedFolderId)
-    const hash = routeHash(folderRouteKey(folder), selectedId, focusKey)
-    applyRouteUrl(hash)
-    restoreFocusKey(focusKey)
-    void copyLinkHash(hash, 'Section link copied.')
-  }
-
   function openPageFocus(focusKey: string, focusEditor = true): void {
     if (!selectedId || focusKey === '') return
     pushRoute(selectedId, selectedFolderId, focusKey)
@@ -13035,7 +13026,6 @@
   showViewLink = false,
 )}
   {#if pageReorderMode}
-    {@const focusKey = pageSectionFocusKey(key)}
     <div class="page-block-mode-toolbar">
       {#if showViewLink}
         <button
@@ -13049,17 +13039,6 @@
           }}
         >
           <Icon name="clip" />
-        </button>
-      {/if}
-      {#if focusKey}
-        <button
-          type="button"
-          class="page-block-mode-action"
-          title="Copy link to this section"
-          aria-label="Copy link to this section"
-          onclick={() => copySectionLink(focusKey)}
-        >
-          <Icon name="copy" />
         </button>
       {/if}
       <button
