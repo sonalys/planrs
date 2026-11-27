@@ -4468,10 +4468,6 @@
     return linkedTableCellConfig(tableConfig, rowRef, column)
   }
 
-  function isFirstTableColumn(column: TableColumnConfig): boolean {
-    return tableConfig.columns[0]?.id === column.id
-  }
-
   function tableCellValueFrom(
     config: TableSectionConfig,
     rowRef: TableRowKey,
@@ -10429,6 +10425,19 @@
 {#snippet tableActionsSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
   {@const row = context.row.original}
   {#if pageCanWrite}
+    <button
+      type="button"
+      class="table-row-drag table-row-drag-outside"
+      draggable="true"
+      data-table-row-drag={row.$ref}
+      title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
+      aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
+      ondragstart={(event) => beginTableRowDrag(event, row.$ref)}
+      ondragend={endTableRowDrag}
+      onkeydown={(event) => handleTableRowHandleKeydown(event, row.$ref)}
+    >
+      {@render gripIcon()}
+    </button>
     <div class="table-row-tools">
       <button
         type="button"
@@ -10527,21 +10536,6 @@
       tableCellEdit.columnId === column.id}
     {@const hasLinkAction = pageCanWrite &&
       tableCellConfig(row.$ref, column) !== null}
-    {#if pageCanWrite && !editing && isFirstTableColumn(column)}
-      <button
-        type="button"
-        class="table-row-drag table-row-drag-outside"
-        draggable="true"
-        data-table-row-drag={row.$ref}
-        title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
-        aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
-        ondragstart={(event) => beginTableRowDrag(event, row.$ref)}
-        ondragend={endTableRowDrag}
-        onkeydown={(event) => handleTableRowHandleKeydown(event, row.$ref)}
-      >
-        {@render gripIcon()}
-      </button>
-    {/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div

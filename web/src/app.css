@@ -1845,9 +1845,8 @@ tr.property-editing td {
   width: 100%;
   height: auto;
   min-height: 24px;
-  align-items: start;
-  /* The whole lane beside a section is draggable, not just a small grip at
-     the top. */
+  /* The whole lane beside a section is draggable, with the grip centered in
+     it. */
   background: var(--sidebar);
   cursor: grab;
 }
@@ -3336,8 +3335,8 @@ tr.property-editing td {
 .data-table-wrap {
   --row-handle-gutter: 20px;
   width: calc(100% + var(--row-handle-gutter));
-  margin: 6px 0 6px calc(-1 * var(--row-handle-gutter));
-  padding-left: var(--row-handle-gutter);
+  margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
+  padding-right: var(--row-handle-gutter);
   overflow-x: auto;
 }
 
@@ -3635,7 +3634,7 @@ tr.property-editing td {
 }
 
 .data-table tbody tr:hover .row-action,
-.data-table tbody tr:focus-within .row-action {
+.data-table tbody .row-action:focus-visible {
   opacity: 1;
 }
 
@@ -3685,16 +3684,16 @@ tr.property-editing td {
 .table-row-drag-outside {
   position: absolute;
   top: 0;
+  right: calc(-1 * var(--row-handle-gutter));
   bottom: 0;
-  left: calc(-1 * var(--row-handle-gutter));
   z-index: 3;
-  /* Sit flush against the row's left edge and span its full height, like the
+  /* Sit flush against the row's right edge and span its full height, like the
      contents tab does against the sidebar. */
   width: var(--row-handle-gutter);
   height: auto;
   border: 1px solid var(--border);
-  border-right: 0;
-  border-radius: 5px 0 0 5px;
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
   /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
      even though the pointer is outside the table row. */
   pointer-events: auto;
