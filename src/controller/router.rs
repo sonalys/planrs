@@ -2547,6 +2547,15 @@ fn ws_message_span(
     )
 }
 
+fn text_message_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    message: &WsClientMessage,
+    bytes: usize,
+) -> Option<tracing::Span> {
+    (!message.is_awareness()).then(|| ws_message_span(session_id, actor_id, "text", bytes))
+}
+
 fn ws_event_span(
     session_id: &str,
     actor_id: Option<UserId>,
@@ -2577,11 +2586,9 @@ impl WsSession<'_> {
                     .is_ok();
             }
         };
-        if message.is_awareness() {
-            self.dispatch_text(socket, message).await
-        } else {
-            let span = ws_message_span(self.session_id, self.actor_id, "text", text.len());
-            self.dispatch_text(socket, message).instrument(span).await
+        match text_message_span(self.session_id, self.actor_id, &message, text.len()) {
+            Some(span) => self.dispatch_text(socket, message).instrument(span).await,
+            None => self.dispatch_text(socket, message).await,
         }
     }
 
@@ -4007,6 +4014,27 @@ mod tests {
                 section: "tree".to_string(),
             }
             .is_awareness()
+        );
+        assert!(
+            text_message_span(
+                "session-id",
+                None,
+                &WsClientMessage::AwarenessRequest { document_id: None },
+                2
+            )
+            .is_none()
+        );
+        assert!(
+            text_message_span(
+                "session-id",
+                None,
+                &WsClientMessage::GetSection {
+                    document_id: None,
+                    section: "tree".to_string(),
+                },
+                2
+            )
+            .is_some()
         );
     }
 
