@@ -108,7 +108,6 @@
     dropTableColumn: (event: DragEvent, columnId: string) => void
     dropTableRow: (event: DragEvent, rowRef: TableRowKey) => void
     endChecklistDrag: () => void
-    endPageSectionDrag: () => void
     endTableColumnDrag: () => void
     endTableRowDrag: () => void
     focusAdjacentChecklistEntry: (
@@ -139,6 +138,8 @@
     togglePageReorderMode: () => void
     openViewSourceEditor: (id: SectionId) => void
     confirmRemoveSection: (key: string) => void
+    dragOverPageSectionBody: (event: DragEvent, index: number) => void
+    dropPageSectionBody: (event: DragEvent, index: number) => void
     updateRichTextReferences: (
       key: string,
       references: PageReference[],
@@ -214,7 +215,6 @@
     dropTableColumn,
     dropTableRow,
     endChecklistDrag,
-    endPageSectionDrag,
     endTableColumnDrag,
     endTableRowDrag,
     focusAdjacentChecklistEntry,
@@ -235,6 +235,8 @@
     togglePageReorderMode,
     openViewSourceEditor,
     confirmRemoveSection,
+    dragOverPageSectionBody,
+    dropPageSectionBody,
     updateRichTextReferences,
   }: Props = $props()
 
@@ -243,6 +245,20 @@
   }
 </script>
 
+
+{#snippet pageSectionDeleteButton(key: PageSectionKey)}
+  {#if pageReorderMode && pageCanWrite}
+    <button
+      type="button"
+      class="page-block-arrange-delete"
+      title="Delete section"
+      aria-label="Delete section"
+      onclick={() => confirmRemoveSection(key)}
+    >
+      <Icon name="trash" />
+    </button>
+  {/if}
+{/snippet}
 
 {#if pageCanWrite && pageSections.length > 0}
   {#if pageReorderMode}
@@ -257,7 +273,7 @@
         </span>
         <span>Drag a grip to reorder.</span>
         <span class="muted page-reorder-keys">
-          Alt+↑/↓ moves the active section.
+          ↑/↓ selects a section, Alt+↑/↓ moves it.
         </span>
       </span>
       <span
@@ -333,14 +349,8 @@
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
-      ondragover={(event) => {
-        if (pageSectionDrag) event.preventDefault()
-      }}
-      ondrop={(event) => {
-        if (!pageSectionDrag) return
-        event.preventDefault()
-        endPageSectionDrag()
-      }}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
     >
       {@render rail(section.id)}
       <div
@@ -402,6 +412,7 @@
           editorPanel={checklistEntryEditorPanel}
         />
     </div>
+    {@render pageSectionDeleteButton(section.id)}
     </section>
   {:else if section.type === 'view'}
     <section
@@ -412,14 +423,8 @@
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
-      ondragover={(event) => {
-        if (pageSectionDrag) event.preventDefault()
-      }}
-      ondrop={(event) => {
-        if (!pageSectionDrag) return
-        event.preventDefault()
-        endPageSectionDrag()
-      }}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
     >
       {@render rail(section.id)}
       <div
@@ -434,6 +439,7 @@
           error={viewTableError}
         />
       </div>
+    {@render pageSectionDeleteButton(section.id)}
     </section>
   {:else if section.type === 'table'}
     <section
@@ -444,14 +450,8 @@
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
-      ondragover={(event) => {
-        if (pageSectionDrag) event.preventDefault()
-      }}
-      ondrop={(event) => {
-        if (!pageSectionDrag) return
-        event.preventDefault()
-        endPageSectionDrag()
-      }}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
     >
       {@render rail(section.id)}
       <div
@@ -484,6 +484,7 @@
       </div>
       {@render tableColumnEditor()}
       {@render tableCellSetup()}
+    {@render pageSectionDeleteButton(section.id)}
     </section>
   {:else if section.type === 'heading'}
     {@const headingLevel = section.level ?? 2}
@@ -498,14 +499,8 @@
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
-      ondragover={(event) => {
-        if (pageSectionDrag) event.preventDefault()
-      }}
-      ondrop={(event) => {
-        if (!pageSectionDrag) return
-        event.preventDefault()
-        endPageSectionDrag()
-      }}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
     >
       {@render rail(section.id)}
       <div class="page-block-content" inert={pageReorderMode}>
@@ -631,6 +626,7 @@
           {/if}
         </div>
       </div>
+    {@render pageSectionDeleteButton(section.id)}
     </section>
   {:else}
     <section
@@ -641,14 +637,8 @@
       data-page-section={section.id}
       role="group"
       aria-label={pageSectionLabel(section)}
-      ondragover={(event) => {
-        if (pageSectionDrag) event.preventDefault()
-      }}
-      ondrop={(event) => {
-        if (!pageSectionDrag) return
-        event.preventDefault()
-        endPageSectionDrag()
-      }}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
     >
       {@render rail(section.id)}
       <div class="page-block-content" inert={pageReorderMode}>
@@ -703,6 +693,7 @@
         {/await}
       </div>
       </div>
+    {@render pageSectionDeleteButton(section.id)}
     </section>
   {/if}
   {#if newSectionAfterKey === section.id && !pageReorderMode}

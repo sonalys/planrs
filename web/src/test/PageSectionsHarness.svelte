@@ -107,7 +107,6 @@
     dropTableColumn: () => {},
     dropTableRow: () => {},
     endChecklistDrag: () => {},
-    endPageSectionDrag: () => {},
     endTableColumnDrag: () => {},
     endTableRowDrag: () => {},
     focusAdjacentChecklistEntry: () => {},
@@ -130,6 +129,8 @@
     togglePageReorderMode: onToggleArrange ?? (() => {}),
     openViewSourceEditor: () => {},
     confirmRemoveSection: () => {},
+    dragOverPageSectionBody: () => {},
+    dropPageSectionBody: () => {},
     updateRichTextReferences: () => {},
   }
 </script>
