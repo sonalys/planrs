@@ -1337,7 +1337,14 @@ button.folder-icon {
 }
 
 .page-properties td:nth-child(2) select {
+  padding-left: 0;
   font-size: 12px;
+}
+
+.page-properties td:first-child input,
+.page-properties td:nth-child(2) .select-control {
+  width: calc(100% + 1px);
+  margin-left: -1px;
 }
 
 .page-properties input:hover,
@@ -1370,7 +1377,9 @@ button.folder-icon {
 }
 
 .new-property-row td:nth-child(3) input,
-.new-property-row td:nth-child(3) select {
+.new-property-row td:nth-child(3) select,
+.page-properties .property-editor-shell input,
+.page-properties .property-editor-shell select {
   padding-left: 3px;
 }
 
