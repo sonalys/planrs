@@ -121,6 +121,21 @@ fn normalize_folder(key: &str) -> String {
     key.trim_matches('/').to_string()
 }
 
+/// A folder key is a path of UUID segments. Keys that still contain names are
+/// rejected by the authorization boundary so stale caches or old relations
+/// cannot keep name-based grants alive.
+fn valid_folder_key(key: &str) -> Option<String> {
+    let key = normalize_folder(key);
+    if key.is_empty()
+        || !key
+            .split('/')
+            .all(|segment| DocumentId::parse(segment).is_ok())
+    {
+        return None;
+    }
+    Some(key)
+}
+
 /// Folder keys are free-form; `authz` tuples reserve `#` for usersets and `*`
 /// for wildcards. Escape those (and `%`, so the mapping stays reversible)
 /// before a folder key enters the snapshot.
@@ -328,10 +343,9 @@ impl AccessControl {
         tracing::instrument(name = "rebac.folder_access", skip_all, fields(folder = %key))
     )]
     pub fn folder_access(&self, key: &str) -> AccessLevel {
-        let key = normalize_folder(key);
-        if key.is_empty() {
+        let Some(key) = valid_folder_key(key) else {
             return AccessLevel::None;
-        }
+        };
         let subject = principal();
         let context = folder_parent_tuples(&key);
         let object = AuthzObject::new(object::FOLDER, folder_id(&key));
@@ -388,10 +402,9 @@ impl AccessControl {
         tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
     )]
     pub fn can_create_folder(&self, key: &str) -> bool {
-        let key = normalize_folder(key);
-        if key.is_empty() {
+        let Some(key) = valid_folder_key(key) else {
             return false;
-        }
+        };
         self.check(
             &principal(),
             relation::CAN_CREATE,
