@@ -105,6 +105,24 @@ describe('RichTextEditor', () => {
     expect(latest).not.toContain('Cached title')
   })
 
+  it('opens section commands for a slash query and reports the chosen command', async () => {
+    const onSectionCommand = vi.fn()
+    const { editor } = await setup({ value: '', onSectionCommand })
+
+    await userEvent.type(editor, '/h1')
+    await userEvent.click(
+      await screen.findByRole('option', { name: /Heading 1/ }),
+    )
+
+    await waitFor(() =>
+      expect(onSectionCommand).toHaveBeenCalledWith(
+        'heading1',
+        expect.any(String),
+      ),
+    )
+    expect(editor.textContent).not.toContain('/h1')
+  })
+
   it('keeps read-only editors focusable for shared selection awareness', async () => {
     const rendered = render(RichTextEditor, {
       value: 'Read only text',

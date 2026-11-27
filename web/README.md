@@ -47,7 +47,8 @@ deduplicates pages in tree order, so the first matching folder claims it.
 
 When a page is created, it receives the active folder’s filter properties plus
 `content_type=page`. For example, a page created while **Projects** is selected
-gets `{"folder":"workspace/projects","content_type":"page"}`.
+gets `{"folder":"workspace/projects","content_type":"page"}`. A new page starts
+with a single empty text section and no checklist.
 
 After resolving the tree, the client fetches every active page. Pages that
 match no folder filter are **orphaned** and are moved to the trash. This keeps
@@ -81,10 +82,11 @@ edits.
 
 Clicking a folder opens a folder page instead of just highlighting it. The page
 lists the folder’s direct subfolders as cards and all readable documents in
-that folder, newest first. Selecting a card or document opens it, and **+ New
-page** creates a page in the open folder. The topbar exposes the same share,
-copy-link, and delete actions as a document page; copy uses the folder route and
-delete uses the folder confirmation flow.
+that folder, newest first. Opening a folder focuses its first document; Up/Down
+move between the listed documents and Enter opens the focused one. Selecting a
+card or document opens it, and **+ New page** creates a page in the open folder.
+The topbar exposes the same share, copy-link, and delete actions as a document
+page; copy uses the folder route and delete uses the folder confirmation flow.
 
 The topbar breadcrumb mirrors the resolved index path, for example
 **planrs / 🏠 Workspace / 🚀 Projects / 📊 Release tracker**. Folder crumbs are
@@ -125,9 +127,11 @@ reserved for relinking properties and view sources.
 - Page renames are written into the page’s reserved `properties` CRDT map, so the sidebar
   and any open tab update without opening the page.
 - Right-click a page, a folder, a multi-selection, or the **Pages** header for
-  a context menu. Page and folder icons can be changed from the context menu
-  with a searchable emoji picker; a page icon is the leading emoji in its name.
-  Options are context-sensitive: for example,
+  a context menu. Every action has an icon; rename is the first entry, and
+  share and delete actions sit at the bottom of the menu. Page and folder icons
+  can be changed from the context menu with a searchable emoji picker; a page
+  icon is the leading emoji in its name. Options are context-sensitive: for
+  example,
   **New subfolder** is hidden while a subfolder input is already open there,
   and **Delete folder** is hidden
   for the last root folder.
@@ -359,9 +363,11 @@ mandatory title: add a heading section above them when a visible title is
 wanted.
 
 Pressing Enter at the very end of a text or heading section creates a new text
-section below it; Shift+Enter never does. Every block, including text and
-heading, also exposes the hover `+` action for inserting another section, which
-opens the slash-command draft.
+section below it; Shift+Enter never does. Text and heading blocks therefore show
+only the drag handle. Typing `/` at the start of a text section opens the same
+section-type menu directly in the block: choosing a command removes the slash
+query and inserts the chosen section after the text block, and a text block that
+held only the command is removed afterwards.
 
 Up/Down arrows move to the previous/next section when the caret is on the first
 or last line of a text or heading section. Checklist labels move between

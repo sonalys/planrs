@@ -47,6 +47,12 @@
     REDACTED_REASON,
     REDACTED_REFERENCE,
   } from './references'
+  import {
+    SECTION_COMMANDS,
+    filterSectionCommands,
+    type SectionCommand,
+    type SectionCommandId,
+  } from './sectionCommands'
 
   const PENCIL_ICON =
     '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>'
@@ -654,6 +660,8 @@
     onEnterAtEnd?: () => void
     onEnter?: (html: string) => void
     onNavigateSection?: (direction: 'previous' | 'next') => void
+    sectionCommands?: readonly SectionCommand[]
+    onSectionCommand?: (commandId: SectionCommandId, html: string) => void
     onchange: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
@@ -682,6 +690,8 @@
     onEnterAtEnd,
     onEnter,
     onNavigateSection,
+    sectionCommands = SECTION_COMMANDS,
+    onSectionCommand,
     onchange,
     onfocus,
     onblur,
@@ -747,6 +757,18 @@
     bottom: number
   } | null>(null)
   let mentionPickerElement = $state<HTMLDivElement | null>(null)
+  let slashOpen = $state(false)
+  let slashQuery = $state('')
+  let slashStart = $state<number | null>(null)
+  let slashIndex = $state(0)
+  let slashPosition = $state({ x: 0, y: 0 })
+  let slashAnchor = $state<{
+    left: number
+    right: number
+    top: number
+    bottom: number
+  } | null>(null)
+  let slashPickerElement = $state<HTMLDivElement | null>(null)
   let lastReferenceIds = ''
   let syncing = false
 
@@ -1470,6 +1492,106 @@
     openMentionPicker(current)
   }
 
+  function currentSectionCommandOptions(): SectionCommand[] {
+    return filterSectionCommands(sectionCommands, slashQuery)
+  }
+
+  function closeSlashPicker(): void {
+    slashOpen = false
+    slashQuery = ''
+    slashStart = null
+    slashIndex = 0
+    slashAnchor = null
+  }
+
+  function positionSlashPicker(): void {
+    const picker = slashPickerElement
+    const anchor = slashAnchor
+    if (!picker || !anchor) return
+    const margin = 10
+    const width = picker.offsetWidth || 240
+    const height = picker.offsetHeight || 260
+    let x = anchor.left
+    if (x + width > window.innerWidth - margin) x = anchor.right - width
+    x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
+    let y = anchor.bottom + 8
+    if (y + height > window.innerHeight - margin) {
+      y = anchor.top - height - 8
+    }
+    if (y < margin) {
+      y = Math.max(
+        margin,
+        Math.min(anchor.bottom + 8, window.innerHeight - height - margin),
+      )
+    }
+    slashPosition = { x, y }
+  }
+
+  function openSlashPicker(current: Editor): void {
+    closeReferencePicker()
+    closeMentionPicker()
+    const from = current.state.selection.from
+    const coords = current.view.coordsAtPos(from)
+    slashStart = from - 1
+    slashQuery = ''
+    slashIndex = 0
+    slashAnchor = {
+      left: coords.left,
+      right: coords.left,
+      top: coords.top,
+      bottom: coords.bottom,
+    }
+    slashPosition = { x: coords.left, y: coords.bottom + 6 }
+    slashOpen = true
+  }
+
+  function detectSlashTrigger(current: Editor): void {
+    if (!onSectionCommand) return
+    if (!current.isFocused) return
+    if (slashOpen) {
+      const { from, to } = current.state.selection
+      if (from !== to || slashStart === null || from <= slashStart) {
+        closeSlashPicker()
+        return
+      }
+      const text = current.state.doc.textBetween(
+        slashStart,
+        from,
+        '\n',
+        '\0',
+      )
+      if (!text.startsWith('/') || /\s/.test(text.slice(1))) {
+        closeSlashPicker()
+        return
+      }
+      slashQuery = text.slice(1)
+      const options = currentSectionCommandOptions()
+      if (slashIndex >= options.length) slashIndex = 0
+      return
+    }
+    const { selection } = current.state
+    if (!selection.empty || selection.from <= 0) return
+    const from = selection.from
+    if (current.state.doc.textBetween(from - 1, from) !== '/') return
+    const before =
+      from >= 2 ? current.state.doc.textBetween(from - 2, from - 1) : ''
+    if (before !== '' && !/\s/.test(before)) return
+    openSlashPicker(current)
+  }
+
+  function chooseSectionCommand(command: SectionCommand): void {
+    if (!editor || slashStart === null) return
+    const start = slashStart
+    const end = editor.state.selection.from
+    if (end < start) {
+      closeSlashPicker()
+      return
+    }
+    closeSlashPicker()
+    editor.chain().focus().deleteRange({ from: start, to: end }).run()
+    onSectionCommand?.(command.command, editor.getHTML())
+  }
+
   function insertMention(user: MentionUser): void {
     if (!editor || mentionStart === null) return
     const start = mentionStart
@@ -1596,6 +1718,7 @@
             current.isEditable &&
             !referenceOpen &&
             !mentionOpen &&
+            !slashOpen &&
             !state.selection.empty &&
             !selectionTouchesReference(state),
           options: {
@@ -1692,6 +1815,28 @@
           ) {
             event.preventDefault()
             return true
+          }
+          if (slashOpen) {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              closeSlashPicker()
+              return true
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              const options = currentSectionCommandOptions()
+              if (options.length === 0) return true
+              const offset = event.key === 'ArrowDown' ? 1 : -1
+              slashIndex =
+                (slashIndex + offset + options.length) % options.length
+              return true
+            }
+            if (event.key === 'Enter' || event.key === 'Tab') {
+              event.preventDefault()
+              const command = currentSectionCommandOptions()[slashIndex]
+              if (command) chooseSectionCommand(command)
+              return true
+            }
           }
           if (mentionOpen) {
             if (
@@ -1835,6 +1980,7 @@
         if (!syncing) onchange(current.getHTML())
         detectReferenceTrigger(current)
         detectMentionTrigger(current)
+        detectSlashTrigger(current)
         reportReferences()
         decorateReferenceLabels()
       },
@@ -1842,6 +1988,24 @@
         if (current.state.selection.empty) {
           colorOpen = false
           linkOpen = false
+        }
+        if (slashOpen) {
+          const { from, to } = current.state.selection
+          if (slashStart === null || from !== to || from <= slashStart) {
+            closeSlashPicker()
+          } else {
+            const text = current.state.doc.textBetween(
+              slashStart,
+              from,
+              '\n',
+              '\0',
+            )
+            if (!text.startsWith('/') || /\s/.test(text.slice(1))) {
+              closeSlashPicker()
+            } else {
+              slashQuery = text.slice(1)
+            }
+          }
         }
         if (mentionOpen) {
           const { from, to } = current.state.selection
@@ -1889,6 +2053,7 @@
           if (active instanceof Node && rootElement?.contains(active)) return
           closeReferencePicker()
           closeMentionPicker()
+          closeSlashPicker()
         })
       },
       onTransaction: () => {
@@ -2082,11 +2247,33 @@
     queueMicrotask(positionMentionPicker)
   })
 
+  $effect(() => {
+    if (!slashOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (rootElement?.contains(target)) return
+      closeSlashPicker()
+    }
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    return () =>
+      document.removeEventListener('pointerdown', handlePointerDown, true)
+  })
+
+  $effect(() => {
+    if (!slashOpen) return
+    slashQuery
+    slashPickerElement
+    slashAnchor
+    queueMicrotask(positionSlashPicker)
+  })
+
   function handleRootFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget
     if (next instanceof Element && rootElement?.contains(next)) return
     if (referenceOpen) closeReferencePicker()
     if (mentionOpen) closeMentionPicker()
+    if (slashOpen) closeSlashPicker()
   }
 
   $effect(() => {
@@ -2512,6 +2699,35 @@
             </button>
           {/each}
         </div>
+      {/if}
+    </div>
+  {/if}
+  {#if slashOpen}
+    <div
+      class="slash-picker"
+      bind:this={slashPickerElement}
+      style={`left: ${slashPosition.x}px; top: ${slashPosition.y}px`}
+      role="listbox"
+      tabindex="-1"
+      aria-label="Section commands"
+      onmousedown={(event) => event.preventDefault()}
+    >
+      {#if currentSectionCommandOptions().length === 0}
+        <div class="slash-picker-empty">No commands found</div>
+      {:else}
+        {#each currentSectionCommandOptions() as command, index (command.command)}
+          <button
+            type="button"
+            role="option"
+            aria-selected={index === slashIndex}
+            class:active={index === slashIndex}
+            onmouseenter={() => (slashIndex = index)}
+            onclick={() => chooseSectionCommand(command)}
+          >
+            <span class="slash-picker-icon">{command.icon}</span>
+            <span class="slash-picker-label">{command.label}</span>
+          </button>
+        {/each}
       {/if}
     </div>
   {/if}
