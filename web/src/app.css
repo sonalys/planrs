@@ -3083,9 +3083,22 @@ tr.property-editing td {
   padding-right: var(--check-handle-gutter);
 }
 
+.checklist-block {
+  --checklist-actions-clearance: 28px;
+}
+
+/* Keep the first row grip out of the section action lane. */
+.checklist-block:has(> .page-block-actions) .checklist {
+  padding-top: var(--checklist-actions-clearance);
+}
+
 @media (hover: none), (pointer: coarse) {
   .checklist {
     --check-handle-gutter: 36px;
+  }
+
+  .checklist-block {
+    --checklist-actions-clearance: 40px;
   }
 }
 
@@ -3254,15 +3267,17 @@ tr.property-editing td {
   color: var(--muted);
   cursor: grab;
   opacity: 0;
-  pointer-events: none;
+  /* Keep the hidden grip hoverable so entering its gutter slot reveals it,
+     even though the pointer is outside the checklist row. */
+  pointer-events: auto;
   touch-action: none;
 }
 
 .check-row:hover .check-drag,
 .check-row.dragging .check-drag,
+.check-drag:hover,
 .check-drag:focus-visible {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .check-drag:hover {
