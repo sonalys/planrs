@@ -2019,13 +2019,48 @@ tr.property-editing td {
 
 .page.reordering .page-block.arrange-active {
   border-radius: 4px;
-  outline: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
-  outline-offset: 5px;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .page.reordering .page-block.arrange-active .page-block-drag {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.page-block-arrange-delete {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--muted);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.page-block-arrange-delete:hover {
+  background: var(--hover);
+  color: var(--bad);
+}
+
+.page-block-arrange-delete:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .page-block-arrange-delete {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .page-block.view-block {
