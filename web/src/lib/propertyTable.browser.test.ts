@@ -91,6 +91,12 @@ describe('Property table', () => {
           editRow.getBoundingClientRect().height,
       ),
     ).toBeLessThanOrEqual(1)
+    expect(
+      getComputedStyle(editName.querySelector('input') as Element).fontSize,
+    ).toBe(getComputedStyle(displayName.querySelector('code') as Element).fontSize)
+    expect(
+      getComputedStyle(editType.querySelector('select') as Element).fontSize,
+    ).toBe(getComputedStyle(typeLabel).fontSize)
 
     section.remove()
   })
