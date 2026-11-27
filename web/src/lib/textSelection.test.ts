@@ -3,6 +3,7 @@ import {
   mapTextOffset,
   preserveTextSelection,
   selectAllScope,
+  selectAllSelectionScope,
   selectAllWithin,
   selectionOffsetWithin,
   withoutRemoteOverlays,
@@ -214,5 +215,83 @@ describe('contained select all', () => {
     expect(selectAllScope(heading)).toBeNull()
 
     heading.remove()
+  })
+})
+
+describe('native select all containment', () => {
+  function pageWithCell() {
+    const sidebar = document.createElement('aside')
+    sidebar.textContent = 'Sidebar search'
+    const page = document.createElement('article')
+    page.className = 'page'
+    page.innerHTML =
+      '<h1>Page title</h1>' +
+      '<div class="table-cell"><span class="property-display">In progress</span></div>' +
+      '<p>Other section</p>'
+    document.body.append(sidebar, page)
+    const cell = page.querySelector<HTMLElement>('.table-cell')
+    const display = page.querySelector('.property-display')
+    const sidebarText = sidebar.firstChild
+    if (!cell || !display?.firstChild || !(sidebarText instanceof Text)) {
+      throw new Error('fixture missing')
+    }
+    return { sidebar, page, cell, display, sidebarText }
+  }
+
+  function selectRange(
+    start: Node,
+    startOffset: number,
+    end: Node,
+    endOffset: number,
+  ) {
+    const range = document.createRange()
+    range.setStart(start, startOffset)
+    range.setEnd(end, endOffset)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+  }
+
+  it('clamps a whole-document selection to the pressed block', () => {
+    const { sidebar, page, cell, display, sidebarText } = pageWithCell()
+    const displayText = display.firstChild
+    if (!(displayText instanceof Text)) throw new Error('text missing')
+    selectRange(sidebarText, 0, displayText, displayText.length)
+
+    const scope = selectAllSelectionScope(window.getSelection(), page, cell)
+    expect(scope?.container).toBe(cell)
+
+    window.getSelection()?.removeAllRanges()
+    sidebar.remove()
+    page.remove()
+  })
+
+  it('leaves selections that stay inside the page article alone', () => {
+    const { sidebar, page, cell, display } = pageWithCell()
+    const title = page.querySelector('h1')
+    const displayText = display.firstChild
+    const titleText = title?.firstChild
+    if (!(displayText instanceof Text) || !(titleText instanceof Text)) {
+      throw new Error('text missing')
+    }
+    selectRange(titleText, 0, displayText, displayText.length)
+
+    expect(
+      selectAllSelectionScope(window.getSelection(), page, cell),
+    ).toBeNull()
+
+    window.getSelection()?.removeAllRanges()
+    sidebar.remove()
+    page.remove()
+  })
+
+  it('resolves a scope from a text node', () => {
+    const { sidebar, page, cell, display } = pageWithCell()
+    const displayText = display.firstChild
+    if (!(displayText instanceof Text)) throw new Error('text missing')
+
+    expect(selectAllScope(displayText)?.container).toBe(cell)
+
+    sidebar.remove()
+    page.remove()
   })
 })

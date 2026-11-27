@@ -195,10 +195,16 @@ export interface SelectAllScope {
  * the item the user is working in.
  */
 export function selectAllScope(
-  target: EventTarget | null,
+  target: EventTarget | Node | null,
 ): SelectAllScope | null {
-  if (!(target instanceof Element)) return null
-  const container = target.closest<HTMLElement>(SELECT_ALL_CONTAINER_SELECTOR)
+  const element =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null
+  if (!element) return null
+  const container = element.closest<HTMLElement>(SELECT_ALL_CONTAINER_SELECTOR)
   if (!container) return null
   const editor = container.querySelector<HTMLElement>('.rich-text-content')
   if (editor) return { container, editor, rangeRoot: editor }
@@ -207,6 +213,32 @@ export function selectAllScope(
       '.check-label-editor, .table-cell-content',
     ) ?? container
   return { container, editor: null, rangeRoot: content }
+}
+
+/**
+ * Detect a native "Select all" that escaped the page article. Mobile and
+ * desktop context menus have no select-all event, so the resulting selection is
+ * the only signal. Selections that stay inside the page article are left alone
+ * so dragging across sections and headings keeps working.
+ */
+export function selectAllSelectionScope(
+  selection: Selection | null,
+  page: Element | null,
+  preferred: EventTarget | Node | null = null,
+): SelectAllScope | null {
+  if (!page || !selection || selection.rangeCount === 0) return null
+  const range = selection.getRangeAt(0)
+  if (
+    page.contains(range.startContainer) &&
+    page.contains(range.endContainer)
+  ) {
+    return null
+  }
+  return (
+    selectAllScope(preferred) ??
+    selectAllScope(selection.anchorNode) ??
+    selectAllScope(selection.focusNode)
+  )
 }
 
 /**

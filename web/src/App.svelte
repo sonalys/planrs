@@ -123,6 +123,7 @@
   import {
     preserveTextSelection,
     selectAllScope,
+    selectAllSelectionScope,
     selectAllWithin,
     selectionOffsetWithin,
     withoutRemoteOverlays,
@@ -473,6 +474,7 @@
   let collabCellFocusKey: string | null = null
   let collabSelectionKey: string | null = null
   let collabSelectionSignature = ''
+  let pointerSelectAllContainer: HTMLElement | null = null
   let pageActivity = $state<DocumentActivity | null>(null)
 
   let documents = $state<DocumentSummary[]>(
@@ -10085,6 +10087,20 @@
     )
   }
 
+  function applySelectAllScope(
+    scope: ReturnType<typeof selectAllScope>,
+  ): void {
+    if (!scope) return
+    if (scope.editor) {
+      scope.editor.focus()
+      scope.editor.dispatchEvent(
+        new Event('planrs-select-all', { bubbles: true }),
+      )
+      return
+    }
+    selectAllWithin(scope.rangeRoot)
+  }
+
   /**
    * Keep Ctrl/Cmd+A local to the block under the caret. Cells, checklist
    * entries, and text sections contain their own text, so select just that
@@ -10101,14 +10117,28 @@
     const scope = selectAllScope(target)
     if (!scope) return
     event.preventDefault()
-    if (scope.editor) {
-      scope.editor.focus()
-      scope.editor.dispatchEvent(
-        new Event('planrs-select-all', { bubbles: true }),
-      )
+    applySelectAllScope(scope)
+  }
+
+  /**
+   * Mobile browsers expose "Select all" in the long-press menu with no
+   * keyboard event. When that selection escapes the page article, clamp it to
+   * the cell, checklist entry, or text section the user pressed on. Normal
+   * drag selections stay inside the article and are left untouched.
+   */
+  function containEscapedSelectAll(): void {
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
       return
     }
-    selectAllWithin(scope.rangeRoot)
+    const page = document.querySelector<HTMLElement>('.page')
+    const preferred =
+      (pointerSelectAllContainer?.isConnected
+        ? pointerSelectAllContainer
+        : null) ?? document.activeElement
+    const scope = selectAllSelectionScope(selection, page, preferred)
+    if (!scope) return
+    applySelectAllScope(scope)
   }
 
   function handlePageClick(
@@ -11119,7 +11149,14 @@
     const hashListener = () => void handleHashChange()
     const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
     const focusOutListener = (event: FocusEvent) => handleSectionFocusOut(event)
-    const selectionChangeListener = () => refreshCollabSelection()
+    const selectionChangeListener = () => {
+      refreshCollabSelection()
+      containEscapedSelectAll()
+    }
+    const pointerDownListener = (event: PointerEvent) => {
+      pointerSelectAllContainer =
+        selectAllScope(event.target)?.container ?? null
+    }
     const resizeListener = () => handleWindowResize()
     const storageListener = (event: StorageEvent) => {
       if (event.key !== 'planrs:offline:session') return
@@ -11144,6 +11181,7 @@
     window.addEventListener('hashchange', hashListener)
     window.addEventListener('resize', resizeListener)
     window.addEventListener('storage', storageListener)
+    window.addEventListener('pointerdown', pointerDownListener, true)
     document.addEventListener('focusin', focusInListener)
     document.addEventListener('focusout', focusOutListener)
     document.addEventListener('selectionchange', selectionChangeListener)
@@ -11241,6 +11279,7 @@
       window.removeEventListener('hashchange', hashListener)
       window.removeEventListener('resize', resizeListener)
       window.removeEventListener('storage', storageListener)
+      window.removeEventListener('pointerdown', pointerDownListener, true)
       document.removeEventListener('focusin', focusInListener)
       document.removeEventListener('focusout', focusOutListener)
       document.removeEventListener('selectionchange', selectionChangeListener)
