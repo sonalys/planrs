@@ -1731,6 +1731,17 @@ tr.property-editing td {
     transform 0.12s ease;
 }
 
+/* Bridge the gap between the trigger and the menu so moving the pointer down
+   does not briefly leave the hover target and close the menu. */
+.heading-level-options::before {
+  content: '';
+  position: absolute;
+  right: -4px;
+  bottom: 100%;
+  left: -4px;
+  height: 6px;
+}
+
 .heading-level-menu:hover .heading-level-options,
 .heading-level-menu:focus-within .heading-level-options {
   opacity: 1;
