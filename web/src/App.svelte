@@ -10386,6 +10386,8 @@
       pageCanWrite &&
       tableCellEdit?.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
+    {@const hasLinkAction = pageCanWrite &&
+      tableCellConfig(row.$ref, column) !== null}
     {#if pageCanWrite && !editing && isFirstTableColumn(column)}
       <button
         type="button"
@@ -10407,6 +10409,7 @@
       class="table-cell"
       class:is-editing={editing}
       class:remote-cell-focus={cellFocusUsers.length > 0}
+      class:has-link-action={hasLinkAction}
       data-table-cell={cellSelectionKey}
       data-table-row-ref={row.$ref}
       data-table-column-id={column.id}
@@ -10443,7 +10446,7 @@
           onOpenUser={openUserProfile}
         />
       {/if}
-      {#if tableCellConfig(row.$ref, column) && pageCanWrite}
+      {#if hasLinkAction}
         <button
           type="button"
           class="table-cell-link-action"

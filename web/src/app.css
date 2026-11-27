@@ -1967,6 +1967,8 @@ tr.property-editing td {
 .table-cell > .property-display {
   position: relative;
   z-index: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .remote-text-selections {
@@ -3674,17 +3676,22 @@ tr.property-editing td {
 }
 
 .table-tools-cell .table-row-delete {
-  position: static;
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 100%;
+  height: 100%;
   min-height: 0;
-  border-radius: 4px;
+  border-radius: 0;
 }
 
 .table-empty-row-cell {
   height: 30px;
+}
+
+.table-cell.has-link-action {
+  padding-right: 28px;
 }
 
 .table-cell-link-action {
