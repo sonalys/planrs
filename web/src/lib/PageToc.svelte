@@ -68,6 +68,8 @@
   let observer: MutationObserver | null = null
   let inputTarget: HTMLElement | null = null
   let inputHandler: ((event: Event) => void) | null = null
+  let focusTarget: HTMLElement | null = null
+  let focusHandler: ((event: FocusEvent) => void) | null = null
   let scanTimer: ReturnType<typeof setTimeout> | null = null
   let frame = 0
 
@@ -142,7 +144,13 @@
       const host = document.querySelector<HTMLElement>('.main')
       if (!host) return
       const list = headings
+      if (list.length === 0) {
+        activeIndex = -1
+        return
+      }
       const threshold = host.getBoundingClientRect().top + 90
+      const atBottom =
+        host.scrollTop + host.clientHeight >= host.scrollHeight - 2
       let next = -1
       for (let index = 0; index < list.length; index += 1) {
         const heading = list[index]
@@ -153,8 +161,36 @@
           break
         }
       }
+      // Before the first heading reaches the reading line, or when the page
+      // cannot scroll any further, keep a nearby entry marked so the contents
+      // still shows where the reader is.
+      if (next === -1) next = 0
+      if (atBottom) next = list.length - 1
       if (next !== activeIndex) activeIndex = next
     })
+  }
+
+  function updateActiveFromFocus(target: EventTarget | null): void {
+    if (!(target instanceof Element)) return
+    const section = target.closest<HTMLElement>('[data-page-section]')
+    if (!section) return
+    const list = headings
+    let next = -1
+    for (let index = 0; index < list.length; index += 1) {
+      const heading = list[index]
+      if (!heading?.element.isConnected) continue
+      const relation = section.compareDocumentPosition(heading.element)
+      if (
+        relation &
+        (Node.DOCUMENT_POSITION_PRECEDING |
+          Node.DOCUMENT_POSITION_CONTAINED_BY)
+      ) {
+        next = index
+      } else {
+        break
+      }
+    }
+    if (next !== -1 && next !== activeIndex) activeIndex = next
   }
 
   function goTo(index: number): void {
@@ -204,16 +240,27 @@
           scheduleScan()
         }
       }
+      const onFocusIn = (event: FocusEvent) => {
+        updateActiveFromFocus(event.target)
+      }
       page.addEventListener('input', onInput)
+      page.addEventListener('focusin', onFocusIn)
       inputTarget = page
       inputHandler = onInput
+      focusTarget = page
+      focusHandler = onFocusIn
     })
     return () => {
       if (inputTarget && inputHandler) {
         inputTarget.removeEventListener('input', inputHandler)
       }
+      if (focusTarget && focusHandler) {
+        focusTarget.removeEventListener('focusin', focusHandler)
+      }
       inputTarget = null
       inputHandler = null
+      focusTarget = null
+      focusHandler = null
       observer?.disconnect()
       observer = null
       if (scanTimer !== null) {
