@@ -22,7 +22,7 @@ pub trait UserRepository: Sync + Send {
 }
 
 pub use crate::auth::AccessRelation;
-pub use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
+pub use planrs_api::{DocumentId, InvitationId, ObjectId, SubjectId, UserId};
 
 #[async_trait::async_trait]
 pub trait AccessRepository: Sync + Send {
@@ -74,6 +74,57 @@ pub trait AccessRepository: Sync + Send {
 #[async_trait::async_trait]
 pub trait OnboardingRepository: Sync + Send {
     async fn is_onboarding_complete(&self) -> Result<bool, String>;
+    /// Creates the first workspace account only while the workspace has never
+    /// had a user. Returns `false` when setup already completed, so concurrent
+    /// setup requests cannot both become the administrator and a workspace
+    /// whose accounts were deleted cannot be claimed anonymously.
+    async fn create_initial_admin(&self, user: &User) -> Result<bool, String>;
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Invitation {
+    pub id: InvitationId,
+    pub role: String,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub used_at: Option<DateTime<Utc>>,
+    pub used_by: Option<UserId>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+impl Invitation {
+    /// An invitation can be redeemed only once, before it expires, and until
+    /// an administrator cancels it.
+    pub fn is_active(&self, now: DateTime<Utc>) -> bool {
+        self.used_at.is_none() && self.revoked_at.is_none() && self.expires_at > now
+    }
+}
+
+#[async_trait::async_trait]
+pub trait InvitationRepository: Sync + Send {
+    async fn create_invitation(
+        &self,
+        id: InvitationId,
+        code_hash: &str,
+        role: &str,
+        created_by: UserId,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Invitation, String>;
+    async fn list_invitations(&self) -> Result<Vec<Invitation>, String>;
+    async fn find_invitation_by_code(&self, code_hash: &str) -> Result<Option<Invitation>, String>;
+    /// Atomically marks an invite as used by the pending user id. Returns
+    /// `None` when the invite is already used, cancelled, or expired.
+    async fn consume_invitation(
+        &self,
+        code_hash: &str,
+        user_id: UserId,
+    ) -> Result<Option<Invitation>, String>;
+    /// Returns a consumed invite to the active pool after account creation
+    /// fails (for example when the chosen username is taken).
+    async fn release_invitation(&self, id: InvitationId) -> Result<(), String>;
+    /// Cancels an active invite. Used or expired invites cannot be revoked.
+    async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String>;
 }
 
 #[async_trait::async_trait]

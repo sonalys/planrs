@@ -45,6 +45,7 @@
   } from './lib/cleanup'
   import {
     cacheRoute,
+    invitationLink,
     parseRoute,
     profileRouteHash,
     readCachedRoute,
@@ -290,6 +291,9 @@
     type WhoAmI,
     type UserSummary,
     type UserDirectoryEntry,
+    type CreatedInvitation,
+    type InvitationSummary,
+    type RoleSummary,
     type AccessRelation,
     type InheritedAccess,
     type PageSectionEntry,
@@ -418,6 +422,23 @@
   let accessRelationsFetchedFor = ''
   let offlineLoginAvailable = $state(false)
   let loggingIn = $state(false)
+
+  let setupRequired = $state(false)
+  let setupUsername = $state('')
+  let setupPassword = $state('')
+  let setupPasswordConfirm = $state('')
+  let setupError = $state('')
+  let setupBusy = $state(false)
+
+  let invitationCode = $state<string | null>(null)
+  let invitationRole = $state('')
+  let invitationExpiresAt = $state('')
+  let invitationLoading = $state(false)
+  let invitationError = $state('')
+  let invitationUsername = $state('')
+  let invitationPassword = $state('')
+  let invitationPasswordConfirm = $state('')
+  let invitationBusy = $state(false)
 
   let collabDoc = $state.raw<Y.Doc | null>(null)
   let collabAwareness = $state.raw<Awareness | null>(null)
@@ -610,15 +631,28 @@
   )
   let usersLoading = $state(false)
   let usersError = $state('')
-  let newUsername = $state('')
-  let newPassword = $state('')
-  let newUserRole = $state<'admin' | 'member'>('member')
-  let creatingUser = $state(false)
+  let roles = $state<RoleSummary[]>([])
+  let roleOptions = $derived(
+    roles.length > 0
+      ? roles
+      : [
+          { name: 'admin', is_admin: true },
+          { name: 'member', is_admin: false },
+        ],
+  )
+  let inviteRoleDraft = $state('member')
+  let creatingInvitation = $state(false)
+  let invitations = $state<InvitationSummary[]>([])
+  let invitationsLoading = $state(false)
+  let invitationsError = $state('')
+  let invitationNotice = $state('')
+  let createdInvitation = $state<CreatedInvitation | null>(null)
+  let createdInvitationLink = $state('')
   let editingUser = $state<{
     id: UserId
     username: string
     password: string
-    role: 'admin' | 'member'
+    role: string
   } | null>(null)
   let savingUser = $state(false)
   let profileUsername = $state('')
@@ -3738,6 +3772,22 @@
     if (!initialRouteDone || routeApplying) return
     const hash = location.hash
     if (hash === lastAppliedHash) return
+    const invite = parseRoute(hash)?.inviteCode
+    if (invite) {
+      invitationCode = invite
+      invitationUsername = ''
+      invitationPassword = ''
+      invitationPasswordConfirm = ''
+      await loadInvitation(invite)
+      lastAppliedHash = hash
+      return
+    }
+    if (invitationCode) {
+      invitationCode = null
+      invitationRole = ''
+      invitationExpiresAt = ''
+      invitationError = ''
+    }
     const route = parseRoute(hash)
     if (!route) {
       const fallback = currentRouteHash()
@@ -3769,7 +3819,8 @@
   })
 
   $effect(() => {
-    if (!initialRouteDone || routeApplying) return
+    if (!initialRouteDone || routeApplying || invitationCode || setupRequired)
+      return
     const focus = focusedSectionKey
     if (
       focus &&
@@ -9632,7 +9683,7 @@
     } else if (settingsTab === 'offline') {
       void loadOfflineStorage()
     } else {
-      void loadUsers()
+      loadMembers()
     }
   }
 
@@ -9769,47 +9820,132 @@
     }
   }
 
-  async function createUser(): Promise<void> {
-    const username = newUsername.trim()
-    if (username === '' || newPassword === '') {
-      usersError = 'Enter a username and password.'
-      return
-    }
-    if (!isAdmin) {
-      usersError = 'Only admins can manage users.'
-      return
-    }
-    if (!requireOnline('Adding a user')) {
-      usersError = 'Adding a user needs a connection.'
-      return
-    }
-    creatingUser = true
-    usersError = ''
+  async function loadRoles(): Promise<void> {
+    if (!networkOnline) return
     try {
-      const created = await api.createUser(
-        username,
-        newPassword,
-        newUserRole,
-      )
-      setManagedUsers(
-        [...managedUsers, created].sort((left, right) =>
-          left.username.localeCompare(right.username),
-        ),
-      )
-      newUsername = ''
-      newPassword = ''
-      newUserRole = 'member'
-      showNotice(`Added ${created.username}.`)
-      void refreshUserDirectory()
+      roles = await api.listRoles()
+      if (
+        roles.length > 0 &&
+        !roles.some((role) => role.name === inviteRoleDraft)
+      ) {
+        inviteRoleDraft = roles.some((role) => role.name === 'member')
+          ? 'member'
+          : roles[0].name
+      }
     } catch (error) {
       if (handleUnauthorized(error)) {
         closeSettings()
         return
       }
-      usersError = errorText(error)
-    } finally {
-      creatingUser = false
+      // Role options fall back to admin/member; invitations still validate
+      // the role on the server.
     }
+  }
+
+  async function loadInvitations(): Promise<void> {
+    if (!networkOnline) {
+      invitationsError = 'Invitations need a connection.'
+      return
+    }
+    invitationsLoading = true
+    invitationsError = ''
+    try {
+      invitations = await api.listInvitations()
+    } catch (error) {
+      if (handleUnauthorized(error)) {
+        closeSettings()
+        return
+      }
+      invitationsError = isNetworkError(error)
+        ? 'Invitations need a connection.'
+        : errorText(error)
+    } finally {
+      invitationsLoading = false
+    }
+  }
+
+  function loadMembers(): void {
+    void Promise.all([loadUsers(), loadRoles(), loadInvitations()])
+  }
+
+  async function createInvitation(): Promise<void> {
+    if (!isAdmin) {
+      invitationsError = 'Only admins can invite members.'
+      return
+    }
+    if (!requireOnline('Creating an invitation')) {
+      invitationsError = 'Creating an invitation needs a connection.'
+      return
+    }
+    creatingInvitation = true
+    invitationsError = ''
+    invitationNotice = ''
+    createdInvitation = null
+    createdInvitationLink = ''
+    try {
+      const created = await api.createInvitation(inviteRoleDraft)
+      createdInvitation = created
+      createdInvitationLink = invitationLink(created.code, location.origin)
+      invitationNotice = `Invitation link ready for the ${created.invitation.role} role.`
+      await loadInvitations()
+    } catch (error) {
+      if (handleUnauthorized(error)) {
+        closeSettings()
+        return
+      }
+      invitationsError = errorText(error)
+    } finally {
+      creatingInvitation = false
+    }
+  }
+
+  async function copyCreatedInvitation(): Promise<void> {
+    if (!createdInvitationLink) return
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(createdInvitationLink)
+      } else {
+        copyTextFallback(createdInvitationLink)
+      }
+      invitationNotice = 'Invitation link copied.'
+    } catch {
+      invitationsError = 'Could not copy the link. Select it and copy manually.'
+    }
+  }
+
+  function invitationStatus(invitation: InvitationSummary): string {
+    if (invitation.used_at) return 'Used'
+    if (invitation.revoked_at) return 'Cancelled'
+    if (Date.parse(invitation.expires_at) <= Date.now()) return 'Expired'
+    return 'Active'
+  }
+
+  function cancelInvitation(invitation: InvitationSummary): void {
+    requestConfirm({
+      title: `Cancel the ${invitation.role} invitation?`,
+      message:
+        'The link will stop working immediately. This cannot be undone; create a new link to invite someone.',
+      confirmLabel: 'Cancel invitation',
+      action: async () => {
+        try {
+          await api.revokeInvitation(invitation.id)
+          invitations = invitations.filter(
+            (entry) => entry.id !== invitation.id,
+          )
+          if (createdInvitation?.invitation.id === invitation.id) {
+            createdInvitation = null
+            createdInvitationLink = ''
+          }
+          invitationNotice = 'Invitation cancelled.'
+        } catch (error) {
+          if (handleUnauthorized(error)) {
+            closeSettings()
+            return
+          }
+          invitationsError = errorText(error)
+        }
+      },
+    })
   }
 
   function startUserEdit(user: UserSummary): void {
@@ -9817,7 +9953,7 @@
       id: user.id,
       username: user.username,
       password: '',
-      role: user.role === 'admin' ? 'admin' : 'member',
+      role: user.role,
     }
     usersError = ''
   }
@@ -11373,6 +11509,143 @@
     rebuildAccessControl()
   }
 
+  /// Shared sign-in continuation for setup, invitation redemption, and login.
+  async function finishSignIn(user: WhoAmI, password?: string): Promise<void> {
+    session = user
+    networkOnline = true
+    publicMode = false
+    accessRelations = []
+    loginError = ''
+    reconnectAccess()
+    cacheJson('session', session)
+    if (password !== undefined) saveLocalAuth(password)
+    updateLocalAuthIdentity()
+    refreshCollaborationIdentity()
+    await refreshAccessRelations(true)
+    await flushQueuedProperties()
+    await loadWorkspace()
+  }
+
+  async function submitSetup(): Promise<void> {
+    const username = setupUsername.trim()
+    if (username === '') {
+      setupError = 'Choose a username.'
+      return
+    }
+    if (setupPassword.length < 8) {
+      setupError = 'Use at least 8 characters for the password.'
+      return
+    }
+    if (setupPassword !== setupPasswordConfirm) {
+      setupError = 'Passwords do not match.'
+      return
+    }
+    if (!navigator.onLine) {
+      setupError = 'Connect to the network to create the administrator account.'
+      return
+    }
+    setupBusy = true
+    setupError = ''
+    try {
+      const user = await api.completeSetup(username, setupPassword)
+      setupRequired = false
+      window.history.replaceState(null, '', '#/')
+      lastAppliedHash = '#/'
+      await finishSignIn(
+        { user_id: user.id, username: user.username, role: user.role },
+        setupPassword,
+      )
+    } catch (error) {
+      setupError = isNetworkError(error)
+        ? 'Creating the administrator needs a connection.'
+        : errorText(error)
+    } finally {
+      setupBusy = false
+    }
+  }
+
+  async function loadInvitation(code: string): Promise<void> {
+    invitationLoading = true
+    invitationError = ''
+    invitationRole = ''
+    invitationExpiresAt = ''
+    try {
+      const details = await api.getInvitation(code)
+      invitationRole = details.role
+      invitationExpiresAt = details.expires_at
+    } catch (error) {
+      invitationError =
+        error instanceof ApiError && (error.status === 404 || error.status === 410)
+          ? 'This invitation is invalid, expired, or was cancelled.'
+          : isNetworkError(error)
+            ? 'Checking the invitation needs a connection.'
+            : errorText(error)
+    } finally {
+      invitationLoading = false
+    }
+  }
+
+  async function joinWithInvitation(): Promise<void> {
+    const code = invitationCode
+    if (!code) return
+    const username = invitationUsername.trim()
+    if (username === '') {
+      invitationError = 'Choose a username.'
+      return
+    }
+    if (invitationPassword.length < 8) {
+      invitationError = 'Use at least 8 characters for the password.'
+      return
+    }
+    if (invitationPassword !== invitationPasswordConfirm) {
+      invitationError = 'Passwords do not match.'
+      return
+    }
+    if (!navigator.onLine) {
+      invitationError = 'Joining a workspace needs a connection.'
+      return
+    }
+    invitationBusy = true
+    invitationError = ''
+    const password = invitationPassword
+    try {
+      const user = await api.acceptInvitation(code, username, password)
+      invitationCode = null
+      invitationRole = ''
+      invitationExpiresAt = ''
+      invitationUsername = ''
+      invitationPassword = ''
+      invitationPasswordConfirm = ''
+      window.history.replaceState(null, '', '#/')
+      lastAppliedHash = '#/'
+      await finishSignIn(
+        { user_id: user.id, username: user.username, role: user.role },
+        password,
+      )
+    } catch (error) {
+      invitationError =
+        error instanceof ApiError && error.status === 404
+          ? 'This invitation is no longer available.'
+          : isNetworkError(error)
+            ? 'Joining a workspace needs a connection.'
+            : errorText(error)
+    } finally {
+      invitationBusy = false
+    }
+  }
+
+  function leaveInvitation(): void {
+    invitationCode = null
+    invitationRole = ''
+    invitationExpiresAt = ''
+    invitationError = ''
+    invitationUsername = ''
+    invitationPassword = ''
+    invitationPasswordConfirm = ''
+    window.history.replaceState(null, '', '#/')
+    lastAppliedHash = '#/'
+  }
+
   async function login(): Promise<void> {
     loggingIn = true
     loginError = ''
@@ -11612,6 +11885,29 @@
       }
       // An access snapshot may have arrived while WASM was loading.
       rebuildAccessControl()
+
+      // A fresh workspace belongs to the first visitor. The setup screen is
+      // shown before any login or cached-session path so no generated
+      // credentials are ever needed.
+      try {
+        setupRequired = (await api.setupStatus()).required
+      } catch (error) {
+        if (isNetworkError(error)) networkOnline = false
+      }
+      if (setupRequired) {
+        booting = false
+        return
+      }
+
+      // An invitation link is redeemable before signing in and always wins
+      // over a cached session so the visitor can create their own account.
+      const pendingInvite = pendingRoute?.inviteCode ?? null
+      if (pendingInvite) {
+        invitationCode = pendingInvite
+        await loadInvitation(pendingInvite)
+        booting = false
+        return
+      }
 
       // Offline-first boot: when a previous session is cached, render the
       // local workspace immediately and validate the session in the
@@ -13265,13 +13561,127 @@
         <div class="splash-mark">p</div>
         <p>Loading your workspace…</p>
       </div>
+    {:else if setupRequired}
+      <section class="login-card">
+        <div class="splash-mark">p</div>
+        <h1>Create your admin account</h1>
+        <p class="muted">
+          This workspace is brand new. The first account becomes the
+          administrator and unlocks the starter workspace for everyone you
+          invite.
+        </p>
+        <form
+          onsubmit={(event) => {
+            event.preventDefault()
+            void submitSetup()
+          }}
+        >
+          <label>
+            Username
+            <input
+              bind:value={setupUsername}
+              autocomplete="username"
+              placeholder="admin"
+              required
+            />
+          </label>
+          <label>
+            Password
+            <input
+              bind:value={setupPassword}
+              type="password"
+              autocomplete="new-password"
+              required
+            />
+          </label>
+          <label>
+            Confirm password
+            <input
+              bind:value={setupPasswordConfirm}
+              type="password"
+              autocomplete="new-password"
+              required
+            />
+          </label>
+          <button type="submit" disabled={setupBusy}>
+            {setupBusy ? 'Creating workspace…' : 'Create workspace'}
+          </button>
+        </form>
+        {#if setupError}
+          <p class="error">{setupError}</p>
+        {/if}
+      </section>
+    {:else if invitationCode}
+      <section class="login-card">
+        <div class="splash-mark">p</div>
+        <h1>Join the workspace</h1>
+        {#if invitationLoading}
+          <p class="muted">Checking your invitation…</p>
+        {:else if invitationError}
+          <p class="error">{invitationError}</p>
+          <button class="secondary" onclick={leaveInvitation}>
+            Back to sign in
+          </button>
+        {:else}
+          <p class="muted">
+            Your invitation creates an account with the
+            <span
+              class="role-badge"
+              class:admin={invitationRole === 'admin'}
+              >{invitationRole}</span
+            >
+            role.
+          </p>
+          <p class="muted small">
+            This link expires {formatTime(invitationExpiresAt)} and can only be
+            used once.
+          </p>
+          <form
+            onsubmit={(event) => {
+              event.preventDefault()
+              void joinWithInvitation()
+            }}
+          >
+            <label>
+              Username
+              <input
+                bind:value={invitationUsername}
+                autocomplete="username"
+                placeholder="your-name"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                bind:value={invitationPassword}
+                type="password"
+                autocomplete="new-password"
+                required
+              />
+            </label>
+            <label>
+              Confirm password
+              <input
+                bind:value={invitationPasswordConfirm}
+                type="password"
+                autocomplete="new-password"
+                required
+              />
+            </label>
+            <button type="submit" disabled={invitationBusy}>
+              {invitationBusy ? 'Joining…' : 'Create account and join'}
+            </button>
+          </form>
+        {/if}
+      </section>
     {:else if !session && !publicMode}
       <section class="login-card">
         <div class="splash-mark">p</div>
         <h1>Sign in to planrs</h1>
         <p class="muted">
-          Use the bootstrap user from the server logs, or any user in the
-          development database.
+          Use your workspace account, or ask an administrator for an invitation
+          link.
         </p>
         {#if offlineLoginAvailable && localAuth}
           <p class="offline-login-note">
@@ -14726,7 +15136,7 @@
           class:active={settingsTab === 'users'}
           onclick={() => {
             settingsTab = 'users'
-            void loadUsers()
+            loadMembers()
           }}
         >
           Members
@@ -14853,7 +15263,7 @@
                 class="secondary small"
                 onclick={() => {
                   settingsTab = 'users'
-                  void loadUsers()
+                  loadMembers()
                 }}
               >
                 Manage members
@@ -15064,9 +15474,9 @@
         <section class="card settings-card">
           <div class="settings-card-head">
             <div>
-              <h3>Add member</h3>
+              <h3>Invite member</h3>
               <p class="muted small">
-                They can sign in immediately with the password you set.
+                Create a single-use link. Choose the role before sharing it.
               </p>
             </div>
           </div>
@@ -15074,43 +15484,111 @@
             class="settings-password-form"
             onsubmit={(event) => {
               event.preventDefault()
-              void createUser()
+              void createInvitation()
             }}
           >
             <div class="settings-form-grid">
               <label>
-                Username
-                <input
-                  bind:value={newUsername}
-                  autocomplete="off"
-                  placeholder="username"
-                  required
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  bind:value={newPassword}
-                  type="password"
-                  autocomplete="new-password"
-                  placeholder="password"
-                  required
-                />
-              </label>
-              <label>
                 Role
-                <select bind:value={newUserRole}>
-                  <option value="member">Member</option>
-                  <option value="admin">Admin</option>
+                <select bind:value={inviteRoleDraft}>
+                  {#each roleOptions as role (role.name)}
+                    <option value={role.name}>
+                      {role.name}{role.is_admin ? ' · admin' : ''}
+                    </option>
+                  {/each}
                 </select>
               </label>
             </div>
             <div class="settings-form-actions">
-              <button type="submit" disabled={creatingUser}>
-                {creatingUser ? 'Adding…' : 'Add member'}
+              <button type="submit" disabled={creatingInvitation}>
+                {creatingInvitation ? 'Creating…' : 'Create invitation link'}
               </button>
             </div>
           </form>
+          {#if createdInvitation}
+            <div class="invitation-created">
+              <p class="muted small">
+                Share this link ({createdInvitation.invitation.role}, expires
+                {formatTime(createdInvitation.invitation.expires_at)}). It can
+                be used once.
+              </p>
+              <div class="invite-link-row">
+                <input
+                  readonly
+                  value={createdInvitationLink}
+                  aria-label="Invitation link"
+                  onfocus={(event) => event.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => void copyCreatedInvitation()}
+                >
+                  Copy link
+                </button>
+              </div>
+            </div>
+          {/if}
+          {#if invitationsError}
+            <p class="error small" role="alert">{invitationsError}</p>
+          {/if}
+          {#if invitationNotice}
+            <p class="muted small" role="status">{invitationNotice}</p>
+          {/if}
+        </section>
+
+        <section class="settings-members">
+          <div class="settings-section-head">
+            <h3>
+              Invitations
+              <span class="count-pill">{invitations.length}</span>
+            </h3>
+            {#if invitationsLoading}
+              <span class="muted small">Loading…</span>
+            {/if}
+          </div>
+          {#if !invitationsLoading && invitations.length === 0}
+            <div class="card settings-empty">No invitations yet.</div>
+          {:else}
+            <ul class="user-list">
+              {#each invitations as invitation (invitation.id)}
+                {@const status = invitationStatus(invitation)}
+                <li class="user-row">
+                  <div class="user-main">
+                    <div class="user-identity">
+                      <div class="user-name-line">
+                        <span
+                          class="role-badge"
+                          class:admin={invitation.role === 'admin'}
+                        >
+                          {invitation.role}
+                        </span>
+                      </div>
+                      <div class="user-meta">
+                        {#if status === 'Active'}
+                          <span>
+                            Expires {formatTime(invitation.expires_at)}
+                          </span>
+                        {:else}
+                          <span>{status}</span>
+                        {/if}
+                      </div>
+                    </div>
+                    {#if status === 'Active'}
+                      <div class="user-actions">
+                        <button
+                          class="secondary small danger-text"
+                          onclick={() => cancelInvitation(invitation)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {/if}
         </section>
 
         <section class="settings-members">
@@ -15207,8 +15685,9 @@
                             bind:value={editingUser.role}
                             disabled={isSelf}
                           >
-                            <option value="member">Member</option>
-                            <option value="admin">Admin</option>
+                            {#each roleOptions as role (role.name)}
+                              <option value={role.name}>{role.name}</option>
+                            {/each}
                           </select>
                         </label>
                       </div>

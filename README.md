@@ -36,9 +36,11 @@ volume (`docker compose down -v`) instead of carrying forward an older
 development database. `DATABASE_URL` is required when running the binary
 directly.
 
-On a fresh database, onboarding creates a bootstrap user, seeds the demo
-workspace on the server, and logs the generated credentials once; protect the
-application logs.
+On a fresh database, the first visitor is asked to create the workspace
+administrator account; that account seeds the demo workspace on the server. No
+credentials are generated or written to the logs. Administrators add members by
+creating a single-use invitation link with a chosen role. Invitations expire
+after seven days and can be cancelled from the Members settings before use.
 
 OTLP export uses gRPC and is enabled when an endpoint is configured through the
 standard OpenTelemetry variables:
@@ -59,7 +61,8 @@ logging but does not try to reach a collector.
 ## Architecture
 
 - **Server** — Axum serves the frontend, `POST /api/graphql`, the REST
-  `/api/login` and `/api/users` routes, and the `/api/ws` WebSocket. GraphQL
+  `/api/setup`, `/api/login`, `/api/users`, and `/api/invitations` routes, and
+  the `/api/ws` WebSocket. GraphQL
   covers workspace reads, document mutations, access relations, member
   activity, `me`, and the user directory.
 - **Storage** — PostgreSQL stores users, hashed login sessions, each document's

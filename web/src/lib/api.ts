@@ -1,6 +1,12 @@
 import { userId } from './ids'
 import type { UserId } from './ids'
-import type { RoleSummary, UserSummary } from './types'
+import type {
+  CreatedInvitation,
+  InvitationDetails,
+  InvitationSummary,
+  RoleSummary,
+  UserSummary,
+} from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -38,7 +44,55 @@ function parseUserSummary(value: Omit<UserSummary, 'id'> & { id: string }): User
   return { ...value, id: userId(value.id) }
 }
 
+function parseCreatedInvitation(value: {
+  invitation: Omit<InvitationSummary, 'created_by' | 'used_by'> & {
+    created_by: string
+    used_by: string | null
+  }
+  code: string
+}): CreatedInvitation {
+  return {
+    code: value.code,
+    invitation: {
+      ...value.invitation,
+      created_by: userId(value.invitation.created_by),
+      used_by: value.invitation.used_by
+        ? userId(value.invitation.used_by)
+        : null,
+    },
+  }
+}
+
+function parseInvitation(value: {
+  id: string
+  created_by: string
+  used_by: string | null
+} & Omit<InvitationSummary, 'id' | 'created_by' | 'used_by'>): InvitationSummary {
+  return {
+    ...value,
+    id: value.id,
+    created_by: userId(value.created_by),
+    used_by: value.used_by ? userId(value.used_by) : null,
+  }
+}
+
 export const api = {
+  async setupStatus(): Promise<{ required: boolean }> {
+    return jsonRequest<{ required: boolean }>('/api/setup')
+  },
+
+  /** Creates the first administrator; the server responds with a session. */
+  async completeSetup(username: string, password: string): Promise<UserSummary> {
+    const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
+      '/api/setup',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+    )
+    return parseUserSummary(user)
+  },
+
   async login(username: string, password: string): Promise<string> {
     const response = await fetch('/api/login', {
       method: 'POST',
@@ -102,5 +156,64 @@ export const api = {
       const text = await response.text()
       throw new ApiError(response.status, text || response.statusText)
     }
+  },
+
+  async listInvitations(): Promise<InvitationSummary[]> {
+    const invitations = await jsonRequest<
+      Array<{ id: string; created_by: string; used_by: string | null } & Omit<
+        InvitationSummary,
+        'id' | 'created_by' | 'used_by'
+      >>
+    >('/api/invitations')
+    return invitations.map(parseInvitation)
+  },
+
+  async createInvitation(role: string): Promise<CreatedInvitation> {
+    const created = await jsonRequest<{
+      invitation: Omit<InvitationSummary, 'created_by' | 'used_by'> & {
+        created_by: string
+        used_by: string | null
+      }
+      code: string
+    }>('/api/invitations', {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    })
+    return parseCreatedInvitation(created)
+  },
+
+  async revokeInvitation(id: string): Promise<void> {
+    const response = await fetch(
+      `/api/invitations/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+      },
+    )
+    if (!response.ok) {
+      const text = await response.text()
+      throw new ApiError(response.status, text || response.statusText)
+    }
+  },
+
+  async getInvitation(code: string): Promise<InvitationDetails> {
+    return jsonRequest<InvitationDetails>(
+      `/api/invitations/code/${encodeURIComponent(code)}`,
+    )
+  },
+
+  async acceptInvitation(
+    code: string,
+    username: string,
+    password: string,
+  ): Promise<UserSummary> {
+    const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
+      `/api/invitations/code/${encodeURIComponent(code)}/accept`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+    )
+    return parseUserSummary(user)
   },
 }

@@ -8,6 +8,7 @@
  *   #/w/<folder-key>/p/<page-id>        folder and page selected
  *   #/p/<page-id>                       page selected without a folder key
  *   .../p/<page-id>/s/<section-key>       the focused page section
+ *   #/join/<invitation-code>            redeem an invitation link
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from './ids'
 import type { DocumentId, FolderKey, UserId } from './ids'
@@ -17,6 +18,7 @@ export interface AppRoute {
   pageId: DocumentId | null
   focus: string | null
   profileId?: UserId | null
+  inviteCode?: string | null
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -49,6 +51,12 @@ export function parseRoute(hash: string): AppRoute | null {
   const raw = hash.replace(/^#/, '')
   if (raw === '' || raw === '/') {
     return { folderKey: null, pageId: null, focus: null }
+  }
+  if (raw.startsWith('/join/')) {
+    const inviteCode = safeDecode(raw.slice('/join/'.length))
+    return inviteCode
+      ? { folderKey: null, pageId: null, focus: null, inviteCode }
+      : null
   }
   if (raw.startsWith('/u/')) {
     const profileId = tryUserId(safeDecode(raw.slice(3)))
@@ -96,6 +104,15 @@ function parsePageAndFocus(value: string): {
 
 export function profileRouteHash(userId: UserId): string {
   return `#/u/${encodeURIComponent(userId)}`
+}
+
+/** Invitation codes travel URL-encoded so links survive copy/paste intact. */
+export function invitationRouteHash(code: string): string {
+  return `#/join/${encodeURIComponent(code)}`
+}
+
+export function invitationLink(code: string, origin: string): string {
+  return `${origin.replace(/\/$/, '')}/${invitationRouteHash(code)}`
 }
 
 export function routeHash(

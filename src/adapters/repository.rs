@@ -8,9 +8,9 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
-        DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
-        OnboardingRepository, RoleSummary, SessionRepository, SubjectId, User,
-        UserDocumentActivity, UserId, UserRepository, UserSummary,
+        DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
+        InvitationRepository, LoadedDocument, OnboardingRepository, RoleSummary, SessionRepository,
+        SubjectId, User, UserDocumentActivity, UserId, UserRepository, UserSummary,
     },
 };
 
@@ -284,13 +284,22 @@ impl AccessRepository for InMemoryAccessRepository {
 }
 
 pub struct InMemoryOnboardingRepository {
+    users: std::sync::Arc<dyn UserRepository>,
     onboarding_complete: std::sync::Mutex<bool>,
+    setup_lock: tokio::sync::Mutex<()>,
 }
 
 impl InMemoryOnboardingRepository {
     pub fn new() -> Self {
+        Self::with_users(std::sync::Arc::new(InMemoryUserRepository::new()))
+    }
+
+    /// Shares the user table used by the rest of the in-memory server.
+    pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
         InMemoryOnboardingRepository {
+            users,
             onboarding_complete: std::sync::Mutex::new(false),
+            setup_lock: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -306,6 +315,130 @@ impl OnboardingRepository for InMemoryOnboardingRepository {
     async fn is_onboarding_complete(&self) -> Result<bool, String> {
         let onboarding_complete = self.onboarding_complete.lock().unwrap();
         Ok(*onboarding_complete)
+    }
+
+    async fn create_initial_admin(&self, user: &User) -> Result<bool, String> {
+        // Keep the guard across user creation so concurrent setup requests
+        // cannot both pass the completion check.
+        let _guard = self.setup_lock.lock().await;
+        if *self.onboarding_complete.lock().unwrap() {
+            return Ok(false);
+        }
+        self.users.create_user(user).await?;
+        *self.onboarding_complete.lock().unwrap() = true;
+        Ok(true)
+    }
+}
+
+struct StoredInvitation {
+    code_hash: String,
+    invitation: Invitation,
+}
+
+#[derive(Default)]
+pub struct InMemoryInvitationRepository {
+    invitations: Mutex<Vec<StoredInvitation>>,
+}
+
+#[async_trait::async_trait]
+impl InvitationRepository for InMemoryInvitationRepository {
+    async fn create_invitation(
+        &self,
+        id: InvitationId,
+        code_hash: &str,
+        role: &str,
+        created_by: UserId,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Invitation, String> {
+        let invitation = Invitation {
+            id,
+            role: role.to_string(),
+            created_by,
+            created_at: Utc::now(),
+            expires_at,
+            used_at: None,
+            used_by: None,
+            revoked_at: None,
+        };
+        self.invitations.lock().await.push(StoredInvitation {
+            code_hash: code_hash.to_string(),
+            invitation: invitation.clone(),
+        });
+        Ok(invitation)
+    }
+
+    async fn list_invitations(&self) -> Result<Vec<Invitation>, String> {
+        let mut invitations = self
+            .invitations
+            .lock()
+            .await
+            .iter()
+            .map(|stored| stored.invitation.clone())
+            .collect::<Vec<_>>();
+        invitations.sort_by_key(|invitation| std::cmp::Reverse(invitation.created_at));
+        Ok(invitations)
+    }
+
+    async fn find_invitation_by_code(&self, code_hash: &str) -> Result<Option<Invitation>, String> {
+        Ok(self
+            .invitations
+            .lock()
+            .await
+            .iter()
+            .find(|stored| stored.code_hash == code_hash)
+            .map(|stored| stored.invitation.clone()))
+    }
+
+    async fn consume_invitation(
+        &self,
+        code_hash: &str,
+        user_id: UserId,
+    ) -> Result<Option<Invitation>, String> {
+        let now = Utc::now();
+        let mut invitations = self.invitations.lock().await;
+        let Some(stored) = invitations
+            .iter_mut()
+            .find(|stored| stored.code_hash == code_hash)
+        else {
+            return Ok(None);
+        };
+        if !stored.invitation.is_active(now) {
+            return Ok(None);
+        }
+        stored.invitation.used_at = Some(now);
+        stored.invitation.used_by = Some(user_id);
+        Ok(Some(stored.invitation.clone()))
+    }
+
+    async fn release_invitation(&self, id: InvitationId) -> Result<(), String> {
+        let mut invitations = self.invitations.lock().await;
+        let Some(stored) = invitations
+            .iter_mut()
+            .find(|stored| stored.invitation.id == id)
+        else {
+            return Ok(());
+        };
+        if stored.invitation.revoked_at.is_none() {
+            stored.invitation.used_at = None;
+            stored.invitation.used_by = None;
+        }
+        Ok(())
+    }
+
+    async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String> {
+        let now = Utc::now();
+        let mut invitations = self.invitations.lock().await;
+        let Some(stored) = invitations
+            .iter_mut()
+            .find(|stored| stored.invitation.id == id)
+        else {
+            return Ok(false);
+        };
+        if !stored.invitation.is_active(now) {
+            return Ok(false);
+        }
+        stored.invitation.revoked_at = Some(now);
+        Ok(true)
     }
 }
 

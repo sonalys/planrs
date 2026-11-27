@@ -92,6 +92,27 @@ export interface RoleSummary {
   is_admin: boolean
 }
 
+export interface InvitationSummary {
+  id: string
+  role: string
+  created_by: UserId
+  created_at: string
+  expires_at: string
+  used_at: string | null
+  used_by: UserId | null
+  revoked_at: string | null
+}
+
+export interface InvitationDetails {
+  role: string
+  expires_at: string
+}
+
+export interface CreatedInvitation {
+  invitation: InvitationSummary
+  code: string
+}
+
 export interface UserDirectoryEntry {
   id: UserId
   username: string

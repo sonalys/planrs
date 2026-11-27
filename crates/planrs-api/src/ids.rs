@@ -108,6 +108,11 @@ uuid_id! {
     PageSectionId
 }
 
+uuid_id! {
+    /// Stable identifier for a workspace invitation.
+    InvitationId
+}
+
 /// Subject of an access relation: a concrete user, a workspace role, or the
 /// public wildcard used for link access.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -5,8 +5,8 @@ use planrs::{
         router::{self, Dependencies},
     },
     ports::repository::{
-        AccessRepository, DocumentRepository, OnboardingRepository, SessionRepository,
-        UserRepository,
+        AccessRepository, DocumentRepository, InvitationRepository, OnboardingRepository,
+        SessionRepository, UserRepository,
     },
 };
 use std::{env, sync::Arc, time::Duration};
@@ -31,6 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
     let session_repository: Arc<dyn SessionRepository> = postgres.clone();
     let access_repository: Arc<dyn AccessRepository> = postgres.clone();
+    let invitation_repository: Arc<dyn InvitationRepository> = postgres.clone();
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
     let maintenance_repository = document_repository.clone();
@@ -63,14 +64,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let onboarding = Onboarding::builder()
         .user_repository(user_repository.clone())
-        .onboarding_repository(onboarding_repository)
-        .document_repository(document_repository.clone())
-        .access_repository(access_repository.clone())
+        .onboarding_repository(onboarding_repository.clone())
         .build();
 
     match onboarding.run().await {
         Ok(false) => {}
-        Ok(true) => info!("Onboarding completed successfully"),
+        Ok(true) => info!("Workspace setup is waiting for the first administrator"),
         Err(e) => eprintln!("Onboarding error: {}", e),
     }
 
@@ -79,6 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         document_repository,
         session_repository,
         access_repository,
+        onboarding_repository,
+        invitation_repository,
     });
     let address = env::var("PLANRS_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await?;
