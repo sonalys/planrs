@@ -434,6 +434,31 @@ describe('RichTextEditor', () => {
     outside.remove()
   })
 
+  it('hides the reference tooltip while the reference picker is open', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000093')
+    await setup({
+      value: `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Target page</span></p>`,
+      referenceOptions: [{ id: referenceId, title: 'Target page' }],
+    })
+
+    const atom = document.querySelector<HTMLElement>(
+      `[data-doc-ref="${referenceId}"]`,
+    )
+    expect(atom).not.toBeNull()
+    if (!atom) throw new Error('reference not rendered')
+    await fireEvent.mouseEnter(atom)
+    const tooltip = document.querySelector<HTMLElement>(
+      '.document-reference-tooltip',
+    )
+    expect(tooltip).not.toBeNull()
+    await waitFor(() => expect(tooltip).toHaveClass('visible'))
+
+    await userEvent.click(atom)
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+
+    await waitFor(() => expect(tooltip).not.toHaveClass('visible'))
+  })
+
   it('closes the reference picker on Escape from the document list', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000095')
     await setup({

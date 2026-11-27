@@ -192,6 +192,7 @@
     type PropertyType,
   } from './lib/properties'
   import {
+    nestedPropertyReferences,
     nestedReferences,
     referenceDisplayValue,
     referenceKey,
@@ -720,6 +721,7 @@
   let propertyRenamePending: string | null = null
   let newPropertyName = $state('')
   let newPropertyValue = $state('')
+  let newPropertyReference = $state<unknown>(null)
   let newPropertyType = $state<PropertyType>('string')
   let titleSaveTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -876,6 +878,9 @@
         ([key]) => key !== 'title' && !INTERNAL_PROPERTY_KEYS.has(key),
       )
       .sort(([left], [right]) => left.localeCompare(right)),
+  )
+  let pagePropertyReferences = $derived(
+    nestedPropertyReferences(pageProperties),
   )
   function toggleProperties(): void {
     propertiesOpen = !propertiesOpen
@@ -7076,14 +7081,39 @@
     return propertyReferenceLabel(propertyValueAtPath(properties, path))
   }
 
-  function propertyReferenceLabel(value: unknown): string {
+  function propertyReferenceLabel(
+    value: unknown,
+    seen: Set<string> = new Set(),
+  ): string {
     const entry = propertyEntry(value)
     if (entry.type === 'reference') {
-      const reference = entry.value as { $ref?: unknown } | null
+      const reference = entry.value as {
+        $ref?: unknown
+        section?: unknown
+        property?: unknown
+      } | null
       const ref = tryDocumentId(reference?.$ref)
-      return ref
-        ? pageTitle(ref)
-        : ''
+      if (!ref) return ''
+      const section =
+        typeof reference?.section === 'string' && reference.section !== ''
+          ? reference.section
+          : null
+      const property =
+        typeof reference?.property === 'string' && reference.property !== ''
+          ? reference.property
+          : null
+      if (section === null && property === null) return pageTitle(ref)
+      const key = referenceValueKey(ref, section, property)
+      if (seen.has(key)) return CIRCULAR_REFERENCE
+      seen.add(key)
+      if (property !== null) {
+        const summary = documentSummary(ref)
+        return propertyReferenceLabel(
+          propertyValueAtPath(summary?.properties ?? {}, property),
+          seen,
+        )
+      }
+      return pageTitle(ref)
     }
     if (entry.type === 'user') {
       const user = entry.value as { $user?: unknown } | null
@@ -7162,17 +7192,27 @@
               }
             : newPropertyType === 'dict'
               ? { type: 'dict', value: {} }
-              : {
-                  type: newPropertyType,
-                  value: parsePropertyValue(
-                    newPropertyType,
-                    newPropertyValue,
-                  ),
-                }
+              : newPropertyType === 'reference'
+                ? {
+                    type: 'reference',
+                    value:
+                      newPropertyReference ??
+                      (newPropertyValue === ''
+                        ? null
+                        : { $ref: newPropertyValue }),
+                  }
+                : {
+                    type: newPropertyType,
+                    value: parsePropertyValue(
+                      newPropertyType,
+                      newPropertyValue,
+                    ),
+                  }
       const saved = await savePageProperties({ [name]: value })
       if (!saved) return
       newPropertyName = ''
       newPropertyValue = ''
+      newPropertyReference = null
       newPropertyType = 'string'
     } catch (error) {
       showError(errorText(error))
@@ -7509,7 +7549,10 @@
 
   function refreshReferenceGraph(): void {
     const roots = new Map<string, PageReference>()
-    for (const references of Object.values(richTextReferences)) {
+    for (const references of [
+      ...Object.values(richTextReferences),
+      pagePropertyReferences,
+    ]) {
       for (const reference of references) {
         roots.set(
           referenceValueKey(
@@ -7600,6 +7643,11 @@
     richTextReferences = next
     syncReferenceValueSubscriptions()
   }
+
+  $effect(() => {
+    pagePropertyReferences
+    refreshReferenceGraph()
+  })
 
   function pageSectionFocusKey(key: PageSectionKey): string | null {
     if (isPageSectionKey(key)) return key
@@ -10823,7 +10871,7 @@
   async function openDocumentReference(
     id: DocumentId,
     section: string | null = null,
-    _property: string | null = null,
+    property: string | null = null,
   ): Promise<void> {
     if (!canReadReference(id)) {
       showWarning('You do not have access to this document.')
@@ -10831,6 +10879,7 @@
     }
     if (id === selectedId) {
       mobileSidebarOpen = false
+      if (property !== null) await focusPropertyReference(property)
       return
     }
     const folderId = pageFolderMap[id] ?? null
@@ -10840,6 +10889,24 @@
     pushRoute(id, folderId, focus)
     await selectPage(id)
     mobileSidebarOpen = false
+    if (property !== null) await focusPropertyReference(property)
+  }
+
+  async function focusPropertyReference(path: string): Promise<void> {
+    const name = path.split('.')[0]
+    if (!name) return
+    if (!propertiesOpen) {
+      propertiesOpen = true
+      cacheJson('propertiesOpen', propertiesOpen)
+    }
+    await tick()
+    const row = document.querySelector<HTMLElement>(
+      `[data-property-row="${CSS.escape(name)}"]`,
+    )
+    if (!row) return
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    row.classList.add('property-row-target')
+    setTimeout(() => row.classList.remove('property-row-target'), 1600)
   }
 
   function definePageTemplate(
@@ -11813,10 +11880,12 @@
           value={cellValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
+          referenceValues={referenceValues}
           redacted={cellRedacted}
           referenceTarget={cellReference?.$ref ?? null}
           referenceProperty={cellReference?.path}
-          onOpenDocument={(id) => void openDocumentReference(id)}
+          onOpenDocument={(id, section, property) =>
+            void openDocumentReference(id, section, property)}
           onOpenUser={openUserProfile}
         />
       {/if}
@@ -11893,10 +11962,12 @@
           value={cellValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
+          referenceValues={referenceValues}
           redacted={cellRedacted}
           referenceTarget={cellReference?.$ref ?? null}
           referenceProperty={cellReference?.path}
-          onOpenDocument={(id) => void openDocumentReference(id)}
+          onOpenDocument={(id, section, property) =>
+            void openDocumentReference(id, section, property)}
           onOpenUser={openUserProfile}
         />
       {/if}
@@ -11922,11 +11993,13 @@
         >
           <PropertyValueEditor
             value={tableCellEditorValue(row.$ref, column)}
-            documents={propertyDocumentOptions}
+            documents={linkOptions}
             users={propertyUserOptions}
             readOnly={!tableCellCanWrite(row.$ref, column)}
             showType={false}
             multiline
+            loadReferenceTarget={(id) =>
+              loadReferenceTarget(id as DocumentId)}
             onNavigate={(direction) =>
               focusAdjacentTableCell(row.$ref, column, direction)}
             onchange={(next) => void saveTableCell(row.$ref, column, next)}
@@ -13365,6 +13438,7 @@
                       {@const entry = propertyEntry(value)}
                       <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
                       <tr
+                        data-property-row={name}
                         class:property-editing={editingProperty === name}
                         class:property-row-editable={pageCanWrite &&
                           editingProperty !== name}
@@ -13455,10 +13529,12 @@
                             >
                               <PropertyValueEditor
                                 value={value}
-                                documents={propertyDocumentOptions}
+                                documents={linkOptions}
                                 users={propertyUserOptions}
                                 readOnly={!pageCanWrite}
                                 showType={false}
+                                loadReferenceTarget={(id) =>
+                                  loadReferenceTarget(id as DocumentId)}
                                 onchange={(next) =>
                                   void savePageProperties({ [name]: next })}
                               />
@@ -13468,8 +13544,9 @@
                               {value}
                               documents={propertyDocumentOptions}
                               users={propertyUserOptions}
-                              onOpenDocument={(id) =>
-                                void openDocumentReference(id)}
+                              referenceValues={referenceValues}
+                              onOpenDocument={(id, section, property) =>
+                                void openDocumentReference(id, section, property)}
                               onOpenUser={openUserProfile}
                             />
                           {/if}
@@ -13527,17 +13604,27 @@
                         </td>
                         <td>
                           {#if newPropertyType === 'reference'}
-                            <Select
-                              ariaLabel="New property value"
-                              value={newPropertyValue}
-                              options={[
-                                { value: '', label: 'Choose a document…' },
-                                ...propertyDocumentOptions.map((option) => ({
-                                  value: option.id,
-                                  label: option.title,
-                                })),
-                              ]}
-                              onchange={(value) => (newPropertyValue = value)}
+                            <PropertyValueEditor
+                              value={{
+                                type: 'reference',
+                                value: newPropertyReference,
+                              }}
+                              documents={linkOptions}
+                              users={propertyUserOptions}
+                              showType={false}
+                              loadReferenceTarget={(id) =>
+                                loadReferenceTarget(id as DocumentId)}
+                              onchange={(next) => {
+                                const entry = propertyEntry(next)
+                                newPropertyReference = entry.value
+                                const reference = entry.value as {
+                                  $ref?: unknown
+                                } | null
+                                newPropertyValue =
+                                  typeof reference?.$ref === 'string'
+                                    ? reference.$ref
+                                    : ''
+                              }}
                             />
                           {:else if newPropertyType === 'user'}
                             <Select

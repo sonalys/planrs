@@ -1,4 +1,5 @@
 import { isDocumentId, type DocumentId } from './ids'
+import { propertyEntry } from './properties'
 import { richTextToPlainText } from './richText'
 import type { ReferenceAnnotation } from './types'
 
@@ -56,6 +57,74 @@ export function nestedReferences(value: unknown): PageReference[] {
     seen.add(key)
     references.push({ id, section, property })
   }
+  return references
+}
+
+/**
+ * Section and property references stored inside typed property values. Page
+ * references with only `$ref` already render their title from the document
+ * list, so only the nested targets need a live subscription.
+ */
+export function nestedPropertyReferences(value: unknown): PageReference[] {
+  const references: PageReference[] = []
+  const seen = new Set<string>()
+  const visit = (input: unknown): void => {
+    const entry = propertyEntry(input)
+    if (entry.type === 'reference') {
+      const record = entry.value as {
+        $ref?: unknown
+        section?: unknown
+        property?: unknown
+      } | null
+      if (!record) return
+      const id = record.$ref
+      if (!isDocumentId(id)) return
+      const section =
+        typeof record.section === 'string' && record.section !== ''
+          ? record.section
+          : null
+      const property =
+        typeof record.property === 'string' && record.property !== ''
+          ? record.property
+          : null
+      if (section === null && property === null) return
+      const key = referenceValueKey(id, section, property)
+      if (seen.has(key)) return
+      seen.add(key)
+      references.push({ id, section, property })
+      return
+    }
+    if (entry.type === 'list') {
+      for (const item of Array.isArray(entry.value) ? entry.value : []) {
+        visit({ type: entry.itemType, value: item })
+      }
+      return
+    }
+    if (
+      entry.type === 'dict' &&
+      entry.value &&
+      typeof entry.value === 'object' &&
+      !Array.isArray(entry.value)
+    ) {
+      for (const child of Object.values(
+        entry.value as Record<string, unknown>,
+      )) {
+        visit(child)
+      }
+      return
+    }
+    if (
+      input &&
+      typeof input === 'object' &&
+      !Array.isArray(input) &&
+      typeof (input as { type?: unknown }).type !== 'string'
+    ) {
+      for (const child of Object.values(input as Record<string, unknown>)) {
+        visit(child)
+      }
+    }
+  }
+  visit(value)
   return references
 }
 

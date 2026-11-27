@@ -1,7 +1,13 @@
 <script lang="ts">
   import { tryDocumentId, tryUserId } from './ids'
   import type { DocumentId, UserId } from './ids'
-  import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
+  import { propertyLabel } from './properties'
+  import {
+    CIRCULAR_REFERENCE,
+    REDACTED_REASON,
+    REDACTED_REFERENCE,
+    referenceValueKey,
+  } from './references'
 
   interface DocumentOption {
     id: DocumentId
@@ -17,7 +23,12 @@
     value: unknown
     documents: DocumentOption[]
     users?: UserOption[]
-    onOpenDocument: (id: DocumentId) => void
+    referenceValues?: Record<string, string>
+    onOpenDocument: (
+      id: DocumentId,
+      section?: string | null,
+      property?: string | null,
+    ) => void
     onOpenUser?: (id: UserId) => void
     /**
      * Render the whole value as a reference to this page, with the value as its
@@ -36,6 +47,7 @@
     value,
     documents,
     users = [],
+    referenceValues = {},
     onOpenDocument,
     onOpenUser,
     referenceTarget = null,
@@ -137,6 +149,53 @@
     return tryDocumentId(id)
   }
 
+  function referenceSectionOf(input: unknown): string | null {
+    if (!input || typeof input !== 'object') return null
+    const section = (input as { section?: unknown }).section
+    return typeof section === 'string' && section !== '' ? section : null
+  }
+
+  function referencePropertyOf(input: unknown): string | null {
+    if (!input || typeof input !== 'object') return null
+    const property = (input as { property?: unknown }).property
+    return typeof property === 'string' && property !== '' ? property : null
+  }
+
+  function resolvedReferenceValue(input: unknown): {
+    label: string
+    redacted: boolean
+    circular: boolean
+  } {
+    const id = referenceId(input)
+    const section = referenceSectionOf(input)
+    const property = referencePropertyOf(input)
+    const resolved = id
+      ? referenceValues[referenceValueKey(id, section, property)]
+      : undefined
+    if (resolved === REDACTED_REFERENCE) {
+      return { label: REDACTED_REFERENCE, redacted: true, circular: false }
+    }
+    if (resolved === CIRCULAR_REFERENCE) {
+      return {
+        label: CIRCULAR_REFERENCE,
+        redacted: false,
+        circular: true,
+      }
+    }
+    if (resolved !== undefined && resolved !== '') {
+      return { label: resolved, redacted: false, circular: false }
+    }
+    if (!id) return { label: '', redacted: false, circular: false }
+    if (property) {
+      return {
+        label: propertyLabel(property),
+        redacted: false,
+        circular: false,
+      }
+    }
+    return { label: documentTitle(id), redacted: false, circular: false }
+  }
+
   function userId(input: unknown): UserId | null {
     if (!input || typeof input !== 'object') return null
     const id = (input as { $user?: unknown }).$user
@@ -169,9 +228,18 @@
     return false
   }
 
-  function openReference(event: MouseEvent, id: DocumentId): void {
+  function openReference(
+    event: MouseEvent,
+    id: DocumentId,
+    section: string | null = null,
+    property: string | null = null,
+  ): void {
     event.preventDefault()
     event.stopPropagation()
+    if (section !== null || property !== null) {
+      onOpenDocument(id, section, property)
+      return
+    }
     onOpenDocument(id)
   }
 
@@ -186,23 +254,28 @@
 {#snippet scalar(type: PropertyType, input: unknown)}
   {#if type === 'reference'}
     {@const id = referenceId(input)}
-    {#if input === REDACTED_REFERENCE || (id && !hasDocument(id))}
+    {@const section = referenceSectionOf(input)}
+    {@const property = referencePropertyOf(input)}
+    {@const resolved = resolvedReferenceValue(input)}
+    {#if input === REDACTED_REFERENCE || resolved.redacted || (id && !hasDocument(id))}
       <span class="property-reference-redacted" title={REDACTED_REASON}>
         {REDACTED_REFERENCE}
       </span>
     {:else if id && reference}
-      <span>{documentTitle(id)}</span>
+      <span>{resolved.label}</span>
     {:else if id}
       <a
         class="property-display-link"
         href={`#/p/${id}`}
         data-doc-ref={id}
-        data-doc-property="title"
+        data-doc-section={section ?? undefined}
+        data-doc-property={property ?? undefined}
+        title={resolved.circular ? 'This reference points back to itself.' : undefined}
         onclick={(event) => {
-          openReference(event, id)
+          openReference(event, id, section, property)
         }}
       >
-        {documentTitle(id)}
+        {resolved.label}
       </a>
     {:else}
       <span class="muted">—</span>

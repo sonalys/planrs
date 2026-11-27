@@ -1403,6 +1403,11 @@ button.folder-icon {
   background: color-mix(in srgb, var(--bg) 65%, transparent);
 }
 
+.page-properties tbody tr.property-row-target td {
+  background: var(--accent-soft);
+  transition: background 0.25s ease;
+}
+
 .property-row-edit {
   display: inline-grid;
   place-items: center;
@@ -1430,6 +1435,92 @@ button.folder-icon {
 
 .property-editor-shell {
   display: block;
+}
+
+.reference-value-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+.reference-value-trigger {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  height: var(--property-field-height, 22px);
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reference-value-trigger:hover {
+  background: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
+.reference-value-trigger:focus-visible {
+  outline: none;
+}
+
+.reference-value-trigger:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.reference-value-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reference-value-label.placeholder {
+  color: var(--muted);
+}
+
+.reference-value-chevron {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.reference-value-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.reference-value-clear:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.page-properties .property-editor-shell .reference-value-trigger {
+  padding-left: 3px;
+}
+
+.property-child-row .reference-value-picker {
+  flex: 1;
 }
 
 .property-display {
