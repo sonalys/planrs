@@ -1,10 +1,13 @@
-const DRAGGABLE_SELECTOR = '[draggable="true"]'
+const DRAGGABLE_SELECTOR = '[draggable="true"], [data-touch-drag]'
 const INTERACTIVE_SELECTOR = 'input, textarea, select, [contenteditable="true"]'
 const CONTROL_SELECTOR = 'button, a, [role="button"], summary'
+const HOLD_IGNORE_SELECTOR = 'a, [data-touch-drag-ignore]'
 const LONG_PRESS_MS = 320
 const MOVE_CANCEL_PX = 8
 const DRAG_START_PX = 6
 const CLICK_SUPPRESS_MS = 250
+const SCROLL_EDGE_PX = 72
+const SCROLL_STEP_PX = 18
 
 interface DragCandidate {
   handle: HTMLElement
@@ -20,6 +23,25 @@ interface ActiveDrag {
   pointerId: number
   dataTransfer: DataTransfer | null
   target: Element | null
+  lastX: number
+  lastY: number
+  scroller: HTMLElement | null
+  frame: number | null
+}
+
+function scrollableParent(element: HTMLElement): HTMLElement | null {
+  let node = element.parentElement
+  while (node) {
+    const overflowY = getComputedStyle(node).overflowY
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      node.scrollHeight > node.clientHeight
+    ) {
+      return node
+    }
+    node = node.parentElement
+  }
+  return null
 }
 
 function createDataTransfer(): DataTransfer | null {
@@ -103,6 +125,7 @@ export function installTouchDrag(): () => void {
     active = null
     document.body.classList.remove('touch-dragging')
     if (!drag) return
+    if (drag.frame !== null) cancelAnimationFrame(drag.frame)
     drag.handle.classList.remove('touch-drag-pending')
     const endTarget = drag.handle.isConnected ? drag.handle : document
     endTarget.dispatchEvent(dragEvent('dragend', 0, 0, drag.dataTransfer))
@@ -113,6 +136,8 @@ export function installTouchDrag(): () => void {
   }
 
   const hover = (drag: ActiveDrag, x: number, y: number): void => {
+    drag.lastX = x
+    drag.lastY = y
     let general: Element | null = null
     const element = document.elementFromPoint(x, y)
     const ownElement =
@@ -135,6 +160,39 @@ export function installTouchDrag(): () => void {
     drag.target = general
   }
 
+  /** Keep dragging while the finger rests near the top or bottom edge. */
+  const startAutoScroll = (drag: ActiveDrag): void => {
+    if (!drag.scroller || drag.frame !== null) return
+    const step = (): void => {
+      drag.frame = null
+      if (active !== drag || !drag.scroller) return
+      const rect = drag.scroller.getBoundingClientRect()
+      const edge = Math.min(
+        SCROLL_EDGE_PX,
+        Math.max(SCROLL_EDGE_PX / 2, rect.height / 4),
+      )
+      const topZone = rect.top + edge
+      const bottomZone = rect.bottom - edge
+      let delta = 0
+      if (drag.lastY < topZone) {
+        delta = -Math.ceil(
+          SCROLL_STEP_PX * Math.min(1, (topZone - drag.lastY) / edge),
+        )
+      } else if (drag.lastY > bottomZone) {
+        delta = Math.ceil(
+          SCROLL_STEP_PX * Math.min(1, (drag.lastY - bottomZone) / edge),
+        )
+      }
+      if (delta === 0) return
+      const before = drag.scroller.scrollTop
+      drag.scroller.scrollTop += delta
+      if (drag.scroller.scrollTop === before) return
+      hover(drag, drag.lastX, drag.lastY)
+      drag.frame = requestAnimationFrame(step)
+    }
+    drag.frame = requestAnimationFrame(step)
+  }
+
   const begin = (
     handle: HTMLElement,
     pointerId: number,
@@ -143,9 +201,29 @@ export function installTouchDrag(): () => void {
   ): void => {
     clearCandidate()
     const dataTransfer = createDataTransfer()
-    active = { handle, pointerId, dataTransfer, target: null }
+    active = {
+      handle,
+      pointerId,
+      dataTransfer,
+      target: null,
+      lastX: x,
+      lastY: y,
+      scroller: scrollableParent(handle),
+      frame: null,
+    }
     document.body.classList.add('touch-dragging')
     handle.classList.add('touch-drag-pending')
+    // A long press on an editor may already have focused it and started a
+    // text selection. Leave edit mode before the gesture becomes a drag.
+    const focused = document.activeElement
+    if (
+      focused instanceof HTMLElement &&
+      focused !== handle &&
+      handle.contains(focused)
+    ) {
+      focused.blur()
+    }
+    window.getSelection()?.removeAllRanges()
     handle.dispatchEvent(dragEvent('dragstart', x, y, dataTransfer))
   }
 
@@ -156,9 +234,15 @@ export function installTouchDrag(): () => void {
     if (!(target instanceof Element)) return
     const handle = target.closest<HTMLElement>(DRAGGABLE_SELECTOR)
     if (!handle) return
-    if (target.closest(INTERACTIVE_SELECTOR)) return
+    // "hold" rows and headers stay draggable even when the press starts on
+    // their inputs or editors; a tap still reaches the control because the
+    // gesture only becomes a drag after the long press and movement.
+    const hold = handle.dataset.touchDrag === 'hold'
+    if (hold && target.closest(HOLD_IGNORE_SELECTOR)) return
+    if (!hold && target.closest(INTERACTIVE_SELECTOR)) return
     const control = target.closest<HTMLElement>(CONTROL_SELECTOR)
     if (
+      !hold &&
       control &&
       control !== handle &&
       handle.dataset.touchDrag === undefined
@@ -170,7 +254,6 @@ export function installTouchDrag(): () => void {
       begin(handle, event.pointerId, event.clientX, event.clientY)
       return
     }
-    handle.classList.add('touch-drag-pending')
     candidate = {
       handle,
       pointerId: event.pointerId,
@@ -178,7 +261,9 @@ export function installTouchDrag(): () => void {
       startY: event.clientY,
       armed: false,
       timer: setTimeout(() => {
-        if (candidate) candidate.armed = true
+        if (!candidate) return
+        candidate.armed = true
+        candidate.handle.classList.add('touch-drag-pending')
       }, LONG_PRESS_MS),
     }
   }
@@ -199,6 +284,7 @@ export function installTouchDrag(): () => void {
         if (active) {
           if (event.cancelable) event.preventDefault()
           hover(active, event.clientX, event.clientY)
+          startAutoScroll(active)
         }
         return
       }
@@ -208,6 +294,7 @@ export function installTouchDrag(): () => void {
     if (!active || event.pointerId !== active.pointerId) return
     if (event.cancelable) event.preventDefault()
     hover(active, event.clientX, event.clientY)
+    startAutoScroll(active)
   }
 
   const onPointerUp = (event: PointerEvent): void => {
@@ -238,14 +325,14 @@ export function installTouchDrag(): () => void {
   }
 
   const onContextMenu = (event: Event): void => {
-    if (!active) return
+    if (!active && !candidate?.armed) return
     event.preventDefault()
   }
 
   const onNativeDragStart = (event: DragEvent): void => {
     // Some mobile browsers also start a native long-press drag. Keep the
     // synthetic gesture authoritative so handlers do not run twice.
-    if (!active || !event.isTrusted) return
+    if ((!active && !candidate) || !event.isTrusted) return
     event.preventDefault()
     event.stopPropagation()
   }

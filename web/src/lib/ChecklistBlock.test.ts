@@ -16,9 +16,10 @@ import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
  * shows an inline draft row and creates the page only when the draft label is
  * non-empty; leaving it empty discards it without creating a page. The pencil
  * opens the entry editor; the `#` action opens it for a new entry. Removing an
- * entry added from an existing page does not delete that page. Drag by the
- * handle or press Alt+↑/↓ to reorder, which writes only the page's reference
- * array. Checklist checkboxes are disabled when the item is not writable.
+ * entry added from an existing page does not delete that page. Hold a row on
+ * touch or press Alt+↑/↓ with the row focused to reorder, which writes only
+ * the page's reference array. Checklist checkboxes are disabled when the item
+ * is not writable.
  * A View can source another page's checklist or table and route add/remove/
  * reorder back to the source section, using each entry's own mapping.
  */
@@ -59,7 +60,7 @@ function setup(
   const onEnterItem = vi.fn()
   const onDraftEnter = vi.fn()
   const onDraftBlur = vi.fn()
-  const onHandleKeydown = vi.fn()
+  const onReorderKeydown = vi.fn()
   const editorPanel = vi.fn()
 
   render(ChecklistBlock, {
@@ -97,7 +98,7 @@ function setup(
     onDragEnd: vi.fn(),
     onDragOver: vi.fn(),
     onDrop: vi.fn(),
-    onHandleKeydown,
+    onReorderKeydown,
     editorPanel,
   })
 
@@ -110,7 +111,7 @@ function setup(
     onEnterItem,
     onDraftEnter,
     onDraftBlur,
-    onHandleKeydown,
+    onReorderKeydown,
     editorPanel,
   }
 }
@@ -247,34 +248,31 @@ describe('ChecklistBlock', () => {
     expect(onDraftBlur).toHaveBeenCalled()
   })
 
-  it('renders the drag handle after the row actions on the right', () => {
-    setup()
-    const handle = screen.getByRole('button', {
-      name: 'Reorder checklist item',
-    })
-    const remove = screen.getByRole('button', {
-      name: 'Remove checklist item',
-    })
+  it('reorders with Alt+Arrow from the row without a drag handle', async () => {
+    const { items, onReorderKeydown } = setup()
+    const row = screen.getByRole('listitem')
 
     expect(
-      remove.compareDocumentPosition(handle) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-    expect(handle).toHaveAttribute('data-touch-drag', 'immediate')
-  })
+      screen.queryByRole('button', { name: 'Reorder checklist item' }),
+    ).not.toBeInTheDocument()
+    expect(row).toHaveAttribute('data-touch-drag', 'hold')
 
-  it('sends reorder keyboard shortcuts from the drag handle', async () => {
-    const { items, onHandleKeydown } = setup()
-    const handle = screen.getByRole('button', {
-      name: 'Reorder checklist item',
-    })
+    await fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true })
 
-    await fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true })
-
-    expect(onHandleKeydown).toHaveBeenCalledOnce()
-    expect(onHandleKeydown).toHaveBeenCalledWith(
+    expect(onReorderKeydown).toHaveBeenCalledOnce()
+    expect(onReorderKeydown).toHaveBeenCalledWith(
       expect.objectContaining({ key: 'ArrowDown', altKey: true }),
       items[0].key,
     )
+  })
+
+  it('leaves plain arrow keys to the editor', async () => {
+    const { onReorderKeydown } = setup()
+    const row = screen.getByRole('listitem')
+
+    await fireEvent.keyDown(row, { key: 'ArrowDown' })
+
+    expect(onReorderKeydown).not.toHaveBeenCalled()
   })
 
   it('disables row controls when an item is read-only', () => {

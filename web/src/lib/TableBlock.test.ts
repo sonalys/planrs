@@ -17,11 +17,12 @@ import type { TableSectionConfig } from './types'
  * ghost row (`+ New row`). Hovering a column header reveals a `+` handle on
  * its right edge to insert a column there; the trailing ghost `+` appends one.
  * The ghost header spans the whole header and its body cells hold the
- * per-row delete action on hover. Clicking a column header edits only its
- * label and type. **+ New row** appends a document-less row immediately, so no
- * empty page is created while you decide what to put in it. Linked rows keep
- * their existing pages when removed, and pages created for a row are deleted
- * with it.
+ * per-row delete action on hover. Holding a row or column header on touch
+ * starts a drag, and Alt+Arrows reorder from a focused table cell. Clicking a
+ * column header edits only its label and type. **+ New row** appends a
+ * document-less row immediately, so no empty page is created while you decide
+ * what to put in it. Linked rows keep their existing pages when removed, and
+ * pages created for a row are deleted with it.
  */
 
 function setup(
@@ -44,20 +45,29 @@ function setup(
     cells: {},
   }
 
+  const onColumnDragStart = vi.fn()
+  const onColumnDragEnd = vi.fn()
   const onColumnDragOver = vi.fn()
   const onColumnDrop = vi.fn()
+  const onRowDragStart = vi.fn()
+  const onRowDragEnd = vi.fn()
   const onRowDragOver = vi.fn()
   const onRowDrop = vi.fn()
 
   render(TableBlockHarness, {
     config,
     pageCanWrite: options.pageCanWrite ?? true,
+    dragEnabled: options.pageCanWrite ?? true,
     columnDrag: options.columnDrag ?? null,
     columnDrop: options.columnDrop ?? null,
     rowDrag: options.rowDrag ?? null,
     rowDrop: options.rowDrop ?? null,
+    onColumnDragStart,
+    onColumnDragEnd,
     onColumnDragOver,
     onColumnDrop,
+    onRowDragStart,
+    onRowDragEnd,
     onRowDragOver,
     onRowDrop,
   })
@@ -66,8 +76,12 @@ function setup(
     columnId,
     documentRow,
     localRow,
+    onColumnDragStart,
+    onColumnDragEnd,
     onColumnDragOver,
     onColumnDrop,
+    onRowDragStart,
+    onRowDragEnd,
     onRowDragOver,
     onRowDrop,
   }
@@ -95,6 +109,33 @@ describe('TableBlock', () => {
     expect(onColumnDrop).toHaveBeenCalledWith(expect.anything(), columnId)
   })
 
+  it('exposes rows and headers as long-press drag sources', async () => {
+    const {
+      columnId,
+      documentRow,
+      onColumnDragStart,
+      onColumnDragEnd,
+      onRowDragStart,
+      onRowDragEnd,
+    } = setup()
+    const header = screen.getByRole('columnheader', { name: 'Priority' })
+    const row = screen.getByText('Cell 1').closest('tr')
+    if (!row) throw new Error('row not found')
+
+    expect(header).toHaveAttribute('data-touch-drag', 'hold')
+    expect(row).toHaveAttribute('data-touch-drag', 'hold')
+
+    await fireEvent.dragStart(header)
+    expect(onColumnDragStart).toHaveBeenCalledWith(expect.anything(), columnId)
+    await fireEvent.dragEnd(header)
+    expect(onColumnDragEnd).toHaveBeenCalledOnce()
+
+    await fireEvent.dragStart(row)
+    expect(onRowDragStart).toHaveBeenCalledWith(expect.anything(), documentRow)
+    await fireEvent.dragEnd(row)
+    expect(onRowDragEnd).toHaveBeenCalledOnce()
+  })
+
   it('forwards row drag-over and drop events', async () => {
     const { documentRow, onRowDragOver, onRowDrop } = setup()
     const row = screen.getByText('Cell 1').closest('tr')
@@ -117,6 +158,9 @@ describe('TableBlock', () => {
     const header = screen.getByRole('columnheader', { name: 'Priority' })
     const row = screen.getByText('Cell 1').closest('tr')
     if (!row) throw new Error('row not found')
+
+    expect(header).not.toHaveAttribute('data-touch-drag')
+    expect(row).not.toHaveAttribute('data-touch-drag')
 
     await fireEvent.dragOver(header)
     await fireEvent.drop(header)

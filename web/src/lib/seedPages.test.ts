@@ -238,7 +238,7 @@ describe('seed page rendering', () => {
       onDragEnd: vi.fn(),
       onDragOver: vi.fn(),
       onDrop: vi.fn(),
-      onHandleKeydown: vi.fn(),
+      onReorderKeydown: vi.fn(),
       editorPanel: vi.fn(),
     })
 

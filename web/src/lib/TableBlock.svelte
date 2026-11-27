@@ -13,12 +13,17 @@
   interface Props {
     table: WorkspaceTable
     pageCanWrite: boolean
+    dragEnabled: boolean
     columnDrag: ColumnId | null
     columnDrop: { columnId: string; after: boolean } | null
     rowDrag: TableRowKey | null
     rowDrop: { rowRef: TableRowKey; after: boolean } | null
+    onColumnDragStart: (event: DragEvent, columnId: string) => void
+    onColumnDragEnd: () => void
     onColumnDragOver: (event: DragEvent, columnId: string) => void
     onColumnDrop: (event: DragEvent, columnId: string) => void
+    onRowDragStart: (event: DragEvent, rowRef: TableRowKey) => void
+    onRowDragEnd: () => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
   }
@@ -26,12 +31,17 @@
   let {
     table,
     pageCanWrite,
+    dragEnabled,
     columnDrag,
     columnDrop,
     rowDrag,
     rowDrop,
+    onColumnDragStart,
+    onColumnDragEnd,
     onColumnDragOver,
     onColumnDrop,
+    onRowDragStart,
+    onRowDragEnd,
     onRowDragOver,
     onRowDrop,
   }: Props = $props()
@@ -51,6 +61,14 @@
                   !columnDrop.after}
                 class:drop-after={columnDrop?.columnId === header.column.id &&
                   columnDrop.after}
+                draggable={dragEnabled && header.column.id !== '__tools'}
+                data-touch-drag={dragEnabled && header.column.id !== '__tools'
+                  ? 'hold'
+                  : undefined}
+                ondragstart={dragEnabled && header.column.id !== '__tools'
+                  ? (event) => onColumnDragStart(event, header.column.id)
+                  : undefined}
+                ondragend={dragEnabled ? onColumnDragEnd : undefined}
                 ondragover={pageCanWrite
                   ? (event) => onColumnDragOver(event, header.column.id)
                   : undefined}
@@ -73,6 +91,13 @@
             !rowDrop.after}
           class:drop-after={rowDrop?.rowRef === row.original.$ref &&
             rowDrop.after}
+          draggable={dragEnabled}
+          data-touch-drag={dragEnabled ? 'hold' : undefined}
+          data-table-row-ref={row.original.$ref}
+          ondragstart={dragEnabled
+            ? (event) => onRowDragStart(event, row.original.$ref)
+            : undefined}
+          ondragend={dragEnabled ? onRowDragEnd : undefined}
           ondragover={pageCanWrite
             ? (event) => onRowDragOver(event, row.original.$ref)
             : undefined}
