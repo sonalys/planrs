@@ -511,7 +511,7 @@
       networkOnline = false
     },
     onMutationRejected: (error) => {
-      showNotice(`Access change rejected: ${errorText(error)}`)
+      showError(`Access change rejected: ${errorText(error)}`)
       void refreshAccessRelations(true)
     },
   })
@@ -687,6 +687,7 @@
   let snapshot = $state<Snapshot>({ shape: null, sections: {}, properties: {}, page_sections: null })
   let editorError = $state('')
   let editorNotice = $state('')
+  let noticeTone = $state<'success' | 'warning' | 'error'>('success')
   let noticeTimer: ReturnType<typeof setTimeout> | null = null
   let rawSnapshot = $state('')
   let showRawSnapshot = $state(false)
@@ -1403,13 +1404,26 @@
     logEntries = [entry, ...logEntries].slice(0, 200)
   }
 
-  function showNotice(message: string): void {
+  function showNotice(
+    message: string,
+    tone: 'success' | 'warning' | 'error' = 'success',
+  ): void {
     editorNotice = message
+    noticeTone = tone
     if (noticeTimer) clearTimeout(noticeTimer)
     noticeTimer = setTimeout(() => {
       editorNotice = ''
+      noticeTone = 'success'
       noticeTimer = null
     }, 4000)
+  }
+
+  function showWarning(message: string): void {
+    showNotice(message, 'warning')
+  }
+
+  function showError(message: string): void {
+    showNotice(message, 'error')
   }
 
   function requireOnline(action: string): boolean {
@@ -1419,7 +1433,7 @@
     ) {
       return true
     }
-    showNotice(
+    showWarning(
       `${action} needs a connection. Other edits are saved on this device and will sync automatically.`,
     )
     return false
@@ -1427,7 +1441,7 @@
 
   function requirePageWrite(): boolean {
     if (pageCanWrite) return true
-    showNotice('You have read-only access to this page.')
+    showWarning('You have read-only access to this page.')
     return false
   }
 
@@ -2530,7 +2544,7 @@
     documentId: DocumentId | null | undefined = selectedId,
   ): boolean {
     if (canWriteLocally(documentId)) return true
-    showNotice(
+    showWarning(
       documentId && isDocumentTrashed(documentId)
         ? 'This page is in the trash and is read-only.'
         : 'You have read-only access to this page.',
@@ -4171,6 +4185,7 @@
     sectionEventCount = 0
     editorError = ''
     editorNotice = ''
+    noticeTone = 'success'
     rawSnapshot = ''
     showRawSnapshot = false
     titleDraft.value = ''
@@ -4754,7 +4769,7 @@
     const sourceSection = checklistSourceSection
     if (!sourceId) return
     if (!checklistSourceCanWrite()) {
-      showNotice('You have read-only access to this checklist.')
+      showWarning('You have read-only access to this checklist.')
       return
     }
     await withDocumentSocket(
@@ -4777,7 +4792,7 @@
   ): Promise<boolean> {
     if (path === '') return false
     if (!checklistItemCanWrite(item)) {
-      showNotice('You have read-only access to this checklist item.')
+      showWarning('You have read-only access to this checklist item.')
       return false
     }
     const isProperty = checklistEntryPathIsProperty(item, path)
@@ -4845,7 +4860,7 @@
   function beginChecklistDraft(afterTargetId: DocumentId | null): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
-      showNotice('You have read-only access to this checklist.')
+      showWarning('You have read-only access to this checklist.')
       return
     }
     if (!requireOnline('Adding a checklist item')) return
@@ -4940,7 +4955,7 @@
   function openEditChecklistEntryEditor(item: ChecklistItemState): void {
     if (!requirePageWrite()) return
     if (!checklistItemCanWrite(item)) {
-      showNotice('You have read-only access to this checklist item.')
+      showWarning('You have read-only access to this checklist item.')
       return
     }
     if (
@@ -5292,7 +5307,7 @@
       return
     }
     if (!tableCellCanWrite(rowRef, column)) {
-      showNotice('You do not have write access to that document.')
+      showWarning('You do not have write access to that document.')
       return
     }
     tableCellSetup = null
@@ -5612,7 +5627,7 @@
       users: propertyUserOptions,
     })
     if (next === undefined) {
-      showNotice(
+      showError(
         `That value is not compatible with the ${column.name} column.`,
       )
       return
@@ -5656,7 +5671,7 @@
       return
     }
     if (!tableCellCanWrite(rowRef, column)) {
-      showNotice('You do not have write access to that document.')
+      showWarning('You do not have write access to that document.')
       return
     }
     const existing = tableDocValues[cell.$ref]?.[cell.path]
@@ -6625,7 +6640,7 @@
     item: ChecklistItemState,
   ): Promise<void> {
     if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
-      showNotice('You have read-only access to this checklist.')
+      showWarning('You have read-only access to this checklist.')
       return
     }
     if (!requireOnline('Removing a checklist item')) return
@@ -6678,7 +6693,7 @@
     after: boolean,
   ): void {
     if (!checklistSourceCanWrite()) {
-      showNotice('You have read-only access to this checklist.')
+      showWarning('You have read-only access to this checklist.')
       return
     }
     if (checklistSourceId) {
@@ -6751,7 +6766,7 @@
     offset: number,
   ): Promise<void> {
     if (!pageCanWrite || !checklistSourceCanWrite()) {
-      showNotice('You have read-only access to this checklist.')
+      showWarning('You have read-only access to this checklist.')
       return
     }
     const index = checklistRefs.findIndex((item) => item.key === key)
@@ -7003,17 +7018,17 @@
     }
     if (nextName === '') {
       propertyNameDraft = oldName
-      showNotice('Property names cannot be empty.')
+      showError('Property names cannot be empty.')
       return
     }
     if (INTERNAL_PROPERTY_KEYS.has(nextName)) {
       propertyNameDraft = oldName
-      showNotice('That property name is reserved.')
+      showError('That property name is reserved.')
       return
     }
     if (nextName in pageProperties) {
       propertyNameDraft = oldName
-      showNotice('That property already exists.')
+      showError('That property already exists.')
       return
     }
     const renamed = renamePropertyKey(pageProperties, oldName, nextName)
@@ -7041,7 +7056,7 @@
       }
     } catch (error) {
       propertyNameDraft = oldName
-      showNotice(errorText(error))
+      showError(errorText(error))
     } finally {
       propertyRenamePending = null
     }
@@ -7113,7 +7128,7 @@
       delete drafts[name]
       propertyDrafts.value = drafts
     } catch (error) {
-      showNotice(errorText(error))
+      showError(errorText(error))
     }
   }
 
@@ -7121,11 +7136,11 @@
     const name = newPropertyName.trim()
     if (name === '') return
     if (INTERNAL_PROPERTY_KEYS.has(name)) {
-      showNotice('That property name is reserved.')
+      showError('That property name is reserved.')
       return
     }
     if (name in pageProperties) {
-      showNotice('That property already exists.')
+      showError('That property already exists.')
       return
     }
     try {
@@ -7153,7 +7168,7 @@
       newPropertyValue = ''
       newPropertyType = 'string'
     } catch (error) {
-      showNotice(errorText(error))
+      showError(errorText(error))
     }
   }
 
@@ -7283,7 +7298,7 @@
     }
     if (command.type === 'view') {
       if (pageSections.some((section) => section.type === 'view')) {
-        showNotice('This page already has a view.')
+        showError('This page already has a view.')
         return
       }
       const checklist = pageSections.find(
@@ -7306,7 +7321,7 @@
       return
     }
     if (pageSections.some((section) => section.type === command.type)) {
-      showNotice(`${command.label} already exists.`)
+      showWarning(`${command.label} already exists.`)
       return
     }
     const index = pageSectionIndex(afterKey)
@@ -9753,7 +9768,7 @@
     if (!isAdmin) return
     const key = tryFolderKey(folder.filter.folder)
     if (!key) {
-      showNotice('This folder has no folder key to share.')
+      showWarning('This folder has no folder key to share.')
       return
     }
     void openShare({ kind: 'folder', id: key, label: folder.name })
@@ -9997,7 +10012,7 @@
       const pending = workspace.pendingMutations() > 0
       closeShare()
       if (pending) {
-        showNotice('Sharing changes saved on this device; syncing when online.')
+        showWarning('Sharing changes saved on this device; syncing when online.')
       }
     } catch (error) {
       if (handleUnauthorized(error)) {
@@ -10804,7 +10819,7 @@
     _property: string | null = null,
   ): Promise<void> {
     if (!canReadReference(id)) {
-      showNotice('You do not have access to this document.')
+      showWarning('You do not have access to this document.')
       return
     }
     if (id === selectedId) {
@@ -13001,21 +13016,33 @@
       </div>
     </header>
 
-    {#if bootError}
-      <div class="banner error-banner">
-        {bootError}
-        <button class="banner-close" onclick={() => (bootError = '')}>×</button>
-      </div>
-    {/if}
-    {#if editorError}
-      <div class="banner error-banner">
-        {editorError}
-        <button class="banner-close" onclick={() => (editorError = '')}>×</button>
-      </div>
-    {/if}
-    {#if editorNotice}
-      <div class="banner notice-banner">{editorNotice}</div>
-    {/if}
+    <div class="banner-stack" aria-live="polite">
+      {#if bootError}
+        <div class="banner error-banner">
+          {bootError}
+          <button class="banner-close" onclick={() => (bootError = '')}>
+            ×
+          </button>
+        </div>
+      {/if}
+      {#if editorError}
+        <div class="banner error-banner">
+          {editorError}
+          <button class="banner-close" onclick={() => (editorError = '')}>
+            ×
+          </button>
+        </div>
+      {/if}
+      {#if editorNotice}
+        <div
+          class="banner notice-banner"
+          class:warning={noticeTone === 'warning'}
+          class:error={noticeTone === 'error'}
+        >
+          {editorNotice}
+        </div>
+      {/if}
+    </div>
 
     {#if booting}
       <div class="splash">
