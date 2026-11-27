@@ -771,6 +771,7 @@
   let slashPickerElement = $state<HTMLDivElement | null>(null)
   let lastReferenceIds = ''
   let syncing = false
+  let pendingExternalValue: string | null = null
 
   function isActive(name: string): boolean {
     revision
@@ -2043,6 +2044,18 @@
       },
       onFocus: () => onfocus?.(),
       onBlur: ({ editor: current }) => {
+        if (
+          pendingExternalValue !== null &&
+          pendingExternalValue !== current.getHTML()
+        ) {
+          syncing = true
+          current.commands.setContent(pendingExternalValue, {
+            emitUpdate: false,
+          })
+          syncing = false
+          reportReferences()
+        }
+        pendingExternalValue = null
         onblur?.(current.getHTML())
         // Tiptap reports a blur even when focus moves into the floating
         // reference picker. Close only once focus has actually left the
@@ -2195,7 +2208,19 @@
     if (collaboration) return
     const next = normalizeRichText(value)
     if (!ready || !editor) return
-    if (next === editor.getHTML()) return
+    if (next === editor.getHTML()) {
+      pendingExternalValue = null
+      return
+    }
+    // Android fires a viewport resize while the keyboard opens. Rewriting the
+    // document during that resize makes the browser collapse the caret to the
+    // start, so hold external value updates until the editor loses focus.
+    // Collaboration carries live remote edits for the editors that need them.
+    if (editor.isFocused) {
+      pendingExternalValue = next
+      return
+    }
+    pendingExternalValue = null
     syncing = true
     editor.commands.setContent(next, { emitUpdate: false })
     syncing = false

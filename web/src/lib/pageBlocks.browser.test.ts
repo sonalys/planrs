@@ -30,6 +30,31 @@ describe('Page block lanes', () => {
     pageElement.remove()
   })
 
+  it('keeps checklist grips in the right gutter and visible on touch', async () => {
+    await page.viewport(414, 896)
+    const host = document.createElement('div')
+    host.style.width = '300px'
+    const checklist = document.createElement('div')
+    checklist.className = 'checklist'
+    const row = document.createElement('div')
+    row.className = 'check-row'
+    const label = document.createElement('div')
+    label.className = 'check-label-editor'
+    const handle = document.createElement('button')
+    handle.className = 'check-drag'
+    row.append(label, handle)
+    checklist.append(row)
+    host.append(checklist)
+    document.body.append(host)
+
+    const rowRect = rect(row)
+    const handleRect = rect(handle)
+    expect(handleRect.left).toBeGreaterThanOrEqual(rowRect.right)
+    expect(getComputedStyle(handle).opacity).toBe('1')
+
+    host.remove()
+  })
+
   it('keeps an open actions menu above later triggers', async () => {
     await page.viewport(414, 896)
     const first = document.createElement('div')

@@ -231,6 +231,21 @@ describe('ChecklistBlock', () => {
     expect(onDraftBlur).toHaveBeenCalled()
   })
 
+  it('renders the drag handle after the row actions on the right', () => {
+    setup()
+    const handle = screen.getByRole('button', {
+      name: 'Reorder checklist item',
+    })
+    const remove = screen.getByRole('button', {
+      name: 'Remove checklist item',
+    })
+
+    expect(
+      remove.compareDocumentPosition(handle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(handle).toHaveAttribute('data-touch-drag', 'immediate')
+  })
+
   it('sends reorder keyboard shortcuts from the drag handle', async () => {
     const { items, onHandleKeydown } = setup()
     const handle = screen.getByRole('button', {
