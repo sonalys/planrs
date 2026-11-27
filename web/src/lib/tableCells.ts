@@ -9,6 +9,8 @@ import {
   type TableRowKey,
 } from './ids'
 import {
+  defaultTablePropertyValue,
+  INTERNAL_PROPERTY_KEYS,
   parsePropertyValue,
   propertyEntry,
   propertyInputValue,
@@ -365,6 +367,44 @@ export function tableCellReferenceDisplay(
   const cell = tableCellConfig(config, rowRef, column)
   if (!cell || rowPageIds.has(cell.$ref)) return null
   return { $ref: cell.$ref, path: cell.path === '' ? 'title' : cell.path }
+}
+
+/**
+ * Property path a table column writes to. Reserved structural keys and blank
+ * names cannot become row-page properties and stay unbound.
+ */
+function tableColumnPropertyPath(name: string): string | null {
+  const path = name.trim()
+  if (path === '' || INTERNAL_PROPERTY_KEYS.has(path)) return null
+  return path
+}
+
+export interface TableRowBinding {
+  properties: Record<string, unknown>
+  cells: Record<string, TableCellConfig>
+}
+
+/**
+ * Bind a freshly created row page to every column: create a property matching
+ * the column name with the column type, and link the cell to it. Columns
+ * sharing a name share the property, and the title column skips property
+ * creation because the page already has one.
+ */
+export function tableRowBinding(
+  rowRef: DocumentId,
+  columns: TableColumnConfig[],
+): TableRowBinding {
+  const properties: Record<string, unknown> = {}
+  const cells: Record<string, TableCellConfig> = {}
+  for (const column of columns) {
+    const path = tableColumnPropertyPath(column.name)
+    if (!path) continue
+    if (path !== 'title' && !(path in properties)) {
+      properties[path] = defaultTablePropertyValue(column.type)
+    }
+    cells[tableCellKey(rowRef, column.id)] = { $ref: rowRef, path }
+  }
+  return { properties, cells }
 }
 
 /**
