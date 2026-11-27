@@ -5,6 +5,7 @@ import {
   selectAllScope,
   selectAllSelectionScope,
   selectAllWithin,
+  selectStartScope,
   selectionOffsetWithin,
   withoutRemoteOverlays,
 } from './textSelection'
@@ -293,5 +294,38 @@ describe('native select all containment', () => {
 
     sidebar.remove()
     page.remove()
+  })
+
+  it('intercepts select-all that starts at the document root', () => {
+    const { sidebar, page, cell, display } = pageWithCell()
+    const displayText = display.firstChild
+    if (!(displayText instanceof Text)) throw new Error('text missing')
+
+    const scope = selectStartScope(document.body, cell, cell)
+    expect(scope?.container).toBe(cell)
+
+    // A normal drag that starts inside the block is left to the browser.
+    expect(selectStartScope(displayText, cell, cell)).toBeNull()
+
+    sidebar.remove()
+    page.remove()
+  })
+
+  it('intercepts select-all from the focused text editor', () => {
+    const section = document.createElement('div')
+    section.className = 'rich-text-section'
+    section.innerHTML =
+      '<div class="rich-text-content"><p>Section body</p></div>'
+    document.body.appendChild(section)
+    const editor = section.querySelector<HTMLElement>('.rich-text-content')
+    const paragraph = editor?.querySelector('p')
+    if (!editor || !paragraph) throw new Error('editor missing')
+
+    const scope = selectStartScope(document.body, editor, section)
+    expect(scope?.container).toBe(section)
+    expect(scope?.editor).toBe(editor)
+    expect(selectStartScope(paragraph, editor, section)).toBeNull()
+
+    section.remove()
   })
 })
