@@ -24,10 +24,18 @@
   }: Props = $props()
 
   let headings = $state.raw<TocHeading[]>([])
-  let open = $state(readJson<boolean>('tocOpen', false))
+  let open = $state(initialOpen())
   let activeIndex = $state(-1)
   let scrollbarWidth = $state(0)
   let root = $state<HTMLDivElement | null>(null)
+
+  function initialOpen(): boolean {
+    if (typeof window === 'undefined') return false
+    // The desktop open/closed preference should not force the overlay open on
+    // mobile.
+    if (isMobileToc()) return false
+    return readJson<boolean>('tocOpen', false)
+  }
 
   $effect(() => {
     if (!open) return
@@ -58,8 +66,20 @@
 
   function setOpen(value: boolean): void {
     open = value
-    cacheJson('tocOpen', value)
+    // Keep mobile dismissal local to the current visit instead of overwriting
+    // the desktop preference.
+    if (!isMobileToc()) cacheJson('tocOpen', value)
   }
+
+  $effect(() => {
+    if (typeof window === 'undefined') return
+    const query = window.matchMedia('(max-width: 860px)')
+    const onChange = () => {
+      if (query.matches) open = false
+    }
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  })
 
   $effect(() => {
     onstatechange?.({ open, available: headings.length > 0 })

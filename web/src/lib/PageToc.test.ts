@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import PageToc from './PageToc.svelte'
 
+const TOC_STORAGE_KEY = 'planrs:offline:tocOpen'
+
 interface HeadingSpec {
   text: string
   level: number
@@ -313,5 +315,43 @@ describe('PageToc', () => {
     await userEvent.keyboard('{Escape}')
 
     expect(nav).toBeInTheDocument()
+  })
+
+  it('ignores the stored open preference on mobile', async () => {
+    mockViewport(true)
+    localStorage.setItem(TOC_STORAGE_KEY, 'true')
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000310',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    expect(
+      screen.queryByRole('navigation', { name: 'Page headings' }),
+    ).not.toBeInTheDocument()
+
+    await userEvent.click(tab)
+    expect(
+      await screen.findByRole('navigation', { name: 'Page headings' }),
+    ).toBeInTheDocument()
+    // Opening on mobile must leave the desktop preference untouched.
+    expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('true')
+  })
+
+  it('persists the open preference on desktop', async () => {
+    mockViewport(false)
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000311',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('true')
   })
 })
