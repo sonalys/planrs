@@ -13512,25 +13512,31 @@
                         </td>
                         <td>
                           {#if newPropertyType === 'reference'}
-                            <select
-                              bind:value={newPropertyValue}
-                              aria-label="New property value"
-                            >
-                              <option value="">Choose a document…</option>
-                              {#each propertyDocumentOptions as option (option.id)}
-                                <option value={option.id}>{option.title}</option>
-                              {/each}
-                            </select>
+                            <Select
+                              ariaLabel="New property value"
+                              value={newPropertyValue}
+                              options={[
+                                { value: '', label: 'Choose a document…' },
+                                ...propertyDocumentOptions.map((option) => ({
+                                  value: option.id,
+                                  label: option.title,
+                                })),
+                              ]}
+                              onchange={(value) => (newPropertyValue = value)}
+                            />
                           {:else if newPropertyType === 'user'}
-                            <select
-                              bind:value={newPropertyValue}
-                              aria-label="New property value"
-                            >
-                              <option value="">Choose a user…</option>
-                              {#each propertyUserOptions as option (option.id)}
-                                <option value={option.id}>@{option.username}</option>
-                              {/each}
-                            </select>
+                            <Select
+                              ariaLabel="New property value"
+                              value={newPropertyValue}
+                              options={[
+                                { value: '', label: 'Choose a user…' },
+                                ...propertyUserOptions.map((option) => ({
+                                  value: option.id,
+                                  label: `@${option.username}`,
+                                })),
+                              ]}
+                              onchange={(value) => (newPropertyValue = value)}
+                            />
                           {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
                             <span class="muted small">
                               Add, then fill the children below.

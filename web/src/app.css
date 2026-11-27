@@ -1213,6 +1213,8 @@ button.folder-icon {
 }
 
 .page-properties {
+  --property-field-height: 25px;
+  --property-row-height: 36px;
   margin: 0 0 28px;
 }
 
@@ -1272,6 +1274,10 @@ button.folder-icon {
   vertical-align: middle;
 }
 
+.page-properties tbody td {
+  height: var(--property-row-height);
+}
+
 .page-properties th {
   color: var(--muted);
   font-size: 11px;
@@ -1311,12 +1317,18 @@ button.folder-icon {
 .page-properties input,
 .page-properties select {
   width: 100%;
-  padding: 4px 6px;
+  height: var(--property-field-height);
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
   color: var(--text);
   font: inherit;
+}
+
+.page-properties select option {
+  background: var(--page);
+  color: var(--text);
 }
 
 .page-properties input:hover,
@@ -1407,8 +1419,8 @@ button.folder-icon {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 22px;
-  padding: 1px 4px;
+  min-height: var(--property-field-height, 22px);
+  padding: 0 4px;
   border-radius: 4px;
   cursor: inherit;
 }

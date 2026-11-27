@@ -39,6 +39,22 @@ describe('PropertyValueEditor dates', () => {
     expect(first).toHaveValue('2026-11-26')
   })
 
+  it('uses the styled select control for reference and user values', () => {
+    const { container } = render(PropertyValueEditor, {
+      value: { type: 'reference', value: null },
+      documents: [{ id: 'doc-1', title: 'Roadmap' }],
+      users: [{ id: 'user-1', username: 'alice' }],
+      onchange: vi.fn(),
+    })
+
+    expect(
+      container.querySelector('.select-control select'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Reference document' }),
+    ).toHaveValue('')
+  })
+
   it('still validates and saves the date text', async () => {
     const onchange = vi.fn()
     render(PropertyValueEditor, {
