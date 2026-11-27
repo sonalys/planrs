@@ -16,10 +16,11 @@ import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
  * shows an inline draft row and creates the page only when the draft label is
  * non-empty; leaving it empty discards it without creating a page. The pencil
  * opens the entry editor; the `#` action opens it for a new entry. Removing an
- * entry added from an existing page does not delete that page. Hold a row on
- * touch or press Alt+↑/↓ with the row focused to reorder, which writes only
- * the page's reference array. Checklist checkboxes are disabled when the item
- * is not writable.
+ * entry added from an existing page does not delete that page. Drag a row by
+ * its gutter grip or by holding it on touch, or press Alt+↑/↓ with the row
+ * focused to reorder. Drop slots only appear in the source checklist, never on
+ * the entry text. Only the page's reference array is written. Checklist
+ * checkboxes are disabled when the item is not writable.
  * A View can source another page's checklist or table and route add/remove/
  * reorder back to the source section, using each entry's own mapping.
  */
@@ -49,6 +50,7 @@ function setup(
     supported?: boolean
     canWriteSource?: boolean
     itemCanWrite?: boolean
+    dropActive?: boolean
     remoteSelections?: Record<string, AwarenessSelection[]>
   } = {},
 ) {
@@ -61,6 +63,8 @@ function setup(
   const onDraftEnter = vi.fn()
   const onDraftBlur = vi.fn()
   const onReorderKeydown = vi.fn()
+  const onSlotDragOver = vi.fn()
+  const onSlotDrop = vi.fn()
   const editorPanel = vi.fn()
 
   render(ChecklistBlock, {
@@ -71,6 +75,7 @@ function setup(
     editor: null,
     dragKey: null,
     drop: null,
+    dropActive: options.dropActive ?? false,
     canWriteSource: () => options.canWriteSource ?? true,
     itemCanWrite: () => options.itemCanWrite ?? true,
     collaborationFor: () => null,
@@ -96,8 +101,8 @@ function setup(
     onFocusAdjacent: vi.fn(),
     onDragStart: vi.fn(),
     onDragEnd: vi.fn(),
-    onDragOver: vi.fn(),
-    onDrop: vi.fn(),
+    onSlotDragOver,
+    onSlotDrop,
     onReorderKeydown,
     editorPanel,
   })
@@ -112,6 +117,8 @@ function setup(
     onDraftEnter,
     onDraftBlur,
     onReorderKeydown,
+    onSlotDragOver,
+    onSlotDrop,
     editorPanel,
   }
 }
@@ -248,22 +255,59 @@ describe('ChecklistBlock', () => {
     expect(onDraftBlur).toHaveBeenCalled()
   })
 
-  it('reorders with Alt+Arrow from the row without a drag handle', async () => {
+  it('reorders from the gutter grip or the row with Alt+Arrow', async () => {
     const { items, onReorderKeydown } = setup()
     const row = screen.getByRole('listitem')
+    const handle = screen.getByRole('button', {
+      name: 'Reorder checklist item',
+    })
 
-    expect(
-      screen.queryByRole('button', { name: 'Reorder checklist item' }),
-    ).not.toBeInTheDocument()
     expect(row).toHaveAttribute('data-touch-drag', 'hold')
+    expect(handle).toHaveAttribute('data-touch-drag', 'immediate')
+    expect(handle).toHaveAttribute('data-checklist-handle', items[0].targetId)
 
-    await fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true })
+    await fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true })
 
     expect(onReorderKeydown).toHaveBeenCalledOnce()
     expect(onReorderKeydown).toHaveBeenCalledWith(
       expect.objectContaining({ key: 'ArrowDown', altKey: true }),
       items[0].key,
     )
+  })
+
+  it('keeps drop slots inert when another checklist is dragging', () => {
+    setup()
+    const slots = document.querySelectorAll('.check-slot')
+
+    expect(slots).toHaveLength(2)
+    expect(document.querySelectorAll('.check-slot.available')).toHaveLength(0)
+  })
+
+  it('exposes one drop slot between and around entries', () => {
+    setup({ dropActive: true })
+    const slots = document.querySelectorAll('.check-slot')
+
+    expect(slots).toHaveLength(2)
+    expect(document.querySelectorAll('.check-slot.available')).toHaveLength(2)
+  })
+
+  it('routes drops to the adjacent slot, not the row text', async () => {
+    const { onSlotDragOver, onSlotDrop } = setup({ dropActive: true })
+    const slots = document.querySelectorAll<HTMLElement>('.check-slot')
+    const first = slots[0]
+    const second = slots[1]
+    if (!first || !second) throw new Error('expected two drop slots')
+    const row = screen.getByRole('listitem')
+
+    await fireEvent.dragOver(first)
+    expect(onSlotDragOver).toHaveBeenCalledWith(expect.anything(), 0)
+    await fireEvent.drop(second)
+    expect(onSlotDrop).toHaveBeenCalledWith(expect.anything(), 1)
+
+    await fireEvent.dragOver(row)
+    await fireEvent.drop(row)
+    expect(onSlotDragOver).toHaveBeenCalledOnce()
+    expect(onSlotDrop).toHaveBeenCalledOnce()
   })
 
   it('leaves plain arrow keys to the editor', async () => {

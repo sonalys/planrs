@@ -16,6 +16,35 @@ export function reorderItems<T>(
   return next
 }
 
+/**
+ * Move the item at `sourceIndex` into the slot at `insertIndex` (0..length),
+ * returning a new array or null when the item would stay in place.
+ */
+export function moveItemToIndex<T>(
+  items: readonly T[],
+  sourceIndex: number,
+  insertIndex: number,
+): T[] | null {
+  if (
+    sourceIndex < 0 ||
+    insertIndex < 0 ||
+    insertIndex > items.length ||
+    insertIndex === sourceIndex ||
+    insertIndex === sourceIndex + 1
+  ) {
+    return null
+  }
+  const next = [...items]
+  const [moved] = next.splice(sourceIndex, 1)
+  if (moved === undefined) return null
+  next.splice(
+    insertIndex > sourceIndex ? insertIndex - 1 : insertIndex,
+    0,
+    moved,
+  )
+  return next
+}
+
 /** Move the item at `index` by `offset`, returning a new array or null. */
 export function moveItemByOffset<T>(
   items: readonly T[],

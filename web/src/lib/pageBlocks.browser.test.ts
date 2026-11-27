@@ -45,24 +45,7 @@ describe('Page block rails', () => {
     action.remove()
   })
 
-  it('drops the old table row grip gutter', async () => {
-    await page.viewport(414, 896)
-    const host = document.createElement('div')
-    host.style.width = '300px'
-    const wrap = document.createElement('div')
-    wrap.className = 'data-table-wrap'
-    const table = document.createElement('table')
-    table.className = 'data-table'
-    wrap.append(table)
-    host.append(wrap)
-    document.body.append(host)
-
-    expect(Math.round(rect(wrap).width)).toBe(300)
-
-    host.remove()
-  })
-
-  it('drops the old checklist grip gutter', async () => {
+  it('keeps the checklist grip in the right gutter and visible on touch', async () => {
     await page.viewport(414, 896)
     const host = document.createElement('div')
     host.style.width = '300px'
@@ -72,12 +55,60 @@ describe('Page block rails', () => {
     row.className = 'check-row'
     const label = document.createElement('div')
     label.className = 'check-label-editor'
-    row.append(label)
+    const handle = document.createElement('button')
+    handle.className = 'check-drag'
+    row.append(label, handle)
     checklist.append(row)
     host.append(checklist)
     document.body.append(host)
 
-    expect(Math.round(rect(checklist).width)).toBe(300)
+    expect(rect(handle).left).toBeGreaterThanOrEqual(rect(row).right)
+    expect(getComputedStyle(handle).opacity).toBe('1')
+
+    host.remove()
+  })
+
+  it('keeps the table column grip gutter', async () => {
+    await page.viewport(414, 896)
+    const head = document.createElement('div')
+    head.className = 'table-column-head'
+    const handle = document.createElement('button')
+    handle.className = 'table-column-drag'
+    const button = document.createElement('button')
+    button.className = 'table-column-button'
+    head.append(handle, button)
+    document.body.append(head)
+
+    expect(getComputedStyle(handle).opacity).toBe('1')
+    expect(getComputedStyle(button).paddingLeft).toBe('22px')
+
+    head.remove()
+  })
+
+  it('keeps the table row grip in the right gutter and visible on touch', async () => {
+    await page.viewport(414, 896)
+    const host = document.createElement('div')
+    host.style.width = '300px'
+    const wrap = document.createElement('div')
+    wrap.className = 'data-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'data-table'
+    const tbody = document.createElement('tbody')
+    const row = document.createElement('tr')
+    const cell = document.createElement('td')
+    cell.className = 'table-tools-cell'
+    const handle = document.createElement('button')
+    handle.className = 'table-row-drag table-row-drag-outside'
+    cell.append(handle)
+    row.append(cell)
+    tbody.append(row)
+    table.append(tbody)
+    wrap.append(table)
+    host.append(wrap)
+    document.body.append(host)
+
+    expect(rect(handle).left).toBeGreaterThanOrEqual(rect(row).right)
+    expect(getComputedStyle(handle).opacity).toBe('1')
 
     host.remove()
   })

@@ -21,7 +21,8 @@
     labelName: string
     editor: ChecklistEntryEditor | null
     dragKey: string | null
-    drop: { key: string; after: boolean } | null
+    drop: { index: number } | null
+    dropActive: boolean
     canWriteSource: () => boolean
     itemCanWrite: (item: ChecklistItemState) => boolean
     collaborationFor: (key: string) => RichTextEditorProps['collaboration']
@@ -58,8 +59,8 @@
     onFocusAdjacent: (item: ChecklistItemState, direction: -1 | 1) => void
     onDragStart: (event: DragEvent, key: string) => void
     onDragEnd: () => void
-    onDragOver: (event: DragEvent, key: string) => void
-    onDrop: (event: DragEvent, key: string) => void
+    onSlotDragOver: (event: DragEvent, index: number) => void
+    onSlotDrop: (event: DragEvent, index: number) => void
     onReorderKeydown: (event: KeyboardEvent, key: string) => void
     editorPanel: Snippet
   }
@@ -72,6 +73,7 @@
     editor,
     dragKey,
     drop,
+    dropActive,
     canWriteSource,
     itemCanWrite,
     collaborationFor,
@@ -97,8 +99,8 @@
     onFocusAdjacent,
     onDragStart,
     onDragEnd,
-    onDragOver,
-    onDrop,
+    onSlotDragOver,
+    onSlotDrop,
     onReorderKeydown,
     editorPanel,
   }: Props = $props()
@@ -151,7 +153,19 @@
         </div>
       {/if}
     {/snippet}
-    {#each items as item (item.key)}
+    {#snippet dropSlot(index: number)}
+      <div
+        class="check-slot"
+        class:available={dropActive}
+        class:active={drop?.index === index}
+        data-drop-proxy
+        aria-hidden="true"
+        ondragover={(event) => onSlotDragOver(event, index)}
+        ondrop={(event) => onSlotDrop(event, index)}
+      ></div>
+    {/snippet}
+    {#each items as item, index (item.key)}
+      {@render dropSlot(index)}
       {@const itemLabel = richTextToPlainText(item.label)}
       {@const selectionKey = item.labelIsProperty
         ? `checklist:${item.targetId}`
@@ -178,13 +192,9 @@
         class:done={item.done}
         class:redacted={item.label === REDACTED_REFERENCE}
         class:dragging={dragKey === item.key}
-        class:drop-before={drop?.key === item.key && !drop.after}
-        class:drop-after={drop?.key === item.key && drop.after}
         title={item.label === REDACTED_REFERENCE ? REDACTED_REASON : item.error}
         ondragstart={(event) => onDragStart(event, item.key)}
         ondragend={onDragEnd}
-        ondragover={(event) => onDragOver(event, item.key)}
-        ondrop={(event) => onDrop(event, item.key)}
         onkeydown={(event) => {
           if (
             !event.altKey ||
@@ -278,6 +288,19 @@
             <Icon name="trash" />
           </button>
         {/if}
+        {#if itemCanWrite(item) && canWriteSource()}
+          <button
+            type="button"
+            class="check-drag"
+            draggable="true"
+            data-touch-drag="immediate"
+            data-checklist-handle={item.targetId}
+            title="Drag to reorder (Alt+↑/↓)"
+            aria-label="Reorder checklist item"
+          >
+            <Icon name="grip" />
+          </button>
+        {/if}
       </div>
       {#if editor?.mode === 'edit' && editor.key === item.key}
         {@render editorPanel()}
@@ -286,6 +309,7 @@
         {@render draftRow()}
       {/if}
     {/each}
+    {@render dropSlot(items.length)}
     {#if draft && !draftAnchored}
       {@render draftRow()}
     {/if}

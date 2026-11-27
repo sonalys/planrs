@@ -211,6 +211,7 @@ describe('seed page rendering', () => {
       editor: null,
       dragKey: null,
       drop: null,
+      dropActive: false,
       canWriteSource: () => false,
       itemCanWrite: () => false,
       collaborationFor: () => null,
@@ -236,8 +237,8 @@ describe('seed page rendering', () => {
       onFocusAdjacent: vi.fn(),
       onDragStart: vi.fn(),
       onDragEnd: vi.fn(),
-      onDragOver: vi.fn(),
-      onDrop: vi.fn(),
+      onSlotDragOver: vi.fn(),
+      onSlotDrop: vi.fn(),
       onReorderKeydown: vi.fn(),
       editorPanel: vi.fn(),
     })
