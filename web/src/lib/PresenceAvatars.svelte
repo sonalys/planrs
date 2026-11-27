@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import type { UserId } from './ids'
 
   export interface PresenceUser {
@@ -24,8 +25,12 @@
 
   let host = $state<HTMLDivElement | null>(null)
   let counterButton = $state<HTMLButtonElement | null>(null)
+  let cardElement = $state<HTMLDivElement | null>(null)
+  let cardTrigger = $state<HTMLButtonElement | null>(null)
   let available = $state(0)
   let open = $state(false)
+  let cardUser = $state<PresenceUser | null>(null)
+  let cardPosition = $state({ top: 0, left: 0 })
 
   let step = $derived(avatarSize - overlap)
 
@@ -36,6 +41,7 @@
       available = node.getBoundingClientRect().width
     }
     update()
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(update)
     observer.observe(node)
     return () => observer.disconnect()
@@ -57,22 +63,80 @@
 
   $effect(() => {
     if (hiddenUsers.length === 0 && open) open = false
+    const current = cardUser
+    if (current && !users.some((user) => user.clientId === current.clientId)) {
+      cardUser = null
+    }
   })
+
+  function portal(node: HTMLElement): { destroy: () => void } {
+    document.body.appendChild(node)
+    return {
+      destroy() {
+        node.remove()
+      },
+    }
+  }
 
   function toggleList(event: MouseEvent): void {
     event.stopPropagation()
+    cardUser = null
     open = !open
   }
 
-  function handleWindowClick(event: MouseEvent): void {
-    if (!open) return
-    const target = event.target
-    if (target instanceof Node && host?.contains(target)) return
+  function closeCard(restoreFocus = false): void {
+    if (!cardUser) return
+    cardUser = null
+    if (restoreFocus) cardTrigger?.focus()
+  }
+
+  function openCard(event: MouseEvent, user: PresenceUser): void {
+    event.stopPropagation()
+    if (cardUser?.clientId === user.clientId) {
+      closeCard(true)
+      return
+    }
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    const width = 236
+    const viewportWidth = window.innerWidth || 0
+    const left = Math.max(
+      8,
+      Math.min(rect.right - width, viewportWidth - width - 8),
+    )
     open = false
+    cardUser = user
+    cardPosition = { top: rect.bottom + 8, left }
+    cardTrigger = event.currentTarget as HTMLButtonElement
+    void tick().then(() => cardElement?.focus())
+  }
+
+  function openProfile(user: PresenceUser): void {
+    if (!user.id || !onopenuser) return
+    closeCard()
+    onopenuser(user.id)
+  }
+
+  function handleWindowClick(event: MouseEvent): void {
+    const target = event.target
+    if (target instanceof Element) {
+      if (target.closest('.presence-card')) return
+      if (target.closest('.presence-avatar-button')) return
+      if (target.closest('.presence')) {
+        return
+      }
+    }
+    if (open) open = false
+    if (cardUser) closeCard()
   }
 
   function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !open) return
+    if (event.key !== 'Escape') return
+    if (cardUser) {
+      event.preventDefault()
+      closeCard(true)
+      return
+    }
+    if (!open) return
     event.preventDefault()
     open = false
     counterButton?.focus()
@@ -88,13 +152,19 @@
 >
   <div class="presence-row" aria-label="People viewing this page">
     {#each visibleUsers as user (user.clientId)}
-      <span
-        class="presence-avatar"
+      <button
+        type="button"
+        class="presence-avatar presence-avatar-button"
+        class:open={cardUser?.clientId === user.clientId}
         style={`background: ${user.color}`}
         title={`${user.name} is viewing this page`}
+        aria-label={`${user.name} is viewing this page. Open user info`}
+        aria-haspopup="dialog"
+        aria-expanded={cardUser?.clientId === user.clientId}
+        onclick={(event) => openCard(event, user)}
       >
         {user.name.slice(0, 1).toUpperCase()}
-      </span>
+      </button>
     {/each}
     {#if hiddenUsers.length > 0}
       <button
@@ -154,21 +224,67 @@
   {/if}
 </div>
 
+{#if cardUser}
+  <div
+    class="presence-card"
+    role="dialog"
+    aria-label={`${cardUser.name} is viewing this page`}
+    tabindex="-1"
+    style={`top: ${cardPosition.top}px; left: ${cardPosition.left}px`}
+    bind:this={cardElement}
+    use:portal
+  >
+    <div class="presence-card-identity">
+      <span
+        class="presence-card-avatar"
+        style={`background: ${cardUser.color}`}
+        aria-hidden="true"
+      >
+        {cardUser.name.slice(0, 1).toUpperCase()}
+      </span>
+      <div class="presence-card-meta">
+        <p class="presence-card-name">{cardUser.name}</p>
+        <p class="presence-card-status">
+          <span class="presence-card-dot" aria-hidden="true"></span>
+          Viewing this page
+        </p>
+      </div>
+    </div>
+    {#if cardUser.id && onopenuser}
+      <button
+        type="button"
+        class="presence-card-action"
+        onclick={() => cardUser && openProfile(cardUser)}
+      >
+        View profile
+        <span aria-hidden="true">→</span>
+      </button>
+    {:else}
+      <p class="presence-card-note">Profile unavailable for this guest.</p>
+    {/if}
+  </div>
+{/if}
+
 <style>
   .presence {
     position: relative;
     display: flex;
     align-items: center;
-    flex: 1 1 auto;
+    justify-content: flex-end;
+    flex: 0 0 auto;
+    max-width: 100%;
+    margin-left: auto;
     min-width: 0;
   }
 
   .presence-row {
     display: flex;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: flex-end;
     min-width: 0;
-    overflow: hidden;
+    /* The count already limits rendered avatars, so keep overflow visible to
+       avoid clipping the hover ring on the first and last avatar. */
+    overflow: visible;
   }
 
   .presence-row > :first-child {
@@ -185,6 +301,7 @@
     margin-left: calc(var(--presence-overlap) * -1);
     border: 2px solid var(--bg);
     border-radius: 50%;
+    font-family: inherit;
     font-size: 10px;
     font-weight: 700;
     line-height: 1;
@@ -193,7 +310,26 @@
   }
 
   .presence-avatar {
+    position: relative;
+    z-index: 0;
+    padding: 0;
     color: #fff;
+    cursor: pointer;
+    transition:
+      transform 120ms ease,
+      box-shadow 120ms ease,
+      z-index 0s;
+  }
+
+  .presence-avatar:hover,
+  .presence-avatar:focus-visible,
+  .presence-avatar.open {
+    z-index: 2;
+    transform: translateY(-1px);
+    box-shadow:
+      0 0 0 2px var(--page),
+      0 0 0 4px var(--accent);
+    outline: none;
   }
 
   .presence-counter {
@@ -213,7 +349,8 @@
   .presence-popover {
     position: absolute;
     top: calc(100% + 8px);
-    left: 0;
+    right: 0;
+    left: auto;
     z-index: 40;
     min-width: 200px;
     max-width: min(280px, 70vw);
@@ -294,5 +431,103 @@
   .presence-person-link:focus-visible {
     color: var(--accent);
     outline: none;
+  }
+
+  .presence-card {
+    position: fixed;
+    z-index: 120;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 236px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--page);
+    box-shadow: var(--shadow);
+    outline: none;
+  }
+
+  .presence-card-identity {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .presence-card-avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    text-transform: uppercase;
+  }
+
+  .presence-card-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .presence-card-name {
+    overflow: hidden;
+    margin: 0;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .presence-card-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .presence-card-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--good, #448361);
+  }
+
+  .presence-card-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .presence-card-action:hover,
+  .presence-card-action:focus-visible {
+    border-color: var(--border-strong);
+    background: var(--hover);
+    outline: none;
+  }
+
+  .presence-card-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
   }
 </style>
