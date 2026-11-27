@@ -325,9 +325,8 @@ export function tableCellSourceId(
 /**
  * Ids of documents that exist only to back table rows. Their titles are table
  * data, so references to them render as plain text instead of page links.
- * `documents` covers persisted pages, `tableValues` covers pages whose
- * properties were loaded through a table subscription, and `extra` lets the
- * caller add pages created during this session.
+ * `documents` covers persisted pages while `tableValues` covers pages whose
+ * properties were loaded through a table subscription.
  */
 export function tableOwnedPageIds(
   documents: ReadonlyArray<{
@@ -335,9 +334,8 @@ export function tableOwnedPageIds(
     properties: Record<string, unknown>
   }>,
   tableValues: Readonly<Record<string, Record<string, unknown>>> = {},
-  extra: Iterable<DocumentId> = [],
 ): Set<string> {
-  const ids = new Set<string>(extra)
+  const ids = new Set<string>()
   for (const document of documents) {
     if (document.properties.table_created === true) ids.add(document.id)
   }

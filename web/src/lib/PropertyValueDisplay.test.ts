@@ -22,6 +22,18 @@ describe('PropertyValueDisplay references', () => {
     expect(onOpenDocument).toHaveBeenCalledWith(READABLE)
   })
 
+  it('renders a scalar reference to a table-owned row page as plain text', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: ROW_PAGE } },
+      documents: [{ id: ROW_PAGE, title: 'Row page' }],
+      plainReferences: new Set<string>([ROW_PAGE]),
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText('Row page')).toBeInTheDocument()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
   it('renders references to table-owned row pages as plain text', () => {
     render(PropertyValueDisplay, {
       value: {

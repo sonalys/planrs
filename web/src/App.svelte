@@ -1046,7 +1046,7 @@
   // References to pages created only to back table rows are table data, not
   // links to user pages.
   let tablePlainReferenceIds = $derived(
-    tableOwnedPageIds(documents, tableDocValues, ownedTablePages),
+    tableOwnedPageIds(documents, tableDocValues),
   )
   let isTemplatePage = $derived(
     snapshot.shape !== null && 'checklist' in snapshot.shape.sections,

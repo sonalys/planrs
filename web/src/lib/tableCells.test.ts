@@ -34,8 +34,8 @@ import type { TableColumnConfig, TableSectionConfig } from './types'
  * one row can surface properties from several documents. An empty `path` and
  * the `title` property both render as a page reference to the source document
  * unless that document was created just to back a table row; references to
- * such row pages render as plain text, whatever the column type. Clicking the
- * reference text opens the document, while clicking elsewhere in
+ * such row pages render as plain text, whatever the column type. Clicking a
+ * real reference opens the document, while clicking elsewhere in
  * the cell does not navigate. Reference text opens the document; the chain
  * icon re-links or unlinks the cell. Inline edits only apply when the source
  * document is writable, and unreadable sources are redacted. Up/Down move to
@@ -109,7 +109,6 @@ describe('table cell access', () => {
     const rowPage = newDocumentId()
     const subscribedRowPage = newDocumentId()
     const existingPage = newDocumentId()
-    const sessionPage = newDocumentId()
 
     expect(
       tableOwnedPageIds(
@@ -122,9 +121,8 @@ describe('table cell access', () => {
           [existingPage]: { table_created: false },
           'not-a-document': { table_created: true },
         },
-        [sessionPage],
       ),
-    ).toEqual(new Set([rowPage, subscribedRowPage, sessionPage]))
+    ).toEqual(new Set([rowPage, subscribedRowPage]))
   })
 
   it('detects inline cell edits that keep the same value', () => {
