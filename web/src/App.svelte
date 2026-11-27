@@ -30,6 +30,7 @@
     readPropertyPatches,
     readRecentOfflineDocuments,
     removePropertyPatch,
+    resetWorkspaceCaches,
     touchRecentDocument,
     writeOfflineDependencyIds,
     writeOfflineDocumentIds,
@@ -9811,6 +9812,11 @@
     return (name.slice(0, 1) || '?').toUpperCase()
   }
 
+  function roleLabel(role: string): string {
+    const label = role.trim()
+    return label === '' ? 'Member' : label.charAt(0).toUpperCase() + label.slice(1)
+  }
+
   function setManagedUsers(next: UserSummary[]): void {
     managedUsers = next
     cacheJson('userSummaries', next)
@@ -11551,6 +11557,49 @@
     rebuildAccessControl()
   }
 
+  /// A fresh server must not inherit cached workspace state from a previous
+  /// database on the same origin. IndexedDB is cleared by
+  /// `resetWorkspaceCaches`; this mirrors that reset in reactive state.
+  function resetDeviceStateForSetup(): void {
+    pendingRoute = null
+    session = null
+    localAuth = null
+    publicMode = false
+    accessRelations = []
+    accessRelationsFetchedAt = 0
+    accessRelationsFetchedFor = ''
+    offlineLoginAvailable = false
+    loginUsername = ''
+    loginPassword = ''
+    documents = []
+    documentsComplete = false
+    selectedId = null
+    selectedFolderId = null
+    profileUserId = null
+    pageTitles = {}
+    pageAccessCache = {}
+    documentMetadata = {}
+    documentDeletedAt = {}
+    indexId = null
+    indexTitle = 'planrs'
+    indexTree = { nodes: [] }
+    indexSnapshot = null
+    indexReady = false
+    offlineRecent = []
+    offlinePolicies = {}
+    offlineDependencyIds = []
+    offlineAccessMetas = []
+    offlineCacheConfigured = false
+    managedUsers = []
+    userDirectory = []
+    settingsOpen = false
+    rebuildAccessControl()
+    if (location.hash !== '' && location.hash !== '#/') {
+      window.history.replaceState(null, '', '#/')
+    }
+    lastAppliedHash = '#/'
+  }
+
   /// Shared sign-in continuation for setup, invitation redemption, and login.
   async function finishSignIn(user: WhoAmI, password?: string): Promise<void> {
     session = user
@@ -11937,6 +11986,11 @@
         if (isNetworkError(error)) networkOnline = false
       }
       if (setupRequired) {
+        // A workspace without accounts cannot own any cached page, route, or
+        // session on this device. Drop them before the admin screen so the
+        // first authenticated load starts from the freshly seeded workspace.
+        await resetWorkspaceCaches()
+        resetDeviceStateForSetup()
         booting = false
         return
       }
@@ -15586,7 +15640,7 @@
                           class="role-badge"
                           class:admin={invitation.role === 'admin'}
                         >
-                          {invitation.role}
+                          {roleLabel(invitation.role)}
                         </span>
                       </div>
                       <div class="user-meta">
@@ -15659,13 +15713,11 @@
                         {#if isSelf}
                           <span class="you-pill">You</span>
                         {/if}
-                      </div>
-                      <div class="user-meta">
                         <span
                           class="role-badge"
                           class:admin={user.role === 'admin'}
                         >
-                          {user.role}
+                          {roleLabel(user.role)}
                         </span>
                       </div>
                     </div>
