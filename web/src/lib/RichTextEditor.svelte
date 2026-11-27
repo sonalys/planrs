@@ -143,8 +143,11 @@
         label.className = 'document-reference-label'
         dom.appendChild(label)
         let currentNode = node
-        let tooltip: HTMLButtonElement | null = null
+        let tooltip: HTMLDivElement | null = null
         let updateTooltip: ((current: typeof node) => void) | null = null
+        let showTooltipForTouch: (() => void) | null = null
+        let removeOutsideListener: (() => void) | null = null
+        let lastPointerType = ''
         let hideTimer: ReturnType<typeof setTimeout> | null = null
         const referenceTitle = (current: typeof node): string => {
           const id =
@@ -173,21 +176,23 @@
           return section === '' ? 'Page' : `Section · ${section}`
         }
         if (!readOnly) {
-          tooltip = document.createElement('button')
-          tooltip.type = 'button'
+          tooltip = document.createElement('div')
           tooltip.className = 'document-reference-tooltip'
           tooltip.contentEditable = 'false'
-          tooltip.tabIndex = -1
+          const tooltipOpen = document.createElement('button')
+          tooltipOpen.type = 'button'
+          tooltipOpen.className = 'document-reference-tooltip-open'
           const tooltipDoc = document.createElement('span')
           tooltipDoc.className = 'document-reference-tooltip-doc'
           const tooltipMeta = document.createElement('span')
           tooltipMeta.className = 'document-reference-tooltip-meta'
-          const tooltipEdit = document.createElement('span')
+          tooltipOpen.appendChild(tooltipDoc)
+          tooltipOpen.appendChild(tooltipMeta)
+          const tooltipEdit = document.createElement('button')
+          tooltipEdit.type = 'button'
           tooltipEdit.className = 'document-reference-edit'
           tooltipEdit.innerHTML = PENCIL_ICON
-          tooltipEdit.setAttribute('aria-hidden', 'true')
-          tooltip.appendChild(tooltipDoc)
-          tooltip.appendChild(tooltipMeta)
+          tooltip.appendChild(tooltipOpen)
           tooltip.appendChild(tooltipEdit)
           document.body.appendChild(tooltip)
           updateTooltip = (current: typeof node) => {
@@ -195,7 +200,11 @@
             const meta = referenceMeta(current)
             tooltipDoc.textContent = title
             tooltipMeta.textContent = meta
-            tooltip?.setAttribute(
+            tooltipOpen.setAttribute(
+              'aria-label',
+              `Open reference to ${title} (${meta})`,
+            )
+            tooltipEdit.setAttribute(
               'aria-label',
               `Edit reference to ${title} (${meta})`,
             )
@@ -231,6 +240,7 @@
             updateTooltip?.(currentNode)
             positionTooltip()
           }
+          showTooltipForTouch = showTooltip
           const scheduleHide = () => {
             if (hideTimer) clearTimeout(hideTimer)
             hideTimer = setTimeout(() => {
@@ -238,11 +248,25 @@
               tooltip?.classList.remove('visible')
             }, 180)
           }
+          const referenceTarget = (current: typeof node) => ({
+            docId: isDocumentId(current.attrs.docId)
+              ? current.attrs.docId
+              : null,
+            section:
+              typeof current.attrs.docSection === 'string'
+                ? current.attrs.docSection
+                : null,
+            property:
+              typeof current.attrs.docProperty === 'string'
+                ? current.attrs.docProperty
+                : null,
+          })
           const editReference = (event: MouseEvent) => {
             event.preventDefault()
             event.stopPropagation()
             const position = getPos?.()
             if (typeof position !== 'number') return
+            hideReferenceTooltips()
             dom.dispatchEvent(
               new CustomEvent('planrs-edit-reference', {
                 bubbles: true,
@@ -254,12 +278,40 @@
               }),
             )
           }
-          tooltip.addEventListener('mousedown', (event) => event.preventDefault())
-          tooltip.addEventListener('click', editReference)
+          const openReference = (event: MouseEvent) => {
+            event.preventDefault()
+            event.stopPropagation()
+            const target = referenceTarget(currentNode)
+            if (!target.docId || !onOpenReference) {
+              editReference(event)
+              return
+            }
+            hideReferenceTooltips()
+            onOpenReference(target.docId, target.section, target.property)
+          }
+          const hideIfOutside = (event: PointerEvent) => {
+            if (!tooltip?.classList.contains('visible')) return
+            const target = event.target as HTMLElement | null
+            if (target && (dom.contains(target) || tooltip.contains(target))) {
+              return
+            }
+            tooltip.classList.remove('visible')
+          }
+          tooltipOpen.addEventListener('mousedown', (event) =>
+            event.preventDefault(),
+          )
+          tooltipEdit.addEventListener('mousedown', (event) =>
+            event.preventDefault(),
+          )
+          tooltipOpen.addEventListener('click', openReference)
+          tooltipEdit.addEventListener('click', editReference)
           dom.addEventListener('mouseenter', showTooltip)
           dom.addEventListener('mouseleave', scheduleHide)
           tooltip.addEventListener('mouseenter', showTooltip)
           tooltip.addEventListener('mouseleave', scheduleHide)
+          document.addEventListener('pointerdown', hideIfOutside)
+          removeOutsideListener = () =>
+            document.removeEventListener('pointerdown', hideIfOutside)
         }
         const render = (current: typeof node) => {
           currentNode = current
@@ -281,9 +333,21 @@
           }
         }
         render(node)
+        dom.addEventListener('pointerdown', (event) => {
+          lastPointerType = event.pointerType
+        })
         dom.addEventListener('click', (event) => {
           event.preventDefault()
           event.stopPropagation()
+          const coarsePointer =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(hover: none), (pointer: coarse)').matches
+          const touch = lastPointerType === 'touch' || coarsePointer
+          lastPointerType = ''
+          if (touch && showTooltipForTouch) {
+            showTooltipForTouch()
+            return
+          }
           const docId = isDocumentId(node.attrs.docId)
             ? node.attrs.docId
             : null
@@ -303,6 +367,7 @@
           if (readOnly) return
           const position = getPos?.()
           if (typeof position !== 'number') return
+          hideReferenceTooltips()
           dom.dispatchEvent(
             new CustomEvent('planrs-edit-reference', {
               bubbles: true,
@@ -323,6 +388,7 @@
           },
           destroy: () => {
             if (hideTimer) clearTimeout(hideTimer)
+            removeOutsideListener?.()
             tooltip?.remove()
           },
         }

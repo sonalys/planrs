@@ -19,7 +19,9 @@ import RichTextEditor from './RichTextEditor.svelte'
  * email, or phone number creates a link (`https://`, `mailto:`, or `tel:`).
  * Referenced sections keep live subscriptions, and nested references are
  * resolved recursively with cycle and depth guards. References to unreadable
- * documents render as a blue `[Redacted]` with an explanatory tooltip.
+ * documents render as a blue `[Redacted]` with an explanatory tooltip. On
+ * touch devices a tap reveals open and edit actions instead of navigating
+ * immediately, so inline references stay editable without hover.
  */
 
 async function setup(
@@ -457,6 +459,44 @@ describe('RichTextEditor', () => {
     await screen.findByRole('dialog', { name: 'Insert reference' })
 
     await waitFor(() => expect(tooltip).not.toHaveClass('visible'))
+  })
+
+  it('shows reference actions on a touch tap instead of navigating', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000092')
+    const onOpenReference = vi.fn()
+    await setup({
+      value: `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Target page</span></p>`,
+      referenceOptions: [{ id: referenceId, title: 'Target page' }],
+      onOpenReference,
+    })
+
+    const atom = document.querySelector<HTMLElement>(
+      `[data-doc-ref="${referenceId}"]`,
+    )
+    if (!atom) throw new Error('reference not rendered')
+    await fireEvent.pointerDown(atom, { pointerType: 'touch' })
+    await fireEvent.click(atom)
+    const tooltip = document.querySelector<HTMLElement>(
+      '.document-reference-tooltip',
+    )
+    if (!tooltip) throw new Error('tooltip missing')
+    await waitFor(() => expect(tooltip).toHaveClass('visible'))
+    expect(onOpenReference).not.toHaveBeenCalled()
+
+    const open = tooltip.querySelector<HTMLElement>(
+      '.document-reference-tooltip-open',
+    )
+    if (!open) throw new Error('open action missing')
+    await fireEvent.click(open)
+    expect(onOpenReference).toHaveBeenCalledWith(referenceId, null, 'title')
+
+    await fireEvent.pointerDown(atom, { pointerType: 'touch' })
+    await fireEvent.click(atom)
+    await waitFor(() => expect(tooltip).toHaveClass('visible'))
+    const edit = tooltip.querySelector<HTMLElement>('.document-reference-edit')
+    if (!edit) throw new Error('edit action missing')
+    await fireEvent.click(edit)
+    await screen.findByRole('dialog', { name: 'Insert reference' })
   })
 
   it('closes the reference picker on Escape from the document list', async () => {
