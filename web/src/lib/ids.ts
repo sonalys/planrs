@@ -120,7 +120,9 @@ export function trySectionId(value: unknown): SectionId | null {
 }
 
 export function tryFolderKey(value: unknown): FolderKey | null {
-  return isFolderKey(value) ? value : null
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().replace(/^\/+|\/+$/g, '')
+  return isFolderKey(normalized) ? normalized : null
 }
 
 /**

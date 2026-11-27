@@ -8,6 +8,7 @@ import {
 import {
   folderKey,
   isUuidFolderPath,
+  tryFolderKey,
   WORKSPACE_FOLDER_KEY,
 } from './ids'
 
@@ -48,5 +49,8 @@ describe('folder keys', () => {
       'Invalid folder key',
     )
     expect(folderKey(`/${WORKSPACE_FOLDER_KEY}/`)).toBe(WORKSPACE_FOLDER_KEY)
+    expect(tryFolderKey(`/${WORKSPACE_FOLDER_KEY}/`)).toBe(
+      WORKSPACE_FOLDER_KEY,
+    )
   })
 })
