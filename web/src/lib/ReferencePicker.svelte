@@ -134,7 +134,7 @@
       <button
         type="button"
         class="reference-picker-back"
-        title="Change target document"
+        title="Back to documents"
         onclick={onback}
       >
         <svg
@@ -150,7 +150,7 @@
         >
           <path d="M19 12H5M11 18l-6-6 6-6" />
         </svg>
-        <span>Change</span>
+        <span>Back</span>
       </button>
     {/if}
   </div>
