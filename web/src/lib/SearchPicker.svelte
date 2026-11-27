@@ -184,6 +184,7 @@
   bind:this={root}
   class="search-picker"
   class:disabled
+  class:open
   onfocusout={handleFocusOut}
 >
   {#if open}
@@ -211,20 +212,6 @@
           }
         }}
       />
-      <svg
-        class="search-picker-chevron"
-        viewBox="0 0 16 16"
-        width="12"
-        height="12"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M4 6l4 4 4-4" />
-      </svg>
     </div>
     <div
       id={menuId}
@@ -267,22 +254,22 @@
       {:else}
         <span class="search-picker-placeholder">{placeholder}</span>
       {/if}
-      <svg
-        class="search-picker-chevron"
-        viewBox="0 0 16 16"
-        width="12"
-        height="12"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M4 6l4 4 4-4" />
-      </svg>
     </button>
   {/if}
+  <svg
+    class="search-picker-chevron"
+    viewBox="0 0 16 16"
+    width="12"
+    height="12"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M4 6l4 4 4-4" />
+  </svg>
 </div>
 
 <style>
@@ -350,6 +337,11 @@
     color: var(--muted);
     pointer-events: none;
     transform: translateY(-50%);
+    transition: transform 150ms ease;
+  }
+
+  .search-picker.open .search-picker-chevron {
+    transform: translateY(-50%) rotate(180deg);
   }
 
   .search-picker-menu {

@@ -535,6 +535,14 @@
     color: var(--text);
   }
 
+  .breadcrumb-menu-trigger svg {
+    transition: transform 150ms ease;
+  }
+
+  .breadcrumb-menu-trigger[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+  }
+
   .breadcrumb-menu {
     position: fixed;
     z-index: 50;

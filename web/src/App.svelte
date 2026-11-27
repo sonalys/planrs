@@ -13513,9 +13513,7 @@
           {:else if trashDocuments.length > 0}
             <span class="trash-count">{trashDocuments.length}</span>
           {/if}
-          <span class="trash-chevron" aria-hidden="true">
-            {trashOpen ? '▾' : '▸'}
-          </span>
+          <span class="trash-chevron" aria-hidden="true">▸</span>
         </button>
         {#if trashOpen}
           <div class="sidebar-trash-panel" id="sidebar-trash-panel">

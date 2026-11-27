@@ -81,4 +81,22 @@ describe('SearchPicker', () => {
 
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
+
+  it('keeps one chevron and marks the picker open while expanded', async () => {
+    setup()
+    const chevron = document.querySelector('.search-picker-chevron')
+    const picker = document.querySelector('.search-picker')
+
+    expect(chevron).not.toBeNull()
+
+    await openPicker()
+
+    expect(picker).toHaveClass('open')
+    expect(document.querySelector('.search-picker-chevron')).toBe(chevron)
+
+    await userEvent.keyboard('{Escape}')
+
+    expect(picker).not.toHaveClass('open')
+    expect(document.querySelector('.search-picker-chevron')).toBe(chevron)
+  })
 })

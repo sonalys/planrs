@@ -736,9 +736,15 @@ button.folder-icon {
 }
 
 .trash-chevron {
+  display: inline-block;
   margin-left: 4px;
   color: var(--muted);
   font-size: 10px;
+  transition: transform 150ms ease;
+}
+
+.sidebar-trash.expanded .trash-chevron {
+  transform: rotate(90deg);
 }
 
 .sidebar-trash-panel {
@@ -1504,9 +1510,15 @@ button.folder-icon {
 
 .reference-value-chevron {
   flex: none;
+  display: inline-block;
   color: var(--muted);
   font-size: 10px;
   line-height: 1;
+  transition: transform 150ms ease;
+}
+
+.reference-value-trigger[aria-expanded='true'] .reference-value-chevron {
+  transform: rotate(180deg);
 }
 
 .reference-value-clear {
