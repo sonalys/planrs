@@ -245,7 +245,11 @@
     logTone,
     updateBytes,
   } from './lib/format'
-  import { moveItemByOffset, reorderItems } from './lib/reorder'
+  import {
+    moveItemByOffset,
+    moveItemToIndex,
+    reorderItems,
+  } from './lib/reorder'
   import {
     checklistEntryMapping,
     checklistEntryPathIsProperty,
@@ -759,10 +763,8 @@
   let titleDraft = createDraft('')
   let titleEditing = $state(false)
   let checklistDragKey = $state<string | null>(null)
-  let checklistDrop = $state<{
-    key: string
-    after: boolean
-  } | null>(null)
+  let checklistDragSection = $state<PageSectionKey | null>(null)
+  let checklistDrop = $state<{ index: number } | null>(null)
   let pendingChecklistReorderFocus = $state<{
     targetId: string
     key: string
@@ -4351,6 +4353,7 @@
       focusedSectionKey = null
       pageReorderMode = false
       pendingChecklistReorderFocus = null
+      endChecklistDrag()
     }
     selectedId = id
     mode = kind
@@ -6538,6 +6541,16 @@
     await saveTableConfig({ ...tableConfig, rows })
   }
 
+  function handleTableRowReorderKeydown(
+    event: KeyboardEvent,
+    rowRef: TableRowKey,
+  ): void {
+    if (!event.altKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
+  }
+
   function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
     if (!requirePageWrite()) return
     if (!tableConfig.rows.some((row) => row.$ref === rowRef)) return
@@ -6889,11 +6902,7 @@
     }
   }
 
-  function reorderChecklist(
-    sourceKey: string,
-    targetKey: string,
-    after: boolean,
-  ): void {
+  function reorderChecklist(sourceKey: string, insertIndex: number): void {
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -6902,32 +6911,51 @@
       const sourceIndex = linkedChecklistAnnotations.findIndex(
         (annotation, index) => `linked:${index}:${annotation.$ref}` === sourceKey,
       )
-      const targetIndex = linkedChecklistAnnotations.findIndex(
-        (annotation, index) => `linked:${index}:${annotation.$ref}` === targetKey,
-      )
-      const items = reorderItems(
+      const moved = linkedChecklistAnnotations[sourceIndex]
+      const items = moveItemToIndex(
         linkedChecklistAnnotations,
         sourceIndex,
-        targetIndex,
-        after,
+        insertIndex,
       )
-      if (!items) return
+      if (!items || moved === undefined) return
       void updateLinkedChecklistArray(items)
+      const newIndex = items.indexOf(moved)
+      if (newIndex >= 0) {
+        pendingChecklistReorderFocus = {
+          targetId: moved.$ref,
+          key: `linked:${newIndex}:${moved.$ref}`,
+        }
+      }
       return
     }
-    const items = reorderItems(
-      checklistRefs.map((item) => item.annotation),
-      checklistRefs.findIndex((item) => item.key === sourceKey),
-      checklistRefs.findIndex((item) => item.key === targetKey),
-      after,
+    const sourceIndex = checklistRefs.findIndex(
+      (item) => item.key === sourceKey,
     )
-    if (!items) return
+    const moved = checklistRefs[sourceIndex]?.annotation
+    const items = moveItemToIndex(
+      checklistRefs.map((item) => item.annotation),
+      sourceIndex,
+      insertIndex,
+    )
+    if (!items || moved === undefined) return
     applySectionValues([['checklist', items]])
+    const newIndex = items.indexOf(moved)
+    if (newIndex >= 0) {
+      pendingChecklistReorderFocus = {
+        targetId: moved.$ref,
+        key: referenceKey('checklist', newIndex, moved),
+      }
+    }
   }
 
-  function beginChecklistDrag(event: DragEvent, key: string): void {
+  function beginChecklistDrag(
+    event: DragEvent,
+    key: string,
+    sectionId: PageSectionKey,
+  ): void {
     if (!checklistSourceCanWrite()) return
     checklistDragKey = key
+    checklistDragSection = sectionId
     checklistDrop = null
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move'
@@ -6937,32 +6965,33 @@
 
   function endChecklistDrag(): void {
     checklistDragKey = null
+    checklistDragSection = null
     checklistDrop = null
   }
 
-  function dragOverChecklistRow(event: DragEvent, key: string): void {
-    if (!checklistDragKey || checklistDragKey === key) return
+  function dragOverChecklistSlot(
+    event: DragEvent,
+    sectionId: PageSectionKey,
+    index: number,
+  ): void {
+    if (!checklistDragKey || checklistDragSection !== sectionId) return
     event.preventDefault()
-    const row = event.currentTarget as HTMLElement
-    const rect = row.getBoundingClientRect()
-    checklistDrop = {
-      key,
-      after: event.clientY > rect.top + rect.height / 2,
-    }
+    event.stopPropagation()
+    checklistDrop = { index }
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 
-  function dropChecklistRow(event: DragEvent, key: string): void {
-    if (!checklistDragKey) return
+  function dropChecklistSlot(
+    event: DragEvent,
+    sectionId: PageSectionKey,
+    index: number,
+  ): void {
+    if (!checklistDragKey || checklistDragSection !== sectionId) return
     event.preventDefault()
+    event.stopPropagation()
     const sourceKey = checklistDragKey
-    const drop = checklistDrop
     endChecklistDrag()
-    reorderChecklist(
-      sourceKey,
-      key,
-      drop?.key === key ? drop.after : false,
-    )
+    reorderChecklist(sourceKey, index)
   }
 
   async function moveChecklistItem(
@@ -8970,6 +8999,7 @@
     focusedSectionKey = null
     pageReorderMode = false
     pendingChecklistReorderFocus = null
+    endChecklistDrag()
     crdt = null
     initialLoaded = false
     pageActivity = null
@@ -12380,6 +12410,21 @@
       {#if pageCanWrite}
         <button
           type="button"
+          class="table-column-drag"
+          draggable={tableCellEdit === null}
+          data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
+          data-table-column-drag={column.id}
+          title={`Reorder column ${column.name} (Alt+←/→)`}
+          aria-label={`Reorder column ${column.name}`}
+          onkeydown={(event) =>
+            handleTableColumnReorderKeydown(event, column.id)}
+        >
+          {@render gripIcon()}
+        </button>
+      {/if}
+      {#if pageCanWrite}
+        <button
+          type="button"
           class="table-column-button"
           data-table-column={column.id}
           title="Edit column"
@@ -12438,6 +12483,18 @@
 {#snippet tableActionsSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
   {@const row = context.row.original}
   {#if pageCanWrite}
+    <button
+      type="button"
+      class="table-row-drag table-row-drag-outside"
+      draggable={tableCellEdit === null}
+      data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
+      data-table-row-drag={row.$ref}
+      title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
+      aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
+      onkeydown={(event) => handleTableRowReorderKeydown(event, row.$ref)}
+    >
+      {@render gripIcon()}
+    </button>
     <div class="table-row-tools">
       <button
         type="button"
@@ -14670,6 +14727,7 @@
                       editor={checklistEntryEditor}
                       dragKey={checklistDragKey}
                       drop={checklistDrop}
+                      dropActive={checklistDragSection === section.id}
                       canWriteSource={() =>
                         pageCanWrite && checklistSourceCanWrite()}
                       itemCanWrite={checklistItemCanWrite}
@@ -14704,11 +14762,12 @@
                       onFocusAdjacent={(item, direction) =>
                         focusAdjacentChecklistEntry(item, direction, section.id)}
                       onDragStart={(event, key) =>
-                        beginChecklistDrag(event, key)}
+                        beginChecklistDrag(event, key, section.id)}
                       onDragEnd={endChecklistDrag}
-                      onDragOver={(event, key) =>
-                        dragOverChecklistRow(event, key)}
-                      onDrop={(event, key) => dropChecklistRow(event, key)}
+                      onSlotDragOver={(event, index) =>
+                        dragOverChecklistSlot(event, section.id, index)}
+                      onSlotDrop={(event, index) =>
+                        dropChecklistSlot(event, section.id, index)}
                       onReorderKeydown={(event, key) =>
                         handleChecklistReorderKeydown(event, key)}
                       editorPanel={checklistEntryEditorPanel}

@@ -3462,8 +3462,46 @@ tr.property-editing td {
 }
 
 .checklist {
+  --check-handle-gutter: 26px;
   display: flex;
   flex-direction: column;
+  width: calc(100% + var(--check-handle-gutter));
+  margin-right: calc(-1 * var(--check-handle-gutter));
+  padding-right: var(--check-handle-gutter);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .checklist {
+    --check-handle-gutter: 36px;
+  }
+}
+
+.check-slot {
+  position: relative;
+  height: 0;
+  pointer-events: none;
+  transition: height 100ms ease;
+}
+
+.check-slot.available {
+  height: 12px;
+  pointer-events: auto;
+}
+
+.check-slot.active {
+  height: 22px;
+}
+
+.check-slot.active::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .page-block-mode-toolbar {
@@ -3524,6 +3562,51 @@ tr.property-editing td {
 .check-row:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.check-drag {
+  position: absolute;
+  top: 0;
+  right: calc(-1 * var(--check-handle-gutter));
+  bottom: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: var(--check-handle-gutter);
+  height: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  background: var(--sidebar);
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  /* Keep the hidden grip hoverable so entering its gutter slot reveals it,
+     even though the pointer is outside the checklist row. */
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.check-row:hover .check-drag,
+.check-row.dragging .check-drag,
+.check-drag:hover,
+.check-drag:focus-visible {
+  opacity: 1;
+}
+
+.check-drag:hover {
+  background: var(--sidebar);
+  color: var(--text);
+}
+
+.check-drag:active {
+  cursor: grabbing;
+}
+
+.check-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .check-row input[type='checkbox'] {
@@ -3673,8 +3756,17 @@ tr.property-editing td {
 }
 
 .data-table-wrap {
-  margin: 6px 0;
+  --row-handle-gutter: 26px;
+  width: calc(100% + var(--row-handle-gutter));
+  margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
+  padding-right: var(--row-handle-gutter);
   overflow-x: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .data-table-wrap {
+    --row-handle-gutter: 36px;
+  }
 }
 
 .data-table {
@@ -3761,6 +3853,50 @@ tr.property-editing td {
 
 .table-column-head {
   position: relative;
+}
+
+.table-column-drag {
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.data-table thead th:hover .table-column-drag,
+.table-column-drag:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.table-column-drag:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-column-drag:active {
+  cursor: grabbing;
+}
+
+.table-column-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.table-column-drag + .table-column-button {
+  padding-left: 22px;
 }
 
 .table-column-handle {
@@ -3959,13 +4095,80 @@ tr.property-editing td {
   min-height: 30px;
 }
 
-.page-block-drag {
+.table-row-drag {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.table-row-drag-outside {
+  position: absolute;
+  top: 0;
+  right: calc(-1 * var(--row-handle-gutter));
+  bottom: 0;
+  z-index: 3;
+  /* Sit flush against the row's right edge and span its full height, like the
+     contents tab does against the sidebar. */
+  width: var(--row-handle-gutter);
+  height: auto;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
+     even though the pointer is outside the table row. */
+  pointer-events: auto;
+}
+
+.table-row-drag-outside:hover {
+  opacity: 1;
+}
+
+.data-table tbody tr:hover .table-row-drag,
+.data-table tbody tr.dragging .table-row-drag,
+.table-row-drag:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.table-row-drag:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-row-drag:active {
+  cursor: grabbing;
+}
+
+.table-row-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.page-block-drag,
+.table-column-drag,
+.table-row-drag {
   touch-action: none;
 }
 
 /* Touch devices cannot hover to reveal a grip. Section grips wait for the
-   explicit reorder mode; rows and headers use long-press instead. */
+   explicit reorder mode, while checklist and table grips stay visible. */
 @media (hover: none), (pointer: coarse) {
+  .check-drag,
+  .table-column-drag,
+  .table-row-drag {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   .page-block-drag {
     opacity: 0;
     pointer-events: none;
