@@ -98,6 +98,113 @@ describe('Property table', () => {
     section.remove()
   })
 
+  it('keeps name and type widths stable when switching to edit', async () => {
+    await page.viewport(1024, 768)
+    const section = document.createElement('section')
+    section.className = 'page-properties'
+    section.style.width = '640px'
+    const table = document.createElement('table')
+    const body = document.createElement('tbody')
+    const row = document.createElement('tr')
+
+    const nameCell = document.createElement('td')
+    const name = document.createElement('code')
+    name.textContent = 'id'
+    nameCell.append(name)
+
+    const typeCell = document.createElement('td')
+    const typeWrap = document.createElement('span')
+    typeWrap.className = 'property-type-cell'
+    const reserve = document.createElement('span')
+    reserve.className = 'property-type-reserve'
+    reserve.setAttribute('aria-hidden', 'true')
+    reserve.textContent = 'coordinates'
+    const typeLabel = document.createElement('span')
+    typeLabel.className = 'property-type-label'
+    typeLabel.textContent = 'string'
+    typeWrap.append(reserve, typeLabel)
+    typeCell.append(typeWrap)
+
+    const valueCell = document.createElement('td')
+    valueCell.className = 'property-value-cell'
+    const value = document.createElement('span')
+    value.className = 'property-display'
+    value.textContent = 'value'
+    valueCell.append(value)
+    row.append(nameCell, typeCell, valueCell, document.createElement('td'))
+    body.append(row)
+    table.append(body)
+    section.append(table)
+    document.body.append(section)
+
+    const displayName = nameCell.getBoundingClientRect().width
+    const displayType = typeCell.getBoundingClientRect().width
+
+    typeLabel.textContent = 'coordinates'
+    expect(
+      Math.abs(typeCell.getBoundingClientRect().width - displayType),
+    ).toBeLessThanOrEqual(1)
+
+    const nameInput = document.createElement('input')
+    nameInput.size = 2
+    nameCell.replaceChildren(nameInput)
+    const editType = document.createElement('div')
+    editType.className = 'select-control'
+    editType.append(document.createElement('select'))
+    typeWrap.replaceChildren(reserve, editType)
+
+    expect(
+      Math.abs(nameCell.getBoundingClientRect().width - displayName),
+    ).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs(typeCell.getBoundingClientRect().width - displayType),
+    ).toBeLessThanOrEqual(1)
+
+    section.remove()
+  })
+
+  it('fits the first columns inside a narrow page', async () => {
+    await page.viewport(375, 896)
+    const section = document.createElement('section')
+    section.className = 'page-properties'
+    section.style.width = '250px'
+    const table = document.createElement('table')
+    const body = document.createElement('tbody')
+    const row = document.createElement('tr')
+    const nameCell = document.createElement('td')
+    const name = document.createElement('code')
+    name.textContent = 'title'
+    nameCell.append(name)
+    const typeCell = document.createElement('td')
+    const typeWrap = document.createElement('span')
+    typeWrap.className = 'property-type-cell'
+    const reserve = document.createElement('span')
+    reserve.className = 'property-type-reserve'
+    reserve.setAttribute('aria-hidden', 'true')
+    reserve.textContent = 'coordinates'
+    const type = document.createElement('span')
+    type.className = 'property-type-label'
+    type.textContent = 'string'
+    typeWrap.append(reserve, type)
+    typeCell.append(typeWrap)
+    const valueCell = document.createElement('td')
+    valueCell.className = 'property-value-cell'
+    const value = document.createElement('span')
+    value.className = 'property-display'
+    valueCell.append(value)
+    row.append(nameCell, typeCell, valueCell, document.createElement('td'))
+    body.append(row)
+    table.append(body)
+    section.append(table)
+    document.body.append(section)
+
+    expect(table.getBoundingClientRect().width).toBeLessThanOrEqual(
+      section.getBoundingClientRect().width + 1,
+    )
+
+    section.remove()
+  })
+
   it('keeps display and edit rows the same height', async () => {
     await page.viewport(1024, 768)
     const section = document.createElement('section')
