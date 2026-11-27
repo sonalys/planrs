@@ -264,4 +264,51 @@ describe('PageToc', () => {
 
     expect(nav).toBeInTheDocument()
   })
+
+  it('closes on Escape while the contents has focus', async () => {
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000308',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    await userEvent.click(tab)
+    expect(
+      await screen.findByRole('navigation', { name: 'Page headings' }),
+    ).toBeInTheDocument()
+    expect(document.activeElement).toBe(tab)
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+  })
+
+  it('keeps the panel open when Escape comes from outside the contents', async () => {
+    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000309',
+      pageName: 'Feature tour',
+      onopen: vi.fn(),
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    const nav = await screen.findByRole('navigation', {
+      name: 'Page headings',
+    })
+    const outside = document.createElement('input')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    await userEvent.keyboard('{Escape}')
+
+    expect(nav).toBeInTheDocument()
+  })
 })

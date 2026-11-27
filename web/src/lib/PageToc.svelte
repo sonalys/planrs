@@ -250,6 +250,8 @@
 <svelte:window
   onkeydown={(event) => {
     if (event.key !== 'Escape' || !open) return
+    const active = document.activeElement
+    if (!(active instanceof Node) || !root?.contains(active)) return
     event.preventDefault()
     setOpen(false)
   }}
