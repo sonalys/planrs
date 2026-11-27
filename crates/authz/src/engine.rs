@@ -109,6 +109,14 @@ impl Engine {
         Self::with_store(model, Arc::new(store))
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.build",
+            skip_all,
+            fields(types = model.types.len())
+        )
+    )]
     pub fn with_store(model: Model, store: Arc<dyn TupleStore>) -> Result<Self> {
         model.validate()?;
         let analysis = Analysis::build(&model);
@@ -170,6 +178,20 @@ impl Engine {
         self.check_with_tuples_and_limits(subject, relation, object, &[], limits)
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.check",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object.type_name,
+                object_id = %object.id,
+                contextual_tuples = contextual.len(),
+                check_depth = limits.check_depth
+            )
+        )
+    )]
     pub fn check_with_tuples_and_limits(
         &self,
         subject: &Subject,
@@ -214,6 +236,18 @@ impl Engine {
         self.list_objects_with_tuples(subject, relation, object_type, &[])
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.list_objects",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object_type,
+                contextual_tuples = contextual.len()
+            )
+        )
+    )]
     pub fn list_objects_with_tuples(
         &self,
         subject: &Subject,
@@ -279,6 +313,20 @@ impl Engine {
         self.list_subjects_with_tuples(object, relation, filters, &[])
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "authz.list_subjects",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object.type_name,
+                object_id = %object.id,
+                filters = filters.len(),
+                contextual_tuples = contextual.len()
+            )
+        )
+    )]
     pub fn list_subjects_with_tuples(
         &self,
         object: &Object,

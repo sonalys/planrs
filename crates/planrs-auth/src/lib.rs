@@ -316,6 +316,10 @@ impl AccessControl {
         chain
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "rebac.folder_access", skip_all, fields(folder = %key))
+    )]
     pub fn folder_access(&self, key: &str) -> AccessLevel {
         let key = normalize_folder(key);
         if key.is_empty() {
@@ -366,6 +370,14 @@ impl AccessControl {
         self.folder_access(key).can_write()
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "rebac.document_access",
+            skip_all,
+            fields(document_id = %document.id, content_type = %document.content_type)
+        )
+    )]
     fn document_access_with_engine(&self, document: &DocumentMeta) -> AccessLevel {
         let subject = principal();
         let object = AuthzObject::new(object::DOCUMENT, document.id.to_string());
@@ -373,6 +385,18 @@ impl AccessControl {
         self.access(&subject, &object, &context)
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "rebac.access",
+            skip_all,
+            fields(
+                object_type = %object.type_name,
+                object_id = %object.id,
+                contextual_tuples = context.len()
+            )
+        )
+    )]
     fn access(
         &self,
         subject: &AuthzSubject,
@@ -388,6 +412,19 @@ impl AccessControl {
         }
     }
 
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(
+            name = "rebac.check",
+            skip_all,
+            fields(
+                relation = %relation,
+                object_type = %object.type_name,
+                object_id = %object.id,
+                allowed = tracing::field::Empty
+            )
+        )
+    )]
     fn check(
         &self,
         subject: &AuthzSubject,
@@ -397,9 +434,13 @@ impl AccessControl {
     ) -> bool {
         // A depth/cycle overrun is a denial, matching the previous resolver's
         // behavior for cyclic and very deep inheritance chains.
-        self.engine
+        let allowed = self
+            .engine
             .check_with_tuples(subject, relation, object, context)
-            .unwrap_or(false)
+            .unwrap_or(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        tracing::Span::current().record("allowed", allowed);
+        allowed
     }
 
     /// Contextual tuples for the document's own folder and parent links. The
@@ -461,6 +502,18 @@ impl AccessControl {
 /// The snapshot also carries folder parent links, document folder/parent
 /// links, and the synthetic relations that preserve planrs-specific rules for
 /// the workspace index and legacy checklist documents.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    tracing::instrument(
+        name = "rebac.build",
+        skip_all,
+        fields(
+            role = %role.as_str(),
+            relations = relations.len(),
+            documents = documents.len()
+        )
+    )
+)]
 fn build_engine(
     role: Role,
     relations: Vec<AccessRelation>,
