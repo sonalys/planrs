@@ -15182,14 +15182,16 @@
     <header class="settings-header">
       <div>
         <h2>Settings</h2>
-        <p class="muted small">Your user and workspace members.</p>
+        <p class="muted small">
+          Manage your account, offline pages, and workspace access.
+        </p>
       </div>
       <button
-        class="settings-close"
+        class="secondary small settings-back"
         onclick={closeSettings}
-        aria-label="Close settings"
+        aria-label="Back to workspace"
       >
-        ×
+        ← Back
       </button>
     </header>
     <div class="settings-tabs" role="tablist" aria-label="Settings sections">
