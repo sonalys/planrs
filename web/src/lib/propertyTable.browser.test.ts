@@ -97,6 +97,9 @@ describe('Property table', () => {
       getComputedStyle(editName.querySelector('input') as Element).fontSize,
     ).toBe(getComputedStyle(displayName.querySelector('code') as Element).fontSize)
     expect(
+      getComputedStyle(editName.querySelector('input') as Element).paddingLeft,
+    ).toBe('0px')
+    expect(
       getComputedStyle(editType.querySelector('select') as Element).fontSize,
     ).toBe(getComputedStyle(typeLabel).fontSize)
 

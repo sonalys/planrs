@@ -296,11 +296,7 @@ function scalarPropertyHtml(
   }
   if (type === 'date') {
     const text = typeof input === 'string' ? input.trim() : ''
-    if (text === '') return ''
-    const date = new Date(`${text}T00:00:00`)
-    return escapeHtml(
-      Number.isNaN(date.getTime()) ? text : date.toLocaleDateString(),
-    )
+    return escapeHtml(text)
   }
   if (type === 'url') {
     const url = typeof input === 'string' ? input : ''

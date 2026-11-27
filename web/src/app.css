@@ -1332,6 +1332,7 @@ button.folder-icon {
 }
 
 .page-properties td:first-child input {
+  padding-left: 0;
   font-family: var(--mono);
   font-size: 0.88em;
 }
@@ -1371,8 +1372,7 @@ button.folder-icon {
 /* Line the draft row up with the text in existing property rows instead of
    adding another inset on top of the table cell padding. */
 .new-property-row td:first-child input,
-.new-property-row td:nth-child(2) .select-control.inline select,
-.property-name-input {
+.new-property-row td:nth-child(2) .select-control.inline select {
   padding-left: 0;
 }
 
