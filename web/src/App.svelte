@@ -8143,6 +8143,9 @@
     event: DragEvent,
     key: PageSectionKey,
   ): void {
+    // The grip and the section both receive dragstart; the first call starts
+    // the drag and the second is the same gesture bubbling up.
+    if (pageSectionDrag === key) return
     // Preview the section itself, not the grip that started the drag.
     setDragPreview(
       event,

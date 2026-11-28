@@ -43,6 +43,17 @@ describe('setDragPreview', () => {
     expect(setDragImage).toHaveBeenCalledWith(node, 30, 10)
   })
 
+  it('uses a table row as the preview for row drags', () => {
+    const { dataTransfer, setDragImage } = transfer()
+    const row = document.createElement('tr')
+    row.getBoundingClientRect = () =>
+      ({ left: 100, top: 50 } as DOMRect)
+
+    expect(setDragPreview(dragEvent(dataTransfer, 120, 60), row)).toBe(true)
+
+    expect(setDragImage).toHaveBeenCalledWith(row, 20, 10)
+  })
+
   it('falls back when the browser cannot use a preview', () => {
     const { dataTransfer } = transfer()
 
