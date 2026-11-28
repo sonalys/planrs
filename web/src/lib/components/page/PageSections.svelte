@@ -8,16 +8,21 @@
   } from '../../editor/virtualSections'
   import type { Draft } from '../../forms/draft.svelte'
   import type { ChecklistItemState } from '../../models/checklist'
-  import type { ColumnId, DocumentId, SectionId, TableRowKey } from '../../models/ids'
+  import type { ColumnId, SectionId, TableRowKey } from '../../models/ids'
   import { trySectionId } from '../../models/ids'
   import { type PageFlowRun, pageFlowRuns } from '../../models/pageFlow'
   import type { PageReference } from '../../models/references'
   import type { SectionCommand, SectionCommandId } from '../../models/sectionCommands'
-  import type { PageSectionEntry, Snapshot } from '../../models/types'
+  import type {
+    PageSectionEntry,
+    Snapshot,
+    TableSectionConfig,
+  } from '../../models/types'
   import Icon from '../common/Icon.svelte'
   import RemoteTextSelection from '../editor/RemoteTextSelection.svelte'
+  import LinkedTableView from '../table/LinkedTableView.svelte'
+  import LocalTableView from '../table/LocalTableView.svelte'
   import TableBlock from '../table/TableBlock.svelte'
-  import ViewTableBlock from '../table/ViewTableBlock.svelte'
   import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
@@ -26,12 +31,23 @@
 
   type ChecklistProps = ComponentProps<typeof ChecklistBlock>
   type TableProps = ComponentProps<typeof TableBlock>
-  type ViewTableProps = ComponentProps<typeof ViewTableBlock>
 
   interface Props {
     pageSections: NonNullable<Snapshot['page_sections']>
     flowRevision: number
-    viewTableSourceId: DocumentId | null
+    viewTableConfigs: Record<string, TableSectionConfig>
+    viewTableStatuses: Record<
+      string,
+      'idle' | 'loading' | 'ready' | 'error'
+    >
+    viewTableErrors: Record<string, string>
+    viewTableHeaderSnippet: ComponentProps<
+      typeof LinkedTableView
+    >['headerSnippet']
+    viewTableCellSnippet: ComponentProps<
+      typeof LinkedTableView
+    >['cellSnippet']
+    discardViewDraft: (sectionId: string) => void
     pageCanWrite: boolean
     pageReorderMode: boolean
     arrangeActiveSection: string | null
@@ -57,11 +73,15 @@
     openDocumentReference: ChecklistProps['openDocumentReference']
     openUserProfile: ChecklistProps['openUser']
     loadReferenceTarget: ChecklistProps['loadReferenceTarget']
-    dataTable: TableProps['table']
-    viewDataTable: ViewTableProps['table']
-    viewTableConfig: ViewTableProps['config']
-    viewTableStatus: ViewTableProps['status']
-    viewTableError: ViewTableProps['error']
+    tableHeaderSnippet: ComponentProps<typeof LocalTableView>['headerSnippet']
+    tableCellSnippet: ComponentProps<typeof LocalTableView>['cellSnippet']
+    tableActionsSnippet: ComponentProps<
+      typeof LocalTableView
+    >['actionsSnippet']
+    tableToolsHeaderSnippet: ComponentProps<
+      typeof LocalTableView
+    >['toolsHeaderSnippet']
+    activateTableSection: (sectionId: string) => void
     tableColumnDrag: TableProps['columnDrag']
     tableColumnDrop: TableProps['columnDrop']
     tableRowDrag: TableProps['rowDrag']
@@ -85,7 +105,10 @@
     viewSourceEditor: Snippet<[]>
     checklistEntryEditor: ChecklistProps['editor']
     checklistEntryEditorPanel: Snippet<[]>
-    addChecklistItemAfter: (item: ChecklistItemState) => void
+    addChecklistItemAfter: (
+      item: ChecklistItemState,
+      sectionId: string,
+    ) => void
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>
     applyTextSectionCommand: (
       sectionId: string,
@@ -159,7 +182,12 @@
   let {
     pageSections,
     flowRevision = 0,
-    viewTableSourceId,
+    viewTableConfigs,
+    viewTableStatuses,
+    viewTableErrors,
+    viewTableHeaderSnippet,
+    viewTableCellSnippet,
+    discardViewDraft,
     pageCanWrite,
     pageReorderMode,
     arrangeActiveSection,
@@ -185,11 +213,11 @@
     openDocumentReference,
     openUserProfile,
     loadReferenceTarget,
-    dataTable,
-    viewDataTable,
-    viewTableConfig,
-    viewTableStatus,
-    viewTableError,
+    tableHeaderSnippet,
+    tableCellSnippet,
+    tableActionsSnippet,
+    tableToolsHeaderSnippet,
+    activateTableSection,
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
@@ -529,7 +557,7 @@
         </div>
       </section>
     {:else if section.type === 'checklist' ||
-      (section.type === 'view' && !viewTableSourceId)}
+      (section.type === 'view' && section.view?.section === 'checklist')}
     <section
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}
@@ -555,7 +583,9 @@
       >
         <ChecklistBlock
           items={checklistItems}
-          draft={checklistDraft}
+          draft={checklistDraft?.sectionId === section.id
+            ? checklistDraft
+            : null}
           supported={checklistSupported}
           labelName={checklistLabelName}
           editor={checklistEntryEditor}
@@ -581,7 +611,8 @@
             void saveChecklistLabel(item, html)}
           onEdit={openEditChecklistEntryEditor}
           onRemove={(item) => void removeChecklistItem(item)}
-          onEnterItem={(item) => addChecklistItemAfter(item)}
+          onEnterItem={(item) =>
+            addChecklistItemAfter(item, section.id)}
           onDraftEnter={(html) =>
             handleChecklistDraftEnter(section.id, html)}
           onDraftLabel={(html) => {
@@ -612,12 +643,14 @@
     {@render pageSectionArrangeChrome(section.id)}
     </section>
   {:else if section.type === 'view'}
+    {@const link = section.view}
     <section
       class="block table-block page-block view-block"
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-view-link={section.id}
       data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
       ondragstart={pageReorderMode
         ? (event) => startSectionDrag(event, section.id)
@@ -634,12 +667,43 @@
         data-focus-key={section.id}
         inert={pageReorderMode}
       >
-        <ViewTableBlock
-          table={viewDataTable}
-          config={viewTableConfig}
-          status={viewTableStatus}
-          error={viewTableError}
-        />
+        {#if link?.section === 'table'}
+          <LinkedTableView
+            config={viewTableConfigs[link.$ref] ?? null}
+            status={viewTableStatuses[link.$ref] ?? 'idle'}
+            error={viewTableErrors[link.$ref] ?? ''}
+            headerSnippet={viewTableHeaderSnippet}
+            cellSnippet={viewTableCellSnippet}
+          />
+        {:else}
+          <button
+            type="button"
+            class="view-source-draft"
+            data-view-draft={section.id}
+            aria-label="Link a view source"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => openViewSourceEditor(section.id)}
+            onkeydown={(event) => {
+              if (event.key === 'Backspace' || event.key === 'Delete') {
+                event.preventDefault()
+                discardViewDraft(section.id)
+              }
+            }}
+            onfocusout={(event) => {
+              const next = event.relatedTarget
+              if (
+                next instanceof Element &&
+                next.closest('.table-cell-setup')
+              ) {
+                return
+              }
+              discardViewDraft(section.id)
+            }}
+          >
+            <Icon name="clip" />
+            <span>Link a view source</span>
+          </button>
+        {/if}
       </div>
     {@render pageSectionArrangeChrome(section.id)}
     </section>
@@ -665,9 +729,12 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        onpointerdowncapture={() => activateTableSection(section.id)}
+        onfocusincapture={() => activateTableSection(section.id)}
       >
-        <TableBlock
-          table={dataTable}
+        <LocalTableView
+          sectionId={section.id}
+          config={section.table ?? { columns: [], rows: [], cells: {} }}
           pageCanWrite={pageCanWrite}
           dragEnabled={pageCanWrite && tableCellEdit === null}
           columnDrag={tableColumnDrag}
@@ -687,10 +754,12 @@
           onRowDragOver={(event, rowRef) =>
             dragOverTableRow(event, rowRef)}
           onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+          headerSnippet={tableHeaderSnippet}
+          cellSnippet={tableCellSnippet}
+          actionsSnippet={tableActionsSnippet}
+          toolsHeaderSnippet={tableToolsHeaderSnippet}
         />
       </div>
-      {@render tableColumnEditor()}
-      {@render tableCellSetup()}
     {@render pageSectionArrangeChrome(section.id)}
     </section>
   {:else if section.type === 'heading'}
@@ -954,5 +1023,7 @@
   {/if}
   {/if}
 {/each}
+{@render tableColumnEditor()}
+{@render tableCellSetup()}
 {@render viewSourceEditor()}
 {@render dropzone(pageSections.length)}

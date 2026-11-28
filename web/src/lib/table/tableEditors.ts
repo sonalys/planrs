@@ -27,6 +27,7 @@ export interface TableCellSetupState {
 
 export interface ViewSourceEditorState {
   anchor: string
+  sectionId: string
   docId: DocumentId | null
   section: 'checklist' | 'table'
   availableSections: Array<'checklist' | 'table'>

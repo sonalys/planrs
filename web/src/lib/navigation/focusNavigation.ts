@@ -137,8 +137,13 @@ export function scrollToTarget(element: HTMLElement): void {
   host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
 }
 
-export function focusChecklistDraftLabel(): boolean {
-  const editor = document.querySelector<HTMLElement>(
+export function focusChecklistDraftLabel(sectionId?: string): boolean {
+  const scope = sectionId
+    ? document.querySelector<HTMLElement>(
+        `[data-page-section="${CSS.escape(sectionId)}"]`,
+      )
+    : document
+  const editor = scope?.querySelector<HTMLElement>(
     '[data-focus-key="checklist:draft"] .rich-text-content',
   )
   if (!editor) return false

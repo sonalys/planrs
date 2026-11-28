@@ -13,6 +13,8 @@
     onToggleArrange?: () => void
     pageCanWrite?: boolean
     pageReorderMode?: boolean
+    onDiscardViewDraft?: (sectionId: string) => void
+    onActivateTable?: (sectionId: string) => void
   }
 
   let {
@@ -23,6 +25,8 @@
     onToggleArrange,
     pageCanWrite = true,
     pageReorderMode = false,
+    onDiscardViewDraft,
+    onActivateTable,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -48,7 +52,12 @@
     // svelte-ignore state_referenced_locally
     pageSections: sections,
     flowRevision: 0,
-    viewTableSourceId: null,
+    viewTableConfigs: {},
+    viewTableStatuses: {},
+    viewTableErrors: {},
+    viewTableHeaderSnippet: (() => {}) as never,
+    viewTableCellSnippet: (() => {}) as never,
+    discardViewDraft: (id) => onDiscardViewDraft?.(id),
     // svelte-ignore state_referenced_locally
     pageCanWrite,
     // svelte-ignore state_referenced_locally
@@ -79,11 +88,11 @@
       properties: [],
       sections: [],
     }),
-    dataTable: null as never,
-    viewDataTable: null as never,
-    viewTableConfig: null,
-    viewTableStatus: 'idle',
-    viewTableError: '',
+    tableHeaderSnippet: (() => {}) as never,
+    tableCellSnippet: (() => {}) as never,
+    tableActionsSnippet: (() => {}) as never,
+    tableToolsHeaderSnippet: (() => {}) as never,
+    activateTableSection: (id) => onActivateTable?.(id),
     tableColumnDrag: null,
     tableColumnDrop: null,
     tableRowDrag: null,

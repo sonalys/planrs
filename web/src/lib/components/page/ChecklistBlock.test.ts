@@ -221,6 +221,7 @@ describe('ChecklistBlock', () => {
         label: '',
         creating: false,
         afterTargetId: null,
+        sectionId: 'section-one',
       },
     })
     const editor = await screen.findByRole('textbox', {
@@ -242,6 +243,7 @@ describe('ChecklistBlock', () => {
         label: '',
         creating: false,
         afterTargetId: items[0]?.targetId ?? null,
+        sectionId: 'section-one',
       },
     })
     const editor = await screen.findByRole('textbox', {
@@ -265,6 +267,7 @@ describe('ChecklistBlock', () => {
         label: '',
         creating: false,
         afterTargetId: items[0]?.targetId ?? null,
+        sectionId: 'section-one',
       },
     })
     const editor = await screen.findByRole('textbox', {

@@ -27,6 +27,7 @@ export interface ChecklistDraft {
   label: string
   creating: boolean
   afterTargetId: DocumentId | null
+  sectionId: string
 }
 
 interface ChecklistEntryField {

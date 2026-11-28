@@ -1,0 +1,66 @@
+<script lang="ts">
+  import {
+    type CellContext,
+    type ColumnDef,
+    createTable,
+    type HeaderContext,
+    renderSnippet,
+    tableFeatures,
+  } from '@tanstack/svelte-table'
+  import type { Snippet } from 'svelte'
+  import type { TableRowConfig, TableSectionConfig } from '../../models/types'
+  import ViewTableBlock from './ViewTableBlock.svelte'
+
+  const features = tableFeatures({})
+
+  interface Props {
+    config: TableSectionConfig | null
+    status: 'idle' | 'loading' | 'ready' | 'error'
+    error: string
+    headerSnippet: Snippet<
+      [
+        {
+          config: TableSectionConfig
+          context: HeaderContext<typeof features, TableRowConfig, unknown>
+        },
+      ]
+    >
+    cellSnippet: Snippet<
+      [
+        {
+          config: TableSectionConfig
+          context: CellContext<typeof features, TableRowConfig, unknown>
+        },
+      ]
+    >
+  }
+
+  let { config, status, error, headerSnippet, cellSnippet }: Props = $props()
+
+  const columns = $derived.by(() => {
+    const current = config
+    if (!current) {
+      return [] as Array<ColumnDef<typeof features, TableRowConfig>>
+    }
+    return current.columns.map((column) => ({
+      id: column.id,
+      header: (
+        context: HeaderContext<typeof features, TableRowConfig, unknown>,
+      ) => renderSnippet(headerSnippet, { config: current, context }),
+      cell: (
+        context: CellContext<typeof features, TableRowConfig, unknown>,
+      ) => renderSnippet(cellSnippet, { config: current, context }),
+    }))
+  })
+  const table = createTable({
+    features,
+    get columns() {
+      return columns
+    },
+    get data() {
+      return config?.rows ?? []
+    },
+  })
+</script>
+
+<ViewTableBlock {table} {config} {status} {error} />
