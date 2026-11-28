@@ -153,3 +153,10 @@ Functional requirements are encoded in the test suites instead of this README:
 - [Web tests](web/src/lib) — folders, sidebar behavior, page sections, tables,
   properties, rich text, sharing, routing, and offline sync. Browser-only
   interaction tests live beside them as `*.browser.test.ts`.
+
+Co-located specifications carry the functional requirements in requirement-ID
+form: [GraphQL relations](src/controller/relations.spec.md),
+[share dialog](web/src/lib/components/auth/ShareDialog.spec.md),
+[sidebar](web/src/lib/components/navigation/Sidebar.spec.md),
+[relation transport](web/src/lib/api/workspaceSocket.spec.md), and
+[workspace index ordering](web/src/lib/models/indexTree.spec.md).

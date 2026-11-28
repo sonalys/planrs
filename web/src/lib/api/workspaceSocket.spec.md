@@ -1,0 +1,76 @@
+# Relation Transport Specification
+
+Status: implemented (2026-11-28)
+
+This specification covers the client relation transport shared by the online
+GraphQL socket and the offline WASM core. It is implemented by
+`workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, and `workspaceQueue.ts`.
+
+## Definitions
+
+- **Remote transport** — GraphQL over `/api/graphql`.
+- **Local transport** — WASM GraphQL over the cached workspace snapshot.
+- **Queued edit** — an access relation mutation stored in the offline outbox.
+
+## Functional requirements
+
+### Reading relations
+
+- **FR-REL-001** `objectRelations(type, id)` shall continue to read the direct
+  relations of one document or folder.
+- **FR-REL-010** `folderRelations(keys)` shall read the relations of several
+  folders in one remote request.
+- **FR-REL-011** The remote transport shall issue exactly one
+  `folderRelations(keys)` GraphQL query per call, regardless of the number of
+  keys.
+- **FR-REL-012** The remote transport shall cache each returned folder snapshot
+  under its per-object cache key, including an empty snapshot for a folder with
+  no relations.
+- **FR-REL-013** When offline, `folderRelations(keys)` shall seed the WASM core
+  with the cached workspace relations plus the cached per-folder snapshots and
+  read the result locally.
+- **FR-REL-014** If the local core returns no relation rows and a cached
+  snapshot exists, the local transport shall fall back to the cached rows.
+- **FR-REL-015** `folderRelations` shall overlay queued offline folder edits
+  before returning.
+- **FR-REL-016** The relation cache shall retain the last server snapshot so a
+  later offline share dialog can display inherited access.
+
+### Writing relations
+
+- **FR-REL-020** `setRelation` and `deleteRelation` shall remain available for
+  single-edit callers.
+- **FR-REL-030** `applyRelationChanges(changes)` shall send a set of edits as
+  one remote `applyRelationChanges` mutation when online.
+- **FR-REL-031** The batched mutation payload shall omit `relation` for deletes
+  and include `viewer`/`editor` for sets.
+- **FR-REL-032** When offline, `applyRelationChanges` shall enqueue every edit
+  in the outbox and update each object's cached snapshot.
+- **FR-REL-033** When the remote batch fails with a network error, the
+  transport shall mark the connection offline and queue every edit.
+- **FR-REL-034** When the remote batch fails with an authorization or validation
+  error, the transport shall surface the error without queuing it.
+- **FR-REL-035** The outbox shall remain last-writer-wins per
+  `(subject, object type, object id)`.
+- **FR-REL-036** On reconnect, queued edits shall replay in order; rejected
+  edits shall be dropped and reported.
+
+### Compatibility
+
+- **FR-REL-040** The remote and local transports shall expose the same
+  `WorkspaceSocket` operation set so feature code never branches on
+  connectivity.
+- **FR-REL-041** The local GraphQL schema shall expose `folderRelations` with
+  the same response shape as the server.
+- **FR-REL-042** `graphqlShareUsers()` shall request the authenticated `users`
+  directory including `role`, without changing the existing mention directory
+  query shape.
+
+## Acceptance criteria
+
+- `workspaceSocket.test.ts` covers remote folder-chain batching, per-folder
+  caching, offline cache fallback, batched saves, and offline queueing.
+- `src/controller/router.rs` tests cover the server `folderRelations` and
+  `applyRelationChanges` GraphQL fields.
+- `crates/planrs-local-graphql/src/lib.rs` tests cover local
+  `folderRelations`.
