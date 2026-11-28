@@ -38,6 +38,10 @@ for the folder dialog actions.
   selection.
 - **FR-SIDEBAR-006** The selection toolbar shall remain available while the
   toolbar itself has focus.
+- **FR-SIDEBAR-007** Clicking or dragging a pointer within the sidebar shall not
+  select page, folder, or header text.
+- **FR-SIDEBAR-008** The sidebar search and rename controls shall keep their
+  text selectable.
 
 ### Exiting multi-selection
 
@@ -125,6 +129,9 @@ for the folder dialog actions.
 - Sidebar selection and drag requirements are exercised through the sidebar
   orchestration in `App.svelte` and the folder tree tests; browser-only pointer
   behavior remains covered by the existing browser test suite.
+- `FR-SIDEBAR-007` and `FR-SIDEBAR-008` — `Sidebar.browser.test.ts` checks the
+  computed `user-select` value of rows, the section header, and the search
+  control against the real application stylesheet.
 
 ## Out of scope
 
