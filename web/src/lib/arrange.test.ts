@@ -3,6 +3,7 @@ import {
   arrangeMoveOffset,
   arrangeSelectionOffset,
   nearestDropCenter,
+  planSectionGroupMove,
 } from './arrange'
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
@@ -73,5 +74,46 @@ describe('nearestDropCenter', () => {
 
   it('falls back to the first slot when there are none', () => {
     expect(nearestDropCenter([], 120)).toBe(0)
+  })
+})
+
+describe('planSectionGroupMove', () => {
+  const order = ['a', 'b', 'c', 'd', 'e']
+
+  it('returns null for the slots around the selection', () => {
+    expect(planSectionGroupMove(order, ['b'], 1)).toBeNull()
+    expect(planSectionGroupMove(order, ['b'], 2)).toBeNull()
+  })
+
+  it('moves one section to a new slot', () => {
+    expect(planSectionGroupMove(order, ['b'], 0)).toEqual({
+      keys: ['b'],
+      insertAt: 0,
+    })
+    expect(planSectionGroupMove(order, ['b'], 5)).toEqual({
+      keys: ['b'],
+      insertAt: 4,
+    })
+  })
+
+  it('moves a non-contiguous selection together in page order', () => {
+    expect(planSectionGroupMove(order, ['d', 'b'], 5)).toEqual({
+      keys: ['b', 'd'],
+      insertAt: 3,
+    })
+    expect(planSectionGroupMove(order, ['b', 'd'], 0)).toEqual({
+      keys: ['b', 'd'],
+      insertAt: 0,
+    })
+  })
+
+  it('returns null when a multi-selection is already in place', () => {
+    expect(planSectionGroupMove(order, ['b', 'c'], 2)).toBeNull()
+    expect(planSectionGroupMove(order, ['b', 'c', 'd'], 4)).toBeNull()
+  })
+
+  it('ignores unknown keys and unknown drops', () => {
+    expect(planSectionGroupMove(order, ['zzz'], 0)).toBeNull()
+    expect(planSectionGroupMove(order, [], 0)).toBeNull()
   })
 })

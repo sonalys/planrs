@@ -30,6 +30,7 @@
     connectionMenuOpen: boolean
     connectionOnline: boolean
     creatingPage: boolean
+    collapsedFolderIds: string[]
     dragging: DragState
     dropTargetId: string | null
     indexError: string
@@ -111,6 +112,7 @@
     startCreateFolder: (parentId: string) => void
     startFolderRename: (folder: ResolvedFolder) => void
     startPageRename: (id: DocumentId) => void
+    toggleFolderCollapsed: (folderId: string) => void
     toggleTrash: () => Promise<void>
   }
 
@@ -122,6 +124,7 @@
     connectionMenuOpen,
     connectionOnline,
     creatingPage,
+    collapsedFolderIds,
     dragging,
     dropTargetId,
     indexError,
@@ -189,8 +192,22 @@
     startCreateFolder,
     startFolderRename,
     startPageRename,
+    toggleFolderCollapsed,
     toggleTrash,
   }: Props = $props()
+
+  function rowIndent(depth: number): string {
+    return `padding-left: ${6 + depth * 20}px`
+  }
+
+  /** Folder icons sit after the disclosure toggle. */
+  function folderIconIndent(depth: number): string {
+    return `padding-left: ${24 + depth * 20}px`
+  }
+
+  function folderExpanded(folderId: string): boolean {
+    return !collapsedFolderIds.includes(folderId)
+  }
 </script>
 
 <aside
@@ -307,7 +324,7 @@
         <div class="sidebar-placeholder error-text">{indexError}</div>
       {:else if !indexReady}
         <div class="sidebar-placeholder">Connecting page index…</div>
-      {:else if sidebarRows.length === 0}
+      {:else if !sidebarRows.some((row) => !row.hidden)}
         <div class="sidebar-placeholder">
           {searchActive
             ? 'No readable pages match.'
@@ -315,6 +332,11 @@
         </div>
       {:else}
         {#each sidebarRows as row (row.id)}
+          <div
+            class="sidebar-row-collapse"
+            class:hidden={row.hidden}
+            inert={row.hidden}
+          >
           {#if row.kind === 'folder'}
             {#if renamingFolderId === row.folder.id}
               <InlineForm
@@ -323,7 +345,7 @@
                 icon={row.folder.icon}
                 confirmLabel="Save rename"
                 cancelLabel="Cancel rename"
-                style={`padding-left: ${8 + row.depth * 14}px`}
+                style={folderIconIndent(row.depth)}
                 onsubmit={(name) => void saveFolderRename(name)}
                 oncancel={cancelFolderEdit}
               />
@@ -335,6 +357,7 @@
                 class:checked={selectedFolderIds.includes(row.folder.id)}
                 class:dragging={dragging?.kind === 'folders' &&
                   dragging.ids.includes(row.folder.id)}
+                class:collapsed={!folderExpanded(row.folder.id)}
                 role="group"
                 aria-label={`Folder ${row.folder.name}`}
                 ondragover={(event) =>
@@ -345,7 +368,7 @@
               >
                 <div
                   class="page-list-item folder-main"
-                  style={`padding-left: ${8 + row.depth * 14}px`}
+                  style={rowIndent(row.depth)}
                   role="button"
                   tabindex="0"
                   aria-label={`Folder ${row.folder.name}`}
@@ -364,6 +387,45 @@
                     handleFolderClick(event, row.folder)
                   }}
                 >
+                  {#if row.folder.pages.length > 0 ||
+                  row.folder.children.length > 0}
+                    <button
+                      type="button"
+                      class="folder-toggle"
+                      title={folderExpanded(row.folder.id)
+                        ? 'Collapse folder'
+                        : 'Expand folder'}
+                      aria-label={`${folderExpanded(row.folder.id) ? 'Collapse' : 'Expand'} ${row.folder.name}`}
+                      aria-expanded={folderExpanded(row.folder.id)}
+                      onclick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        toggleFolderCollapsed(row.folder.id)
+                      }}
+                      ondblclick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                      }}
+                    >
+                      <svg
+                        class="folder-toggle-chevron"
+                        viewBox="0 0 16 16"
+                        width="12"
+                        height="12"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M6 4l4 4-4 4" />
+                      </svg>
+                    </button>
+                  {:else}
+                    <span class="folder-toggle-spacer" aria-hidden="true"
+                    ></span>
+                  {/if}
                   {#if isAdmin}
                     <button
                       type="button"
@@ -409,7 +471,7 @@
               icon="📁"
               confirmLabel="Create folder"
               cancelLabel="Cancel"
-              style={`padding-left: ${8 + row.depth * 14}px`}
+              style={rowIndent(row.depth)}
               onsubmit={(name) => void createFolder(row.parentId, name)}
               oncancel={cancelFolderEdit}
             />
@@ -420,7 +482,7 @@
                 ariaLabel="Page title"
                 confirmLabel="Save title"
                 cancelLabel="Cancel rename"
-                style={`padding-left: ${8 + row.depth * 14}px`}
+                style={rowIndent(row.depth)}
                 onsubmit={(title) => void savePageRename(title)}
                 oncancel={cancelPageRename}
               />
@@ -434,7 +496,7 @@
               >
                 <button
                   class="page-list-item"
-                  style={`padding-left: ${8 + row.depth * 14}px`}
+                  style={rowIndent(row.depth)}
                   draggable={isAdmin ||
                     (!!session && canWriteReference(row.page.id))}
                   ondragstart={(event) =>
@@ -465,6 +527,7 @@
               </div>
             {/if}
           {/if}
+          </div>
         {/each}
         {#if treeResolving}
           <div class="sidebar-placeholder">Resolving folders…</div>
@@ -481,22 +544,7 @@
         onclick={() => void toggleTrash()}
       >
         <span class="trash-toggle-label">
-          <svg
-            viewBox="0 0 24 24"
-            width="13"
-            height="13"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 6h18" />
-            <path d="M8 6V4h8v2" />
-            <path d="M19 6l-1 14H6L5 6" />
-            <path d="M10 11v5M14 11v5" />
-          </svg>
+          <Icon name="trash" />
           <span class="sidebar-section-label">Trash</span>
         </span>
         {#if trashLoading}
@@ -504,9 +552,26 @@
         {:else if trashDocuments.length > 0}
           <span class="trash-count">{trashDocuments.length}</span>
         {/if}
-        <span class="trash-chevron" aria-hidden="true">▸</span>
+        <svg
+          class="trash-chevron"
+          viewBox="0 0 16 16"
+          width="12"
+          height="12"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 6l4 4 4-4" />
+        </svg>
       </button>
-      {#if trashOpen}
+      <div
+        class="trash-panel-collapse"
+        class:expanded={trashOpen}
+        inert={!trashOpen}
+      >
         <div class="sidebar-trash-panel" id="sidebar-trash-panel">
           {#if trashLoading && trashDocuments.length === 0}
             <p class="sidebar-placeholder">Loading trash…</p>
@@ -556,7 +621,7 @@
             Pages are permanently removed after {TRASH_RETENTION_DAYS} days.
           </p>
         </div>
-      {/if}
+      </div>
     </div>
 
     <div class="sidebar-footer">

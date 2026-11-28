@@ -57,7 +57,7 @@ describe('PageSections command menu binding', () => {
     renderHarness(0, { onToggleArrange })
 
     await fireEvent.click(
-      screen.getByRole('button', { name: /Arrange sections/ }),
+      screen.getByRole('button', { name: /Rearrange sections/ }),
     )
     expect(onToggleArrange).toHaveBeenCalledOnce()
   })

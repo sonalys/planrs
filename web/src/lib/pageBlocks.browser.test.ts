@@ -6,7 +6,7 @@ function rect(element: Element): DOMRect {
 }
 
 describe('Page block rails', () => {
-  it('keeps mobile section grips hidden until reorder mode', async () => {
+  it('hides section grips on touch in and out of reorder mode', async () => {
     await page.viewport(414, 896)
     const pageElement = document.createElement('div')
     pageElement.className = 'page'
@@ -21,13 +21,13 @@ describe('Page block rails', () => {
     pageElement.append(block)
     document.body.append(pageElement)
 
-    expect(getComputedStyle(grip).opacity).toBe('0')
+    // Touch drags sections by holding them, so the grip stays out of the way.
+    expect(getComputedStyle(grip).display).toBe('none')
     expect(rect(rail).left).toBeGreaterThanOrEqual(rect(pageElement).left)
 
     pageElement.classList.add('reordering')
 
-    expect(getComputedStyle(grip).opacity).toBe('1')
-    expect(rect(grip).width).toBeGreaterThanOrEqual(44)
+    expect(getComputedStyle(grip).display).toBe('none')
     expect(rect(rail).left).toBeGreaterThanOrEqual(rect(pageElement).left)
 
     pageElement.remove()
@@ -113,7 +113,7 @@ describe('Page block rails', () => {
     row.className = 'page-arrange-row'
     const toggle = document.createElement('button')
     toggle.className = 'page-reorder-toggle'
-    toggle.textContent = 'Arrange sections'
+    toggle.textContent = 'Rearrange sections'
     row.append(toggle)
     document.body.append(row)
 
@@ -129,7 +129,7 @@ describe('Page block rails', () => {
     action.remove()
   })
 
-  it('keeps the checklist grip in the right gutter and visible on touch', async () => {
+  it('collapses the checklist gutter and hides its grip on touch', async () => {
     await page.viewport(414, 896)
     const host = document.createElement('div')
     host.style.width = '300px'
@@ -146,13 +146,15 @@ describe('Page block rails', () => {
     host.append(checklist)
     document.body.append(host)
 
-    expect(rect(handle).left).toBeGreaterThanOrEqual(rect(row).right)
-    expect(getComputedStyle(handle).opacity).toBe('1')
+    // The row itself is the handle on touch, so the gutter goes away.
+    expect(getComputedStyle(handle).display).toBe('none')
+    expect(getComputedStyle(checklist).paddingRight).toBe('0px')
+    expect(rect(checklist).width).toBeGreaterThanOrEqual(299)
 
     host.remove()
   })
 
-  it('keeps the table column grip gutter', async () => {
+  it('hides the table column grip and its header inset on touch', async () => {
     await page.viewport(414, 896)
     const head = document.createElement('div')
     head.className = 'table-column-head'
@@ -163,13 +165,13 @@ describe('Page block rails', () => {
     head.append(handle, button)
     document.body.append(head)
 
-    expect(getComputedStyle(handle).opacity).toBe('1')
-    expect(getComputedStyle(button).paddingLeft).toBe('22px')
+    expect(getComputedStyle(handle).display).toBe('none')
+    expect(getComputedStyle(button).paddingLeft).toBe('0px')
 
     head.remove()
   })
 
-  it('keeps the table row grip in the right gutter and visible on touch', async () => {
+  it('collapses the table gutter and hides the row grip on touch', async () => {
     await page.viewport(414, 896)
     const host = document.createElement('div')
     host.style.width = '300px'
@@ -191,8 +193,9 @@ describe('Page block rails', () => {
     host.append(wrap)
     document.body.append(host)
 
-    expect(rect(handle).left).toBeGreaterThanOrEqual(rect(row).right)
-    expect(getComputedStyle(handle).opacity).toBe('1')
+    expect(getComputedStyle(handle).display).toBe('none')
+    expect(getComputedStyle(wrap).paddingRight).toBe('0px')
+    expect(rect(row).right).toBeGreaterThanOrEqual(rect(wrap).right - 1)
 
     host.remove()
   })

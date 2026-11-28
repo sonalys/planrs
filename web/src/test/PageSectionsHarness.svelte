@@ -48,6 +48,7 @@
     pageReorderMode: false,
     arrangeActiveSection: null,
     arrangeActiveEntry: null,
+    arrangeSelection: [],
     checklistItems: [],
     checklistDraft: null,
     checklistSupported: false,
@@ -84,7 +85,9 @@
     // svelte-ignore state_referenced_locally
     newSectionAfterKey,
     newSectionDraft,
-    pageSectionDrag: null,
+    pageSectionDragKeys: [],
+    beginPageSectionDrag: () => {},
+    endPageSectionDrag: () => {},
     sectionDrafts,
     headingDrafts,
     collabDoc: null,

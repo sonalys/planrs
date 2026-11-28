@@ -4,7 +4,12 @@ import {
   documentMeta,
   filterReadableDocuments,
 } from './documentAccess'
-import { resolveFolderTree, flattenFolders } from './folders'
+import {
+  buildSidebarRows,
+  resolveFolderTree,
+  flattenFolders,
+  type ResolvedFolder,
+} from './folders'
 import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from './ids'
 import type { IndexNode } from './indexTree'
 import type { AccessRelation, DocumentSummary } from './types'
@@ -254,4 +259,74 @@ describe('workspace shell', () => {
   it.todo('restores a focused page section and places the caret at its end')
   it.todo('copies a page link from the clip button')
   it.todo('opens the Dev tools drawer with the index tree editor, orphan cleanup, inspector, subscription modes, event history, stress checks, and protocol log')
+})
+
+describe('collapsible sidebar folders', () => {
+  const childPage = page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER)
+  const rootPage = page(NESTED_PAGE, 'Root page', ROOT_FOLDER)
+  const child: ResolvedFolder = {
+    id: '0.0',
+    name: 'Public',
+    icon: '🌐',
+    depth: 1,
+    filter: { folder: PUBLIC_FOLDER },
+    pages: [childPage],
+    children: [],
+  }
+  const root: ResolvedFolder = {
+    id: '0',
+    name: 'Workspace',
+    icon: '🏠',
+    depth: 0,
+    filter: { folder: ROOT_FOLDER },
+    pages: [rootPage],
+    children: [child],
+  }
+  const labels = (rows: ReturnType<typeof buildSidebarRows>) =>
+    rows.map((row) =>
+      row.kind === 'folder'
+        ? `folder:${row.folder.name}`
+        : row.kind === 'page'
+          ? `page:${row.page.properties?.title}`
+          : `new:${row.parentId}`,
+    )
+
+  it('shows every folder and page when nothing is collapsed', () => {
+    expect(labels(buildSidebarRows([root], null))).toEqual([
+      'folder:Workspace',
+      'page:Root page',
+      'folder:Public',
+      'page:Public page',
+    ])
+  })
+
+  it('hides the pages and child folders of a collapsed folder', () => {
+    expect(labels(buildSidebarRows([root], null, true, new Set(['0'])))).toEqual(
+      ['folder:Workspace'],
+    )
+  })
+
+  it('collapses a nested folder without hiding its siblings', () => {
+    expect(
+      labels(buildSidebarRows([root], null, true, new Set(['0.0']))),
+    ).toEqual(['folder:Workspace', 'page:Root page', 'folder:Public'])
+  })
+
+  it('keeps an inline new-folder form visible inside a collapsed folder', () => {
+    expect(labels(buildSidebarRows([root], '0', true, new Set(['0'])))).toEqual(
+      ['folder:Workspace', 'new:0'],
+    )
+  })
+
+  it('flags hidden rows so the sidebar can animate them closed', () => {
+    const rows = buildSidebarRows([root], null, true, new Set(['0']), true)
+    expect(
+      rows.map((row) => `${row.kind}:${row.hidden ? 'hidden' : 'shown'}`),
+    ).toEqual([
+      'folder:shown',
+      'page:hidden',
+      'folder:hidden',
+      'page:hidden',
+    ])
+  })
 })

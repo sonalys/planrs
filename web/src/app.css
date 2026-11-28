@@ -371,13 +371,38 @@ pre {
 .page-list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 0 2px;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+}
+
+/* Every tree row lives in a one-row grid so collapsing a folder can animate
+   the auto height of its descendants instead of removing them outright. */
+.sidebar-row-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  padding-bottom: 1px;
+  opacity: 1;
+  transition:
+    grid-template-rows 160ms ease,
+    padding-bottom 160ms ease,
+    opacity 120ms ease;
+}
+
+.sidebar-row-collapse.hidden {
+  grid-template-rows: 0fr;
+  padding-bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar-row-collapse > * {
+  min-height: 0;
+  overflow: hidden;
 }
 
 .page-list-item,
@@ -480,9 +505,56 @@ pre {
   flex: 1;
   width: 100%;
   min-width: 0;
+  gap: 4px;
   padding-right: 7px;
   font-weight: 500;
   user-select: none;
+}
+
+.folder-toggle,
+.folder-toggle-spacer {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 22px;
+}
+
+.folder-toggle {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.folder-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.folder-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.folder-toggle-chevron {
+  transition: transform 120ms ease;
+}
+
+.folder-row:not(.collapsed) .folder-toggle-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trash-panel-collapse,
+  .trash-panel-collapse > .sidebar-trash-panel,
+  .sidebar-row-collapse,
+  .trash-chevron,
+  .folder-toggle-chevron {
+    transition: none;
+  }
 }
 
 .page-list-menu {
@@ -703,13 +775,14 @@ button.folder-icon {
 
 .trash-toggle {
   width: 100%;
-  padding: 7px 9px 3px;
+  padding: 5px 9px;
   border: 0;
   border-radius: 4px;
   background: transparent;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 120ms ease;
 }
 
 .trash-toggle:hover {
@@ -740,15 +813,41 @@ button.folder-icon {
 }
 
 .trash-chevron {
-  display: inline-block;
+  flex: none;
   margin-left: 4px;
   color: var(--muted);
-  font-size: 10px;
-  transition: transform 150ms ease;
+  transition: transform 120ms ease;
 }
 
 .sidebar-trash.expanded .trash-chevron {
-  transform: rotate(90deg);
+  transform: rotate(180deg);
+}
+
+.trash-panel-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows 160ms ease,
+    opacity 120ms ease;
+}
+
+.trash-panel-collapse.expanded {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.trash-panel-collapse > .sidebar-trash-panel {
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  transition: padding 160ms ease;
+}
+
+.trash-panel-collapse.expanded > .sidebar-trash-panel {
+  padding-top: 2px;
+  padding-bottom: 4px;
 }
 
 .sidebar-trash-panel {
@@ -1492,6 +1591,14 @@ button.folder-icon {
   overflow-y: hidden;
   white-space: nowrap;
   scrollbar-width: thin;
+  /* The scrollbar area stays reserved so rows do not jump, but the thumb only
+     shows while the value is hovered or focused. */
+  scrollbar-color: transparent transparent;
+}
+
+.page-properties td.property-value-cell .property-display:hover,
+.page-properties td.property-value-cell .property-display:focus-within {
+  scrollbar-color: color-mix(in srgb, var(--muted) 65%, transparent) transparent;
 }
 
 .page-properties input,
@@ -2326,6 +2433,8 @@ tr.property-editing td {
 
 .page.reordering .page-section-dropzone.active {
   height: 1lh;
+  margin-top: 6px;
+  margin-bottom: 6px;
   border-radius: 6px;
   background: var(--sidebar);
 }
@@ -2428,6 +2537,15 @@ tr.property-editing td {
   .page-block {
     --rail-size: 18px;
     --rail-gap: 4px;
+  }
+}
+
+@media (max-width: 720px), (hover: none), (pointer: coarse) {
+  /* Arrange mode already draws a card around the section; let the grip lane
+     fill it so short headings still get a tall touch target. */
+  .page.reordering .page-block-rail {
+    top: -8px;
+    bottom: -8px;
   }
 }
 
@@ -3636,14 +3754,13 @@ tr.property-editing td {
   --check-handle-gutter: 26px;
   display: flex;
   flex-direction: column;
-  width: calc(100% + var(--check-handle-gutter));
-  margin-right: calc(-1 * var(--check-handle-gutter));
+  width: 100%;
   padding-right: var(--check-handle-gutter);
 }
 
-@media (hover: none), (pointer: coarse) {
+@media (max-width: 720px), (hover: none), (pointer: coarse) {
   .checklist {
-    --check-handle-gutter: 36px;
+    --check-handle-gutter: 44px;
   }
 }
 
@@ -3878,8 +3995,8 @@ tr.property-editing td {
 
 .data-table-wrap {
   --row-handle-gutter: 26px;
-  width: calc(100% + var(--row-handle-gutter));
-  margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
+  width: 100%;
+  margin: 6px 0;
   padding-right: var(--row-handle-gutter);
   overflow-x: auto;
 }
@@ -3892,6 +4009,7 @@ tr.property-editing td {
 
 .data-table {
   width: 100%;
+  --table-stripe: color-mix(in srgb, var(--text) 3%, transparent);
   border: 1px solid var(--border);
   border-collapse: separate;
   border-spacing: 0;
@@ -4183,6 +4301,13 @@ tr.property-editing td {
   position: relative;
 }
 
+/* Zebra rows keep wide tables readable; drop placeholders and the header stay
+   unstyled so the inserted slot reads as a gap rather than a row. The low
+   specificity lets hover, selection, and drag states win over the stripe. */
+:where(.data-table tbody tr:nth-child(even):not(.table-drop-placeholder)) > td {
+  background: var(--table-stripe);
+}
+
 .data-table tbody tr:hover .row-action,
 .data-table tbody .row-action:focus-visible {
   opacity: 1;
@@ -4287,19 +4412,27 @@ tr.property-editing td {
   touch-action: none;
 }
 
-/* Touch devices cannot hover to reveal a grip. Section grips wait for the
-   explicit reorder mode, while checklist and table grips stay visible. */
+/* Touch devices hold a section, row, or header to drag it, so the grips only
+   get in the way. */
 @media (hover: none), (pointer: coarse) {
-  .check-drag,
-  .table-column-drag,
-  .table-row-drag {
-    opacity: 1;
-    pointer-events: auto;
+  .checklist,
+  .data-table-wrap {
+    width: 100%;
+    margin-right: 0;
+    padding-right: 0;
   }
 
-  .page-block-drag {
-    opacity: 0;
-    pointer-events: none;
+  .page-block-drag,
+  .check-drag,
+  .table-column-drag,
+  .table-row-drag,
+  .table-row-drag-outside {
+    display: none;
+  }
+
+  /* The hidden column grip no longer needs its reserved header inset. */
+  .table-column-drag + .table-column-button {
+    padding-left: 0;
   }
 }
 

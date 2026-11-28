@@ -30,6 +30,7 @@
     pageReorderMode: boolean
     arrangeActiveSection: string | null
     arrangeActiveEntry: PageSectionEntry | null
+    arrangeSelection: string[]
     checklistItems: ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
     checklistSupported: ChecklistProps['supported']
@@ -63,7 +64,9 @@
     newSectionAfterKey: string | null
     newSectionDraft: Draft<string>
     newSectionMenuIndex: number
-    pageSectionDrag: string | null
+    pageSectionDragKeys: string[]
+    beginPageSectionDrag: (event: DragEvent, key: string) => void
+    endPageSectionDrag: () => void
     sectionDrafts: Draft<Record<string, string>>
     headingDrafts: Draft<Record<string, string>>
     collabDoc: Y.Doc | null
@@ -153,6 +156,7 @@
     pageReorderMode,
     arrangeActiveSection,
     arrangeActiveEntry,
+    arrangeSelection,
     checklistItems,
     checklistDraft,
     checklistSupported,
@@ -186,7 +190,9 @@
     newSectionAfterKey,
     newSectionDraft,
     newSectionMenuIndex = $bindable(),
-    pageSectionDrag,
+    pageSectionDragKeys,
+    beginPageSectionDrag,
+    endPageSectionDrag,
     sectionDrafts,
     headingDrafts,
     collabDoc,
@@ -243,12 +249,23 @@
   function focusOnMount(node: HTMLElement): void {
     node.focus()
   }
+
+  function startSectionDrag(event: DragEvent, key: string): void {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (
+      target === event.currentTarget ||
+      target.closest('[data-page-block-handle]')
+    ) {
+      beginPageSectionDrag(event, key)
+    }
+  }
 </script>
 
 
 {#snippet pageSectionArrangeChrome(key: PageSectionKey)}
   {#if pageReorderMode && pageCanWrite}
-    {#if arrangeActiveSection === key}
+    {#if arrangeSelection.includes(key)}
       <div class="page-block-arrange-frame" aria-hidden="true"></div>
     {/if}
     <div class="page-block-rail-right">
@@ -314,7 +331,7 @@
         onclick={togglePageReorderMode}
       >
         <Icon name="grip" />
-        <span>Arrange sections</span>
+        <span>Rearrange sections</span>
       </button>
     </div>
   {/if}
@@ -326,10 +343,15 @@
     <section
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}
-      class:dragging={pageSectionDrag === section.id}
+      class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageReorderMode
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -400,10 +422,15 @@
   {:else if section.type === 'view'}
     <section
       class="block table-block page-block view-block"
-      class:dragging={pageSectionDrag === section.id}
+      class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageReorderMode
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -427,10 +454,15 @@
   {:else if section.type === 'table'}
     <section
       class="block table-block page-block"
-      class:dragging={pageSectionDrag === section.id}
+      class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageReorderMode
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -476,10 +508,15 @@
     {@const headingSelections = remoteSelections[section.id] ?? []}
     <section
       class="block heading-block page-block"
-      class:dragging={pageSectionDrag === section.id}
+      class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageReorderMode
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -614,10 +651,15 @@
   {:else}
     <section
       class="block text-block page-block"
-      class:dragging={pageSectionDrag === section.id}
+      class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageReorderMode
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}

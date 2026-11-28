@@ -35,3 +35,34 @@ export function nearestDropCenter(
   })
   return nearest
 }
+
+export interface SectionGroupMove {
+  keys: string[]
+  insertAt: number
+}
+
+/**
+ * Plan moving the selected sections to `dropIndex`, preserving their current
+ * order. Returns null when the page order would not change.
+ */
+export function planSectionGroupMove(
+  order: readonly string[],
+  selected: readonly string[],
+  dropIndex: number,
+): SectionGroupMove | null {
+  const selectedSet = new Set(selected)
+  const keys = order.filter((id) => selectedSet.has(id))
+  if (keys.length === 0) return null
+  const clamped = Math.max(0, Math.min(dropIndex, order.length))
+  const remaining = order.filter((id) => !selectedSet.has(id))
+  const insertAt = order
+    .slice(0, clamped)
+    .filter((id) => !selectedSet.has(id)).length
+  const next = [
+    ...remaining.slice(0, insertAt),
+    ...keys,
+    ...remaining.slice(insertAt),
+  ]
+  if (next.every((id, index) => id === order[index])) return null
+  return { keys, insertAt }
+}

@@ -255,6 +255,7 @@
     arrangeMoveOffset,
     arrangeSelectionOffset,
     nearestDropCenter,
+    planSectionGroupMove,
   } from './lib/arrange'
   import {
     isSameInsertion,
@@ -531,6 +532,18 @@
 
   let pageTree = $state<ResolvedFolder[]>([])
   let pageFolderMap = $state<Record<DocumentId, string>>({})
+  const storedSidebarCollapsedFolders = readJson<unknown>(
+    'sidebarCollapsedFolders',
+    [],
+  )
+  let sidebarCollapsedFolders = $state<string[]>(
+    Array.isArray(storedSidebarCollapsedFolders)
+      ? storedSidebarCollapsedFolders.filter(
+          (id): id is string => typeof id === 'string',
+        )
+      : [],
+  )
+  const collapsedFolderIdSet = $derived(new Set(sidebarCollapsedFolders))
   let selectedFolderId = $state<string | null>(null)
   let profileUserId = $state<UserId | null>(null)
   let networkOnline = $state(
@@ -765,9 +778,11 @@
     key: string
   } | null>(null)
   let pageSectionDrag = $state<PageSectionKey | null>(null)
+  let pageSectionDragKeys = $state<PageSectionKey[]>([])
   let pageSectionDrop = $state<{ index: number } | null>(null)
   let pageReorderMode = $state(false)
   let arrangeActiveSection = $state<PageSectionKey | null>(null)
+  let arrangeSelection = $state<PageSectionKey[]>([])
   let arrangeActiveEntry = $derived(
     arrangeActiveSection ? findPageSection(arrangeActiveSection) : null,
   )
@@ -1065,6 +1080,7 @@
     columnId: ColumnId
   } | null>(null)
   let tableCellPointerTarget: HTMLElement | null = null
+  let tableCellPointerType: string | null = null
   let tableCellClipboardSnapshot: {
     text: string
     html: string
@@ -1434,15 +1450,18 @@
     visit(pageTree)
     return matched
   })
-  let sidebarRows = $derived(
+  const sidebarRenderRows = $derived(
     buildSidebarRows(
       searchActive
         ? filterFoldersForSearch(pageTree, searchPageMatches)
         : pageTree,
       creatingFolderParentId,
       !searchActive,
+      searchActive ? undefined : collapsedFolderIdSet,
+      true,
     ),
   )
+  let sidebarRows = $derived(sidebarRenderRows.filter((row) => !row.hidden))
   let workspaceTitle = $derived(indexTitle || 'planrs')
   let breadcrumbItems = $derived.by(() => {
     const items: Array<{
@@ -5581,6 +5600,7 @@
 
   function handleTableCellPointerDown(event: PointerEvent): void {
     tableCellPointerTarget = null
+    tableCellPointerType = event.pointerType
     if (event.button !== 0) return
     const target = event.target as HTMLElement | null
     if (target?.closest('button, input, select, textarea')) return
@@ -5627,8 +5647,14 @@
     if (event.detail === 0) return
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
     if (!tableCellCanEnterEdit(rowRef, column)) return
+    const pointerType = tableCellPointerType
+    tableCellPointerType = null
     const target = event.target as HTMLElement | null
     if (!target?.closest('a')) return
+    // Touch has no modifier key for "follow the link", so let the tap open the
+    // reference instead of starting cell selection. Tapping off the link still
+    // selects and edits the cell as usual.
+    if (pointerType === 'touch' || pointerType === 'pen') return
     event.preventDefault()
     event.stopPropagation()
     handleTableCellClick(event, rowRef, column, editing, true)
@@ -8330,12 +8356,14 @@
       focusedSectionKey && isPageSectionKey(focusedSectionKey)
         ? focusedSectionKey
         : (pageSections[0]?.id ?? null)
+    arrangeSelection = arrangeActiveSection ? [arrangeActiveSection] : []
   }
 
   function exitArrangeMode(): void {
     if (!pageReorderMode) return
     pageReorderMode = false
     arrangeActiveSection = null
+    arrangeSelection = []
     endPageSectionDrag()
   }
 
@@ -8345,6 +8373,127 @@
     const section = target.closest<HTMLElement>('[data-page-section]')
     const key = section?.dataset.pageSection
     if (key && isPageSectionKey(key)) arrangeActiveSection = key
+  }
+
+  function sectionKeyFromTarget(target: EventTarget | null): PageSectionKey | null {
+    if (!(target instanceof Element)) return null
+    const section = target.closest<HTMLElement>('[data-page-section]')
+    const key = section?.dataset.pageSection
+    return key && isPageSectionKey(key) ? key : null
+  }
+
+  function setArrangeSelection(keys: PageSectionKey[]): void {
+    const wanted = new Set(keys)
+    arrangeSelection = pageSections
+      .map((section) => section.id)
+      .filter((id) => wanted.has(id))
+  }
+
+  function toggleArrangeSelection(key: PageSectionKey): void {
+    if (!arrangeSelection.includes(key)) {
+      setArrangeSelection([...arrangeSelection, key])
+      return
+    }
+    const remaining = arrangeSelection.filter((id) => id !== key)
+    setArrangeSelection(remaining.length > 0 ? remaining : [key])
+  }
+
+  function extendArrangeSelection(key: PageSectionKey): void {
+    const anchor = arrangeActiveSection ?? key
+    const anchorIndex = pageSectionIndex(anchor)
+    const keyIndex = pageSectionIndex(key)
+    if (anchorIndex < 0 || keyIndex < 0) {
+      setArrangeSelection([key])
+      return
+    }
+    const start = Math.min(anchorIndex, keyIndex)
+    const end = Math.max(anchorIndex, keyIndex)
+    setArrangeSelection(
+      pageSections.slice(start, end + 1).map((section) => section.id),
+    )
+  }
+
+  let arrangeTapStart: {
+    key: PageSectionKey
+    x: number
+    y: number
+    time: number
+  } | null = null
+  let arrangeClickStart: {
+    key: PageSectionKey
+    x: number
+    y: number
+    wasSelected: boolean
+  } | null = null
+
+  function handleArrangePointerDown(event: PointerEvent): void {
+    if (!pageReorderMode) return
+    const key = sectionKeyFromTarget(event.target)
+    if (!key) return
+    if (event.pointerType === 'touch') {
+      const target = event.target
+      const interactive =
+        target instanceof Element &&
+        target.closest(
+          'button, a, input, textarea, select, [contenteditable="true"]',
+        )
+      arrangeTapStart = interactive
+        ? null
+        : {
+            key,
+            x: event.clientX,
+            y: event.clientY,
+            time: Date.now(),
+          }
+      arrangeActiveSection = key
+      return
+    }
+    arrangeTapStart = null
+    if (event.metaKey || event.ctrlKey) {
+      arrangeClickStart = null
+      toggleArrangeSelection(key)
+    } else if (event.shiftKey) {
+      arrangeClickStart = null
+      extendArrangeSelection(key)
+    } else {
+      // A plain press keeps an existing multi-selection intact so the whole
+      // group can be dragged. If the pointer comes up without moving, treat it
+      // as a normal click and select just this section.
+      const wasSelected = arrangeSelection.includes(key)
+      arrangeClickStart = {
+        key,
+        x: event.clientX,
+        y: event.clientY,
+        wasSelected,
+      }
+      if (!wasSelected) setArrangeSelection([key])
+    }
+    arrangeActiveSection = key
+  }
+
+  function handleArrangePointerUp(event: PointerEvent): void {
+    const tap = arrangeTapStart
+    const click = arrangeClickStart
+    arrangeTapStart = null
+    arrangeClickStart = null
+    if (!pageReorderMode) return
+    if (event.pointerType === 'touch') {
+      if (!tap) return
+      const dx = event.clientX - tap.x
+      const dy = event.clientY - tap.y
+      if (dx * dx + dy * dy > 64) return
+      if (Date.now() - tap.time > 500) return
+      toggleArrangeSelection(tap.key)
+      arrangeActiveSection = tap.key
+      return
+    }
+    if (!click || pageSectionDrag) return
+    const dx = event.clientX - click.x
+    const dy = event.clientY - click.y
+    if (dx * dx + dy * dy > 64) return
+    if (click.wasSelected && arrangeSelection.length > 1) {
+      setArrangeSelection([click.key])
+    }
   }
 
   function moveArrangeSelection(offset: -1 | 1): void {
@@ -8360,6 +8509,7 @@
     const next = pageSections[nextIndex]
     if (!next) return
     arrangeActiveSection = next.id
+    setArrangeSelection([next.id])
     void tick().then(() => {
       document
         .querySelector<HTMLElement>(
@@ -8397,7 +8547,12 @@
     event: DragEvent,
     key: PageSectionKey,
   ): void {
+    if (!arrangeSelection.includes(key)) setArrangeSelection([key])
+    arrangeActiveSection = key
     pageSectionDrag = key
+    pageSectionDragKeys = arrangeSelection.includes(key)
+      ? arrangeSelection
+      : [key]
     pageSectionDrop = null
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move'
@@ -8407,6 +8562,7 @@
 
   function endPageSectionDrag(): void {
     pageSectionDrag = null
+    pageSectionDragKeys = []
     pageSectionDrop = null
   }
 
@@ -8420,9 +8576,16 @@
 
   function pageSectionDropAt(index: number): { index: number } | null {
     if (!pageSectionDrag) return null
-    return isSameInsertion(pageSectionIndex(pageSectionDrag), index)
-      ? null
-      : { index }
+    const keys = pageSectionDragKeys.length
+      ? pageSectionDragKeys
+      : [pageSectionDrag]
+    return planSectionGroupMove(
+      pageSections.map((section) => section.id),
+      keys,
+      index,
+    )
+      ? { index }
+      : null
   }
 
   function pageSectionDropIndexAt(event: DragEvent, index: number): number {
@@ -8440,16 +8603,47 @@
 
   function dropPageSectionAt(index: number): void {
     if (!pageSectionDrag) return
-    const sourceKey = pageSectionDrag
-    const sourceIndex = pageSectionIndex(sourceKey)
-    const targetIndex = sourceIndex < index ? index - 1 : index
-    const clamped = Math.min(
-      Math.max(targetIndex, 0),
-      Math.max(pageSections.length - 1, 0),
+    const keys = pageSectionDragKeys.length
+      ? pageSectionDragKeys
+      : [pageSectionDrag]
+    const anchor = pageSectionDrag
+    const plan = planSectionGroupMove(
+      pageSections.map((section) => section.id),
+      keys,
+      index,
     )
     endPageSectionDrag()
-    if (sourceIndex < 0 || sourceIndex === clamped) return
-    void movePageSectionTo(sourceKey, clamped)
+    if (!plan) return
+    void movePageSectionsTo(plan.keys, plan.insertAt, anchor)
+  }
+
+  /**
+   * Move the planned group one section at a time. Moving down is applied from
+   * the last key so the earlier inserts do not shift the later targets.
+   */
+  async function movePageSectionsTo(
+    keys: PageSectionKey[],
+    insertAt: number,
+    anchor: PageSectionKey,
+  ): Promise<void> {
+    const targets = keys.map((key, offset) => ({
+      key,
+      index: insertAt + offset,
+    }))
+    const firstIndex = Math.min(
+      ...keys.map((key) => pageSectionIndex(key)).filter((index) => index >= 0),
+    )
+    const sequence = insertAt > firstIndex ? targets.reverse() : targets
+    for (const target of sequence) {
+      const moved = await movePageSectionTo(target.key, target.index)
+      if (!moved) return
+    }
+    await tick()
+    document
+      .querySelector<HTMLElement>(
+        `[data-page-block-handle="${CSS.escape(anchor)}"]`,
+      )
+      ?.focus({ preventScroll: true })
   }
 
   function dropPageSection(event: DragEvent, index: number): void {
@@ -9357,7 +9551,31 @@
     }
   }
 
+  function toggleSidebarFolder(folderId: string): void {
+    sidebarCollapsedFolders = sidebarCollapsedFolders.includes(folderId)
+      ? sidebarCollapsedFolders.filter((id) => id !== folderId)
+      : [...sidebarCollapsedFolders, folderId]
+    cacheJson('sidebarCollapsedFolders', sidebarCollapsedFolders)
+  }
+
+  function expandSidebarFolderPath(folderId: string | null | undefined): void {
+    if (!folderId) return
+    const trail = folderTrail(pageTree, folderId)
+    if (trail.length === 0) return
+    const collapsed = new Set(
+      trail
+        .map((folder) => folder.id)
+        .filter((id) => sidebarCollapsedFolders.includes(id)),
+    )
+    if (collapsed.size === 0) return
+    sidebarCollapsedFolders = sidebarCollapsedFolders.filter(
+      (id) => !collapsed.has(id),
+    )
+    cacheJson('sidebarCollapsedFolders', sidebarCollapsedFolders)
+  }
+
   function startCreateFolder(parentId: string): void {
+    expandSidebarFolderPath(parentId === 'root' ? null : parentId)
     creatingFolderParentId = parentId
     renamingFolderId = null
     renamingPageId = null
@@ -11730,6 +11948,7 @@
       editorError = `You do not have permission to create pages in ${folder.name}.`
       return
     }
+    expandSidebarFolderPath(folder.id)
     creatingPage = true
     editorError = ''
     try {
@@ -13488,7 +13707,7 @@
     {selectedId}
     {selectedPageIds}
     {session}
-    {sidebarRows}
+    sidebarRows={sidebarRenderRows}
     {sidebarWidth}
     {transportDetail}
     {trashDocuments}
@@ -13539,6 +13758,8 @@
     {startCreateFolder}
     {startFolderRename}
     {startPageRename}
+    collapsedFolderIds={sidebarCollapsedFolders}
+    toggleFolderCollapsed={toggleSidebarFolder}
     {toggleTrash}
   />
 
@@ -13671,7 +13892,8 @@
       <article
         class="page"
         class:reordering={pageReorderMode}
-        onpointerdown={(event) => noteArrangeTarget(event.target)}
+        onpointerdown={handleArrangePointerDown}
+        onpointerup={handleArrangePointerUp}
         onfocusin={(event) => noteArrangeTarget(event.target)}
       >
         {#if initialLoaded}
@@ -13777,7 +13999,10 @@
               {newSectionAfterKey}
               {newSectionDraft}
               bind:newSectionMenuIndex
-              {pageSectionDrag}
+              {pageSectionDragKeys}
+              {beginPageSectionDrag}
+              {endPageSectionDrag}
+              {arrangeSelection}
               {sectionDrafts}
               {headingDrafts}
               {collabDoc}

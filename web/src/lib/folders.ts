@@ -160,25 +160,59 @@ export function findFolderByFilterKey(
 }
 
 export type SidebarRow =
-  | { kind: 'folder'; id: string; depth: number; folder: ResolvedFolder }
+  | {
+      kind: 'folder'
+      id: string
+      depth: number
+      folder: ResolvedFolder
+      hidden?: boolean
+    }
   | {
       kind: 'page'
       id: DocumentId
       depth: number
       folderId: string
       page: DocumentSummary
+      hidden?: boolean
     }
   | {
       kind: 'new-folder'
       id: string
       depth: number
       parentId: string
+      hidden?: boolean
     }
 
+/**
+ * Flatten the folder tree into sidebar rows. Collapsed folders hide their
+ * descendants, unless `includeHidden` is set: then every row is returned with
+ * `hidden` marking the ones inside a collapsed branch, so the UI can animate
+ * them closed instead of removing them from the DOM.
+ */
 export function buildSidebarRows(
   folders: ResolvedFolder[],
   creatingFolderParentId: string | null,
   topLevel = true,
+  collapsedFolderIds: ReadonlySet<string> = new Set(),
+  includeHidden = false,
+): SidebarRow[] {
+  return buildSidebarRowsFrom(
+    folders,
+    creatingFolderParentId,
+    topLevel,
+    collapsedFolderIds,
+    includeHidden,
+    false,
+  )
+}
+
+function buildSidebarRowsFrom(
+  folders: ResolvedFolder[],
+  creatingFolderParentId: string | null,
+  topLevel: boolean,
+  collapsedFolderIds: ReadonlySet<string>,
+  includeHidden: boolean,
+  parentHidden: boolean,
 ): SidebarRow[] {
   const rows: SidebarRow[] = []
   if (topLevel && creatingFolderParentId === 'root') {
@@ -190,15 +224,24 @@ export function buildSidebarRows(
     })
   }
   for (const folder of folders) {
-    rows.push({ kind: 'folder', id: folder.id, depth: folder.depth, folder })
+    rows.push({
+      kind: 'folder',
+      id: folder.id,
+      depth: folder.depth,
+      folder,
+      hidden: parentHidden || undefined,
+    })
     if (creatingFolderParentId === folder.id) {
       rows.push({
         kind: 'new-folder',
         id: `new-folder:${folder.id}`,
         depth: folder.depth + 1,
         parentId: folder.id,
+        hidden: parentHidden || undefined,
       })
     }
+    const hidden = parentHidden || collapsedFolderIds.has(folder.id)
+    if (!includeHidden && hidden) continue
     for (const page of folder.pages) {
       rows.push({
         kind: 'page',
@@ -206,10 +249,18 @@ export function buildSidebarRows(
         depth: folder.depth + 1,
         folderId: folder.id,
         page,
+        hidden: hidden || undefined,
       })
     }
     rows.push(
-      ...buildSidebarRows(folder.children, creatingFolderParentId, false),
+      ...buildSidebarRowsFrom(
+        folder.children,
+        creatingFolderParentId,
+        false,
+        collapsedFolderIds,
+        includeHidden,
+        hidden,
+      ),
     )
   }
   return rows
