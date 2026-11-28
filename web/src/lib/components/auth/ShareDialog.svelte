@@ -127,12 +127,12 @@
   onclick={onClose}
 ></button>
 <div
-  class="share-dialog"
+  class="access-dialog"
   role="dialog"
   aria-modal="true"
   aria-label={`Share ${shareTarget.label}`}
 >
-  <div class="share-header">
+  <div class="access-header">
     <div>
       <h2>Share “{shareTarget.label}”</h2>
       <p class="muted small">
@@ -149,7 +149,7 @@
       <Icon name="close" size={18} />
     </button>
   </div>
-  <div class="share-body">
+  <div class="access-body">
     {#if error}
       <p class="error">{error}</p>
     {/if}
@@ -157,16 +157,16 @@
       <p class="muted small">{notice}</p>
     {/if}
     {#if shareTarget.kind === 'document'}
-      <section class="share-section" aria-labelledby="share-owner-title">
-        <h3 id="share-owner-title">Owner</h3>
-        <div class="share-row">
+      <section class="access-section" aria-labelledby="access-owner-title">
+        <h3 id="access-owner-title">Owner</h3>
+        <div class="access-row">
           <div class="user-identity">
             <strong>{ownerName}</strong>
             <span class="muted small">
               Always can edit. Transfer ownership to another member.
             </span>
           </div>
-          <div class="share-owner-picker">
+          <div class="access-owner-picker">
             <SearchPicker
               value={null}
               options={ownerOptions}
@@ -182,11 +182,11 @@
       </section>
     {/if}
     {#if inheritedRows.length > 0}
-      <section class="share-section" aria-labelledby="share-inherited-title">
-        <h3 id="share-inherited-title">Inherited from folders</h3>
-        <ul class="share-list">
+      <section class="access-section" aria-labelledby="access-inherited-title">
+        <h3 id="access-inherited-title">Inherited from folders</h3>
+        <ul class="access-list">
           {#each inheritedRows as row (row.key)}
-            <li class="share-row">
+            <li class="access-row">
               <div class="user-identity">
                 <strong>{row.label}</strong>
                 <span class="muted small">From {row.folder}</span>
@@ -213,7 +213,7 @@
       {onOpenUser}
     />
     {#if !loading && safeUsers.length === 0}
-      <div class="share-empty">
+      <div class="access-empty">
         <span class="muted small">No members loaded.</span>
         <button
           type="button"
@@ -226,7 +226,7 @@
       </div>
     {/if}
   </div>
-  <div class="share-footer">
+  <div class="access-footer">
     <span class="muted small">
       Unsaved changes are discarded when you close this dialog.
     </span>
