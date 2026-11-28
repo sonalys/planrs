@@ -1,6 +1,6 @@
-import { Editor, Node, mergeAttributes } from '@tiptap/core'
-import StarterKit from '@tiptap/starter-kit'
+import { Editor, mergeAttributes, Node } from '@tiptap/core'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import StarterKit from '@tiptap/starter-kit'
 
 /**
  * POC: one ProseMirror document owns the whole page body. Sections are

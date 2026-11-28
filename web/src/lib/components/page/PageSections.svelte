@@ -1,24 +1,24 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
   import type * as Y from 'yjs'
-  import ChecklistBlock from './ChecklistBlock.svelte'
-  import Icon from '../common/Icon.svelte'
-  import RemoteTextSelection from '../editor/RemoteTextSelection.svelte'
-  import TableBlock from '../table/TableBlock.svelte'
-  import ViewTableBlock from '../table/ViewTableBlock.svelte'
-  import type { Draft } from '../../forms/draft.svelte'
-  import type { ChecklistItemState } from '../../models/checklist'
-  import { trySectionId } from '../../models/ids'
-  import type { ColumnId, DocumentId, SectionId, TableRowKey } from '../../models/ids'
-  import type { PageReference } from '../../models/references'
-  import type { SectionCommand, SectionCommandId } from '../../models/sectionCommands'
   import { preserveTextSelection } from '../../collab/textSelection'
-  import type { PageSectionEntry, Snapshot } from '../../models/types'
   import type {
     FlowSectionInput,
     SerializedFlowSection,
   } from '../../editor/virtualSections'
-  import { pageFlowRuns, type PageFlowRun } from '../../models/pageFlow'
+  import type { Draft } from '../../forms/draft.svelte'
+  import type { ChecklistItemState } from '../../models/checklist'
+  import type { ColumnId, DocumentId, SectionId, TableRowKey } from '../../models/ids'
+  import { trySectionId } from '../../models/ids'
+  import { type PageFlowRun, pageFlowRuns } from '../../models/pageFlow'
+  import type { PageReference } from '../../models/references'
+  import type { SectionCommand, SectionCommandId } from '../../models/sectionCommands'
+  import type { PageSectionEntry, Snapshot } from '../../models/types'
+  import Icon from '../common/Icon.svelte'
+  import RemoteTextSelection from '../editor/RemoteTextSelection.svelte'
+  import TableBlock from '../table/TableBlock.svelte'
+  import ViewTableBlock from '../table/ViewTableBlock.svelte'
+  import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
@@ -30,6 +30,7 @@
 
   interface Props {
     pageSections: NonNullable<Snapshot['page_sections']>
+    flowRevision: number
     viewTableSourceId: DocumentId | null
     pageCanWrite: boolean
     pageReorderMode: boolean
@@ -90,7 +91,7 @@
       sectionId: string,
       commandId: SectionCommandId,
       html: string,
-    ) => void
+    ) => (() => void) | undefined
     beginChecklistDrag: (
       event: DragEvent,
       key: string,
@@ -156,6 +157,7 @@
 
   let {
     pageSections,
+    flowRevision = 0,
     viewTableSourceId,
     pageCanWrite,
     pageReorderMode,
@@ -385,8 +387,9 @@
     commandId: SectionCommandId,
     html: string,
     sectionId?: string,
-  ): void {
-    if (sectionId) applyTextSectionCommand(sectionId, commandId, html)
+  ): (() => void) | undefined {
+    if (!sectionId) return
+    return applyTextSectionCommand(sectionId, commandId, html)
   }
 
   function handleFlowEnter(sectionId?: string): void {
@@ -496,6 +499,7 @@
             <RichTextEditor
               value=""
               flowSections={flowInputs(flowRun)}
+              {flowRevision}
               collaboration={collaborationFor(flowRun.key)}
               readOnly={!pageCanWrite}
               placeholder="Type / for commands, or start writing…"

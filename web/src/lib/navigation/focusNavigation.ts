@@ -2,8 +2,8 @@ import { tick } from 'svelte'
 import { tryColumnId, tryTableRowKey } from '../models/ids'
 import {
   parseTableCellFocusKey,
-  tableCellKey,
   type TableCellPosition,
+  tableCellKey,
 } from '../table/tableCells'
 
 /** Move the caret to the start or end of a focusable section target. */

@@ -782,6 +782,12 @@
   let sectionDrafts = createDraft<Record<string, string>>({}, sameRecord)
   let headingDrafts = createDraft<Record<string, string>>({}, sameRecord)
   const sectionSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  // The block a slash command just inserted, while Ctrl+Z can still take the
+  // command back. Typing or choosing another command clears it.
+  let pendingSectionCommandUndo: (() => void) | null = null
+  // Bumped when an undo makes the section list authoritative again, so flow
+  // editors drop virtual section nodes the command left behind.
+  let flowRevision = $state(0)
   let propertyDrafts = createDraft<Record<string, string>>({}, sameRecord)
   let editingProperty = $state<string | null>(null)
   let propertyNameDraft = $state('')
@@ -7245,23 +7251,76 @@
     sectionId: PageSectionKey,
     commandId: SectionCommandId,
     html: string,
-  ): void {
+  ): (() => void) | undefined {
     if (!requirePageWrite()) return
     const command = SECTION_COMMANDS.find(
       (entry) => entry.command === commandId,
     )
     if (!command || command.type === 'text') return
-    const beforeIds = new Set(pageSections.map((section) => section.id))
-    void insertBuiltInBlockAfter(commandId, sectionId).then(() => {
-      const inserted = pageSections.some(
-        (section) => !beforeIds.has(section.id),
-      )
-      if (!inserted || !isRichTextEmpty(html)) return
+    const pageId = selectedDocument?.id ?? null
+    const before = pageSections.map((section) => ({ ...section }))
+    const beforeIds = new Set(before.map((section) => section.id))
+    let createdIds: string[] = []
+    let undone = false
+    let settled = false
+    let restoring = false
+
+    // Take the command back: drop the section it inserted and reinstate any
+    // section it replaced (the view command swaps a checklist out).
+    const restore = async (): Promise<void> => {
+      if (restoring) return
+      restoring = true
+      try {
+        // Reinstate replaced or removed sections first. Removing a created
+        // section while it is the page's only section would otherwise insert
+        // an extra empty text section.
+        for (const [index, section] of before.entries()) {
+          if (findPageSection(section.id)) continue
+          await insertPageSection(
+            Math.min(index, pageSections.length),
+            section,
+          )
+        }
+        for (const section of [...pageSections]) {
+          if (!createdIds.includes(section.id)) continue
+          await removeSection(section)
+        }
+        flowRevision += 1
+      } finally {
+        restoring = false
+      }
+    }
+
+    const work = (async () => {
+      await insertBuiltInBlockAfter(commandId, sectionId)
+      if (undone) return
+      createdIds = pageSections
+        .filter((section) => !beforeIds.has(section.id))
+        .map((section) => section.id)
+      if (createdIds.length === 0 || !isRichTextEmpty(html)) return
       // The source text held only the command; drop it so the page does not
       // keep an empty text block above the inserted section.
       const source = findPageSection(sectionId)
-      if (source?.type === 'text') void removeSection(source)
-    })
+      if (source?.type === 'text') await removeSection(source)
+    })()
+
+    const undo = (): void => {
+      if (pendingSectionCommandUndo === undo) {
+        pendingSectionCommandUndo = null
+      }
+      // Never take a command back on a page the user has since left.
+      if ((selectedDocument?.id ?? null) !== pageId) return
+      undone = true
+      if (settled) void restore()
+    }
+
+    const settle = (): void => {
+      settled = true
+      if (undone) void restore()
+    }
+    void work.then(settle, settle)
+    pendingSectionCommandUndo = undo
+    return undo
   }
 
   async function commitNewSection(): Promise<void> {
@@ -12446,10 +12505,35 @@
 
 <svelte:window
   ondragend={endDrag}
+  onbeforeinput={() => {
+    // Typing is a newer edit than the slash command, so undo belongs to the
+    // text from here on.
+    pendingSectionCommandUndo = null
+  }}
   oncontextmenu={() => {
     if (contextMenu) closeContextMenu()
   }}
   onkeydown={(event) => {
+    if (pendingSectionCommandUndo) {
+      const commandUndo = pendingSectionCommandUndo
+      const undoShortcut =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'z'
+      const target = event.target
+      const typingField =
+        target instanceof Element &&
+        target.closest('input, textarea') !== null
+      if (undoShortcut && !event.defaultPrevented && !typingField) {
+        // A focused editor handles this itself so it can also restore the
+        // command text. This path covers a command that moved focus to a new
+        // section editor or removed the source section entirely.
+        event.preventDefault()
+        commandUndo()
+        return
+      }
+    }
     if (
       event.key === 'Escape' &&
       pageReorderMode &&
@@ -12880,6 +12964,7 @@
           {#if isTemplatePage}
             <PageSections
               {pageSections}
+              {flowRevision}
               {viewTableSourceId}
               {pageCanWrite}
               {pageReorderMode}

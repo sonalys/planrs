@@ -1,9 +1,5 @@
 <script lang="ts">
-  import { isDocumentId, isUserId } from '../../models/ids'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import { iconMarkup } from '../common/icons'
-
-  import { onMount } from 'svelte'
+  
   import {
     Editor,
     Extension,
@@ -20,7 +16,13 @@
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
   import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
-  import { Plugin, PluginKey, Selection, type EditorState } from '@tiptap/pm/state'
+  import {
+    type EditorState,
+    Plugin,
+    PluginKey,
+    Selection,
+    TextSelection,
+  } from '@tiptap/pm/state'
   import {
     Decoration,
     DecorationSet,
@@ -28,20 +30,21 @@
   } from '@tiptap/pm/view'
   import StarterKit from '@tiptap/starter-kit'
   import { yCursorPlugin } from '@tiptap/y-tiptap'
-  import type { Awareness } from 'y-protocols/awareness'
+  import { onMount } from 'svelte'
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
+  import type { Awareness } from 'y-protocols/awareness'
   import type { Doc } from 'yjs'
+  import { suppressInternalDrag } from '../../drag/internalDrag'
   import {
     isPlainEnter,
     isRichTextEmpty,
     normalizeRichText,
   } from '../../editor/richText'
-  import { suppressInternalDrag } from '../../drag/internalDrag'
   import {
     clipboardTextFromSlice,
     mentionifySlice,
-    parsePlanrsClipboard,
     PLANRS_CLIPBOARD_MIME,
+    parsePlanrsClipboard,
     serializePlanrsClipboard,
   } from '../../editor/richTextClipboard'
   import {
@@ -54,12 +57,13 @@
     sectionRange,
     serializeFlowSections,
   } from '../../editor/virtualSections'
-  import ReferencePicker from '../page/ReferencePicker.svelte'
+  import type { DocumentId, UserId } from '../../models/ids'
+import { isDocumentId, isUserId } from '../../models/ids'
   import {
-    referencePickerRows,
     type ReferenceDocumentOption,
     type ReferencePickerRow,
     type ReferenceTargetDetails,
+    referencePickerRows,
   } from '../../models/referencePicker'
   import {
     CIRCULAR_REFERENCE,
@@ -67,11 +71,13 @@
     REDACTED_REFERENCE,
   } from '../../models/references'
   import {
-    SECTION_COMMANDS,
     filterSectionCommands,
+    SECTION_COMMANDS,
     type SectionCommand,
     type SectionCommandId,
   } from '../../models/sectionCommands'
+  import { iconMarkup } from '../common/icons'
+  import ReferencePicker from '../page/ReferencePicker.svelte'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
 
@@ -753,6 +759,8 @@
      * become virtual top-level nodes instead of separate contenteditables.
      */
     flowSections?: FlowSectionInput[] | null
+    /** Bumped by the app when an undo made the section list authoritative. */
+    flowRevision?: number
     onreferenceschange?: (
       references: ReferenceSelection[],
       sectionId?: string,
@@ -768,7 +776,7 @@
       commandId: SectionCommandId,
       html: string,
       sectionId?: string,
-    ) => void
+    ) => (() => void) | undefined
     onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
@@ -796,6 +804,7 @@
     loadReferenceTarget,
     referenceValues = {},
     flowSections = null,
+    flowRevision = 0,
     onreferenceschange,
     onEnterAtEnd,
     onEnter,
@@ -811,6 +820,12 @@
 
   const flowMode = $derived(flowSections !== null)
   let pendingFlowValue: FlowSectionInput[] | null = null
+  // Set while a slash-command undo is removing a section this editor inserted.
+  // A normal external update may not prune section nodes (a remote insertion
+  // can arrive in the document before its page_sections entry), but undoing
+  // our own command is authoritative.
+  let allowFlowPrune = false
+  let lastFlowRevision = 0
   let lastFlowSignature = ''
   let lastSectionReferenceKeys = new Map<string, string>()
 
@@ -881,6 +896,15 @@
     bottom: number
   } | null>(null)
   let slashPickerElement = $state<HTMLDivElement | null>(null)
+  // A slash command is the last action, so Ctrl+Z takes it back: restore the
+  // typed text and let the app remove the block it inserted. Cleared by the
+  // next edit so later undo gestures keep their normal meaning.
+  let commandUndo: {
+    sectionId: string | null
+    from: number
+    text: string
+    cancel: () => void
+  } | null = null
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
@@ -1835,24 +1859,93 @@
       closeSlashPicker()
       return
     }
+    const text = editor.state.doc.textBetween(start, end, '\n', '\0')
     const sectionId = flowMode
       ? sectionIdAt(editor.state.doc, start)
       : undefined
     closeSlashPicker()
+    commandUndo = null
     editor.chain().focus().deleteRange({ from: start, to: end }).run()
     if (flowMode) {
       const source = currentFlowSections().find(
         (section) => section.id === sectionId,
       )
-      onSectionCommand?.(
+      const cancel = onSectionCommand?.(
         command.command,
         source?.value ?? '',
         sectionId ?? undefined,
       )
       emitFlowSections()
+      if (typeof cancel === 'function') {
+        commandUndo = { sectionId: sectionId ?? null, from: start, text, cancel }
+      }
       return
     }
-    onSectionCommand?.(command.command, editor.getHTML())
+    const cancel = onSectionCommand?.(command.command, editor.getHTML())
+    if (typeof cancel === 'function') {
+      commandUndo = { sectionId: null, from: start, text, cancel }
+    }
+  }
+
+  /** End of the last text block inside a virtual section. */
+  function flowSectionTextEnd(
+    doc: ProseMirrorNode,
+    range: { from: number; to: number; contentTo: number },
+  ): number {
+    let end = range.contentTo
+    doc.nodesBetween(range.from, range.to, (node, position) => {
+      if (node.isTextblock) end = position + node.nodeSize - 1
+      return true
+    })
+    return end
+  }
+
+  function undoSectionCommand(pending: NonNullable<typeof commandUndo>): void {
+    const current = editor
+    if (current && pending.text !== '') {
+      const { doc } = current.state
+      const range = pending.sectionId
+        ? sectionRange(doc, pending.sectionId)
+        : null
+      if (!pending.sectionId || range) {
+        // The structural sync may have rebuilt the document since the command
+        // removed the text, so the recorded position can now fall between
+        // blocks. Fall back to the end of the section's last text block.
+        let position = pending.from
+        const inline =
+          range !== null &&
+          position >= range.from &&
+          position < range.contentTo &&
+          doc.resolve(position).parent.isTextblock
+        if (range && !inline) position = flowSectionTextEnd(doc, range)
+        position = Math.max(0, Math.min(position, doc.content.size))
+        let text = pending.text
+        if (range && !inline) {
+          // The rebuild dropped the whitespace that separated the command
+          // from the preceding words; put it back.
+          const resolved = doc.resolve(position)
+          const before = resolved.parent.textBetween(
+            Math.max(0, resolved.parentOffset - 1),
+            resolved.parentOffset,
+            '\n',
+            '\0',
+          )
+          if (before !== '' && !/\s/.test(before)) text = ` ${text}`
+        }
+        const transaction = current.state.tr.insertText(text, position)
+        transaction.setSelection(
+          TextSelection.create(transaction.doc, position + text.length),
+        )
+        current.view.dispatch(transaction.scrollIntoView())
+      }
+    }
+    if (flowMode) {
+      allowFlowPrune = true
+      setTimeout(() => {
+        allowFlowPrune = false
+      }, 2000)
+    }
+    pending.cancel()
   }
 
   function insertMention(user: MentionUser): void {
@@ -1984,12 +2077,31 @@
         BubbleMenu.configure({
           element: toolbarElement,
           pluginKey: BUBBLE_MENU_KEY,
+          // Selection changes must reposition right away. The default 250ms
+          // debounce leaves a re-shown menu at its previous coordinates.
+          updateDelay: 0,
+          appendTo: () => document.body,
           shouldShow: ({ editor: current, state }) =>
             shouldShowBubbleMenu(state, current.isEditable),
           options: {
             placement: 'top',
             offset: 8,
             strategy: 'fixed',
+            // The extension reveals the toolbar before floating-ui computes
+            // coordinates, so a menu hidden during a drag re-appears at its
+            // stale spot (or the CSS default 0,0). Keep it invisible until
+            // the position has been measured for the current selection.
+            onShow: () => {
+              const element = toolbarElement
+              if (!element) return
+              element.style.visibility = 'hidden'
+              queueMicrotask(() => {
+                if (!editor || !element.isConnected) return
+                editor.view.dispatch(
+                  editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
+                )
+              })
+            },
           },
         }),
         ...(collaboration
@@ -2116,6 +2228,27 @@
           return false
         },
         handleKeyDown: (view, event) => {
+          if (commandUndo) {
+            const undoShortcut =
+              (event.metaKey || event.ctrlKey) &&
+              !event.altKey &&
+              !event.shiftKey &&
+              event.key.toLowerCase() === 'z'
+            if (undoShortcut) {
+              const pending = commandUndo
+              commandUndo = null
+              event.preventDefault()
+              undoSectionCommand(pending)
+              return true
+            }
+            if (
+              !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(
+                event.key,
+              )
+            ) {
+              commandUndo = null
+            }
+          }
           clearKeyboardCaretGuard()
           if (
             !referenceOpen &&
@@ -2622,6 +2755,7 @@
       ready = false
       colorOpen = false
       bubblePointerDown = false
+      commandUndo = null
       document.removeEventListener('pointerdown', handleBubblePointerDown, true)
       document.removeEventListener('pointerup', handleBubblePointerUp, true)
       document.removeEventListener(
@@ -2660,6 +2794,15 @@
       const next = flowSections ?? []
       if (!ready || !editor) return
       const current = currentFlowSections()
+      if (flowRevision !== lastFlowRevision) {
+        lastFlowRevision = flowRevision
+        // An undo made the app's section list authoritative: allow the next
+        // structural update to drop virtual section nodes the command left.
+        allowFlowPrune = true
+        setTimeout(() => {
+          allowFlowPrune = false
+        }, 1000)
+      }
       if (sameFlowSections(next, current)) {
         pendingFlowValue = null
         return
@@ -2673,7 +2816,10 @@
         // insertion whose page_sections update is still in flight.
         if (editor.state.doc.childCount === 0) return
         const incomingIds = new Set(next.map((section) => section.id))
-        if (current.some((section) => !incomingIds.has(section.id))) return
+        if (current.some((section) => !incomingIds.has(section.id))) {
+          if (!allowFlowPrune) return
+          allowFlowPrune = false
+        }
         if (!sameFlowStructure(next, current)) setFlowContent(next)
         return
       }

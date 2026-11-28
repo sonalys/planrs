@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'svelte'
-import { documentId, userId } from '../../models/ids'
+import { describe, expect, it, vi } from 'vitest'
 import { beginInternalDrag, endInternalDrag } from '../../drag/internalDrag'
+import { documentId, userId } from '../../models/ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
 import RichTextEditor from './RichTextEditor.svelte'
 
@@ -196,9 +196,7 @@ describe('RichTextEditor', () => {
 
   it('keeps the bubble menu hidden until the mouse is released', async () => {
     const { editor } = await setup({ value: 'Hello world' })
-    const toolbar = document.querySelector<HTMLElement>(
-      '.rich-text-toolbar',
-    )
+    const toolbar = document.querySelector<HTMLElement>('.rich-text-toolbar')
     if (!toolbar) throw new Error('toolbar missing')
 
     const selectText = () => {
@@ -225,9 +223,7 @@ describe('RichTextEditor', () => {
     expect(toolbar.style.visibility).toBe('hidden')
 
     fireEvent.pointerUp(document, { button: 0 })
-    await waitFor(() =>
-      expect(toolbar.style.visibility).toBe('visible'),
-    )
+    await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
   })
 
   it('selects its own content when the page asks for a contained select all', async () => {
@@ -289,6 +285,42 @@ describe('RichTextEditor', () => {
       ),
     )
     expect(editor.textContent).not.toContain('/h1')
+  })
+
+  it('takes a slash command back on undo', async () => {
+    const cancel = vi.fn()
+    const onSectionCommand = vi.fn(() => cancel)
+    const { editor } = await setup({ value: '', onSectionCommand })
+
+    await userEvent.type(editor, '/h1')
+    await userEvent.click(
+      await screen.findByRole('option', { name: /Heading 1/ }),
+    )
+    await waitFor(() => expect(onSectionCommand).toHaveBeenCalled())
+    expect(editor.textContent).not.toContain('/h1')
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
+    expect(editor.textContent).toContain('/h1')
+  })
+
+  it('leaves undo to the editor after another edit', async () => {
+    const cancel = vi.fn()
+    const onSectionCommand = vi.fn(() => cancel)
+    const { editor } = await setup({ value: '', onSectionCommand })
+
+    await userEvent.type(editor, '/h1')
+    await userEvent.click(
+      await screen.findByRole('option', { name: /Heading 1/ }),
+    )
+    await waitFor(() => expect(onSectionCommand).toHaveBeenCalled())
+
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(cancel).not.toHaveBeenCalled()
   })
 
   it('keeps read-only editors focusable for shared selection awareness', async () => {

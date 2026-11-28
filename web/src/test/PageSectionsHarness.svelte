@@ -47,6 +47,7 @@
   const pageProps: HarnessProps = {
     // svelte-ignore state_referenced_locally
     pageSections: sections,
+    flowRevision: 0,
     viewTableSourceId: null,
     // svelte-ignore state_referenced_locally
     pageCanWrite,
