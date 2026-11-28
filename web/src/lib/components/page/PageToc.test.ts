@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import PageToc from '@/lib/components/page/PageToc.svelte'
+import PageToc from './PageToc.svelte'
 
 /*
  * Requirements: a Contents tab on the top-right lists the page's heading

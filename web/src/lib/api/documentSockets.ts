@@ -1,7 +1,7 @@
 import type { DocumentId } from '@/lib/models/ids'
-import { DocumentSocket } from '@/lib/api/socket'
+import { DocumentSocket } from './socket'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { WasmCrdtDocument } from '@/lib/api/wasm'
+import { WasmCrdtDocument } from './wasm'
 
 /** Read a page's initial CRDT update without keeping a socket open. */
 export async function readPageState(id: DocumentId): Promise<Uint8Array> {

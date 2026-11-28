@@ -2,8 +2,8 @@ import * as Y from 'yjs'
 import { tryDocumentId } from '@/lib/models/ids'
 import type { DocumentId } from '@/lib/models/ids'
 import type { AccessRelation, Snapshot } from '@/lib/models/types'
-import { ChunkAssembler, chunkFrames } from '@/lib/api/chunks'
-import { applyWorkspaceCoreUpdate } from '@/lib/api/workspaceCore'
+import { ChunkAssembler, chunkFrames } from './chunks'
+import { applyWorkspaceCoreUpdate } from './workspaceCore'
 import {
   cacheDocumentInitial,
   cacheDocumentUpdate,
@@ -14,7 +14,7 @@ import {
   removePendingUpdates,
   snapshotFromState,
   type PendingUpdate,
-} from '@/lib/api/offline'
+} from './offline'
 
 export type SocketStatus =
   | 'connecting'

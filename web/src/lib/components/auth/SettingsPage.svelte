@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
-  import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
+  import InvitationRow from './InvitationRow.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
   import { formatBytes, formatTime } from '@/lib/utils/format'

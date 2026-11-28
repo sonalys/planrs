@@ -1,4 +1,4 @@
-import { ApiError } from '@/lib/api/client'
+import { ApiError } from './client'
 import { userId } from '@/lib/models/ids'
 import type { UserDirectoryEntry, WhoAmI } from '@/lib/models/types'
 

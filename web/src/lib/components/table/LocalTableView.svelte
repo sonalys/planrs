@@ -10,7 +10,7 @@
   import type { Snippet } from 'svelte'
   import type { ColumnId, TableRowKey } from '@/lib/models/ids'
   import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
-  import TableBlock from '@/lib/components/table/TableBlock.svelte'
+  import TableBlock from './TableBlock.svelte'
 
   const features = tableFeatures({})
 

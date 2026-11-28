@@ -8,7 +8,7 @@ import {
   selectStartScope,
   selectionOffsetWithin,
   withoutRemoteOverlays,
-} from '@/lib/collab/textSelection'
+} from './textSelection'
 
 function textField(): HTMLInputElement {
   const input = document.createElement('input')

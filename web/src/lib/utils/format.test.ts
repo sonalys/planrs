@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes } from '@/lib/utils/format'
+import { formatBytes } from './format'
 
 describe('formatBytes', () => {
   it('formats byte sizes with compact units', () => {

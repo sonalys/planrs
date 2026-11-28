@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { documentId, newLocalRowId, newSectionId } from '@/lib/models/ids'
-import { linkedDocumentIds } from '@/lib/api/offlineLinks'
+import { linkedDocumentIds } from './offlineLinks'
 import type { Snapshot } from '@/lib/models/types'
 
 /*

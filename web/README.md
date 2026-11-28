@@ -14,10 +14,12 @@ A Notion-like, one-page Vite + Svelte 5 + TypeScript front end for planrs.
 
 ## Imports
 
-Use the `@/` alias, which maps to `src/`, instead of relative paths:
+Use the `@/` alias, which maps to `src/`, for imports that cross directories.
+Keep same-directory imports relative:
 
 ```ts
 import { PageTitle } from '@/lib/components/page/PageTitle.svelte'
+import { formatDate } from './format'
 ```
 
 The alias is configured in `vite.config.ts`, `vitest.config.ts`,

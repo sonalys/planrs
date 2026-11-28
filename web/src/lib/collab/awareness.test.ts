@@ -7,7 +7,7 @@ import {
   normalizeTextSelection,
   resolveTextSelection,
   selectionField,
-} from '@/lib/collab/awareness'
+} from './awareness'
 import { userId } from '@/lib/models/ids'
 
 /*

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import RichTextEditor from './RichTextEditor.svelte'
 
 /*
  * Requirements: a flow run uses one collaborative fragment. Existing section

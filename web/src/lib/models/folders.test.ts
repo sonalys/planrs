@@ -3,16 +3,16 @@ import {
   createDocumentAccessControl,
   documentMeta,
   filterReadableDocuments,
-} from '@/lib/models/documentAccess'
+} from './documentAccess'
 import {
   buildSidebarRows,
   resolveFolderTree,
   flattenFolders,
   type ResolvedFolder,
-} from '@/lib/models/folders'
-import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
-import type { IndexNode } from '@/lib/models/indexTree'
-import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
+} from './folders'
+import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from './ids'
+import type { IndexNode } from './indexTree'
+import type { AccessRelation, DocumentSummary } from './types'
 import { initWasm } from '@/lib/api/wasm'
 
 /*

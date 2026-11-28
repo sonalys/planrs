@@ -1,7 +1,7 @@
 import { sameValue } from '@/lib/utils/equality'
-import type { DocumentId } from '@/lib/models/ids'
-import { propertyValueAtPath } from '@/lib/models/properties'
-import type { ReferenceAnnotation } from '@/lib/models/types'
+import type { DocumentId } from './ids'
+import { propertyValueAtPath } from './properties'
+import type { ReferenceAnnotation } from './types'
 
 export interface ChecklistEntryMapping {
   label: string

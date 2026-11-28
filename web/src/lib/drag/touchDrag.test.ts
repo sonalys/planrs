@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installTouchDrag } from '@/lib/drag/touchDrag'
+import { installTouchDrag } from './touchDrag'
 
 function pointerEvent(type: string, x: number, y: number): PointerEvent {
   const event = new MouseEvent(type, {

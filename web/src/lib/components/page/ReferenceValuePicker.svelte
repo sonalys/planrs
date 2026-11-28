@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
+  import ReferencePicker from './ReferencePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     referencePickerRows,

@@ -8,7 +8,7 @@ import {
 import {
   fieldOffsetForColumn,
   setContentEditableCaretAtColumn,
-} from '@/lib/navigation/caretColumn'
+} from './caretColumn'
 
 /**
  * Move the caret into a focusable section target. When `columnX` is known the

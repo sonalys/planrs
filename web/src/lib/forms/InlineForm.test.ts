@@ -6,7 +6,7 @@ import {
 } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import InlineForm from '@/lib/forms/InlineForm.svelte'
+import InlineForm from './InlineForm.svelte'
 
 function setup(initialValue = 'Alpha') {
   const onsubmit = vi.fn()

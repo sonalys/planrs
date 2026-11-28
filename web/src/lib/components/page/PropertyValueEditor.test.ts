@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+import PropertyValueEditor from './PropertyValueEditor.svelte'
 import PropertyValueEditorPairHarness from '@/test/PropertyValueEditorPairHarness.svelte'
 
 /*

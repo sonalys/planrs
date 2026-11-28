@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { folderMenuAvailable, pageMenuAvailable } from '@/lib/navigation/sidebarMenus'
+import { folderMenuAvailable, pageMenuAvailable } from './sidebarMenus'
 
 /*
  * Requirements: right-click a page, folder, multi-selection, or the Pages

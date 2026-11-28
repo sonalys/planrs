@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+import SearchPicker from './SearchPicker.svelte'
 import { documentId } from '@/lib/models/ids'
 
 const pages = [

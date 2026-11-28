@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { installTouchDrag } from '@/lib/drag/touchDrag'
+import { installTouchDrag } from './touchDrag'
 
 function pointer(
   type: string,

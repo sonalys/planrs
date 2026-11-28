@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
-  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import PropertyValueDisplay from './PropertyValueDisplay.svelte'
+  import PropertyValueEditor from './PropertyValueEditor.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import { PROPERTY_TYPE_OPTIONS, propertyEntry, type PropertyType } from '@/lib/models/properties'

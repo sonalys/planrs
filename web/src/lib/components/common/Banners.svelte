@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import Icon from './Icon.svelte'
 
   interface Props {
     bootError: string

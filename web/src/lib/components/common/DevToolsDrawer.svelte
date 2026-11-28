@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import Icon from './Icon.svelte'
   import type { Draft } from '@/lib/forms/draft.svelte'
   import { displayValue, formatTime, logTone, updateBytes } from '@/lib/utils/format'
   import type { ResolvedFolder } from '@/lib/models/folders'

@@ -3,7 +3,7 @@ import {
   readOfflineDocumentIds,
   readWorkspaceCoreSnapshot,
   writeWorkspaceCoreSnapshot,
-} from '@/lib/api/offline'
+} from './offline'
 import {
   accessObjectId,
   documentId,
@@ -12,7 +12,7 @@ import {
 } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
 import type { AccessRelation, DocumentSummary, Page } from '@/lib/models/types'
-import { WorkspaceCore, initWasm } from '@/lib/api/wasm'
+import { WorkspaceCore, initWasm } from './wasm'
 
 /**
  * Browser facade for the unified WASM workspace core.

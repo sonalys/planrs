@@ -1,4 +1,4 @@
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry } from './types'
 
 export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   text: 'Text',

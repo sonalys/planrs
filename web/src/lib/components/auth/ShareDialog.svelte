@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ShareOptions from '@/lib/components/auth/ShareOptions.svelte'
+  import ShareOptions from './ShareOptions.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { isRoleSubject } from '@/lib/models/ids'

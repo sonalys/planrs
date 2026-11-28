@@ -23,7 +23,7 @@
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
   import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
   import TableBlock from '@/lib/components/table/TableBlock.svelte'
-  import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
+  import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3

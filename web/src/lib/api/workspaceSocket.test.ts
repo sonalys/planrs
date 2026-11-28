@@ -5,20 +5,20 @@ import {
   readMutations,
   readObjectRelationsCache,
   updateObjectRelationsCache,
-} from '@/lib/api/workspaceQueue'
+} from './workspaceQueue'
 
-vi.mock('@/lib/api/graphql', () => ({ graphqlRequest: vi.fn() }))
-vi.mock('@/lib/api/workspaceCore', () => ({
+vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
+vi.mock('./workspaceCore', () => ({
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
   workspaceCoreDocuments: vi.fn(),
   workspaceCoreRelations: vi.fn(async () => []),
 }))
 
-import { ApiError } from '@/lib/api/client'
-import { graphqlRequest } from '@/lib/api/graphql'
-import { WorkspaceClient } from '@/lib/api/workspaceSocket'
-import { workspaceCoreRelations } from '@/lib/api/workspaceCore'
+import { ApiError } from './client'
+import { graphqlRequest } from './graphql'
+import { WorkspaceClient } from './workspaceSocket'
+import { workspaceCoreRelations } from './workspaceCore'
 
 /*
  * Requirements: `WorkspaceClient` posts GraphQL to `/api/graphql` online and

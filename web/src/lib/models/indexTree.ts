@@ -1,12 +1,12 @@
-import type { ResolvedFolder } from '@/lib/models/folders'
+import type { ResolvedFolder } from './folders'
 import {
   isUuidFolderPath,
   tryFolderKey,
   uuidv7,
   type FolderKey,
   WORKSPACE_FOLDER_KEY,
-} from '@/lib/models/ids'
-import { normalizeFolderIcon } from '@/lib/models/pageModel'
+} from './ids'
+import { normalizeFolderIcon } from './pageModel'
 
 export interface IndexNode {
   name: string

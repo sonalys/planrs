@@ -1,7 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import RichTextEditor from './RichTextEditor.svelte'
 
 /*
  * Requirements: references render as inline text in rich text and must take

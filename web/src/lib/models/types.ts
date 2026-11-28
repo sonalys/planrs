@@ -6,7 +6,7 @@ import type {
   SubjectId,
   TableRowKey,
   UserId,
-} from '@/lib/models/ids'
+} from './ids'
 
 export type SimpleSectionType =
   | 'string'

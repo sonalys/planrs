@@ -22,7 +22,7 @@ import {
   tableDocValuesAfterSave,
   tableOwnedPageIds,
   tableRowBinding,
-} from '@/lib/table/tableCells'
+} from './tableCells'
 import {
   newColumnId,
   newDocumentId,

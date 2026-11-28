@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Breadcrumb, { type BreadcrumbItem } from '@/lib/components/navigation/Breadcrumb.svelte'
+  import Breadcrumb, { type BreadcrumbItem } from './Breadcrumb.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
   import type { AwarenessPresence } from '@/lib/collab/awareness'
