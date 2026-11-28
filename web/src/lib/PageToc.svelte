@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { cacheJson, readJson } from './offline'
+  import Icon from './Icon.svelte'
 
   interface Props {
     pageId?: string | null
@@ -349,20 +350,7 @@
       title={open ? 'Collapse contents' : 'Open contents'}
       onclick={() => setOpen(!open)}
     >
-      <svg
-        viewBox="0 0 24 24"
-        width="15"
-        height="15"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M8 6h13M8 12h13M8 18h13" />
-        <path d="M3 6h.01M3 12h.01M3 18h.01" />
-      </svg>
+      <Icon name="list" />
       <span class="page-toc-tab-label">Contents</span>
     </button>
     {#if open}

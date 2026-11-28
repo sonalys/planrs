@@ -1,5 +1,11 @@
 import type { ResolvedFolder } from './folders'
-import { isUuidFolderPath, uuidv7, WORKSPACE_FOLDER_KEY } from './ids'
+import {
+  isUuidFolderPath,
+  tryFolderKey,
+  uuidv7,
+  type FolderKey,
+  WORKSPACE_FOLDER_KEY,
+} from './ids'
 import { normalizeFolderIcon } from './pageModel'
 
 export interface IndexNode {
@@ -116,9 +122,7 @@ export function collectFolderKeys(nodes: IndexNode[]): string[] {
   return keys
 }
 
-export function nextFolderKey(
-  parentFilter: Record<string, string>,
-): string {
+export function nextFolderKey(parentFilter: Record<string, string>): string {
   const rawParent =
     typeof parentFilter.folder === 'string' ? parentFilter.folder.trim() : ''
   const parentKey = isUuidFolderPath(rawParent)
@@ -186,4 +190,16 @@ export function parseIndexTree(raw: string): IndexTree {
     throw new Error('Index tree must have at least one folder')
   }
   return { nodes }
+}
+
+/** Folder keys covered by removed subtrees, minus keys still present in the tree. */
+export function removedFolderKeys(
+  removed: IndexNode[],
+  tree: IndexTree,
+): FolderKey[] {
+  const remaining = new Set(collectFolderKeys(tree.nodes))
+  return [...new Set(removed.flatMap((node) => collectFolderKeys([node])))]
+    .filter((key) => !remaining.has(key))
+    .map((key) => tryFolderKey(key))
+    .filter((key): key is FolderKey => key !== null)
 }

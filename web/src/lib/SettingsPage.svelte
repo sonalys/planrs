@@ -1,0 +1,829 @@
+<script lang="ts">
+  import Icon from './Icon.svelte'
+  import InvitationRow from './InvitationRow.svelte'
+  import Select from './Select.svelte'
+  import { avatarColor } from './avatar'
+  import { formatBytes, formatTime } from './format'
+  import {
+    OFFLINE_DOCUMENT_LIMIT_OPTIONS,
+    type OfflineDocumentUsage,
+    type OfflinePagePolicy,
+  } from './offline'
+  import type { SettingsTab } from './router'
+  import type {
+    CreatedInvitation,
+    InvitationSummary,
+    RoleSummary,
+    UserSummary,
+    WhoAmI,
+  } from './types'
+  import {
+    invitationStatus,
+    roleLabel,
+    userInitial,
+    type UserEditState,
+  } from './users'
+
+  interface OfflineStorageRow extends OfflineDocumentUsage {
+    accessedAt: number
+    inRotation: boolean
+    isIndex: boolean
+    policy: OfflinePagePolicy
+    title: string
+  }
+
+  interface Props {
+    session: WhoAmI | null
+    isAdmin: boolean
+    networkOnline: boolean
+    displayUsername: () => string
+    settingsTab: SettingsTab
+    onSelectTab: (tab: SettingsTab) => void
+    onClose: () => void
+
+    profileUsername: string
+    profileError: string
+    savingProfile: boolean
+    onSaveProfile: () => void
+    profilePassword: string
+    profilePasswordConfirm: string
+    passwordError: string
+    savingPassword: boolean
+    onSavePassword: () => void
+
+    offlineStorageLoading: boolean
+    offlineStoragePageCount: number
+    offlineStorageBytes: number
+    offlinePolicies: Record<string, OfflinePagePolicy>
+    offlineStorageQuota: { usage: number; quota: number } | null
+    offlineLimit: number
+    offlineStorageBusy: string | null
+    offlineStorageError: string
+    offlineStorageNotice: string
+    offlineStorageRows: OfflineStorageRow[]
+    onLoadOfflineStorage: () => void
+    onSetOfflineLimit: (value: string) => void
+    onSetOfflinePolicy: (id: string, value: string) => void
+    onRemoveOfflinePage: (id: string) => void
+    onPruneUnusedOfflinePages: () => void
+    onConfirmClearOfflinePages: () => void
+
+    roles: RoleSummary[]
+    inviteRoleDraft: string
+    inviteUsernameDraft: string
+    pinInviteUsername: boolean
+    creatingInvitation: boolean
+    createdInvitation: CreatedInvitation | null
+    createdInvitationLink: string
+    invitationsError: string
+    invitationNotice: string
+    invitations: InvitationSummary[]
+    invitationsLoading: boolean
+    archivingInvitationId: string | null
+    onCreateInvitation: () => void
+    onCopyCreatedInvitation: () => void
+    onCancelInvitation: (invitation: InvitationSummary) => void
+    onArchiveInvitation: (invitation: InvitationSummary) => void
+
+    managedUsers: UserSummary[]
+    usersLoading: boolean
+    usersError: string
+    editingUser: UserEditState | null
+    savingUser: boolean
+    onOpenUserProfile: (id: UserSummary['id']) => void
+    onStartUserEdit: (user: UserSummary) => void
+    onCancelUserEdit: () => void
+    onSaveUserEdit: () => void
+    onRemoveUser: (user: UserSummary) => void
+  }
+
+  let {
+    session,
+    isAdmin,
+    networkOnline,
+    displayUsername,
+    settingsTab,
+    onSelectTab,
+    onClose,
+    profileUsername = $bindable(''),
+    profileError,
+    savingProfile,
+    onSaveProfile,
+    profilePassword = $bindable(''),
+    profilePasswordConfirm = $bindable(''),
+    passwordError,
+    savingPassword,
+    onSavePassword,
+    offlineStorageLoading,
+    offlineStoragePageCount,
+    offlineStorageBytes,
+    offlinePolicies,
+    offlineStorageQuota,
+    offlineLimit,
+    offlineStorageBusy,
+    offlineStorageError,
+    offlineStorageNotice,
+    offlineStorageRows,
+    onLoadOfflineStorage,
+    onSetOfflineLimit,
+    onSetOfflinePolicy,
+    onRemoveOfflinePage,
+    onPruneUnusedOfflinePages,
+    onConfirmClearOfflinePages,
+    roles,
+    inviteRoleDraft = $bindable('member'),
+    inviteUsernameDraft = $bindable(''),
+    pinInviteUsername = $bindable(false),
+    creatingInvitation,
+    createdInvitation,
+    createdInvitationLink,
+    invitationsError,
+    invitationNotice,
+    invitations,
+    invitationsLoading,
+    archivingInvitationId,
+    onCreateInvitation,
+    onCopyCreatedInvitation,
+    onCancelInvitation,
+    onArchiveInvitation,
+    managedUsers,
+    usersLoading,
+    usersError,
+    editingUser,
+    savingUser,
+    onOpenUserProfile,
+    onStartUserEdit,
+    onCancelUserEdit,
+    onSaveUserEdit,
+    onRemoveUser,
+  }: Props = $props()
+
+  const settingsUsers = $derived(
+    [...managedUsers].sort((left, right) => {
+      const leftSelf = left.id === session?.user_id
+      const rightSelf = right.id === session?.user_id
+      if (leftSelf !== rightSelf) return leftSelf ? -1 : 1
+      return left.username.localeCompare(right.username)
+    }),
+  )
+
+  const roleOptions = $derived.by(() => {
+    // Keep the built-in roles selectable even before the role list loads, and
+    // merge custom roles from the server without duplicating admin/member.
+    const merged = new Map<string, RoleSummary>([
+      ['admin', { name: 'admin', is_admin: true }],
+      ['member', { name: 'member', is_admin: false }],
+    ])
+    for (const role of roles) merged.set(role.name, role)
+    return [...merged.values()].sort((left, right) => {
+      if (left.is_admin !== right.is_admin) return left.is_admin ? -1 : 1
+      return left.name.localeCompare(right.name)
+    })
+  })
+
+  const activeInvitations = $derived(
+    invitations.filter(
+      (invitation) => invitationStatus(invitation) === 'Active',
+    ),
+  )
+  const pastInvitations = $derived(
+    invitations.filter(
+      (invitation) => invitationStatus(invitation) !== 'Active',
+    ),
+  )
+</script>
+
+  <section class="settings-page" aria-label="Settings">
+    <header class="settings-header">
+      <div>
+        <h2>Settings</h2>
+        <p class="muted small">
+          Manage your account, offline pages, and workspace access.
+        </p>
+      </div>
+      <button
+        type="button"
+        class="settings-back"
+        title="Back to workspace"
+        onclick={onClose}
+      >
+        <Icon name="arrow-left" />
+        <span>Back</span>
+      </button>
+    </header>
+    <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={settingsTab === 'user'}
+        class:active={settingsTab === 'user'}
+        onclick={() => onSelectTab('user')}
+      >
+        User
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={settingsTab === 'offline'}
+        class:active={settingsTab === 'offline'}
+        onclick={() => onSelectTab('offline')}
+      >
+        Offline
+      </button>
+      {#if isAdmin}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={settingsTab === 'users'}
+          class:active={settingsTab === 'users'}
+          onclick={() => onSelectTab('users')}
+        >
+          Members
+        </button>
+      {/if}
+    </div>
+    <div class="settings-content settings-page-content">
+      {#if settingsTab === 'user' && session}
+        <section class="settings-profile">
+          <span
+            class="settings-avatar"
+            style={`--avatar-color: ${avatarColor(session.user_id)}`}
+            aria-hidden="true"
+          >
+            {displayUsername().slice(0, 1).toUpperCase()}
+          </span>
+          <div class="settings-profile-info">
+            <h3>{displayUsername()}</h3>
+            <div class="settings-profile-meta">
+              <span
+                class="role-badge"
+                class:admin={session.role === 'admin'}
+              >
+                {session.role ?? 'member'}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Display name</h3>
+              <p class="muted small">Shown on cursors and in activity.</p>
+            </div>
+          </div>
+          <form
+            class="settings-inline-form"
+            onsubmit={(event) => {
+              event.preventDefault()
+              void onSaveProfile()
+            }}
+          >
+            <input
+              bind:value={profileUsername}
+              autocomplete="username"
+              placeholder="username"
+              aria-label="Display name"
+              required
+            />
+            <button
+              type="submit"
+              disabled={savingProfile ||
+                profileUsername.trim() === '' ||
+                profileUsername.trim() === displayUsername()}
+            >
+              {savingProfile ? 'Saving…' : 'Save'}
+            </button>
+          </form>
+          {#if profileError}
+            <p class="error small">{profileError}</p>
+          {/if}
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Change password</h3>
+              <p class="muted small">
+                Used for online and offline sign-in on this device.
+              </p>
+            </div>
+          </div>
+          <form
+            class="settings-password-form"
+            onsubmit={(event) => {
+              event.preventDefault()
+              void onSavePassword()
+            }}
+          >
+            <label>
+              New password
+              <input
+                bind:value={profilePassword}
+                type="password"
+                autocomplete="new-password"
+                placeholder="At least 8 characters"
+                minlength="8"
+                required
+              />
+            </label>
+            <label>
+              Confirm new password
+              <input
+                bind:value={profilePasswordConfirm}
+                type="password"
+                autocomplete="new-password"
+                placeholder="Repeat password"
+                minlength="8"
+                required
+              />
+            </label>
+            {#if passwordError}
+              <p class="error small">{passwordError}</p>
+            {/if}
+            <div class="settings-form-actions">
+              <button
+                type="submit"
+                disabled={savingPassword ||
+                  profilePassword === '' ||
+                  profilePasswordConfirm === ''}
+              >
+                {savingPassword ? 'Updating…' : 'Update password'}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <h3>Workspace</h3>
+            {#if isAdmin}
+              <button
+                class="secondary small"
+                onclick={() => onSelectTab('users')}
+              >
+                Manage members
+              </button>
+            {/if}
+          </div>
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span>Role</span>
+              <span
+                class="role-badge"
+                class:admin={session.role === 'admin'}
+              >
+                {session.role ?? 'member'}
+              </span>
+            </div>
+            <div class="settings-row">
+              <span>Connection</span>
+              <span class="settings-status" class:online={networkOnline}>
+                {networkOnline ? 'Online' : 'Offline — edits sync later'}
+              </span>
+            </div>
+          </div>
+          {#if isAdmin}
+            <p class="muted small">
+              Remove users and change roles from the Members tab. Removing an
+              user keeps document history.
+            </p>
+          {/if}
+        </section>
+      {:else if settingsTab === 'offline'}
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Offline pages</h3>
+              <p class="muted small">
+                Recently opened pages stay on this device, up to your limit.
+              </p>
+            </div>
+            <button
+              class="secondary small"
+              onclick={() => void onLoadOfflineStorage()}
+              disabled={offlineStorageLoading}
+            >
+              {offlineStorageLoading ? 'Checking…' : 'Refresh'}
+            </button>
+          </div>
+          <div class="settings-rows">
+            <div class="settings-row">
+              <span>Pages cached</span>
+              <strong>{offlineStoragePageCount}</strong>
+            </div>
+            <div class="settings-row">
+              <span>Offline data</span>
+              <strong>{formatBytes(offlineStorageBytes)}</strong>
+            </div>
+            {#if Object.keys(offlinePolicies).length > 0}
+              <div class="settings-row">
+                <span>Page rules</span>
+                <strong>{Object.keys(offlinePolicies).length}</strong>
+              </div>
+            {/if}
+            {#if offlineStorageQuota && offlineStorageQuota.quota > 0}
+              <div class="settings-row">
+                <span>Site storage</span>
+                <strong>
+                  {formatBytes(offlineStorageQuota.usage)} of {formatBytes(
+                    offlineStorageQuota.quota,
+                  )}
+                </strong>
+              </div>
+            {/if}
+          </div>
+          <label class="settings-limit">
+            Keep the last
+            <select
+              value={offlineLimit}
+              onchange={(event) => onSetOfflineLimit(event.currentTarget.value)}
+            >
+              {#each OFFLINE_DOCUMENT_LIMIT_OPTIONS as option}
+                <option value={option}>{option} pages</option>
+              {/each}
+              {#if !(OFFLINE_DOCUMENT_LIMIT_OPTIONS as readonly number[]).includes(offlineLimit)}
+                <option value={offlineLimit}>{offlineLimit} pages</option>
+              {/if}
+            </select>
+            rotating pages offline
+          </label>
+          <p class="muted small">
+            “Always keep” pages are not counted toward the limit. Pages with
+            unsynced edits stay until they reach the server, and the workspace
+            index is kept so offline startup still works.
+          </p>
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Offline pages</h3>
+              <p class="muted small">
+                Most recently opened first. Set a rule per page.
+              </p>
+            </div>
+            <button
+              class="secondary small"
+              onclick={() => void onPruneUnusedOfflinePages()}
+              disabled={offlineStorageBusy !== null}
+            >
+              {offlineStorageBusy === 'prune' ? 'Pruning…' : 'Prune unused'}
+            </button>
+          </div>
+          {#if offlineStorageError}
+            <p class="error small" role="alert">{offlineStorageError}</p>
+          {/if}
+          {#if offlineStorageNotice}
+            <p class="muted small" role="status" aria-live="polite">
+              {offlineStorageNotice}
+            </p>
+          {/if}
+          {#if offlineStorageLoading}
+            <p class="muted small">Checking local storage…</p>
+          {:else if offlineStorageRows.length === 0}
+            <p class="settings-empty">No pages cached offline yet.</p>
+          {:else}
+            <ul class="offline-pages">
+              {#each offlineStorageRows as entry (entry.id)}
+                <li class="offline-page-row">
+                  <div class="offline-page-info">
+                    <span class="offline-page-title">{entry.title}</span>
+                    <span class="offline-page-meta">
+                      <span>
+                        {formatBytes(entry.stateBytes + entry.pendingBytes)}
+                      </span>
+                      {#if entry.pendingCount > 0}
+                        <span class="settings-status">
+                          {entry.pendingCount} unsynced
+                        </span>
+                      {:else if entry.isIndex}
+                        <span>Kept for offline startup</span>
+                      {:else if entry.policy === 'excluded'}
+                        <span>Never cached</span>
+                      {:else if entry.policy === 'pinned'}
+                        <span>Always kept</span>
+                      {:else if entry.inRotation}
+                        <span>
+                          Last opened {formatTime(
+                            new Date(entry.accessedAt).toISOString(),
+                          )}
+                        </span>
+                      {:else}
+                        <span>Not in rotation</span>
+                      {/if}
+                    </span>
+                  </div>
+                  {#if !entry.isIndex}
+                    <select
+                      class="offline-policy-select"
+                      value={entry.policy}
+                      aria-label={`Offline policy for ${entry.title}`}
+                      disabled={offlineStorageBusy !== null}
+                      onchange={(event) =>
+                        onSetOfflinePolicy(entry.id, event.currentTarget.value)}
+                    >
+                      <option value="auto">Rotate</option>
+                      <option value="pinned">Always keep</option>
+                      <option value="excluded">Never cache</option>
+                    </select>
+                    {#if entry.stateBytes > 0 || entry.pendingBytes > 0}
+                      <button
+                        class="secondary small"
+                        disabled={offlineStorageBusy !== null}
+                        aria-label={`Remove offline copy of ${entry.title}`}
+                        onclick={() => void onRemoveOfflinePage(entry.id)}
+                      >
+                        {offlineStorageBusy === entry.id
+                          ? 'Removing…'
+                          : 'Remove copy'}
+                      </button>
+                    {/if}
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Clear offline copies</h3>
+              <p class="muted small">
+                Resets page rules. Pages with unsynced edits are kept so no
+                work is lost.
+              </p>
+            </div>
+            <button
+              class="secondary small danger-text"
+              onclick={onConfirmClearOfflinePages}
+              disabled={offlineStorageBusy !== null}
+            >
+              {offlineStorageBusy === 'clear'
+                ? 'Clearing…'
+                : 'Clear offline pages'}
+            </button>
+          </div>
+        </section>
+      {:else if isAdmin}
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Invite member</h3>
+              <p class="muted small">
+                Create a single-use link. Choose the role before sharing it.
+              </p>
+            </div>
+          </div>
+          <form
+            class="settings-password-form"
+            onsubmit={(event) => {
+              event.preventDefault()
+              void onCreateInvitation()
+            }}
+          >
+            <div class="settings-form-grid">
+              <label>
+                Role
+                <Select
+                  ariaLabel="Invitation role"
+                  value={inviteRoleDraft}
+                  options={roleOptions.map((role) => ({
+                    value: role.name,
+                    label:
+                      role.is_admin && role.name !== 'admin'
+                        ? `${role.name} (admin)`
+                        : role.name,
+                  }))}
+                  onchange={(value) => (inviteRoleDraft = value)}
+                />
+              </label>
+              <label>
+                Username
+                <input
+                  bind:value={inviteUsernameDraft}
+                  autocomplete="off"
+                  placeholder="Suggest a username (optional)"
+                />
+              </label>
+            </div>
+            <label class="settings-checkbox">
+              <input type="checkbox" bind:checked={pinInviteUsername} />
+              <span>Pin username (cannot be changed when they register)</span>
+            </label>
+            <div class="settings-form-actions">
+              <button type="submit" disabled={creatingInvitation}>
+                {creatingInvitation ? 'Creating…' : 'Create invitation link'}
+              </button>
+            </div>
+          </form>
+          {#if createdInvitation}
+            <div class="invitation-created">
+              <p class="muted small">
+                Share this link ({createdInvitation.invitation.role}, expires
+                {formatTime(createdInvitation.invitation.expires_at)}). It can
+                be used once.
+              </p>
+              <div class="invite-link-row">
+                <input
+                  readonly
+                  value={createdInvitationLink}
+                  aria-label="Invitation link"
+                  onfocus={(event) => event.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  class="secondary small"
+                  onclick={() => void onCopyCreatedInvitation()}
+                >
+                  Copy link
+                </button>
+              </div>
+            </div>
+          {/if}
+          {#if invitationsError}
+            <p class="error small" role="alert">{invitationsError}</p>
+          {/if}
+          {#if invitationNotice}
+            <p class="muted small" role="status">{invitationNotice}</p>
+          {/if}
+        </section>
+
+        <section class="card settings-card settings-members">
+          <div class="settings-card-head">
+            <h3>
+              Invitations
+              <span class="count-pill">{invitations.length}</span>
+            </h3>
+            {#if invitationsLoading}
+              <span class="muted small">Loading…</span>
+            {/if}
+          </div>
+          {#if !invitationsLoading && invitations.length === 0}
+            <p class="settings-empty">No invitations yet.</p>
+          {:else if activeInvitations.length === 0}
+            <p class="settings-empty">No active invitations.</p>
+          {:else}
+            <details class="invitation-group">
+              <summary>
+                <span>Active invitations</span>
+                <span class="count-pill">{activeInvitations.length}</span>
+              </summary>
+              <ul class="invitation-list">
+                {#each activeInvitations as invitation (invitation.id)}
+                  <InvitationRow
+                    {invitation}
+                    status={invitationStatus(invitation)}
+                    archiving={archivingInvitationId === invitation.id}
+                    onCancel={onCancelInvitation}
+                    onArchive={onArchiveInvitation}
+                  />
+                {/each}
+              </ul>
+            </details>
+          {/if}
+          {#if pastInvitations.length > 0}
+            <details class="invitation-group">
+              <summary>
+                <span>Past invitations</span>
+                <span class="count-pill">{pastInvitations.length}</span>
+              </summary>
+              <ul class="invitation-list">
+                {#each pastInvitations as invitation (invitation.id)}
+                  <InvitationRow
+                    {invitation}
+                    status={invitationStatus(invitation)}
+                    archiving={archivingInvitationId === invitation.id}
+                    onCancel={onCancelInvitation}
+                    onArchive={onArchiveInvitation}
+                  />
+                {/each}
+              </ul>
+            </details>
+          {/if}
+        </section>
+
+        <section class="card settings-card settings-members">
+          <div class="settings-card-head">
+            <h3>
+              Members
+              <span class="count-pill">{managedUsers.length}</span>
+            </h3>
+            {#if usersLoading}
+              <span class="muted small">Loading…</span>
+            {/if}
+          </div>
+          {#if usersError}
+            <p class="error small">{usersError}</p>
+          {/if}
+          {#if !usersLoading && managedUsers.length === 0}
+            <p class="settings-empty">No members yet.</p>
+          {:else}
+            <ul class="user-list">
+              {#each settingsUsers as user (user.id)}
+                {@const isSelf = user.id === session?.user_id}
+                <li
+                  class="user-row"
+                  class:editing={editingUser?.id === user.id}
+                >
+                  <div class="user-main">
+                    <span
+                      class="user-avatar"
+                      style={`--avatar-color: ${avatarColor(user.id)}`}
+                      aria-hidden="true"
+                    >
+                      {userInitial(user)}
+                    </span>
+                    <div class="user-identity">
+                      <div class="user-name-line">
+                        <button
+                          type="button"
+                          class="inline-user-link user-name-link"
+                          onclick={() => onOpenUserProfile(user.id)}
+                        >
+                          {user.username}
+                        </button>
+                        {#if isSelf}
+                          <span class="you-pill">You</span>
+                        {/if}
+                        <span
+                          class="role-badge"
+                          class:admin={user.role === 'admin'}
+                        >
+                          {roleLabel(user.role)}
+                        </span>
+                      </div>
+                    </div>
+                    {#if editingUser?.id !== user.id}
+                      <div class="user-actions">
+                        <button
+                          class="secondary small button-with-icon"
+                          onclick={() => onStartUserEdit(user)}
+                        >
+                          <Icon name="pencil" />
+                          Edit
+                        </button>
+                        <button
+                          class="secondary small danger-text"
+                          onclick={() => onRemoveUser(user)}
+                          disabled={isSelf || managedUsers.length <= 1}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                  {#if editingUser && editingUser.id === user.id}
+                    <div class="user-edit">
+                      <div class="settings-form-grid">
+                        <label>
+                          Username
+                          <input bind:value={editingUser.username} />
+                        </label>
+                        <label>
+                          New password
+                          <input
+                            bind:value={editingUser.password}
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="Leave blank to keep"
+                          />
+                        </label>
+                        <label>
+                          Role
+                          <select
+                            bind:value={editingUser.role}
+                            disabled={isSelf}
+                          >
+                            {#each roleOptions as role (role.name)}
+                              <option value={role.name}>{role.name}</option>
+                            {/each}
+                          </select>
+                        </label>
+                      </div>
+                      <div class="user-actions">
+                        <button
+                          class="small"
+                          onclick={() => void onSaveUserEdit()}
+                          disabled={savingUser}
+                        >
+                          {savingUser ? 'Saving…' : 'Save changes'}
+                        </button>
+                        <button
+                          class="secondary small"
+                          onclick={onCancelUserEdit}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/if}
+    </div>
+  </section>

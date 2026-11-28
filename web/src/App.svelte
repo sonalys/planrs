@@ -17,7 +17,6 @@
     isNetworkError,
     listCachedDocumentIds,
     normalizeOfflinePagePolicy,
-    OFFLINE_DOCUMENT_LIMIT_OPTIONS,
     pendingDocumentUpdateCount,
     pruneSyncedOfflineDocuments,
     queuePropertyPatch,
@@ -57,16 +56,11 @@
   } from './lib/router'
   import PropertyValueEditor from './lib/PropertyValueEditor.svelte'
   import PropertyValueDisplay from './lib/PropertyValueDisplay.svelte'
-  import FieldDropdown from './lib/FieldDropdown.svelte'
-  import Select from './lib/Select.svelte'
-  import PopupForm from './lib/PopupForm.svelte'
   import PageTitle from './lib/PageTitle.svelte'
   import Icon from './lib/Icon.svelte'
-  import ContextMenu from './lib/ContextMenu.svelte'
   import ShareDialog from './lib/ShareDialog.svelte'
   import RemoteTextSelection from './lib/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/sidebarMenus'
-  import SearchPicker from './lib/SearchPicker.svelte'
   import { createDraft, sameRecord } from './lib/draft.svelte'
   import PageToc from './lib/PageToc.svelte'
   import UserProfile from './lib/UserProfile.svelte'
@@ -83,7 +77,14 @@
   import PageMeta from './lib/PageMeta.svelte'
   import PageProperties from './lib/PageProperties.svelte'
   import PageSections from './lib/PageSections.svelte'
-  import type { ContextTarget } from './lib/contextTarget'
+  import ChecklistEntryEditorPanel from './lib/ChecklistEntryEditorPanel.svelte'
+  import TableColumnEditorPanel from './lib/TableColumnEditorPanel.svelte'
+  import TableCellSetupPanel from './lib/TableCellSetupPanel.svelte'
+  import ViewSourceEditorPanel from './lib/ViewSourceEditorPanel.svelte'
+  import SettingsPage from './lib/SettingsPage.svelte'
+  import DevToolsDrawer from './lib/DevToolsDrawer.svelte'
+  import AppContextMenu from './lib/AppContextMenu.svelte'
+  import { contextMenuTitle, type ContextTarget } from './lib/contextTarget'
   import type { ConfirmOptions } from './lib/confirm'
   import {
     createTable,
@@ -94,7 +95,7 @@
     type HeaderContext,
   } from '@tanstack/svelte-table'
   import { isRichTextEmpty, richTextToPlainText } from './lib/richText'
-  import { nextFolderDocumentIndex } from './lib/folderNavigation'
+  import { handleFolderDocumentKeydown } from './lib/folderNavigation'
   import {
     SECTION_COMMANDS,
     filterSectionCommands,
@@ -104,6 +105,8 @@
   import {
     replaceDirectoryUser,
     replaceManagedUser,
+    validUsername,
+    type UserEditState,
   } from './lib/users'
   import {
     documentId,
@@ -115,7 +118,6 @@
     newColumnId,
     newLocalRowId,
     newSectionId,
-    tryColumnId,
     tryDocumentId,
     tryFolderKey,
     tryTableRowKey,
@@ -131,6 +133,11 @@
     TableRowKey,
     UserId,
   } from './lib/ids'
+  import type {
+    TableCellSetupState,
+    TableColumnEditorState,
+    ViewSourceEditorState,
+  } from './lib/tableEditors'
   import {
     pageNameWithIcon,
     PAGE_SECTION_LABELS,
@@ -140,17 +147,12 @@
   import {
     selectAllScope,
     selectAllSelectionScope,
-    selectAllWithin,
     selectStartScope,
-    selectionOffsetWithin,
-    withoutRemoteOverlays,
   } from './lib/textSelection'
   import { installTouchDrag } from './lib/touchDrag'
   import {
     CELL_FOCUS_FIELD,
     collectAwarenessPresence,
-    MAX_SELECTION_CONTEXT,
-    MAX_SELECTION_TEXT,
     selectionField,
     type AwarenessPresence,
     type AwarenessSelection,
@@ -163,12 +165,18 @@
   } from './lib/documentAccess'
   import {
     buildSidebarRows,
+    copyFolderFilter,
     filterFoldersForSearch,
     findFolderByFilterKey,
     findFolderById,
     firstFolderWithFilter,
+    firstPageInTree,
+    folderRouteKey,
+    folderShareChain,
     folderTrail,
     resolveFolderTree,
+    sortPathsDescending,
+    topLevelFolderIds,
     type ResolvedFolder,
   } from './lib/folders'
   import {
@@ -180,6 +188,7 @@
     nextFolderKey,
     parseIndexTree,
     removeNodeAtPath,
+    removedFolderKeys,
     renameResolvedFolders,
     treeStructureKey,
     type IndexNode,
@@ -197,7 +206,6 @@
     renamePropertyKey,
     tableColumnType,
     INTERNAL_PROPERTY_KEYS,
-    PROPERTY_TYPES,
     STRUCTURAL_PROPERTY_KEYS,
     type PropertyType,
   } from './lib/properties'
@@ -216,7 +224,23 @@
     type PageReference,
   } from './lib/references'
   import { linkedDocumentIds } from './lib/offlineLinks'
-  import { positionFloatingPanel } from './lib/floatingPanel'
+  import type { ReferenceState } from './lib/referenceState'
+  import {
+    cellFocusKeyFromTarget,
+    flashTarget,
+    focusChecklistDraftLabel,
+    focusChecklistLabel,
+    focusElementForKey,
+    focusKeyFromTarget,
+    focusSectionTarget,
+    focusTableCell,
+    focusTableCellEditor,
+    focusTextSection,
+    isTextEntryTarget,
+    keepsSectionFocus,
+    scrollToTarget,
+    tableCellPositionFromTarget,
+  } from './lib/focusNavigation'
   import {
     adjacentTableCell,
     parseTableCellClipboard,
@@ -227,6 +251,7 @@
     tableCellClipboardHtml,
     tableCellClipboardText,
     tableCellConfig as linkedTableCellConfig,
+    tableCellEmptyValue,
     tableCellFocusKey,
     tableCellKey,
     tableCellNextValue,
@@ -234,27 +259,46 @@
     tableCellRedacted as linkedTableCellRedacted,
     tableCellReferenceDisplay,
     tableCellSelectionText,
+    tableCellValueFromHtml,
     tableCellValueUnchanged,
     tableDocValuesAfterSave,
     tableOwnedPageIds,
     tableRowBinding,
     serializeTableCellClipboard,
     type TableCellDirection,
-    type TableCellPosition,
   } from './lib/tableCells'
   import { avatarColor } from './lib/avatar'
+  import {
+    applySelectAllScope,
+    handleTextSelectAll,
+  } from './lib/selectAll'
+  import {
+    activeTextSelection,
+    type CollabTextSelection,
+  } from './lib/textSelectionState'
+  import {
+    readPageState,
+    withDocumentSocket,
+    withPageSocket,
+    writeTemplatePageSections,
+    writeTemplateProperties,
+  } from './lib/documentSockets'
+  import {
+    copyTextFallback,
+    readClipboardContents,
+    writeClipboardContents,
+  } from './lib/clipboard'
   import { createEmojiDrawer } from './lib/emojiDrawer.svelte'
   import {
+    activityName,
     displayValue,
-    formatBytes,
     formatTime,
-    logTone,
-    updateBytes,
   } from './lib/format'
   import {
     arrangeMoveOffset,
     arrangeSelectionOffset,
     nearestDropCenter,
+    pageSectionDropIndexAt,
     planSectionGroupMove,
     rowDropTargetAtY,
   } from './lib/arrange'
@@ -300,19 +344,17 @@
     mergeQueuedMutations,
   } from './lib/workspaceQueue'
   import {
-    SECTION_TYPES,
-    sectionTypeLabel,
     isChecklistView,
     isReferenceAnnotation,
-    SIMPLE_SECTION_TYPES,
-    type ActivityPerson,
     type DocumentActivity,
     type DocumentSummary,
+    type ModeKind,
     type SectionType,
     type HistoryEvent,
     type ReferenceAnnotation,
     type SimpleSectionType,
     type Snapshot,
+    type WatchedSection,
     type WhoAmI,
     type UserSummary,
     type UserDirectoryEntry,
@@ -344,30 +386,6 @@
   } from 'y-protocols/awareness'
   import * as Y from 'yjs'
 
-  type ModeKind = 'stream' | 'document' | 'sections'
-
-  interface WatchedSection {
-    id: number
-    present: boolean
-    value?: unknown
-  }
-
-  interface ReferenceState {
-    key: string
-    sourceSection: string
-    sourceIndex: number | null
-    targetId: DocumentId
-    sections: string[]
-    property: string | null
-    status: 'connecting' | 'live' | 'error' | 'closed'
-    value?: unknown
-    values?: Record<string, unknown>
-    present?: boolean
-    eventId?: number
-    error?: string
-    redacted?: boolean
-  }
-
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
 
@@ -381,10 +399,6 @@
 
   const PAGE_CONTENT_TYPE = 'page'
   const INDEX_CONTENT_TYPE = 'workspace-index'
-  const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
-    value: type,
-    label: type,
-  }))
   const INDEX_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     title: 'string',
     tree: 'string',
@@ -645,57 +659,21 @@
   let userDirectory = $state<UserDirectoryEntry[]>(
     readJson<UserDirectoryEntry[]>('users', []),
   )
-  let settingsUsers = $derived(
-    [...managedUsers].sort((left, right) => {
-      const leftSelf = left.id === session?.user_id
-      const rightSelf = right.id === session?.user_id
-      if (leftSelf !== rightSelf) return leftSelf ? -1 : 1
-      return left.username.localeCompare(right.username)
-    }),
-  )
   let usersLoading = $state(false)
   let usersError = $state('')
   let roles = $state<RoleSummary[]>([])
-  let roleOptions = $derived.by(() => {
-    // Keep the built-in roles selectable even before the role list loads, and
-    // merge custom roles from the server without duplicating admin/member.
-    const merged = new Map<string, RoleSummary>([
-      ['admin', { name: 'admin', is_admin: true }],
-      ['member', { name: 'member', is_admin: false }],
-    ])
-    for (const role of roles) merged.set(role.name, role)
-    return [...merged.values()].sort((left, right) => {
-      if (left.is_admin !== right.is_admin) return left.is_admin ? -1 : 1
-      return left.name.localeCompare(right.name)
-    })
-  })
   let inviteRoleDraft = $state('member')
   let inviteUsernameDraft = $state('')
   let pinInviteUsername = $state(false)
   let creatingInvitation = $state(false)
   let invitations = $state<InvitationSummary[]>([])
-  let activeInvitations = $derived(
-    invitations.filter(
-      (invitation) => invitationStatus(invitation) === 'Active',
-    ),
-  )
-  let pastInvitations = $derived(
-    invitations.filter(
-      (invitation) => invitationStatus(invitation) !== 'Active',
-    ),
-  )
   let invitationsLoading = $state(false)
   let invitationsError = $state('')
   let invitationNotice = $state('')
   let archivingInvitationId = $state<string | null>(null)
   let createdInvitation = $state<CreatedInvitation | null>(null)
   let createdInvitationLink = $state('')
-  let editingUser = $state<{
-    id: UserId
-    username: string
-    password: string
-    role: string
-  } | null>(null)
+  let editingUser = $state<UserEditState | null>(null)
   let savingUser = $state(false)
   let profileUsername = $state('')
   let profileError = $state('')
@@ -1093,28 +1071,8 @@
     value: unknown
     at: number
   } | null = null
-  let tableColumnEditor = $state<{
-    mode: 'new' | 'edit'
-    columnId: ColumnId | null
-    anchor: string
-    name: string
-    type: PropertyType
-    insertIndex: number | null
-    error: string
-  } | null>(null)
-  let tableCellSetup = $state<{
-    rowRef: TableRowKey
-    columnId: ColumnId
-    anchor: string
-    docId: DocumentId | null
-    loading: boolean
-    fields: Array<{ path: string; label: string; type: string }>
-    path: string
-    newPropertyOpen: boolean
-    newPropertyName: string
-    newPropertyType: PropertyType
-    error: string
-  } | null>(null)
+  let tableColumnEditor = $state<TableColumnEditorState | null>(null)
+  let tableCellSetup = $state<TableCellSetupState | null>(null)
   let tableColumnDrag = $state<ColumnId | null>(null)
   let tableColumnDrop = $state<{
     columnId: ColumnId
@@ -1130,15 +1088,7 @@
   let viewTableError = $state('')
   let viewTableSocket: DocumentSocket | null = null
   let viewTableDocument: WasmCrdtDocument | null = null
-  let viewSourceEditor = $state<{
-    anchor: string
-    docId: DocumentId | null
-    section: 'checklist' | 'table'
-    availableSections: Array<'checklist' | 'table'>
-    loading: boolean
-    loadingSections: boolean
-    error: string
-  } | null>(null)
+  let viewSourceEditor = $state<ViewSourceEditorState | null>(null)
   const ownedTablePages = new Set<DocumentId>()
   // Pages created only to back table rows keep normal value rendering. Every
   // field pulled from any other page renders as a reference to that page.
@@ -1562,163 +1512,6 @@
     if (pageCanWrite) return true
     showWarning('You have read-only access to this page.')
     return false
-  }
-
-  function copyTextFallback(text: string): void {
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.setAttribute('readonly', '')
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    const copied = document.execCommand('copy')
-    textarea.remove()
-    if (!copied) throw new Error('Copy failed')
-  }
-
-  function copyRichFallback(html: string): void {
-    const host = document.createElement('div')
-    host.contentEditable = 'true'
-    host.style.position = 'fixed'
-    host.style.top = '0'
-    host.style.left = '-10000px'
-    host.innerHTML = html
-    document.body.appendChild(host)
-    const selection = window.getSelection()
-    const previous =
-      selection && selection.rangeCount > 0
-        ? selection.getRangeAt(0).cloneRange()
-        : null
-    const range = document.createRange()
-    range.selectNodeContents(host)
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-    const copied = document.execCommand('copy')
-    selection?.removeAllRanges()
-    if (previous) selection?.addRange(previous)
-    host.remove()
-    if (!copied) throw new Error('Copy failed')
-  }
-
-  interface ClipboardContents {
-    text: string
-    html?: string
-    custom?: Record<string, string>
-  }
-
-  interface ClipboardReadResult {
-    text: string
-    html: string
-    custom: Record<string, string>
-  }
-
-  function clipboardItemEntries(
-    contents: ClipboardContents,
-    includeCustom: boolean,
-  ): Record<string, Blob> {
-    const entries: Record<string, Blob> = {
-      'text/plain': new Blob([contents.text], { type: 'text/plain' }),
-    }
-    if (contents.html) {
-      entries['text/html'] = new Blob([contents.html], { type: 'text/html' })
-    }
-    if (includeCustom) {
-      for (const [type, value] of Object.entries(contents.custom ?? {})) {
-        entries[type] = new Blob([value], { type })
-      }
-    }
-    return entries
-  }
-
-  async function writeClipboardContents(
-    contents: ClipboardContents,
-  ): Promise<boolean> {
-    const hasCustom = Object.keys(contents.custom ?? {}).length > 0
-    try {
-      if (
-        (contents.html || hasCustom) &&
-        navigator.clipboard?.write &&
-        typeof ClipboardItem !== 'undefined'
-      ) {
-        try {
-          await navigator.clipboard.write([
-            new ClipboardItem(clipboardItemEntries(contents, true)),
-          ])
-        } catch (error) {
-          if (!hasCustom) throw error
-          // Some browsers reject unknown MIME types. Keep the standard
-          // flavours and fall back to the in-memory cell snapshot.
-          await navigator.clipboard.write([
-            new ClipboardItem(clipboardItemEntries(contents, false)),
-          ])
-        }
-        return true
-      }
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(contents.text)
-        return true
-      }
-    } catch {
-      // Fall through to the legacy path when the async clipboard API is
-      // unavailable or denied.
-    }
-    try {
-      if (contents.html) copyRichFallback(contents.html)
-      else copyTextFallback(contents.text)
-      return true
-    } catch {
-      editorError = 'Could not copy the cell value.'
-      return false
-    }
-  }
-
-  async function readClipboardContents(): Promise<ClipboardReadResult | null> {
-    const clipboard = navigator.clipboard
-    if (clipboard?.read) {
-      try {
-        const items = await clipboard.read()
-        for (const item of items) {
-          const result: ClipboardReadResult = {
-            text: '',
-            html: '',
-            custom: {},
-          }
-          for (const type of item.types) {
-            const custom = type.startsWith('application/x-planrs')
-            if (!type.startsWith('text/') && !custom) continue
-            try {
-              const text = await (await item.getType(type)).text()
-              if (type === 'text/plain') result.text = text
-              else if (type === 'text/html') result.html = text
-              else result.custom[type] = text
-            } catch {
-              // Ignore flavours the browser cannot materialize.
-            }
-          }
-          if (
-            result.text !== '' ||
-            result.html !== '' ||
-            Object.keys(result.custom).length > 0
-          ) {
-            return result
-          }
-        }
-        // The clipboard was readable but held no text-like content. Do not
-        // fall back to a stale in-memory snapshot in that case.
-        return { text: '', html: '', custom: {} }
-      } catch {
-        // Permission denied or unavailable; try the text-only read below.
-      }
-    }
-    if (clipboard?.readText) {
-      try {
-        return { text: await clipboard.readText(), html: '', custom: {} }
-      } catch {
-        // Clipboard access is blocked.
-      }
-    }
-    return null
   }
 
   async function copyLinkHash(hash: string, label: string): Promise<void> {
@@ -2960,24 +2753,6 @@
     return true
   }
 
-  function focusSectionTarget(target: HTMLElement, direction: -1 | 1): void {
-    target.focus()
-    if (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement
-    ) {
-      const position = direction < 0 ? target.value.length : 0
-      target.setSelectionRange(position, position)
-    } else if (target.isContentEditable) {
-      const range = document.createRange()
-      range.selectNodeContents(target)
-      range.collapse(direction > 0)
-      const selection = window.getSelection()
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-    }
-  }
-
   function focusAdjacentChecklistEntry(
     item: ChecklistItemState,
     direction: -1 | 1,
@@ -3267,65 +3042,6 @@
     })
   })
 
-  function handleFolderDocumentKeydown(
-    event: KeyboardEvent,
-    index: number,
-  ): void {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-    const buttons = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '.folder-document-list .folder-document',
-      ),
-    )
-    if (buttons.length === 0) return
-    event.preventDefault()
-    const offset = event.key === 'ArrowDown' ? 1 : -1
-    const next = nextFolderDocumentIndex(index, buttons.length, offset)
-    if (next >= 0) buttons[next]?.focus()
-  }
-
-  function focusOnMount(node: HTMLElement): void {
-    node.focus()
-  }
-
-  function floatChecklistEntryPanel(node: HTMLElement) {
-    return positionFloatingPanel(
-      node,
-      () => {
-        const key = checklistEntryEditor?.key
-        if (!key) return null
-        return document.querySelector<HTMLElement>(
-          `[data-checklist-key="${CSS.escape(key)}"]`,
-        )
-      },
-      { width: 'anchor' },
-    )
-  }
-
-  function floatAnchoredPanel(node: HTMLElement, anchorSelector: string) {
-    let selector = anchorSelector
-    const panel = positionFloatingPanel(node, () =>
-      document.querySelector<HTMLElement>(selector),
-    )
-    return {
-      update(next: string) {
-        selector = next
-        panel.refresh()
-      },
-      destroy() {
-        panel.destroy()
-      },
-    }
-  }
-
-  function folderRouteKey(folder: ResolvedFolder | null): FolderKey | null {
-    if (!folder) return null
-    const key = folder.filter.folder
-    return tryFolderKey(
-      typeof key === 'string' && key.trim() !== '' ? key : `node~${folder.id}`,
-    )
-  }
-
   function findFolderByRouteKey(key: string): ResolvedFolder | null {
     if (key.startsWith('node~')) {
       return findFolderById(pageTree, key.slice('node~'.length))
@@ -3373,103 +3089,17 @@
     cacheRoute(hash)
   }
 
-  function focusKeyFromTarget(target: EventTarget | null): string | null {
-    if (!(target instanceof Element)) return null
-    const element = target.closest<HTMLElement>('[data-focus-key]')
-    return element?.dataset.focusKey ?? null
-  }
-
   /**
    * Resolve the table cell behind a focus target. The identity is built from
    * the row and column UUIDs, never their current order, so deep links and
    * awareness markers follow the logical cell when the table is reordered.
    */
-  function tableCellPositionFromTarget(
-    target: EventTarget | null,
-    includeEditor = false,
-  ): TableCellPosition | null {
-    if (!(target instanceof Element)) return null
-    const cell = target.closest<HTMLElement>('[data-table-cell]')
-    if (!cell) return null
-    if (!includeEditor && target.closest('.table-cell-editor')) return null
-    const rowRef = tryTableRowKey(cell.dataset.tableRowRef)
-    const columnId = tryColumnId(cell.dataset.tableColumnId)
-    if (!rowRef || !columnId) return null
-    return { rowRef, columnId }
-  }
 
   /**
    * Cell focus is reported separately from text selections. While a cell's
    * editor has focus, the normal caret/selection awareness represents it
    * instead.
    */
-  function cellFocusKeyFromTarget(target: EventTarget | null): string | null {
-    const position = tableCellPositionFromTarget(target)
-    return position ? tableCellKey(position.rowRef, position.columnId) : null
-  }
-
-  function keepsSectionFocus(target: EventTarget | null): boolean {
-    if (!(target instanceof Element)) return false
-    return Boolean(
-      target.closest(
-        '[data-focus-key], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
-      ),
-    )
-  }
-
-  function focusElementForKey(key: string): HTMLElement | null {
-    if (key === 'title') {
-      return document.querySelector<HTMLElement>('.page-title-input')
-    }
-    const cellPosition = parseTableCellFocusKey(key)
-    if (cellPosition) {
-      return document.querySelector<HTMLElement>(
-        `[data-table-cell="${CSS.escape(
-          tableCellKey(cellPosition.rowRef, cellPosition.columnId),
-        )}"]`,
-      )
-    }
-    const wrapper = document.querySelector<HTMLElement>(
-      `[data-focus-key="${CSS.escape(key)}"]`,
-    )
-    if (!wrapper) return null
-    return (
-      wrapper.querySelector<HTMLElement>(
-        '.rich-text-content, .heading-input',
-      ) ?? wrapper
-    )
-  }
-
-  const flashTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
-
-  function flashTarget(element: HTMLElement): void {
-    const existing = flashTimers.get(element)
-    if (existing) clearTimeout(existing)
-    element.classList.remove('section-target-flash')
-    void element.offsetWidth
-    element.classList.add('section-target-flash')
-    flashTimers.set(
-      element,
-      setTimeout(() => {
-        element.classList.remove('section-target-flash')
-        flashTimers.delete(element)
-      }, 1600),
-    )
-  }
-
-  function scrollToTarget(element: HTMLElement): void {
-    const host = document.querySelector<HTMLElement>('.main')
-    if (!host) {
-      element.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      return
-    }
-    const top =
-      element.getBoundingClientRect().top -
-      host.getBoundingClientRect().top +
-      host.scrollTop -
-      82
-    host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-  }
 
   function restoreFocusKey(
     key: string | null,
@@ -3543,115 +3173,6 @@
       CELL_FOCUS_FIELD,
       key ? { key } : null,
     )
-  }
-
-  interface CollabTextSelection {
-    key: string
-    anchor: number
-    head: number
-    text: string
-    prefix: string
-    suffix: string
-  }
-
-  function selectionContext(
-    value: string,
-    start: number,
-    end: number,
-  ): { prefix: string; suffix: string } {
-    return {
-      prefix: value.slice(
-        Math.max(0, start - MAX_SELECTION_CONTEXT),
-        start,
-      ),
-      suffix: value.slice(end, end + MAX_SELECTION_CONTEXT),
-    }
-  }
-
-  function selectionHolder(node: Node | null): HTMLElement | null {
-    const element =
-      node instanceof Element ? node : (node?.parentElement ?? null)
-    return element?.closest<HTMLElement>('[data-selection-key]') ?? null
-  }
-
-  function privateSelectionHolder(holder: HTMLElement): boolean {
-    return (
-      holder.matches('.table-cell') ||
-      holder.dataset.selectionPrivate === 'true'
-    )
-  }
-
-
-  function activeInputSelection(): CollabTextSelection | null {
-    const active = document.activeElement
-    if (
-      !(active instanceof HTMLInputElement) &&
-      !(active instanceof HTMLTextAreaElement)
-    ) {
-      return null
-    }
-    const holder = selectionHolder(active)
-    const key = holder?.dataset.selectionKey
-    const start = active.selectionStart
-    const end = active.selectionEnd
-    if (!key || !holder || start === null || end === null) return null
-    const backward = active.selectionDirection === 'backward'
-    const from = Math.min(start, end)
-    const to = Math.max(start, end)
-    // Table cells and linked checklist labels may belong to a source page the
-    // receiver cannot read. Publish offsets only; readers map them onto their
-    // own readable copy.
-    const privateText = privateSelectionHolder(holder)
-    return {
-      key,
-      anchor: backward ? end : start,
-      head: backward ? start : end,
-      text: privateText
-        ? ''
-        : active.value.slice(from, to).slice(0, MAX_SELECTION_TEXT),
-      ...(privateText
-        ? { prefix: '', suffix: '' }
-        : selectionContext(active.value, from, to)),
-    }
-  }
-
-  function activeDomSelection(): CollabTextSelection | null {
-    const selection = window.getSelection()
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-      return null
-    }
-    const anchorNode = selection.anchorNode
-    const focusNode = selection.focusNode
-    if (!anchorNode || !focusNode) return null
-    const holder = selectionHolder(anchorNode)
-    const key = holder?.dataset.selectionKey
-    if (!holder || !key || !holder.contains(focusNode)) return null
-    const anchor = selectionOffsetWithin(
-      holder,
-      anchorNode,
-      selection.anchorOffset,
-    )
-    const head = selectionOffsetWithin(holder, focusNode, selection.focusOffset)
-    if (anchor === null || head === null) return null
-    const from = Math.min(anchor, head)
-    const to = Math.max(anchor, head)
-    const value = withoutRemoteOverlays(holder).textContent ?? ''
-    const privateText = privateSelectionHolder(holder)
-    return {
-      key,
-      anchor,
-      head,
-      text: privateText
-        ? ''
-        : value.slice(from, to).slice(0, MAX_SELECTION_TEXT),
-      ...(privateText
-        ? { prefix: '', suffix: '' }
-        : selectionContext(value, from, to)),
-    }
-  }
-
-  function activeTextSelection(): CollabTextSelection | null {
-    return activeInputSelection() ?? activeDomSelection()
   }
 
   function publishCollabSelection(next: CollabTextSelection | null): void {
@@ -3994,15 +3515,6 @@
     }, 300)
   })
 
-  function firstPageInTree(folders: ResolvedFolder[]): DocumentSummary | null {
-    for (const folder of folders) {
-      if (folder.pages.length > 0) return folder.pages[0]
-      const found = firstPageInTree(folder.children)
-      if (found) return found
-    }
-    return null
-  }
-
   function subscriptionMode(kind: ModeKind): SubscriptionMode {
     if (kind === 'stream') return { kind: 'stream' }
     if (kind === 'sections') {
@@ -4120,12 +3632,6 @@
     focusedSections = presence.focused
     remoteCellFocus = presence.cells
     remoteSelections = presence.selections
-  }
-
-  function activityName(person: ActivityPerson | null | undefined): string {
-    if (!person) return 'Unknown'
-    if (person.id === '*') return 'Guest'
-    return person.username?.trim() || `User ${person.id.slice(0, 6)}`
   }
 
   $effect(() => {
@@ -5076,22 +4582,6 @@
     }
   }
 
-  function focusChecklistDraftLabel(): boolean {
-    const editor = document.querySelector<HTMLElement>(
-      '[data-focus-key="checklist:draft"] .rich-text-content',
-    )
-    if (!editor) return false
-    if (document.activeElement === editor) return true
-    editor.focus()
-    const range = document.createRange()
-    range.selectNodeContents(editor)
-    range.collapse(false)
-    const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-    return true
-  }
-
   async function commitChecklistDraft(html: string): Promise<void> {
     const draft = checklistDraft
     if (!draft || draft.creating) return
@@ -5134,21 +4624,6 @@
       draft.creating = false
       editorError = errorText(error)
     }
-  }
-
-  function focusChecklistLabel(targetId: DocumentId): boolean {
-    const editor = document.querySelector<HTMLElement>(
-      `[data-focus-key="checklist:${CSS.escape(targetId)}"] .rich-text-content`,
-    )
-    if (!editor) return false
-    editor.focus()
-    const range = document.createRange()
-    range.selectNodeContents(editor)
-    range.collapse(false)
-    const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-    return true
   }
 
   function openEditChecklistEntryEditor(item: ChecklistItemState): void {
@@ -5524,25 +4999,6 @@
     )
   }
 
-  function focusTableCellEditor(rowRef: TableRowKey, columnId: ColumnId): void {
-    const cell = document.querySelector<HTMLElement>(
-      `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
-    )
-    const editor = cell?.querySelector<HTMLElement>('.table-cell-editor')
-    const field = editor?.querySelector<HTMLElement>(
-      'textarea, input:not([type="hidden"]), select',
-    )
-    if (!field) return
-    field.focus()
-    if (
-      field instanceof HTMLInputElement ||
-      field instanceof HTMLTextAreaElement
-    ) {
-      const position = field.value.length
-      field.setSelectionRange(position, position)
-    }
-  }
-
   function finishTableCellEdit(restoreFocus = false): void {
     const edit = tableCellEdit
     tableCellEdit = null
@@ -5559,16 +5015,6 @@
     direction: -1 | 1,
   ): void {
     moveTableCellFocus(rowRef, column, direction < 0 ? 'up' : 'down')
-  }
-
-  function focusTableCell(rowRef: TableRowKey, columnId: ColumnId): boolean {
-    const element = document.querySelector<HTMLElement>(
-      `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
-    )
-    if (!element) return false
-    element.focus()
-    element.scrollIntoView?.({ block: 'nearest' })
-    return true
   }
 
   function moveTableCellFocus(
@@ -5729,12 +5175,6 @@
     }
   }
 
-  function tableCellEmptyValue(value: unknown): unknown {
-    const type = propertyEntry(value).type
-    if (type === 'integer' || type === 'float') return { type, value: null }
-    return defaultTablePropertyValue(type)
-  }
-
   function tableCellCopyText(
     rowRef: TableRowKey,
     column: TableColumnConfig,
@@ -5778,7 +5218,7 @@
     const text = tableCellCopyText(rowRef, column)
     const html = tableCellCopyHtml(rowRef, column)
     tableCellClipboardSnapshot = { text, html, value, at: Date.now() }
-    return writeClipboardContents({
+    const copied = await writeClipboardContents({
       text,
       html,
       custom:
@@ -5788,6 +5228,8 @@
               [TABLE_CELL_CLIPBOARD_MIME]: serializeTableCellClipboard(value),
             },
     })
+    if (!copied) editorError = 'Could not copy the cell value.'
+    return copied
   }
 
   async function copyTableCellValue(
@@ -5795,23 +5237,6 @@
     column: TableColumnConfig,
   ): Promise<void> {
     await writeTableCellClipboard(rowRef, column)
-  }
-
-  function tableCellValueFromHtml(html: string): unknown | undefined {
-    if (html.trim() === '') return undefined
-    const container = document.createElement('div')
-    container.innerHTML = html
-    const reference = container.querySelector('[data-doc-ref]')
-    if (reference) {
-      const id = tryDocumentId(reference.getAttribute('data-doc-ref'))
-      if (id) return { type: 'reference', value: { $ref: id } }
-    }
-    const mention = container.querySelector('[data-user-id]')
-    if (mention) {
-      const id = tryUserId(mention.getAttribute('data-user-id'))
-      if (id) return { type: 'user', value: { $user: id } }
-    }
-    return undefined
   }
 
   async function pasteTableCellValue(
@@ -8186,20 +7611,6 @@
     void focusTextSection(id)
   }
 
-  async function focusTextSection(id: string, attempt = 0): Promise<void> {
-    await tick()
-    const element = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(id)}"] .rich-text-content`,
-    )
-    if (element) {
-      element.focus()
-      return
-    }
-    if (attempt < 20) {
-      setTimeout(() => void focusTextSection(id, attempt + 1), 50)
-    }
-  }
-
   async function persistSection(id: string, html: string): Promise<void> {
     const value = isRichTextEmpty(html) ? '' : html
     const section = findPageSection(id)
@@ -8615,11 +8026,6 @@
     )
       ? { index }
       : null
-  }
-
-  function pageSectionDropIndexAt(event: DragEvent, index: number): number {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    return event.clientY > rect.top + rect.height / 2 ? index + 1 : index
   }
 
   function dragOverPageSectionBody(event: DragEvent, index: number): void {
@@ -9898,34 +9304,10 @@
     })
   }
 
-  function contextMenuTitle(target: ContextTarget): string {
-    // A single page or folder is already identified by the row that opened the
-    // menu, so repeating its name as a menu heading is just noise.
-    if (target.kind === 'page' || target.kind === 'folder') return ''
-    if (target.kind === 'offline-page') return 'Offline cache'
-    if (target.kind === 'pages') {
-      return `${target.pageIds.length} pages selected`
-    }
-    if (target.kind === 'folders') {
-      return `${target.folderIds.length} folders selected`
-    }
-    return 'Pages'
-  }
-
   /**
    * Folder keys covered by removed subtrees, minus any key still present in
    * the saved tree. Duplicated filters elsewhere in the tree keep their key.
    */
-  function removedFolderKeys(
-    removed: IndexNode[],
-    tree: IndexTree,
-  ): FolderKey[] {
-    const remaining = new Set(collectFolderKeys(tree.nodes))
-    return [...new Set(removed.flatMap((node) => collectFolderKeys([node])))]
-      .filter((key) => !remaining.has(key))
-      .map((key) => tryFolderKey(key))
-      .filter((key): key is FolderKey => key !== null)
-  }
 
   /**
    * Remove server relation rows and local relation caches for folders that no
@@ -10361,22 +9743,8 @@
     }
   }
 
-  function userInitial(user: UserSummary): string {
-    const name = user.username.trim()
-    return (name.slice(0, 1) || '?').toUpperCase()
-  }
-
-  function roleLabel(role: string): string {
-    const label = role.trim()
-    return label === '' ? 'Member' : label.charAt(0).toUpperCase() + label.slice(1)
-  }
-
   const USERNAME_RULE =
     'Use only letters, numbers, hyphens, and underscores'
-
-  function validUsername(value: string): boolean {
-    return /^[A-Za-z0-9_-]+$/.test(value)
-  }
 
   function setManagedUsers(next: UserSummary[]): void {
     managedUsers = next
@@ -10537,13 +9905,6 @@
     } catch {
       invitationsError = 'Could not copy the link. Select it and copy manually.'
     }
-  }
-
-  function invitationStatus(invitation: InvitationSummary): string {
-    if (invitation.used_at) return 'Used'
-    if (invitation.revoked_at) return 'Cancelled'
-    if (Date.parse(invitation.expires_at) <= Date.now()) return 'Expired'
-    return 'Active'
   }
 
   function cancelInvitation(invitation: InvitationSummary): void {
@@ -10755,25 +10116,6 @@
   }
 
   /** Folder keys from the nearest parent up to the workspace root. */
-  function folderShareChain(
-    start: string,
-    includeStart: boolean,
-  ): FolderKey[] {
-    const chain: FolderKey[] = []
-    let current = start.trim().replace(/^\/+|\/+$/g, '')
-    let first = true
-    while (current !== '') {
-      if (includeStart || !first) {
-        const key = tryFolderKey(current)
-        if (key) chain.push(key)
-      }
-      first = false
-      const index = current.lastIndexOf('/')
-      if (index < 0) break
-      current = current.slice(0, index)
-    }
-    return chain
-  }
 
   async function loadInheritedAccess(target: {
     kind: 'document' | 'folder'
@@ -11119,29 +10461,6 @@
       .map((row) => row.folder.id)
   }
 
-  function topLevelFolderIds(ids: string[]): string[] {
-    const unique = [...new Set(ids)]
-    return unique.filter(
-      (id) =>
-        !unique.some(
-          (other) => other !== id && id.startsWith(`${other}.`),
-        ),
-    )
-  }
-
-  function sortPathsDescending(ids: string[]): string[] {
-    return [...ids].sort((left, right) => {
-      const a = left.split('.').map(Number)
-      const b = right.split('.').map(Number)
-      const length = Math.max(a.length, b.length)
-      for (let index = 0; index < length; index += 1) {
-        const difference = (b[index] ?? -1) - (a[index] ?? -1)
-        if (difference !== 0) return difference
-      }
-      return 0
-    })
-  }
-
   function toggleFolderSelection(id: string): void {
     selectedFolderIds = selectedFolderIds.includes(id)
       ? selectedFolderIds.filter((folderId) => folderId !== id)
@@ -11214,51 +10533,12 @@
     selectAllItems()
   }
 
-  function isTextEntryTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof Element)) return false
-    const input = target.closest('input')
-    if (input instanceof HTMLInputElement) {
-      // Checkboxes and radios have no text of their own; Ctrl+A on one should
-      // fall through to the checklist entry that contains it.
-      return input.type !== 'checkbox' && input.type !== 'radio'
-    }
-    return (
-      target.closest('textarea, [contenteditable="true"]') !== null
-    )
-  }
-
-  function applySelectAllScope(
-    scope: ReturnType<typeof selectAllScope>,
-  ): void {
-    if (!scope) return
-    if (scope.editor) {
-      scope.editor.focus()
-      scope.editor.dispatchEvent(
-        new Event('planrs-select-all', { bubbles: true }),
-      )
-      return
-    }
-    selectAllWithin(scope.rangeRoot)
-  }
-
   /**
    * Keep Ctrl/Cmd+A local to the block under the caret. Cells, checklist
    * entries, and text sections contain their own text, so select just that
    * content instead of the whole page. Mouse drags are untouched, which keeps
    * cross-section and heading selections working.
    */
-  function handleTextSelectAll(event: KeyboardEvent): void {
-    if (!(event.metaKey || event.ctrlKey)) return
-    if (event.altKey || event.shiftKey) return
-    if (event.key.toLowerCase() !== 'a') return
-    const target = event.target
-    if (!(target instanceof Element)) return
-    if (isTextEntryTarget(target)) return
-    const scope = selectAllScope(target)
-    if (!scope) return
-    event.preventDefault()
-    applySelectAllScope(scope)
-  }
 
   /**
    * Mobile browsers expose "Select all" in the long-press menu with no
@@ -11418,16 +10698,6 @@
     openContextMenu(event, { kind: 'page', pageId, folderId })
   }
 
-  async function readPageState(id: DocumentId): Promise<Uint8Array> {
-    const sourceSocket = new DocumentSocket(id, { kind: 'stream' }, {})
-    sourceSocket.connect()
-    try {
-      return await sourceSocket.waitForInitial(15_000)
-    } finally {
-      sourceSocket.close()
-    }
-  }
-
   async function duplicatePage(
     id: DocumentId,
     propertiesOverride?: Record<string, unknown>,
@@ -11519,18 +10789,6 @@
     } finally {
       bulkBusy = false
     }
-  }
-
-  function copyFolderFilter(
-    sourceFilter: Record<string, string>,
-    targetFilter: Record<string, string>,
-  ): Record<string, unknown> {
-    const properties: Record<string, unknown> = {}
-    for (const key of Object.keys(sourceFilter)) {
-      if (!(key in targetFilter)) properties[key] = null
-    }
-    Object.assign(properties, targetFilter)
-    return properties
   }
 
   async function cloneFolderSubtree(
@@ -11836,58 +11094,6 @@
   ): void {
     const update = document.setSection(section, JSON.stringify(value))
     if (update.length > 0) pageSocket.sendUpdate(update)
-  }
-
-  function writeTemplateProperties(
-    document: WasmCrdtDocument,
-    pageSocket: DocumentSocket,
-    properties: Record<string, unknown>,
-  ): void {
-    for (const [name, value] of Object.entries(properties)) {
-      const update = document.setProperty(name, JSON.stringify(value))
-      if (update.length > 0) pageSocket.sendUpdate(update)
-    }
-  }
-
-  function writeTemplatePageSections(
-    document: WasmCrdtDocument,
-    pageSocket: DocumentSocket,
-    sections: PageSectionEntry[],
-  ): void {
-    const update = document.setPageSections(JSON.stringify(sections))
-    if (update.length > 0) pageSocket.sendUpdate(update)
-  }
-
-  async function withDocumentSocket(
-    id: DocumentId,
-    action: (
-      document: WasmCrdtDocument,
-      pageSocket: DocumentSocket,
-    ) => void | Promise<void>,
-    barrierSection?: string,
-  ): Promise<void> {
-    const pageSocket = new DocumentSocket(id, { kind: 'stream' }, {})
-    pageSocket.connect()
-    try {
-      const initial = await pageSocket.waitForInitial(30_000)
-      const document = new WasmCrdtDocument()
-      document.loadSnapshot(initial)
-      await action(document, pageSocket)
-      if (barrierSection) await pageSocket.requestSection(barrierSection)
-    } finally {
-      pageSocket.close()
-    }
-  }
-
-  async function withPageSocket(
-    id: DocumentId,
-    action: (
-      document: WasmCrdtDocument,
-      pageSocket: DocumentSocket,
-    ) => void | Promise<void>,
-    barrierSection = 'properties',
-  ): Promise<void> {
-    await withDocumentSocket(id, action, barrierSection)
   }
 
   async function createTemplatePage(
@@ -12742,119 +11948,24 @@
 
 {#snippet gripIcon()}<Icon name="grip" />{/snippet}
 
-{#snippet pencilIcon()}<Icon name="pencil" />{/snippet}
-
 {#snippet plusIcon()}<Icon name="plus" />{/snippet}
 
 {#snippet checklistEntryEditorPanel()}
   {#if checklistEntryEditor}
-    <PopupForm
-      class="check-entry-mapping"
-      ariaLabel="Checklist entry properties"
-      position={(node) => floatChecklistEntryPanel(node)}
+    <ChecklistEntryEditorPanel
+      editor={checklistEntryEditor}
+      pageOptions={checklistEntryPageOptions}
+      labelOptions={checklistEntryLabelOptions}
+      doneOptions={checklistEntryDoneOptions}
       unpublished={checklistEntryEditorUnpublished(checklistEntryEditor)}
+      canWriteTarget={canWriteReference}
       onclose={closeChecklistEntryEditor}
-    >
-      <SearchPicker
-        value={checklistEntryEditor.targetId}
-        options={checklistEntryPageOptions}
-        placeholder="Search pages…"
-        ariaLabel="Search pages"
-        onchange={(id) => chooseChecklistEntryPage(id as DocumentId)}
-      />
-      {#if checklistEntryEditor.targetId !== ''}
-        {#if checklistEntryEditor.loading}
-          <p class="muted small">Loading properties…</p>
-        {:else if checklistEntryEditor.fields.length === 0}
-          <p class="muted small">This page has no properties to use.</p>
-        {:else}
-          <label>
-            <span>Label</span>
-            <FieldDropdown
-              value={checklistEntryEditor.label}
-              options={checklistEntryLabelOptions}
-              placeholder="Choose a property…"
-              ariaLabel="Label property"
-              onchange={(value) => {
-                if (checklistEntryEditor) checklistEntryEditor.label = value
-              }}
-            />
-          </label>
-          <div class="checklist-page-field">
-            <span>Checked</span>
-            <div class="checklist-page-field-row">
-              <FieldDropdown
-                value={checklistEntryEditor.done}
-                options={checklistEntryDoneOptions}
-                placeholder="Choose a property…"
-                ariaLabel="Checked property"
-                onchange={(value) => {
-                  if (checklistEntryEditor) checklistEntryEditor.done = value
-                }}
-              />
-              {#if canWriteReference(checklistEntryEditor.targetId)}
-                <button
-                  type="button"
-                  class="secondary small"
-                  onclick={openChecklistEntryNewProperty}
-                >
-                  New
-                </button>
-              {/if}
-            </div>
-          </div>
-          {#if checklistEntryEditor.newPropertyOpen}
-            <div class="checklist-page-new-property">
-              <input
-                bind:value={checklistEntryEditor.newPropertyName}
-                placeholder="done"
-                aria-label="New boolean property name"
-                use:focusOnMount
-              />
-              <button
-                type="button"
-                class="small"
-                disabled={checklistEntryEditor.newPropertyName.trim() === ''}
-                onclick={() => void createChecklistEntryBooleanProperty()}
-              >
-                Create
-              </button>
-              <button
-                type="button"
-                class="secondary small"
-                onclick={closeChecklistEntryNewProperty}
-              >
-                Cancel
-              </button>
-            </div>
-          {/if}
-        {/if}
-        {#if checklistEntryEditor.error}
-          <p class="error small">{checklistEntryEditor.error}</p>
-        {/if}
-      {/if}
-      <div class="checklist-page-actions">
-        <button
-          type="button"
-          class="secondary small"
-          onclick={closeChecklistEntryEditor}
-        >
-          Cancel
-        </button>
-        {#if checklistEntryEditor.targetId !== ''}
-          <button
-            type="button"
-            class="small"
-            disabled={!checklistEntryEditor.label ||
-              !checklistEntryEditor.done ||
-              checklistEntryEditor.loading}
-            onclick={() => void saveChecklistEntryEditor()}
-          >
-            Save
-          </button>
-        {/if}
-      </div>
-    </PopupForm>
+      onChoosePage={chooseChecklistEntryPage}
+      onOpenNewProperty={openChecklistEntryNewProperty}
+      onCloseNewProperty={closeChecklistEntryNewProperty}
+      onCreateProperty={() => void createChecklistEntryBooleanProperty()}
+      onSave={() => void saveChecklistEntryEditor()}
+    />
   {/if}
 {/snippet}
 
@@ -13175,345 +12286,57 @@
 
 {#snippet tableColumnEditorPanel()}
   {#if tableColumnEditor}
-    <PopupForm
-      class="table-column-editor"
-      ariaLabel={tableColumnEditor.mode === 'edit'
-        ? 'Edit table column'
-        : 'New table column'}
-      position={(node) => floatAnchoredPanel(node, tableColumnEditor!.anchor)}
-      keepFocus={[tableColumnEditor!.anchor]}
+    <TableColumnEditorPanel
+      editor={tableColumnEditor}
       unpublished={tableColumnEditorUnpublished(tableColumnEditor)}
       onclose={closeTableColumnEditor}
-    >
-      <label class="checklist-page-field">
-        <span>Column name</span>
-        <input
-          bind:value={tableColumnEditor.name}
-          placeholder="Status"
-          aria-label="Column name"
-          use:focusOnMount
-        />
-      </label>
-      <label class="checklist-page-field">
-        <span>Type</span>
-        <Select
-          ariaLabel="Column type"
-          value={tableColumnEditor.type}
-          options={PROPERTY_TYPE_OPTIONS}
-          onchange={(value) => {
-            if (tableColumnEditor) {
-              tableColumnEditor.type = tableColumnType(value)
-            }
-          }}
-        />
-      </label>
-      {#if tableColumnEditor.error}
-        <p class="error small">{tableColumnEditor.error}</p>
-      {/if}
-      <div class="checklist-page-actions">
-        {#if tableColumnEditor.mode === 'edit'}
-          <button
-            type="button"
-            class="secondary small"
-            onclick={removeTableColumn}
-          >
-            Delete
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="secondary small"
-          onclick={closeTableColumnEditor}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="small"
-          disabled={tableColumnEditor.name.trim() === ''}
-          onclick={() => void saveTableColumn()}
-        >
-          {tableColumnEditor.mode === 'edit' ? 'Save' : 'Add column'}
-        </button>
-      </div>
-    </PopupForm>
+      onSave={() => void saveTableColumn()}
+      onRemove={removeTableColumn}
+    />
   {/if}
 {/snippet}
 
 {#snippet tableCellSetupPanel()}
   {#if tableCellSetup}
-    <PopupForm
-      class="table-cell-setup"
-      ariaLabel="Link a table cell value"
-      position={(node) => floatAnchoredPanel(node, tableCellSetup!.anchor)}
-      keepFocus={[
-        `[data-table-cell="${CSS.escape(
-          tableCellKey(tableCellSetup!.rowRef, tableCellSetup!.columnId),
-        )}"]`,
-      ]}
+    <TableCellSetupPanel
+      editor={tableCellSetup}
+      pageOptions={tableCellDocOptions}
+      fieldOptions={tableCellAttributeOptions}
+      linked={Boolean(
+        tableConfig.cells[
+          tableCellKey(tableCellSetup.rowRef, tableCellSetup.columnId)
+        ],
+      )}
       unpublished={tableCellSetupUnpublished(tableCellSetup)}
-      focusPanel
       onclose={closeTableCellSetup}
-    >
-      <SearchPicker
-        value={tableCellSetup.docId}
-        options={tableCellDocOptions}
-        placeholder="Search pages…"
-        ariaLabel="Search pages"
-        onchange={(id) => chooseTableCellDoc(id as DocumentId)}
-      />
-      {#if tableCellSetup.loading}
-        <p class="muted small">Loading properties…</p>
-      {:else}
-        <label class="checklist-page-field">
-          <span>Property</span>
-          <FieldDropdown
-            value={tableCellSetup.path}
-            options={tableCellAttributeOptions}
-            placeholder="Choose a property…"
-            ariaLabel="Cell property"
-            onchange={chooseTableCellProperty}
-          />
-        </label>
-        <div class="table-cell-setup-actions">
-          {#if isLocalTableRow(tableCellSetup.rowRef)}
-            <button
-              type="button"
-              class="secondary small"
-              onclick={() => void createTableRowPage()}
-            >
-              New page
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="secondary small"
-            disabled={tableCellSetup.docId === ''}
-            onclick={openTableCellNewProperty}
-          >
-            New property
-          </button>
-          {#if tableConfig.cells[
-            tableCellKey(tableCellSetup.rowRef, tableCellSetup.columnId)
-          ]}
-            <button
-              type="button"
-              class="secondary small"
-              onclick={() => void clearTableCellProperty()}
-            >
-              Unlink
-            </button>
-          {/if}
-        </div>
-      {/if}
-      {#if tableCellSetup.newPropertyOpen}
-        <div class="checklist-page-new-property">
-          <input
-            bind:value={tableCellSetup.newPropertyName}
-            placeholder="property"
-            aria-label="New property name"
-            use:focusOnMount
-          />
-          <Select
-            ariaLabel="New property type"
-            value={tableCellSetup.newPropertyType}
-            options={PROPERTY_TYPE_OPTIONS}
-            onchange={(value) => {
-              if (tableCellSetup) {
-                tableCellSetup.newPropertyType = value as PropertyType
-              }
-            }}
-          />
-          <button
-            type="button"
-            class="small"
-            disabled={tableCellSetup.newPropertyName.trim() === ''}
-            onclick={() => void createTableCellProperty()}
-          >
-            Create
-          </button>
-          <button
-            type="button"
-            class="secondary small"
-            onclick={closeTableCellNewProperty}
-          >
-            Cancel
-          </button>
-        </div>
-      {/if}
-      {#if tableCellSetup.error}
-        <p class="error small">{tableCellSetup.error}</p>
-      {/if}
-      <div class="checklist-page-actions">
-        <button
-          type="button"
-          class="secondary small"
-          onclick={closeTableCellSetup}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="small"
-          disabled={tableCellSetup.loading || tableCellSetup.docId === ''}
-          onclick={() => void linkTableCellProperty()}
-        >
-          {tableCellSetup.path === '' ? 'Link reference' : 'Link property'}
-        </button>
-      </div>
-    </PopupForm>
+      onChooseDoc={chooseTableCellDoc}
+      onChooseProperty={chooseTableCellProperty}
+      onCreateRowPage={() => void createTableRowPage()}
+      onOpenNewProperty={openTableCellNewProperty}
+      onClearProperty={() => void clearTableCellProperty()}
+      onCreateProperty={() => void createTableCellProperty()}
+      onCloseNewProperty={closeTableCellNewProperty}
+      onLink={() => void linkTableCellProperty()}
+    />
   {/if}
 {/snippet}
 
 {#snippet viewSourceEditorPanel()}
   {#if viewSourceEditor}
-    <PopupForm
-      class="table-cell-setup"
-      ariaLabel="Link view source"
-      position={(node) => floatAnchoredPanel(node, viewSourceEditor!.anchor)}
-      keepFocus={[viewSourceEditor!.anchor]}
+    <ViewSourceEditorPanel
+      editor={viewSourceEditor}
+      pageOptions={viewSourcePageOptions}
+      showUnlink={viewSourceId !== ''}
       unpublished={viewSourceEditorUnpublished(viewSourceEditor)}
       onclose={() => (viewSourceEditor = null)}
-    >
-      <label class="checklist-page-field">
-        <span>Source document</span>
-        <SearchPicker
-          value={viewSourceEditor.docId}
-          options={viewSourcePageOptions}
-          placeholder="Search pages…"
-          ariaLabel="Search view source pages"
-          onchange={(id) => {
-            if (!viewSourceEditor) return
-            viewSourceEditor.docId = id as DocumentId
-            viewSourceEditor.error = ''
-            viewSourceEditor.availableSections = []
-            if (id !== '') void refreshViewSourceSections(id as DocumentId)
-          }}
-        />
-      </label>
-      <label class="checklist-page-field">
-        <span>Section</span>
-        <FieldDropdown
-          value={viewSourceEditor.section}
-          options={viewSourceEditor.availableSections.map((value) => ({
-            value,
-            label: value === 'table' ? 'Table' : 'Checklist',
-          }))}
-          placeholder={
-            viewSourceEditor.loadingSections
-              ? 'Loading sections…'
-              : 'No sections'
-          }
-          disabled={
-            viewSourceEditor.loadingSections ||
-            viewSourceEditor.availableSections.length === 0
-          }
-          showType={false}
-          allowEmpty={false}
-          ariaLabel="View source section"
-          onchange={(value) => {
-            if (viewSourceEditor) {
-              viewSourceEditor.section =
-                value === 'table' ? 'table' : 'checklist'
-              viewSourceEditor.error = ''
-            }
-          }}
-        />
-      </label>
-      {#if viewSourceEditor.loadingSections}
-        <p class="muted small">Reading sections…</p>
-      {/if}
-      {#if viewSourceEditor.error}
-        <p class="error small">{viewSourceEditor.error}</p>
-      {/if}
-      <div class="checklist-page-actions">
-        {#if viewSourceId !== ''}
-          <button
-            type="button"
-            class="secondary small"
-            onclick={() => void clearViewSource()}
-          >
-            Unlink
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="secondary small"
-          onclick={() => (viewSourceEditor = null)}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="small"
-          disabled={viewSourceEditor.loading ||
-            viewSourceEditor.loadingSections ||
-            viewSourceEditor.docId === '' ||
-            viewSourceEditor.availableSections.length === 0}
-          onclick={() => void saveViewSource()}
-        >
-          Link
-        </button>
-      </div>
-    </PopupForm>
+      onChoosePage={(id) => void refreshViewSourceSections(id)}
+      onClear={() => void clearViewSource()}
+      onSave={() => void saveViewSource()}
+    />
   {/if}
 {/snippet}
 
 {#snippet trashIcon()}<Icon name="trash" />{/snippet}
-
-
-{#snippet offlinePolicyItems(pageId: DocumentId)}
-  {@const policy = offlinePolicyFor(pageId)}
-  {#if pageId === indexId}
-    <div class="context-menu-title">The workspace index is always kept.</div>
-  {:else}
-  <button
-    role="menuitemradio"
-    aria-checked={policy === 'auto'}
-    class="menu-radio"
-    onclick={() => {
-      setOfflinePolicy(pageId, 'auto')
-      closeContextMenu()
-    }}
-  >
-    <Icon name="clock" />
-    <span class="context-menu-label">Rotate with recent pages</span>
-    {#if policy === 'auto'}
-      <span class="menu-check" aria-hidden="true">✓</span>
-    {/if}
-  </button>
-  <button
-    role="menuitemradio"
-    aria-checked={policy === 'pinned'}
-    class="menu-radio"
-    onclick={() => {
-      setOfflinePolicy(pageId, 'pinned')
-      closeContextMenu()
-    }}
-  >
-    <Icon name="pin" />
-    <span class="context-menu-label">Always keep offline</span>
-    {#if policy === 'pinned'}
-      <span class="menu-check" aria-hidden="true">✓</span>
-    {/if}
-  </button>
-  <button
-    role="menuitemradio"
-    aria-checked={policy === 'excluded'}
-    class="menu-radio"
-    onclick={() => {
-      setOfflinePolicy(pageId, 'excluded')
-      closeContextMenu()
-    }}
-  >
-    <Icon name="cloud-off" />
-    <span class="context-menu-label">Never cache offline</span>
-    {#if policy === 'excluded'}
-      <span class="menu-check" aria-hidden="true">✓</span>
-    {/if}
-  </button>
-  {/if}
-{/snippet}
 
 {#snippet clipIcon()}<Icon name="clip" />{/snippet}
 
@@ -13657,77 +12480,6 @@
     }
   }}
 />
-
-{#snippet invitationRow(invitation: InvitationSummary, status: string)}
-  <li class="invitation-row">
-    <span class="invitation-icon" aria-hidden="true">
-      <svg
-        viewBox="0 0 24 24"
-        width="15"
-        height="15"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
-        <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
-      </svg>
-    </span>
-    <div class="invitation-info">
-      <div class="invitation-title">
-        <strong>{roleLabel(invitation.role)} invitation</strong>
-        <span
-          class="invitation-status"
-          class:active={status === 'Active'}
-          class:used={status === 'Used'}
-          class:cancelled={status === 'Cancelled'}
-          class:expired={status === 'Expired'}
-        >
-          {status}
-        </span>
-      </div>
-      <div class="invitation-meta">
-        {#if invitation.username}
-          <span>
-            {invitation.username_pinned
-              ? 'Pinned username'
-              : 'Suggested username'}:
-            <strong>{invitation.username}</strong>
-          </span>
-          <span class="invitation-meta-dot">·</span>
-        {/if}
-        <span>Created {formatTime(invitation.created_at)}</span>
-        {#if status === 'Active'}
-          <span class="invitation-meta-dot">·</span>
-          <span>Expires {formatTime(invitation.expires_at)}</span>
-        {:else if invitation.used_at}
-          <span class="invitation-meta-dot">·</span>
-          <span>Used {formatTime(invitation.used_at)}</span>
-        {/if}
-      </div>
-    </div>
-    <div class="invitation-actions">
-      {#if status === 'Active'}
-        <button
-          class="secondary small danger-text"
-          onclick={() => cancelInvitation(invitation)}
-        >
-          Cancel
-        </button>
-      {:else}
-        <button
-          class="secondary small"
-          onclick={() => archiveInvitation(invitation)}
-          disabled={archivingInvitationId === invitation.id}
-        >
-          {archivingInvitationId === invitation.id ? 'Archiving…' : 'Archive'}
-        </button>
-      {/if}
-    </div>
-  </li>
-{/snippet}
 
 <div
   class="app-shell"
@@ -13906,7 +12658,66 @@
         onsubmit={() => void login()}
       />
     {:else if settingsOpen}
-      {@render settingsPage()}
+      <SettingsPage
+        {session}
+        {isAdmin}
+        {networkOnline}
+        {displayUsername}
+        {settingsTab}
+        onSelectTab={setSettingsTab}
+        onClose={closeSettings}
+        bind:profileUsername
+        {profileError}
+        {savingProfile}
+        onSaveProfile={() => void saveProfileName()}
+        bind:profilePassword
+        bind:profilePasswordConfirm
+        {passwordError}
+        {savingPassword}
+        onSavePassword={() => void saveProfilePassword()}
+        {offlineStorageLoading}
+        {offlineStoragePageCount}
+        {offlineStorageBytes}
+        {offlinePolicies}
+        {offlineStorageQuota}
+        {offlineLimit}
+        {offlineStorageBusy}
+        {offlineStorageError}
+        {offlineStorageNotice}
+        {offlineStorageRows}
+        onLoadOfflineStorage={() => void loadOfflineStorage()}
+        onSetOfflineLimit={setOfflineLimit}
+        onSetOfflinePolicy={setOfflinePolicy}
+        onRemoveOfflinePage={(id) => void removeOfflinePage(id)}
+        onPruneUnusedOfflinePages={() => void pruneUnusedOfflinePages()}
+        onConfirmClearOfflinePages={confirmClearOfflinePages}
+        {roles}
+        bind:inviteRoleDraft
+        bind:inviteUsernameDraft
+        bind:pinInviteUsername
+        {creatingInvitation}
+        {createdInvitation}
+        {createdInvitationLink}
+        {invitationsError}
+        {invitationNotice}
+        {invitations}
+        {invitationsLoading}
+        {archivingInvitationId}
+        onCreateInvitation={() => void createInvitation()}
+        onCopyCreatedInvitation={() => void copyCreatedInvitation()}
+        onCancelInvitation={cancelInvitation}
+        onArchiveInvitation={archiveInvitation}
+        {managedUsers}
+        {usersLoading}
+        {usersError}
+        {editingUser}
+        {savingUser}
+        onOpenUserProfile={openUserProfile}
+        onStartUserEdit={startUserEdit}
+        onCancelUserEdit={cancelUserEdit}
+        onSaveUserEdit={() => void saveUserEdit()}
+        onRemoveUser={removeUser}
+      />
     {:else if profileUserId}
       {#key profileUserId}
         <UserProfile
@@ -14166,363 +12977,47 @@
 {/if}
 
 {#if contextMenu}
-  {@const menu = contextMenu}
-  <ContextMenu
-    x={menu.x}
-    y={menu.y}
-    title={contextMenuTitle(menu.target)}
-    onclose={closeContextMenu}
-  >
-    {#if menu.target.kind === 'page'}
-      {@const target = menu.target}
-      {@const pageFolder = findFolderById(pageTree, target.folderId)}
-      {@const pageWritable =
-        isAdmin || canWriteReference(target.pageId)}
-      {@const canRenamePage =
-        pageWritable && renamingPageId !== target.pageId}
-      {@const canCreatePageHere =
-        !!pageFolder &&
-        canCreateFolderKey(pageFolder.filter.folder) &&
-        !creatingPage}
-      {#if canRenamePage}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageId = target.pageId
-            closeContextMenu()
-            startPageRename(pageId)
-          }}
-        >
-          <Icon name="pencil" />
-          Rename page
-        </button>
-      {/if}
-      {#if pageWritable}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageId = target.pageId
-            const x = menu.x
-            const y = menu.y
-            closeContextMenu()
-            emojiDrawer.openAt(x, y, { kind: 'page', pageId })
-          }}
-        >
-          <Icon name="palette" />
-          Change icon
-        </button>
-      {/if}
-      {#if canCreatePageHere}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderId = target.folderId
-            closeContextMenu()
-            newPageInFolder(folderId)
-          }}
-        >
-          <Icon name="page" />
-          New page
-        </button>
-      {/if}
-      <hr />
-      <div class="context-menu-title">Offline cache</div>
-      {@render offlinePolicyItems(target.pageId)}
-      {#if pageWritable || canSharePage(target.pageId)}
-        <hr />
-      {/if}
-      {#if canSharePage(target.pageId)}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageId = target.pageId
-            sharePageById(pageId)
-            setTimeout(closeContextMenu, 0)
-          }}
-        >
-          <Icon name="share" />
-          Share page
-        </button>
-      {/if}
-      {#if pageWritable}
-        <button
-          role="menuitem"
-          class="danger"
-          onclick={() => {
-            const pageId = target.pageId
-            closeContextMenu()
-            confirmTrashPage(pageId)
-          }}
-        >
-          <Icon name="trash" />
-          Move to trash
-        </button>
-      {/if}
-    {:else if menu.target.kind === 'offline-page'}
-      {@const target = menu.target}
-      {@render offlinePolicyItems(target.pageId)}
-      <hr />
-      <button
-        role="menuitem"
-        onclick={() => {
-          closeContextMenu()
-          openSettings('offline')
-        }}
-      >
-        <Icon name="settings" />
-        Manage offline storage
-      </button>
-    {:else if menu.target.kind === 'pages'}
-      {@const target = menu.target}
-      {@const pagesWritable =
-        isAdmin ||
-        target.pageIds.every((pageId) => canWriteReference(pageId))}
-      {@const pagesDuplicatable =
-        target.pageIds.every(canCreateInPageFolder)}
-      {#if pagesWritable && pagesDuplicatable}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const pageIds = [...target.pageIds]
-            closeContextMenu()
-            void duplicatePages(pageIds)
-          }}
-        >
-          <Icon name="copy" />
-          Duplicate {target.pageIds.length} pages
-        </button>
-      {/if}
-      <button
-        role="menuitem"
-        onclick={() => {
-          closeContextMenu()
-          clearSelection()
-        }}
-      >
-        <Icon name="close" />
-        Clear selection
-      </button>
-      {#if pagesWritable}
-        <hr />
-        <button
-          role="menuitem"
-          class="danger"
-          onclick={() => {
-            const pageIds = [...target.pageIds]
-            closeContextMenu()
-            confirmTrashPages(pageIds)
-          }}
-        >
-          <Icon name="trash" />
-          Move {target.pageIds.length} pages to trash
-        </button>
-      {/if}
-    {:else if menu.target.kind === 'folders'}
-      {@const target = menu.target as {
-        kind: 'folders'
-        folderIds: string[]
-      }}
-      {#if isAdmin}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderIds = [...target.folderIds]
-            closeContextMenu()
-            void duplicateFolders(folderIds)
-          }}
-        >
-          <Icon name="copy" />
-          Duplicate {target.folderIds.length} folders
-        </button>
-      {/if}
-      <button
-        role="menuitem"
-        onclick={() => {
-          closeContextMenu()
-          clearSelection()
-        }}
-      >
-        <Icon name="close" />
-        Clear selection
-      </button>
-      <hr />
-      <button
-        role="menuitem"
-        class="danger"
-        onclick={() => {
-          const folderIds = [...target.folderIds]
-          closeContextMenu()
-          confirmDeleteFolders(folderIds)
-        }}
-      >
-        <Icon name="trash" />
-        Delete {target.folderIds.length} folders
-      </button>
-    {:else if menu.target.kind === 'folder'}
-      {@const target = menu.target as {
-        kind: 'folder'
-        folderId: string
-      }}
-      {@const folder = findFolderById(pageTree, target.folderId)}
-      {@const canNewPage =
-        !!folder &&
-        canCreateFolderKey(folder.filter.folder) &&
-        !creatingPage}
-      {@const canNewSubfolder =
-        isAdmin && !!folder &&
-        creatingFolderParentId !== target.folderId}
-      {@const canRenameFolder =
-        isAdmin && !!folder && renamingFolderId !== target.folderId}
-      {@const canDeleteFolder =
-        isAdmin &&
-        !!folder &&
-        !creatingPage &&
-        (target.folderId.includes('.') || indexTree.nodes.length > 1)}
-      {#if canRenameFolder}
-        <button
-          role="menuitem"
-          onclick={() => {
-            if (!folder) return
-            const selected = folder
-            closeContextMenu()
-            startFolderRename(selected)
-          }}
-        >
-          <Icon name="pencil" />
-          Rename folder
-        </button>
-      {/if}
-      {#if isAdmin}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderId = target.folderId
-            const x = menu.x
-            const y = menu.y
-            closeContextMenu()
-            emojiDrawer.openAt(x, y, { kind: 'folder', folderId })
-          }}
-        >
-          <Icon name="palette" />
-          Change icon
-        </button>
-      {/if}
-      {#if canNewPage}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderId = target.folderId
-            closeContextMenu()
-            newPageInFolder(folderId)
-          }}
-        >
-          <Icon name="page" />
-          New page
-        </button>
-      {/if}
-      {#if canNewSubfolder}
-        <button
-          role="menuitem"
-          onclick={() => {
-            const folderId = target.folderId
-            closeContextMenu()
-            startCreateFolder(folderId)
-          }}
-        >
-          <Icon name="folder-plus" />
-          New subfolder
-        </button>
-      {/if}
-      {#if isAdmin || canDeleteFolder}
-        <hr />
-      {/if}
-      {#if isAdmin}
-        <button
-          role="menuitem"
-          onclick={() => {
-            if (!folder) return
-            const selected = folder
-            shareFolder(selected)
-            setTimeout(closeContextMenu, 0)
-          }}
-        >
-          <Icon name="share" />
-          Share folder
-        </button>
-      {/if}
-      {#if canDeleteFolder}
-        <button
-          role="menuitem"
-          class="danger"
-          onclick={() => {
-            if (!folder) return
-            const selected = folder
-            closeContextMenu()
-            confirmDeleteFolder(selected)
-          }}
-        >
-          <Icon name="trash" />
-          Delete folder
-        </button>
-      {/if}
-    {:else}
-      {@const canNewPage =
-        !!selectedFolder &&
-        canCreateFolderKey(selectedFolder.filter.folder) &&
-        !creatingPage}
-      {@const canNewFolder = isAdmin && indexReady}
-      {@const canSelectAll = sidebarRows.length > 0}
-      {@const canResolve = indexReady && !treeResolving}
-      {#if canNewPage}
-        <button
-          role="menuitem"
-          onclick={() => {
-            closeContextMenu()
-            void newPage()
-          }}
-        >
-          <Icon name="page" />
-          New page
-        </button>
-      {/if}
-      {#if canNewFolder}
-        <button
-          role="menuitem"
-          onclick={() => {
-            closeContextMenu()
-            startCreateFolder('root')
-          }}
-        >
-          <Icon name="folder-plus" />
-          New folder
-        </button>
-      {/if}
-      {#if canSelectAll}
-        <button
-          role="menuitem"
-          onclick={() => {
-            closeContextMenu()
-            selectAllItems()
-          }}
-        >
-          <Icon name="check" />
-          Select all
-        </button>
-      {/if}
-      {#if canResolve}
-        <button
-          role="menuitem"
-          onclick={() => {
-            closeContextMenu()
-            void refreshWorkspace()
-          }}
-        >
-          <Icon name="refresh" />
-          Resolve folders
-        </button>
-      {/if}
-    {/if}
-  </ContextMenu>
+  <AppContextMenu
+    menu={contextMenu}
+    title={contextMenuTitle(contextMenu.target)}
+    {pageTree}
+    {indexTree}
+    {selectedFolder}
+    {indexId}
+    {indexReady}
+    sidebarRowCount={sidebarRows.length}
+    {treeResolving}
+    {isAdmin}
+    {creatingPage}
+    {renamingPageId}
+    {renamingFolderId}
+    {creatingFolderParentId}
+    {canCreateFolderKey}
+    {canCreateInPageFolder}
+    {canWriteReference}
+    {canSharePage}
+    {offlinePolicyFor}
+    onClose={closeContextMenu}
+    onStartPageRename={startPageRename}
+    onOpenIconPicker={(x, y, target) => emojiDrawer.openAt(x, y, target)}
+    onNewPageInFolder={newPageInFolder}
+    onOpenSettings={openSettings}
+    onSetOfflinePolicy={setOfflinePolicy}
+    onSharePage={sharePageById}
+    onConfirmTrashPage={confirmTrashPage}
+    onDuplicatePages={(ids) => void duplicatePages(ids)}
+    onConfirmTrashPages={confirmTrashPages}
+    onClearSelection={clearSelection}
+    onDuplicateFolders={(ids) => void duplicateFolders(ids)}
+    onConfirmDeleteFolders={confirmDeleteFolders}
+    onStartFolderRename={startFolderRename}
+    onStartCreateFolder={startCreateFolder}
+    onShareFolder={shareFolder}
+    onConfirmDeleteFolder={confirmDeleteFolder}
+    onNewPage={() => void newPage()}
+    onSelectAllItems={selectAllItems}
+    onRefreshWorkspace={() => void refreshWorkspace()}
+  />
 {/if}
 
 {#if emojiDrawer.open}
@@ -14540,649 +13035,6 @@
     onconfirm={() => void runConfirm()}
   />
 {/if}
-
-{#snippet settingsPage()}
-  <section class="settings-page" aria-label="Settings">
-    <header class="settings-header">
-      <div>
-        <h2>Settings</h2>
-        <p class="muted small">
-          Manage your account, offline pages, and workspace access.
-        </p>
-      </div>
-      <button
-        type="button"
-        class="settings-back"
-        title="Back to workspace"
-        onclick={closeSettings}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="12"
-          height="12"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M19 12H5M11 18l-6-6 6-6" />
-        </svg>
-        <span>Back</span>
-      </button>
-    </header>
-    <div class="settings-tabs" role="tablist" aria-label="Settings sections">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={settingsTab === 'user'}
-        class:active={settingsTab === 'user'}
-        onclick={() => setSettingsTab('user')}
-      >
-        User
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={settingsTab === 'offline'}
-        class:active={settingsTab === 'offline'}
-        onclick={() => setSettingsTab('offline')}
-      >
-        Offline
-      </button>
-      {#if isAdmin}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={settingsTab === 'users'}
-          class:active={settingsTab === 'users'}
-          onclick={() => setSettingsTab('users')}
-        >
-          Members
-        </button>
-      {/if}
-    </div>
-    <div class="settings-content settings-page-content">
-      {#if settingsTab === 'user' && session}
-        <section class="settings-profile">
-          <span
-            class="settings-avatar"
-            style={`--avatar-color: ${avatarColor(session.user_id)}`}
-            aria-hidden="true"
-          >
-            {displayUsername().slice(0, 1).toUpperCase()}
-          </span>
-          <div class="settings-profile-info">
-            <h3>{displayUsername()}</h3>
-            <div class="settings-profile-meta">
-              <span
-                class="role-badge"
-                class:admin={session.role === 'admin'}
-              >
-                {session.role ?? 'member'}
-              </span>
-            </div>
-          </div>
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Display name</h3>
-              <p class="muted small">Shown on cursors and in activity.</p>
-            </div>
-          </div>
-          <form
-            class="settings-inline-form"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void saveProfileName()
-            }}
-          >
-            <input
-              bind:value={profileUsername}
-              autocomplete="username"
-              placeholder="username"
-              aria-label="Display name"
-              required
-            />
-            <button
-              type="submit"
-              disabled={savingProfile ||
-                profileUsername.trim() === '' ||
-                profileUsername.trim() === displayUsername()}
-            >
-              {savingProfile ? 'Saving…' : 'Save'}
-            </button>
-          </form>
-          {#if profileError}
-            <p class="error small">{profileError}</p>
-          {/if}
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Change password</h3>
-              <p class="muted small">
-                Used for online and offline sign-in on this device.
-              </p>
-            </div>
-          </div>
-          <form
-            class="settings-password-form"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void saveProfilePassword()
-            }}
-          >
-            <label>
-              New password
-              <input
-                bind:value={profilePassword}
-                type="password"
-                autocomplete="new-password"
-                placeholder="At least 8 characters"
-                minlength="8"
-                required
-              />
-            </label>
-            <label>
-              Confirm new password
-              <input
-                bind:value={profilePasswordConfirm}
-                type="password"
-                autocomplete="new-password"
-                placeholder="Repeat password"
-                minlength="8"
-                required
-              />
-            </label>
-            {#if passwordError}
-              <p class="error small">{passwordError}</p>
-            {/if}
-            <div class="settings-form-actions">
-              <button
-                type="submit"
-                disabled={savingPassword ||
-                  profilePassword === '' ||
-                  profilePasswordConfirm === ''}
-              >
-                {savingPassword ? 'Updating…' : 'Update password'}
-              </button>
-            </div>
-          </form>
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <h3>Workspace</h3>
-            {#if isAdmin}
-              <button
-                class="secondary small"
-                onclick={() => setSettingsTab('users')}
-              >
-                Manage members
-              </button>
-            {/if}
-          </div>
-          <div class="settings-rows">
-            <div class="settings-row">
-              <span>Role</span>
-              <span
-                class="role-badge"
-                class:admin={session.role === 'admin'}
-              >
-                {session.role ?? 'member'}
-              </span>
-            </div>
-            <div class="settings-row">
-              <span>Connection</span>
-              <span class="settings-status" class:online={networkOnline}>
-                {networkOnline ? 'Online' : 'Offline — edits sync later'}
-              </span>
-            </div>
-          </div>
-          {#if isAdmin}
-            <p class="muted small">
-              Remove users and change roles from the Members tab. Removing an
-              user keeps document history.
-            </p>
-          {/if}
-        </section>
-      {:else if settingsTab === 'offline'}
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Offline pages</h3>
-              <p class="muted small">
-                Recently opened pages stay on this device, up to your limit.
-              </p>
-            </div>
-            <button
-              class="secondary small"
-              onclick={() => void loadOfflineStorage()}
-              disabled={offlineStorageLoading}
-            >
-              {offlineStorageLoading ? 'Checking…' : 'Refresh'}
-            </button>
-          </div>
-          <div class="settings-rows">
-            <div class="settings-row">
-              <span>Pages cached</span>
-              <strong>{offlineStoragePageCount}</strong>
-            </div>
-            <div class="settings-row">
-              <span>Offline data</span>
-              <strong>{formatBytes(offlineStorageBytes)}</strong>
-            </div>
-            {#if Object.keys(offlinePolicies).length > 0}
-              <div class="settings-row">
-                <span>Page rules</span>
-                <strong>{Object.keys(offlinePolicies).length}</strong>
-              </div>
-            {/if}
-            {#if offlineStorageQuota && offlineStorageQuota.quota > 0}
-              <div class="settings-row">
-                <span>Site storage</span>
-                <strong>
-                  {formatBytes(offlineStorageQuota.usage)} of {formatBytes(
-                    offlineStorageQuota.quota,
-                  )}
-                </strong>
-              </div>
-            {/if}
-          </div>
-          <label class="settings-limit">
-            Keep the last
-            <select
-              value={offlineLimit}
-              onchange={(event) => setOfflineLimit(event.currentTarget.value)}
-            >
-              {#each OFFLINE_DOCUMENT_LIMIT_OPTIONS as option}
-                <option value={option}>{option} pages</option>
-              {/each}
-              {#if !(OFFLINE_DOCUMENT_LIMIT_OPTIONS as readonly number[]).includes(offlineLimit)}
-                <option value={offlineLimit}>{offlineLimit} pages</option>
-              {/if}
-            </select>
-            rotating pages offline
-          </label>
-          <p class="muted small">
-            “Always keep” pages are not counted toward the limit. Pages with
-            unsynced edits stay until they reach the server, and the workspace
-            index is kept so offline startup still works.
-          </p>
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Offline pages</h3>
-              <p class="muted small">
-                Most recently opened first. Set a rule per page.
-              </p>
-            </div>
-            <button
-              class="secondary small"
-              onclick={() => void pruneUnusedOfflinePages()}
-              disabled={offlineStorageBusy !== null}
-            >
-              {offlineStorageBusy === 'prune' ? 'Pruning…' : 'Prune unused'}
-            </button>
-          </div>
-          {#if offlineStorageError}
-            <p class="error small" role="alert">{offlineStorageError}</p>
-          {/if}
-          {#if offlineStorageNotice}
-            <p class="muted small" role="status" aria-live="polite">
-              {offlineStorageNotice}
-            </p>
-          {/if}
-          {#if offlineStorageLoading}
-            <p class="muted small">Checking local storage…</p>
-          {:else if offlineStorageRows.length === 0}
-            <p class="settings-empty">No pages cached offline yet.</p>
-          {:else}
-            <ul class="offline-pages">
-              {#each offlineStorageRows as entry (entry.id)}
-                <li class="offline-page-row">
-                  <div class="offline-page-info">
-                    <span class="offline-page-title">{entry.title}</span>
-                    <span class="offline-page-meta">
-                      <span>
-                        {formatBytes(entry.stateBytes + entry.pendingBytes)}
-                      </span>
-                      {#if entry.pendingCount > 0}
-                        <span class="settings-status">
-                          {entry.pendingCount} unsynced
-                        </span>
-                      {:else if entry.isIndex}
-                        <span>Kept for offline startup</span>
-                      {:else if entry.policy === 'excluded'}
-                        <span>Never cached</span>
-                      {:else if entry.policy === 'pinned'}
-                        <span>Always kept</span>
-                      {:else if entry.inRotation}
-                        <span>
-                          Last opened {formatTime(
-                            new Date(entry.accessedAt).toISOString(),
-                          )}
-                        </span>
-                      {:else}
-                        <span>Not in rotation</span>
-                      {/if}
-                    </span>
-                  </div>
-                  {#if !entry.isIndex}
-                    <select
-                      class="offline-policy-select"
-                      value={entry.policy}
-                      aria-label={`Offline policy for ${entry.title}`}
-                      disabled={offlineStorageBusy !== null}
-                      onchange={(event) =>
-                        setOfflinePolicy(entry.id, event.currentTarget.value)}
-                    >
-                      <option value="auto">Rotate</option>
-                      <option value="pinned">Always keep</option>
-                      <option value="excluded">Never cache</option>
-                    </select>
-                    {#if entry.stateBytes > 0 || entry.pendingBytes > 0}
-                      <button
-                        class="secondary small"
-                        disabled={offlineStorageBusy !== null}
-                        aria-label={`Remove offline copy of ${entry.title}`}
-                        onclick={() => void removeOfflinePage(entry.id)}
-                      >
-                        {offlineStorageBusy === entry.id
-                          ? 'Removing…'
-                          : 'Remove copy'}
-                      </button>
-                    {/if}
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Clear offline copies</h3>
-              <p class="muted small">
-                Resets page rules. Pages with unsynced edits are kept so no
-                work is lost.
-              </p>
-            </div>
-            <button
-              class="secondary small danger-text"
-              onclick={confirmClearOfflinePages}
-              disabled={offlineStorageBusy !== null}
-            >
-              {offlineStorageBusy === 'clear'
-                ? 'Clearing…'
-                : 'Clear offline pages'}
-            </button>
-          </div>
-        </section>
-      {:else if isAdmin}
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Invite member</h3>
-              <p class="muted small">
-                Create a single-use link. Choose the role before sharing it.
-              </p>
-            </div>
-          </div>
-          <form
-            class="settings-password-form"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void createInvitation()
-            }}
-          >
-            <div class="settings-form-grid">
-              <label>
-                Role
-                <Select
-                  ariaLabel="Invitation role"
-                  value={inviteRoleDraft}
-                  options={roleOptions.map((role) => ({
-                    value: role.name,
-                    label:
-                      role.is_admin && role.name !== 'admin'
-                        ? `${role.name} (admin)`
-                        : role.name,
-                  }))}
-                  onchange={(value) => (inviteRoleDraft = value)}
-                />
-              </label>
-              <label>
-                Username
-                <input
-                  bind:value={inviteUsernameDraft}
-                  autocomplete="off"
-                  placeholder="Suggest a username (optional)"
-                />
-              </label>
-            </div>
-            <label class="settings-checkbox">
-              <input type="checkbox" bind:checked={pinInviteUsername} />
-              <span>Pin username (cannot be changed when they register)</span>
-            </label>
-            <div class="settings-form-actions">
-              <button type="submit" disabled={creatingInvitation}>
-                {creatingInvitation ? 'Creating…' : 'Create invitation link'}
-              </button>
-            </div>
-          </form>
-          {#if createdInvitation}
-            <div class="invitation-created">
-              <p class="muted small">
-                Share this link ({createdInvitation.invitation.role}, expires
-                {formatTime(createdInvitation.invitation.expires_at)}). It can
-                be used once.
-              </p>
-              <div class="invite-link-row">
-                <input
-                  readonly
-                  value={createdInvitationLink}
-                  aria-label="Invitation link"
-                  onfocus={(event) => event.currentTarget.select()}
-                />
-                <button
-                  type="button"
-                  class="secondary small"
-                  onclick={() => void copyCreatedInvitation()}
-                >
-                  Copy link
-                </button>
-              </div>
-            </div>
-          {/if}
-          {#if invitationsError}
-            <p class="error small" role="alert">{invitationsError}</p>
-          {/if}
-          {#if invitationNotice}
-            <p class="muted small" role="status">{invitationNotice}</p>
-          {/if}
-        </section>
-
-        <section class="card settings-card settings-members">
-          <div class="settings-card-head">
-            <h3>
-              Invitations
-              <span class="count-pill">{invitations.length}</span>
-            </h3>
-            {#if invitationsLoading}
-              <span class="muted small">Loading…</span>
-            {/if}
-          </div>
-          {#if !invitationsLoading && invitations.length === 0}
-            <p class="settings-empty">No invitations yet.</p>
-          {:else if activeInvitations.length === 0}
-            <p class="settings-empty">No active invitations.</p>
-          {:else}
-            <details class="invitation-group">
-              <summary>
-                <span>Active invitations</span>
-                <span class="count-pill">{activeInvitations.length}</span>
-              </summary>
-              <ul class="invitation-list">
-                {#each activeInvitations as invitation (invitation.id)}
-                  {@render invitationRow(
-                    invitation,
-                    invitationStatus(invitation),
-                  )}
-                {/each}
-              </ul>
-            </details>
-          {/if}
-          {#if pastInvitations.length > 0}
-            <details class="invitation-group">
-              <summary>
-                <span>Past invitations</span>
-                <span class="count-pill">{pastInvitations.length}</span>
-              </summary>
-              <ul class="invitation-list">
-                {#each pastInvitations as invitation (invitation.id)}
-                  {@render invitationRow(
-                    invitation,
-                    invitationStatus(invitation),
-                  )}
-                {/each}
-              </ul>
-            </details>
-          {/if}
-        </section>
-
-        <section class="card settings-card settings-members">
-          <div class="settings-card-head">
-            <h3>
-              Members
-              <span class="count-pill">{managedUsers.length}</span>
-            </h3>
-            {#if usersLoading}
-              <span class="muted small">Loading…</span>
-            {/if}
-          </div>
-          {#if usersError}
-            <p class="error small">{usersError}</p>
-          {/if}
-          {#if !usersLoading && managedUsers.length === 0}
-            <p class="settings-empty">No members yet.</p>
-          {:else}
-            <ul class="user-list">
-              {#each settingsUsers as user (user.id)}
-                {@const isSelf = user.id === session?.user_id}
-                <li
-                  class="user-row"
-                  class:editing={editingUser?.id === user.id}
-                >
-                  <div class="user-main">
-                    <span
-                      class="user-avatar"
-                      style={`--avatar-color: ${avatarColor(user.id)}`}
-                      aria-hidden="true"
-                    >
-                      {userInitial(user)}
-                    </span>
-                    <div class="user-identity">
-                      <div class="user-name-line">
-                        <button
-                          type="button"
-                          class="inline-user-link user-name-link"
-                          onclick={() => openUserProfile(user.id)}
-                        >
-                          {user.username}
-                        </button>
-                        {#if isSelf}
-                          <span class="you-pill">You</span>
-                        {/if}
-                        <span
-                          class="role-badge"
-                          class:admin={user.role === 'admin'}
-                        >
-                          {roleLabel(user.role)}
-                        </span>
-                      </div>
-                    </div>
-                    {#if editingUser?.id !== user.id}
-                      <div class="user-actions">
-                        <button
-                          class="secondary small button-with-icon"
-                          onclick={() => startUserEdit(user)}
-                        >
-                          {@render pencilIcon()}
-                          Edit
-                        </button>
-                        <button
-                          class="secondary small danger-text"
-                          onclick={() => removeUser(user)}
-                          disabled={isSelf || managedUsers.length <= 1}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    {/if}
-                  </div>
-                  {#if editingUser && editingUser.id === user.id}
-                    <div class="user-edit">
-                      <div class="settings-form-grid">
-                        <label>
-                          Username
-                          <input bind:value={editingUser.username} />
-                        </label>
-                        <label>
-                          New password
-                          <input
-                            bind:value={editingUser.password}
-                            type="password"
-                            autocomplete="new-password"
-                            placeholder="Leave blank to keep"
-                          />
-                        </label>
-                        <label>
-                          Role
-                          <select
-                            bind:value={editingUser.role}
-                            disabled={isSelf}
-                          >
-                            {#each roleOptions as role (role.name)}
-                              <option value={role.name}>{role.name}</option>
-                            {/each}
-                          </select>
-                        </label>
-                      </div>
-                      <div class="user-actions">
-                        <button
-                          class="small"
-                          onclick={() => void saveUserEdit()}
-                          disabled={savingUser}
-                        >
-                          {savingUser ? 'Saving…' : 'Save changes'}
-                        </button>
-                        <button
-                          class="secondary small"
-                          onclick={cancelUserEdit}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-      {/if}
-    </div>
-  </section>
-{/snippet}
 
 {#if shareTarget}
   <ShareDialog
@@ -15212,605 +13064,76 @@
 {/if}
 
 {#if devToolsOpen}
-  <div
-    class="drawer-backdrop"
-    role="presentation"
-    onclick={() => (devToolsOpen = false)}
-  ></div>
-  <aside class="dev-drawer" aria-label="Developer tools">
-    <div class="drawer-header">
-      <div>
-        <h2>Dev tools</h2>
-        <p class="muted small">
-          Protocol, section inspector, history, and stress checks.
-        </p>
-      </div>
-      <button class="drawer-close" onclick={() => (devToolsOpen = false)}>
-        ×
-      </button>
-    </div>
-
-    <div class="drawer-content">
-      <details class="card instructions">
-        <summary>Setup and acceptance checks</summary>
-        <div class="instruction-body">
-          <p>Start PostgreSQL and the Axum server, then the Vite page:</p>
-          <pre>docker compose up --build
-cd web
-bun install
-bun run dev</pre>
-          <p>
-            Open <code>http://localhost:5173</code>. The Vite proxy forwards
-            <code>/login</code>, <code>/whoami</code>, <code>/documents</code> and
-            <code>/ws</code> to <code>127.0.0.1:3000</code>.
-          </p>
-          <p>
-            The WASM package is generated into <code>web/src/wasm</code>.
-            Rebuild it with <code>bun run build:wasm</code>.
-          </p>
-        </div>
-      </details>
-
-      <section class="card workspace-card">
-        <div class="card-head">
-          <h2>Workspace</h2>
-          <button
-            class="secondary"
-            onclick={() => void refreshWorkspace()}
-            disabled={treeResolving}
-          >
-            Resolve folders
-          </button>
-        </div>
-        <p class="muted small">
-          The sidebar follows the page index document. Each folder is a backend
-          property filter resolved on the client.
-        </p>
-        {#if indexError}
-          <p class="error">{indexError}</p>
-        {/if}
-        {#if orphanStatus}
-          <p class="muted small">{orphanStatus}</p>
-        {/if}
-        <div class="row wrap">
-          <button onclick={() => void newPage()} disabled={creatingPage ||
-            !selectedFolder ||
-            !canCreateFolderKey(selectedFolder.filter.folder)}>
-            New page
-          </button>
-          <button
-            class="secondary"
-            onclick={() => void cleanupOrphanedPages(new Set(resolvedPageIds))}
-            disabled={orphanRunning || !indexReady}
-          >
-            Move orphans to trash
-          </button>
-        </div>
-        {#if session}
-          <p class="muted small">Signed in as <code>{session.user_id}</code>.</p>
-        {/if}
-      </section>
-
-      <section class="card index-card">
-        <div class="card-head">
-          <h2>Page index</h2>
-          <span class="pill">{indexStatus}</span>
-        </div>
-        <p class="muted small">
-          The index document defines folders. Every folder filter is queried
-          with <code>GET /documents?property=value&amp;content_type=page</code>.
-          Pages that match no folder are moved to trash.
-        </p>
-        {#if indexId}
-          <p class="muted small">Index document: <code>{indexId}</code></p>
-        {/if}
-        {#if treeError}
-          <p class="error">{treeError}</p>
-        {/if}
-        <label>
-          Tree JSON
-          <textarea
-            bind:value={indexTreeDraft.value}
-            rows="10"
-            spellcheck="false"
-            placeholder={'{"nodes":[{"name":"Workspace","filter":{"folder":"<root-uuid>"}}]}'}
-          ></textarea>
-        </label>
-        <div class="row wrap">
-          <button onclick={saveIndexTree} disabled={!indexDocument}>Save tree</button>
-          <button
-            class="secondary"
-            onclick={() => void resolvePageTree(true)}
-            disabled={treeResolving}
-          >
-            Resolve filters
-          </button>
-        </div>
-        <p class="muted small">
-          {resolvedPageIds.length} page(s) matched.
-          {#if treeResolving}Resolving…{/if}
-        </p>
-      </section>
-
-      <section class="card inspector-card">
-        <div class="card-head">
-          <h2>Section inspector</h2>
-          {#if selectedId}
-            <code class="doc-id">{selectedId}</code>
-          {/if}
-        </div>
-        {#if editorError}
-          <p class="error">{editorError}</p>
-        {/if}
-        {#if !selectedId}
-          <p class="muted">Select a page to inspect its CRDT sections.</p>
-        {:else if !initialLoaded}
-          <p class="muted">Waiting for initial Yrs state…</p>
-        {:else if !snapshot.shape}
-          <div class="define-shape">
-            <h3>Define the document shape</h3>
-            <p class="muted">
-              The shape is immutable. Section types:
-              <code>{SECTION_TYPES.map(sectionTypeLabel).join(', ')}</code>.
-            </p>
-            <label>
-              Shape name
-              <input bind:value={shapeName} placeholder="page" />
-            </label>
-            <div class="shape-sections">
-              {#each shapeSections as row, index (index)}
-                <div class="shape-section-row">
-                  <input bind:value={row.name} placeholder="section name" />
-                  <select bind:value={row.type}>
-                    {#each SIMPLE_SECTION_TYPES as type (type)}
-                      <option value={type}>{type}</option>
-                    {/each}
-                  </select>
-                  <button
-                    class="secondary"
-                    onclick={() => {
-                      shapeSections = shapeSections.filter((_, item) => item !== index)
-                    }}
-                    disabled={shapeSections.length === 1}
-                  >
-                    Remove
-                  </button>
-                </div>
-              {/each}
-            </div>
-            <div class="row">
-              <button
-                class="secondary"
-                onclick={() => {
-                  shapeSections = [...shapeSections, { name: '', type: 'string' }]
-                }}
-              >
-                Add section
-              </button>
-              <button onclick={defineShape}>defineShape</button>
-            </div>
-          </div>
-        {:else}
-          <div class="shape-summary">
-            <div>
-              <span class="muted small">shape</span>
-              <strong>{snapshot.shape.name}</strong>
-            </div>
-            <div class="section-chips">
-              {#each Object.entries(snapshot.shape.sections) as [section, type] (section)}
-                <span class="chip"><code>{section}</code> {sectionTypeLabel(type)}</span>
-              {/each}
-            </div>
-          </div>
-
-          <div class="section-editor">
-            <div class="row">
-              <label>
-                Section
-                <select
-                  value={selectedSection}
-                  onchange={(event) => selectSection(event.currentTarget.value)}
-                >
-                  {#each Object.entries(snapshot.shape.sections) as [section, type] (section)}
-                    <option value={section}>{section} ({sectionTypeLabel(type)})</option>
-                  {/each}
-                </select>
-              </label>
-              <label class="checkbox">
-                <input type="checkbox" bind:checked={rawJson} />
-                Raw JSON
-              </label>
-              <button class="secondary" onclick={resetDraft}>Load current</button>
-            </div>
-
-            {#if rawJson}
-              <label>
-                Value JSON
-                <textarea
-                  bind:value={valueDraft.value}
-                  rows="4"
-                  spellcheck="false"
-                  placeholder={'null, {"nested": true}, "2026-02-30"'}
-                ></textarea>
-              </label>
-              <div class="row wrap">
-                <span class="muted small">Invalid-value samples:</span>
-                <button class="secondary small" onclick={() => (valueDraft.value = 'null')}>null</button>
-                <button class="secondary small" onclick={() => (valueDraft.value = '{"nested":true}')}>
-                  embedded object
-                </button>
-                <button class="secondary small" onclick={() => (valueDraft.value = '"2026-02-30"')}>
-                  invalid date
-                </button>
-                <button
-                  class="secondary small"
-                  onclick={() => (valueDraft.value = '"2026-11-24T21:00:00"')}
-                >
-                  datetime without TZ
-                </button>
-              </div>
-            {:else if snapshot.shape.sections[selectedSection] === 'reference'}
-              <div class="row">
-                <label>
-                  Target document ID
-                  <input bind:value={refTarget} placeholder="document UUID" />
-                </label>
-                <label>
-                  Target section (optional)
-                  <input bind:value={refSection} placeholder="displayName" />
-                </label>
-              </div>
-              <p class="muted small">
-                Stored as <code>{'{"$ref":"<document-uuid>","section":"<section>"}'}</code>;
-                no version is added.
-              </p>
-            {:else if snapshot.shape.sections[selectedSection] === 'boolean'}
-              <label>
-                Value
-                <select bind:value={valueDraft.value}>
-                  <option value="true">true</option>
-                  <option value="false">false</option>
-                </select>
-              </label>
-            {:else if snapshot.shape.sections[selectedSection] === 'array'}
-              <label>
-                Value JSON array
-                <textarea
-                  bind:value={valueDraft.value}
-                  rows="3"
-                  spellcheck="false"
-                  placeholder={'["one", 2, {"$ref":"<document-uuid>","section":"title"}]'}
-                ></textarea>
-              </label>
-            {:else if snapshot.shape.sections[selectedSection] === 'number'}
-              <label>
-                Value
-                <input type="number" step="any" bind:value={valueDraft.value} />
-              </label>
-            {:else if snapshot.shape.sections[selectedSection] === 'date'}
-              <label>
-                Value
-                <input type="date" bind:value={valueDraft.value} />
-              </label>
-            {:else if snapshot.shape.sections[selectedSection] === 'datetime_tz'}
-              <label>
-                Value (RFC 3339 with timezone)
-                <input bind:value={valueDraft.value} placeholder="2026-11-24T21:00:00+01:00" />
-              </label>
-            {:else}
-              <label>
-                Value
-                <input bind:value={valueDraft.value} />
-              </label>
-            {/if}
-
-            <div class="row wrap">
-              <button onclick={setSection}>setSection</button>
-              <button class="secondary" onclick={readSectionWasm}>getSection (WASM)</button>
-              <button class="secondary" onclick={() => void readSectionServer()}>
-                get_section (server)
-              </button>
-              <button class="secondary" onclick={takeSnapshot}>snapshot</button>
-            </div>
-          </div>
-
-          <div class="sections-table">
-            <table>
-              <thead>
-                <tr><th>Section</th><th>Type</th><th>Value</th></tr>
-              </thead>
-              <tbody>
-                {#each Object.entries(snapshot.shape.sections) as [section, type] (section)}
-                  <tr>
-                    <td><code>{section}</code></td>
-                    <td>{sectionTypeLabel(type)}</td>
-                    <td>
-                      {#if section in snapshot.sections}
-                        <span class="value">{displayValue(snapshot.sections[section])}</span>
-                      {:else}
-                        <span class="muted">absent</span>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-
-          {#if showRawSnapshot}
-            <details open>
-              <summary>WASM snapshot</summary>
-              <pre class="snapshot">{rawSnapshot}</pre>
-            </details>
-          {/if}
-        {/if}
-      </section>
-
-      <section class="card subscriptions">
-        <div class="card-head">
-          <h2>Subscriptions</h2>
-          {#if selectedId}
-            <button
-              class="secondary"
-              onclick={() => {
-                if (selectedId) void connectDocument(selectedId, mode)
-              }}
-            >
-              Reconnect
-            </button>
-          {/if}
-        </div>
-        <div class="row wrap">
-          <label class="radio">
-            <input
-              type="radio"
-              name="mode"
-              checked={mode === 'stream'}
-              onchange={() => changeMode('stream')}
-            />
-            Binary stream
-          </label>
-          <label class="radio">
-            <input
-              type="radio"
-              name="mode"
-              checked={mode === 'document'}
-              onchange={() => changeMode('document')}
-            />
-            Document events
-          </label>
-          <label class="radio">
-            <input
-              type="radio"
-              name="mode"
-              checked={mode === 'sections'}
-              onchange={() => changeMode('sections')}
-            />
-            Sections only
-          </label>
-        </div>
-        {#if mode === 'sections'}
-          <label>
-            Sections (comma separated)
-            <input bind:value={sectionNames} placeholder="title, intro" />
-          </label>
-          <button class="secondary" onclick={() => changeMode('sections')}>
-            Re-subscribe
-          </button>
-        {/if}
-        <p class="muted small">
-          Changing mode reconnects so the full initial state is reloaded. The
-          unsubscribed binary stream has no metadata; document events pair a
-          JSON event ID with each binary delta; section mode sends no binary
-          deltas after the initial state.
-        </p>
-        <div class="counters">
-          <span>document deltas: <strong>{deltaCount}</strong></span>
-          <span>document events: <strong>{documentEventCount}</strong></span>
-          <span>section events: <strong>{sectionEventCount}</strong></span>
-        </div>
-        {#if Object.keys(watchedSections).length > 0}
-          <table>
-            <thead>
-              <tr><th>Section</th><th>Event</th><th>Value</th></tr>
-            </thead>
-            <tbody>
-              {#each Object.entries(watchedSections) as [section, watched] (section)}
-                <tr>
-                  <td><code>{section}</code></td>
-                  <td>#{watched.id}</td>
-                  <td>
-                    {#if watched.present}
-                      <span class="value">{displayValue(watched.value)}</span>
-                    {:else}
-                      <span class="removed">removed</span>
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      </section>
-
-      <section class="card references">
-        <h2>References</h2>
-        {#if references.length === 0}
-          <p class="muted">
-            No reference sections point at another document. Set a
-            <code>reference</code> section to
-            <code>{'{"$ref":"<target-uuid>"}'}</code>.
-          </p>
-        {:else}
-          {#each references as reference (reference.key)}
-            <div class="reference-row">
-              <div class="reference-head">
-                <div>
-                  <strong>
-                    {reference.sourceSection}{reference.sourceIndex !== null
-                      ? `[${reference.sourceIndex}]`
-                      : ''}
-                  </strong>
-                  <span class="muted">→</span>
-                  <code>{reference.targetId}</code>
-                  {#if reference.sections.length > 0}
-                    <span class="muted">.</span>
-                    <code>{reference.sections.join(', ')}</code>
-                  {/if}
-                </div>
-                <div class="row">
-                  <span
-                    class="pill small"
-                    class:good={reference.status === 'live'}
-                    class:warn={reference.status === 'connecting'}
-                    class:bad={reference.status === 'error' || reference.status === 'closed'}
-                  >
-                    {reference.status}
-                  </span>
-                  <button
-                    class="secondary small"
-                    onclick={() => void selectPage(reference.targetId)}
-                  >
-                    Open target
-                  </button>
-                </div>
-              </div>
-              {#if reference.error}
-                <p class="error">{reference.error}</p>
-              {:else if reference.sections.length > 1}
-                <pre class="reference-value">{displayValue(reference.values ?? {})}</pre>
-              {:else if reference.sections.length === 1}
-                {#if reference.present === false}
-                  <p class="removed">
-                    removed{#if reference.eventId} (event #{reference.eventId}){/if}
-                  </p>
-                {:else if reference.present}
-                  <pre class="reference-value">{displayValue(reference.value)}</pre>
-                  {#if reference.eventId}
-                    <p class="muted small">event #{reference.eventId}</p>
-                  {/if}
-                {:else}
-                  <p class="muted">Waiting for the target section…</p>
-                {/if}
-              {:else if reference.value}
-                <pre class="reference-value">{displayValue(reference.value)}</pre>
-              {:else}
-                <p class="muted">Loading the target document’s latest state…</p>
-              {/if}
-            </div>
-          {/each}
-        {/if}
-        <p class="muted small">
-          References are resolved through a second WebSocket. Section references
-          subscribe to the target section, so edits in another tab appear live.
-        </p>
-      </section>
-
-      <section class="card history">
-        <div class="card-head">
-          <h2>Event history</h2>
-          <button
-            class="secondary"
-            onclick={() => void loadHistory(null, false)}
-            disabled={historyLoading || !selectedId}
-          >
-            First page
-          </button>
-        </div>
-        {#if historyError}
-          <p class="error">{historyError}</p>
-        {/if}
-        {#if historyLoading && history.length === 0}
-          <p class="muted">Loading events…</p>
-        {:else if history.length === 0}
-          <p class="muted">No events yet.</p>
-        {:else}
-          <table>
-            <thead>
-              <tr><th>Event ID</th><th>Created</th><th>Actor</th><th>Update</th></tr>
-            </thead>
-            <tbody>
-              {#each history as event (event.id)}
-                <tr>
-                  <td>#{event.id}</td>
-                  <td>{formatTime(event.created_at)}</td>
-                  <td><code>{event.actor_id}</code></td>
-                  <td>{updateBytes(event.update_base64).toLocaleString()} B</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-          <button
-            class="secondary"
-            onclick={() => void loadHistory(historyCursor, true)}
-            disabled={historyLoading || !historyCursor}
-          >
-            {historyLoading ? 'Loading…' : 'Older events'}
-          </button>
-        {/if}
-      </section>
-
-      <section class="card stress">
-        <h2>Stress checks</h2>
-        <label>
-          String section
-          <select bind:value={stressSection} disabled={stringSections.length === 0}>
-            {#each stringSections as section (section)}
-              <option value={section}>{section}</option>
-            {/each}
-          </select>
-        </label>
-        {#if stringSections.length === 0}
-          <p class="muted small">Add a string section to run the stress checks.</p>
-        {/if}
-        <div class="row wrap">
-          <label>
-            Updates
-            <input type="number" min="1" max="200" bind:value={stressCount} />
-          </label>
-          <button onclick={() => void runManyUpdates()} disabled={stressRunning || largeRunning}>
-            {stressRunning ? 'Running…' : 'Many updates + reconnect'}
-          </button>
-          <button
-            class="secondary"
-            onclick={() => void runLargeUpdate()}
-            disabled={stressRunning || largeRunning}
-          >
-            {largeRunning ? 'Running…' : 'Large update (>256 KiB)'}
-          </button>
-        </div>
-        {#if stressStatus}
-          <p class={stressStatus.startsWith('FAIL') ? 'error' : 'notice'}>{stressStatus}</p>
-        {/if}
-        {#if largeStatus}
-          <p class={largeStatus.startsWith('FAIL') ? 'error' : 'notice'}>{largeStatus}</p>
-        {/if}
-        <p class="muted small">
-          Timing is informational. Reconnecting proves the latest state was
-          restored; it does not prove O(1) lookup. The backend’s full-state
-          decode still costs proportional to document size.
-        </p>
-      </section>
-
-      <section class="card protocol-log">
-        <div class="card-head">
-          <h2>Protocol log</h2>
-          <button class="secondary" onclick={() => (logEntries = [])}>Clear</button>
-        </div>
-        {#if logEntries.length === 0}
-          <p class="muted">No protocol traffic yet.</p>
-        {:else}
-          <ol class="log-list">
-            {#each logEntries as entry, index (index)}
-              <li class={logTone(entry.direction)}>
-                <span class="log-time">{new Date(entry.at).toLocaleTimeString()}</span>
-                <span class="log-direction">{entry.direction}</span>
-                <span class="log-text">{entry.text}</span>
-              </li>
-            {/each}
-          </ol>
-        {/if}
-      </section>
-    </div>
-  </aside>
+  <DevToolsDrawer
+    {snapshot}
+    {initialLoaded}
+    {selectedId}
+    {editorError}
+    {session}
+    {indexId}
+    {indexStatus}
+    {indexError}
+    {indexReady}
+    {indexDocument}
+    {indexTreeDraft}
+    {treeError}
+    {treeResolving}
+    {resolvedPageIds}
+    {orphanStatus}
+    {orphanRunning}
+    {creatingPage}
+    {selectedFolder}
+    {canCreateFolderKey}
+    onclose={() => (devToolsOpen = false)}
+    onRefreshWorkspace={() => void refreshWorkspace()}
+    onNewPage={() => void newPage()}
+    onCleanupOrphans={() =>
+      void cleanupOrphanedPages(new Set(resolvedPageIds))}
+    onSaveIndexTree={saveIndexTree}
+    onResolveTree={() => void resolvePageTree(true)}
+    bind:shapeName
+    bind:shapeSections
+    {valueDraft}
+    bind:selectedSection
+    bind:rawJson
+    bind:refTarget
+    bind:refSection
+    {showRawSnapshot}
+    {rawSnapshot}
+    onDefineShape={defineShape}
+    onSelectSection={selectSection}
+    onResetDraft={resetDraft}
+    onSetSection={setSection}
+    onReadSectionWasm={readSectionWasm}
+    onReadSectionServer={() => void readSectionServer()}
+    onTakeSnapshot={takeSnapshot}
+    {mode}
+    bind:sectionNames
+    {deltaCount}
+    {documentEventCount}
+    {sectionEventCount}
+    {watchedSections}
+    onChangeMode={changeMode}
+    onReconnect={() => {
+      if (selectedId) void connectDocument(selectedId, mode)
+    }}
+    {references}
+    onSelectPage={(id) => void selectPage(id)}
+    {history}
+    {historyCursor}
+    {historyLoading}
+    {historyError}
+    onLoadHistory={(cursor, append) => void loadHistory(cursor, append)}
+    {stringSections}
+    bind:stressSection
+    bind:stressCount
+    {stressRunning}
+    {largeRunning}
+    {stressStatus}
+    {largeStatus}
+    onRunManyUpdates={() => void runManyUpdates()}
+    onRunLargeUpdate={() => void runLargeUpdate()}
+    {logEntries}
+    onClearLog={() => (logEntries = [])}
+  />
 {/if}

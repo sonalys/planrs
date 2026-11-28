@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tryDocumentId } from './ids'
   import type { DocumentId } from './ids'
+  import Icon from './Icon.svelte'
 
   export interface BreadcrumbDocument {
     id: DocumentId
@@ -285,19 +286,7 @@
             aria-expanded={menu?.item.id === segment.item.id}
             onclick={(event) => toggleMenu(event, segment.item)}
           >
-            <svg
-              viewBox="0 0 16 16"
-              width="10"
-              height="10"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3 5l5 5 5-5" />
-            </svg>
+            <Icon name="chevron-down" size={10} />
           </button>
         {/if}
       </li>
@@ -535,11 +524,11 @@
     color: var(--text);
   }
 
-  .breadcrumb-menu-trigger svg {
+  .breadcrumb-menu-trigger :global(svg) {
     transition: transform 150ms ease;
   }
 
-  .breadcrumb-menu-trigger[aria-expanded='true'] svg {
+  .breadcrumb-menu-trigger[aria-expanded='true'] :global(svg) {
     transform: rotate(180deg);
   }
 

@@ -240,24 +240,11 @@
           !selectedFolder ||
           !canCreateFolderKey(selectedFolder.filter.folder)}
       >
-        <span class="plus">+</span>
+        <span class="plus"><Icon name="plus" size={12} /></span>
         <span>{creatingPage ? 'Creating page…' : 'New page'}</span>
       </button>
       <div class="sidebar-search">
-        <svg
-          class="sidebar-search-icon"
-          viewBox="0 0 24 24"
-          width="13"
-          height="13"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="7" />
-          <path d="m16.5 16.5 4 4" />
-        </svg>
+        <Icon name="search" class="sidebar-search-icon" />
         <input
           type="text"
           value={documentSearchQuery}
@@ -279,7 +266,7 @@
             aria-label="Clear search"
             onclick={clearDocumentSearch}
           >
-            ×
+            <Icon name="close" size={12} />
           </button>
         {/if}
       </div>
@@ -407,20 +394,10 @@
                         event.stopPropagation()
                       }}
                     >
-                      <svg
+                      <Icon
+                        name="chevron-right"
                         class="folder-toggle-chevron"
-                        viewBox="0 0 16 16"
-                        width="12"
-                        height="12"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.7"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M6 4l4 4-4 4" />
-                      </svg>
+                      />
                     </button>
                   {:else}
                     <span class="folder-toggle-spacer" aria-hidden="true"
@@ -552,20 +529,7 @@
         {:else if trashDocuments.length > 0}
           <span class="trash-count">{trashDocuments.length}</span>
         {/if}
-        <svg
-          class="trash-chevron"
-          viewBox="0 0 16 16"
-          width="12"
-          height="12"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M4 6l4 4 4-4" />
-        </svg>
+        <Icon name="chevron-down" class="trash-chevron" />
       </button>
       <div
         class="trash-panel-collapse"
@@ -670,22 +634,7 @@
         class="sidebar-action with-icon"
         onclick={() => openSettings('user')}
       >
-        <svg
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="3" />
-          <path
-            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-          />
-        </svg>
+        <Icon name="settings" size={14} />
         <span>Settings</span>
       </button>
       {:else}

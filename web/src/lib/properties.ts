@@ -1,4 +1,4 @@
-export const PROPERTY_TYPES = [
+const PROPERTY_TYPES = [
   'string',
   'url',
   'reference',
@@ -11,6 +11,11 @@ export const PROPERTY_TYPES = [
   'coordinates',
 ] as const
 export type PropertyType = (typeof PROPERTY_TYPES)[number]
+
+export const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
+  value: type,
+  label: type,
+}))
 
 const LIST_ITEM_TYPES = [
   'string',

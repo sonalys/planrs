@@ -1,0 +1,479 @@
+/**
+ * Single source of truth for the application's line icons.
+ *
+ * `Icon.svelte` renders these definitions, and places that need raw SVG (for
+ * example TipTap tooltips) can call `iconMarkup` so they reuse the exact same
+ * artwork instead of embedding their own copy.
+ */
+
+interface IconShape {
+  type: 'path' | 'circle' | 'rect'
+  d?: string
+  cx?: number
+  cy?: number
+  r?: number
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  rx?: number
+  fill?: 'currentColor' | 'none'
+  stroke?: 'currentColor' | 'none'
+  strokeWidth?: number
+}
+
+export interface IconDefinition {
+  viewBox: string
+  width: number
+  height: number
+  fill?: 'currentColor' | 'none'
+  stroke?: 'currentColor' | 'none'
+  strokeWidth?: number
+  strokeLinecap?: 'round' | 'butt' | 'square'
+  strokeLinejoin?: 'round' | 'miter' | 'bevel'
+  /** Default class used when the caller does not supply one. */
+  className?: string
+  shapes: IconShape[]
+  /** Replacement shapes for the saved state of the offline icon. */
+  savedShapes?: IconShape[]
+}
+
+const defaultStroke = {
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.8,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+} as const
+
+const iconDefinitions = {
+  grip: {
+    viewBox: '0 0 12 20',
+    width: 12,
+    height: 20,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      { type: 'circle', cx: 3.5, cy: 3.5, r: 1.2 },
+      { type: 'circle', cx: 8.5, cy: 3.5, r: 1.2 },
+      { type: 'circle', cx: 3.5, cy: 10, r: 1.2 },
+      { type: 'circle', cx: 8.5, cy: 10, r: 1.2 },
+      { type: 'circle', cx: 3.5, cy: 16.5, r: 1.2 },
+      { type: 'circle', cx: 8.5, cy: 16.5, r: 1.2 },
+    ],
+  },
+  pencil: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    className: 'pencil-icon',
+    shapes: [
+      { type: 'path', d: 'M12 20h9' },
+      { type: 'path', d: 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z' },
+    ],
+  },
+  plus: {
+    viewBox: '0 0 16 16',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.7,
+    strokeLinecap: 'round',
+    shapes: [{ type: 'path', d: 'M8 2v12M2 8h12' }],
+  },
+  trash: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M4 7h16' },
+      { type: 'path', d: 'M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2' },
+      { type: 'path', d: 'M6 7v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7' },
+    ],
+  },
+  close: {
+    viewBox: '0 0 16 16',
+    width: 14,
+    height: 14,
+    strokeWidth: 1.7,
+    strokeLinecap: 'round',
+    shapes: [{ type: 'path', d: 'M4 4l8 8M12 4l-8 8' }],
+  },
+  share: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2' },
+      { type: 'circle', cx: 9, cy: 7, r: 4 },
+      { type: 'path', d: 'M23 21v-2a4 4 0 0 0-3-3.87' },
+      { type: 'path', d: 'M16 3.13a4 4 0 0 1 0 7.75' },
+    ],
+  },
+  copy: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 9, y: 9, width: 12, height: 12, rx: 2 },
+      { type: 'path', d: 'M5 15V5a2 2 0 0 1 2-2h10' },
+    ],
+  },
+  offline: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M4.4 15.3A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.4 8.3',
+      },
+      { type: 'path', d: 'M12 13v8' },
+      { type: 'path', d: 'm8 17 4 4 4-4' },
+    ],
+    savedShapes: [
+      {
+        type: 'path',
+        d: 'M4.4 15.3A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.4 8.3',
+      },
+      { type: 'path', d: 'm8 17 3 3 5-6' },
+    ],
+  },
+  more: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      { type: 'circle', cx: 3, cy: 8, r: 1.4 },
+      { type: 'circle', cx: 8, cy: 8, r: 1.4 },
+      { type: 'circle', cx: 13, cy: 8, r: 1.4 },
+    ],
+  },
+  clip: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71',
+      },
+      {
+        type: 'path',
+        d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+      },
+    ],
+  },
+  link: {
+    viewBox: '0 0 24 24',
+    width: 15,
+    height: 15,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1' },
+      { type: 'path', d: 'M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1' },
+    ],
+  },
+  page: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M4 2h5l3 3v9H4Z' },
+      { type: 'path', d: 'M9 2v3h3' },
+      { type: 'path', d: 'M6 8h4M6 11h4' },
+    ],
+  },
+  folder: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M2 4h4l1.5 2H14v6.5H2Z' }],
+  },
+  'folder-plus': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M2 4h4l1.5 2H14v6.5H2Z' },
+      { type: 'path', d: 'M8 8.5v3M6.5 10h3' },
+    ],
+  },
+  palette: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M8 2a6 6 0 1 0 0 12c1 0 1.5-.7 1.5-1.5S8.8 11 8.8 10.2 9.5 9 10.5 9H12a2 2 0 0 0 2-2A5 5 0 0 0 8 2Z',
+      },
+      {
+        type: 'circle',
+        cx: 5.5,
+        cy: 6,
+        r: 0.8,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
+      {
+        type: 'circle',
+        cx: 8,
+        cy: 4.6,
+        r: 0.8,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
+      {
+        type: 'circle',
+        cx: 10.6,
+        cy: 6,
+        r: 0.8,
+        fill: 'currentColor',
+        stroke: 'none',
+      },
+    ],
+  },
+  refresh: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M13 6.5A5.5 5.5 0 0 0 3 4' },
+      { type: 'path', d: 'M3 2v3h3' },
+      { type: 'path', d: 'M3 9.5A5.5 5.5 0 0 0 13 12' },
+      { type: 'path', d: 'M13 14v-3h-3' },
+    ],
+  },
+  settings: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'circle', cx: 8, cy: 8, r: 2.2 },
+      {
+        type: 'path',
+        d: 'M8 1.8v1.4M8 12.8v1.4M2.8 8H1.4M14.6 8h-1.4M4.3 4.3l-1-1M12.7 12.7l-1-1M11.7 4.3l1-1M3.3 12.7l1-1',
+      },
+    ],
+  },
+  check: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'm3 8.5 3 3 7-7' }],
+  },
+  pin: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'm6 2 4 0-1 4 2.5 2.5H6.5L8 15 4.5 8.5H2L4.5 6Z',
+      },
+    ],
+  },
+  clock: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'circle', cx: 8, cy: 8, r: 6 },
+      { type: 'path', d: 'M8 4.5V8l2.5 1.5' },
+    ],
+  },
+  'cloud-off': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M4.3 10.7A3.5 3.5 0 0 1 5 4.1a4.5 4.5 0 0 1 7 1.6 3 3 0 0 1 1 5.3',
+      },
+      { type: 'path', d: 'm2.5 2.5 11 11' },
+    ],
+  },
+  'chevron-down': {
+    viewBox: '0 0 16 16',
+    width: 12,
+    height: 12,
+    strokeWidth: 1.6,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M3 5l5 5 5-5' }],
+  },
+  'chevron-right': {
+    viewBox: '0 0 16 16',
+    width: 12,
+    height: 12,
+    strokeWidth: 1.7,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M6 4l4 4-4 4' }],
+  },
+  'chevron-left': {
+    viewBox: '0 0 16 16',
+    width: 12,
+    height: 12,
+    strokeWidth: 1.7,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M10 4L6 8l4 4' }],
+  },
+  'arrow-left': {
+    viewBox: '0 0 24 24',
+    width: 12,
+    height: 12,
+    strokeWidth: 2,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M19 12H5' },
+      { type: 'path', d: 'M11 18l-6-6 6-6' },
+    ],
+  },
+  search: {
+    viewBox: '0 0 24 24',
+    width: 13,
+    height: 13,
+    strokeWidth: 2,
+    strokeLinecap: 'round',
+    shapes: [
+      { type: 'circle', cx: 11, cy: 11, r: 7 },
+      { type: 'path', d: 'm16.5 16.5 4 4' },
+    ],
+  },
+  menu: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    shapes: [{ type: 'path', d: 'M4 7h16M4 12h16M4 17h16' }],
+  },
+  calendar: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 3, y: 5, width: 18, height: 16, rx: 2 },
+      { type: 'path', d: 'M16 3v4M8 3v4M3 11h18' },
+    ],
+  },
+  list: {
+    viewBox: '0 0 24 24',
+    width: 15,
+    height: 15,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M8 6h13M8 12h13M8 18h13' },
+      { type: 'path', d: 'M3 6h.01M3 12h.01M3 18h.01' },
+    ],
+  },
+} satisfies Record<string, IconDefinition>
+
+export type IconName = keyof typeof iconDefinitions
+
+export const ICONS: Record<IconName, IconDefinition> = iconDefinitions
+
+const ICON_ATTRIBUTES: Array<keyof IconShape> = [
+  'd',
+  'cx',
+  'cy',
+  'r',
+  'x',
+  'y',
+  'width',
+  'height',
+  'rx',
+  'fill',
+  'stroke',
+  'strokeWidth',
+]
+
+function shapeMarkup(shape: IconShape): string {
+  const attributes = ICON_ATTRIBUTES.filter((key) => shape[key] !== undefined)
+    .map((key) => {
+      const name = key === 'strokeWidth' ? 'stroke-width' : key
+      return `${name}="${String(shape[key])}"`
+    })
+    .join(' ')
+  return `<${shape.type} ${attributes} />`
+}
+
+/** Renders an icon definition as a standalone SVG string. */
+export function iconMarkup(
+  name: IconName,
+  options: { size?: number; className?: string } = {},
+): string {
+  const icon = ICONS[name]
+  const size = options.size
+  const width = size ?? icon.width
+  const height = size ?? icon.height
+  const className = options.className ?? icon.className
+  const classAttribute = className ? ` class="${className}"` : ''
+  const fill = icon.fill ?? defaultStroke.fill
+  const strokeColor = icon.stroke ?? defaultStroke.stroke
+  const strokeWidth = icon.strokeWidth ?? defaultStroke.strokeWidth
+  const strokeLinecap = icon.strokeLinecap ?? defaultStroke.strokeLinecap
+  const strokeLinejoin = icon.strokeLinejoin ?? defaultStroke.strokeLinejoin
+  return `<svg${classAttribute} viewBox="${icon.viewBox}" width="${width}" height="${height}" fill="${fill}" stroke="${strokeColor}" stroke-width="${strokeWidth}" stroke-linecap="${strokeLinecap}" stroke-linejoin="${strokeLinejoin}" aria-hidden="true">${icon.shapes.map(shapeMarkup).join('')}</svg>`
+}

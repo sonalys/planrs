@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import Icon from './Icon.svelte'
   import type {
     ReferenceDocumentOption,
     ReferencePickerRow,
@@ -137,19 +138,7 @@
         title="Back to documents"
         onclick={onback}
       >
-        <svg
-          viewBox="0 0 24 24"
-          width="12"
-          height="12"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M19 12H5M11 18l-6-6 6-6" />
-        </svg>
+        <Icon name="arrow-left" />
         <span>Back</span>
       </button>
     {/if}

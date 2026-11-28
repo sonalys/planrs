@@ -29,10 +29,7 @@ import type {
  * column indexes, so reordering the table leaves selections, focus markers,
  * and pending edits attached to the same logical cell.
  */
-export function tableCellKey(
-  rowRef: TableRowKey,
-  columnId: ColumnId,
-): string {
+export function tableCellKey(rowRef: TableRowKey, columnId: ColumnId): string {
   return `${rowRef}|${columnId}`
 }
 
@@ -45,6 +42,12 @@ export function tableCellConfig(
 }
 
 export type TableCellDirection = 'up' | 'down' | 'left' | 'right'
+
+export function tableCellEmptyValue(value: unknown): unknown {
+  const type = propertyEntry(value).type
+  if (type === 'integer' || type === 'float') return { type, value: null }
+  return defaultTablePropertyValue(type)
+}
 
 export interface TableCellPosition {
   rowRef: TableRowKey
@@ -489,4 +492,22 @@ export function tableCellRedacted(
   const source = tableCellSourceId(config, rowRef, column)
   if (source === null) return false
   return redacted[source] === true || !canRead(source)
+}
+
+/** Parse a copied HTML cell value back into a reference or user property. */
+export function tableCellValueFromHtml(html: string): unknown | undefined {
+  if (html.trim() === '') return undefined
+  const container = document.createElement('div')
+  container.innerHTML = html
+  const reference = container.querySelector('[data-doc-ref]')
+  if (reference) {
+    const id = tryDocumentId(reference.getAttribute('data-doc-ref'))
+    if (id) return { type: 'reference', value: { $ref: id } }
+  }
+  const mention = container.querySelector('[data-user-id]')
+  if (mention) {
+    const id = tryUserId(mention.getAttribute('data-user-id'))
+    if (id) return { type: 'user', value: { $user: id } }
+  }
+  return undefined
 }

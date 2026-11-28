@@ -12,7 +12,37 @@ const app = mount(App, {
   target,
 })
 
-if ('serviceWorker' in navigator) {
+// A service worker is a production optimization. In development its
+// cache-first asset handler serves stale modules and fights Vite's HMR, so
+// remove any registration left over from a previous production visit.
+if (import.meta.env.DEV) {
+  if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) =>
+        Promise.all(
+          registrations.map((registration) => registration.unregister()),
+        ),
+      )
+      .catch(() => {
+        // A blocked registration must not stop the dev server.
+      })
+    if ('caches' in window) {
+      void caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) => key.startsWith('planrs-shell-'))
+              .map((key) => caches.delete(key)),
+          ),
+        )
+        .catch(() => {
+          // Cache cleanup is best effort.
+        })
+    }
+  }
+} else if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     void navigator.serviceWorker.register('/sw.js').catch(() => {
       // Offline support is an enhancement; the app still works online.

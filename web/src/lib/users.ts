@@ -1,4 +1,16 @@
-import type { UserDirectoryEntry, UserSummary } from './types'
+import type {
+  InvitationSummary,
+  UserDirectoryEntry,
+  UserSummary,
+} from './types'
+import type { UserId } from './ids'
+
+export interface UserEditState {
+  id: UserId
+  username: string
+  password: string
+  role: string
+}
 
 /**
  * Replace one user in a management list and keep the list sorted by username.
@@ -23,4 +35,27 @@ export function replaceDirectoryUser(
       ? { id: updated.id, username: updated.username }
       : user,
   )
+}
+
+export function userInitial(user: UserSummary): string {
+  const name = user.username.trim()
+  return (name.slice(0, 1) || '?').toUpperCase()
+}
+
+export function roleLabel(role: string): string {
+  const label = role.trim()
+  return label === ''
+    ? 'Member'
+    : label.charAt(0).toUpperCase() + label.slice(1)
+}
+
+export function invitationStatus(invitation: InvitationSummary): string {
+  if (invitation.used_at) return 'Used'
+  if (invitation.revoked_at) return 'Cancelled'
+  if (Date.parse(invitation.expires_at) <= Date.now()) return 'Expired'
+  return 'Active'
+}
+
+export function validUsername(value: string): boolean {
+  return /^[A-Za-z0-9_-]+$/.test(value)
 }

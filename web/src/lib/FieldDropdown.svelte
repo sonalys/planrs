@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon from './Icon.svelte'
+
   export interface FieldDropdownOption {
     value: string
     label: string
@@ -46,20 +48,7 @@
     {:else}
       <span class="field-dropdown-placeholder">{placeholder}</span>
     {/if}
-    <svg
-      class="field-dropdown-chevron"
-      viewBox="0 0 16 16"
-      width="12"
-      height="12"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.6"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 6l4 4 4-4" />
-    </svg>
+    <Icon name="chevron-down" class="field-dropdown-chevron" />
   </div>
   <select
     class="field-dropdown-native"
@@ -144,7 +133,7 @@
     white-space: nowrap;
   }
 
-  .field-dropdown-chevron {
+  :global(.field-dropdown-chevron) {
     position: absolute;
     top: 50%;
     right: 8px;
@@ -154,7 +143,7 @@
     transition: transform 150ms ease;
   }
 
-  .field-dropdown:has(select:open) .field-dropdown-chevron {
+  .field-dropdown:has(select:open) :global(.field-dropdown-chevron) {
     transform: translateY(-50%) rotate(180deg);
   }
 

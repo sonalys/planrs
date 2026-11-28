@@ -1,6 +1,7 @@
 <script lang="ts">
   import ShareOptions from './ShareOptions.svelte'
   import SearchPicker from './SearchPicker.svelte'
+  import Icon from './Icon.svelte'
   import { isRoleSubject } from './ids'
   import type { UserId } from './ids'
   import type { UserSummary } from './types'
@@ -143,7 +144,7 @@
       aria-label="Close share dialog"
       onclick={onClose}
     >
-      ×
+      <Icon name="close" size={18} />
     </button>
   </div>
   <div class="share-body">

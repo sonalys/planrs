@@ -1,4 +1,9 @@
-import { isDocumentId, type DocumentId } from './ids'
+import {
+  isDocumentId,
+  tryFolderKey,
+  type DocumentId,
+  type FolderKey,
+} from './ids'
 import type { IndexNode } from './indexTree'
 import { normalizeFolderIcon } from './pageModel'
 import type { DocumentSummary } from './types'
@@ -264,4 +269,82 @@ function buildSidebarRowsFrom(
     )
   }
   return rows
+}
+
+/** Route identity for a folder: its filter path, or a node id for synthetic folders. */
+export function folderRouteKey(
+  folder: ResolvedFolder | null,
+): FolderKey | null {
+  if (!folder) return null
+  const key = folder.filter.folder
+  return tryFolderKey(
+    typeof key === 'string' && key.trim() !== '' ? key : `node~${folder.id}`,
+  )
+}
+
+export function firstPageInTree(
+  folders: ResolvedFolder[],
+): DocumentSummary | null {
+  for (const folder of folders) {
+    if (folder.pages.length > 0) return folder.pages[0]
+    const found = firstPageInTree(folder.children)
+    if (found) return found
+  }
+  return null
+}
+
+/** Folder keys from `start` up to the workspace root, nearest first. */
+export function folderShareChain(
+  start: string,
+  includeStart: boolean,
+): FolderKey[] {
+  const chain: FolderKey[] = []
+  let current = start.trim().replace(/^\/+|\/+$/g, '')
+  let first = true
+  while (current !== '') {
+    if (includeStart || !first) {
+      const key = tryFolderKey(current)
+      if (key) chain.push(key)
+    }
+    first = false
+    const index = current.lastIndexOf('/')
+    if (index < 0) break
+    current = current.slice(0, index)
+  }
+  return chain
+}
+
+/** Drop folder ids that are nested under another id in the same selection. */
+export function topLevelFolderIds(ids: string[]): string[] {
+  const unique = [...new Set(ids)]
+  return unique.filter(
+    (id) => !unique.some((other) => other !== id && id.startsWith(`${other}.`)),
+  )
+}
+
+/** Sort dotted folder paths deepest-first so deletions can walk children. */
+export function sortPathsDescending(ids: string[]): string[] {
+  return [...ids].sort((left, right) => {
+    const a = left.split('.').map(Number)
+    const b = right.split('.').map(Number)
+    const length = Math.max(a.length, b.length)
+    for (let index = 0; index < length; index += 1) {
+      const difference = (b[index] ?? -1) - (a[index] ?? -1)
+      if (difference !== 0) return difference
+    }
+    return 0
+  })
+}
+
+/** Build the properties for a cloned folder, clearing inherited filter keys. */
+export function copyFolderFilter(
+  sourceFilter: Record<string, string>,
+  targetFilter: Record<string, string>,
+): Record<string, unknown> {
+  const properties: Record<string, unknown> = {}
+  for (const key of Object.keys(sourceFilter)) {
+    if (!(key in targetFilter)) properties[key] = null
+  }
+  Object.assign(properties, targetFilter)
+  return properties
 }

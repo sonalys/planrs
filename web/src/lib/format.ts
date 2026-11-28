@@ -1,3 +1,5 @@
+import type { ActivityPerson } from './types'
+
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
 
 /** Human-readable byte size. Negative and non-finite values render as `0 B`. */
@@ -40,4 +42,12 @@ export function logTone(direction: string): string {
       : direction === 'error'
         ? 'error'
         : 'info'
+}
+
+export function activityName(
+  person: ActivityPerson | null | undefined,
+): string {
+  if (!person) return 'Unknown'
+  if (person.id === '*') return 'Guest'
+  return person.username?.trim() || `User ${person.id.slice(0, 6)}`
 }
