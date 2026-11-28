@@ -10051,10 +10051,22 @@
     }
     usersLoading = true
     usersError = ''
-    try {
+    if (managedUsers.length === 0 && userDirectory.length > 0) {
+      // The boot directory has names even before the share-specific request
+      // finishes, so the dialog never opens with an apparently empty list.
       setManagedUsers(
-        isAdmin ? await api.listUsers() : await graphqlShareUsers(),
+        userDirectory.map((user) => ({
+          id: user.id,
+          username: user.username,
+          role: '',
+        })),
       )
+    }
+    try {
+      // Use the authenticated GraphQL directory for everyone. It works for
+      // document owners and admins alike, and avoids the admin-only REST list
+      // that can be unavailable behind a deployment's route policy.
+      setManagedUsers(await graphqlShareUsers())
       if (!managedUsers.some((user) => user.id === session?.user_id)) {
         const fresh = await graphqlMe()
         if (fresh) {
@@ -10062,7 +10074,26 @@
           cacheJson('session', fresh)
         }
       }
+      if (isAdmin) {
+        // Admins may share with accounts that are not workspace members yet;
+        // merge the full user list in the background without blocking the
+        // dialog's first render.
+        void api
+          .listUsers()
+          .then((users) => setManagedUsers(users))
+          .catch(() => {
+            // The GraphQL directory already rendered; keep it.
+          })
+      }
     } catch (error) {
+      if (isAdmin) {
+        try {
+          setManagedUsers(await api.listUsers())
+          return
+        } catch {
+          // Fall through to the original error.
+        }
+      }
       if (handleUnauthorized(error)) {
         closeShare()
         return

@@ -83,17 +83,23 @@ the share orchestration in `App.svelte`. Server enforcement lives in
 
 ### Member directory
 
-- **FR-SHARE-040** When an admin opens the dialog, the system shall load the
-  member directory from the admin user list, including workspace roles.
-- **FR-SHARE-041** When a non-admin document owner opens the dialog, the system
-  shall load the directory from the authenticated GraphQL `users` query instead
-  of the admin-only REST endpoint.
+- **FR-SHARE-040** When the dialog opens, the system shall load the member
+  directory through the authenticated GraphQL `users` query, including
+  workspace roles.
+- **FR-SHARE-041** When the current user is an administrator, the system may
+  refresh the directory with the full admin user list in the background; the
+  admin-only REST request shall not block the first dialog render.
 - **FR-SHARE-042** The directory used by sharing shall include each member's
   workspace role so the dialog can label role access.
-- **FR-SHARE-043** When the member list is empty, the system shall show “No
+- **FR-SHARE-043** When the dialog opens with no cached managed-user list but a
+  cached mention directory exists, the system shall seed the member list from
+  the mention directory so the dialog never appears empty while loading.
+- **FR-SHARE-044** When the member list is empty, the system shall show “No
   members loaded” and provide a reload action.
-- **FR-SHARE-044** When member loading fails, the system shall display the
+- **FR-SHARE-045** When member loading fails, the system shall display the
   error without closing the dialog.
+- **FR-SHARE-046** When the GraphQL directory fails for an administrator, the
+  system shall fall back to the admin REST user list.
 
 ### Ownership
 
