@@ -204,9 +204,9 @@
   <p class="error small">{error}</p>
 {/if}
 
-<section class="share-section" aria-labelledby="share-general-title">
-  <h3 id="share-general-title">General access</h3>
-  <div class="share-row">
+<section class="access-section" aria-labelledby="access-general-title">
+  <h3 id="access-general-title">General access</h3>
+  <div class="access-row">
     <div class="user-identity">
       <strong>{publicTitle}</strong>
       <span class="muted small">{publicHint}</span>
@@ -221,16 +221,16 @@
   </div>
 </section>
 
-<section class="share-section" aria-labelledby="share-roles-title">
-  <h3 id="share-roles-title">Role access</h3>
+<section class="access-section" aria-labelledby="access-roles-title">
+  <h3 id="access-roles-title">Role access</h3>
   {#if roleGrants.length === 0}
-    <p class="muted small share-hint">
+    <p class="muted small access-hint">
       No roles have direct access yet. Add one below.
     </p>
   {:else}
-    <ul class="share-list">
+    <ul class="access-list">
       {#each roleGrants as grant (grant.subject)}
-        <li class="share-row">
+        <li class="access-row">
           <div class="user-identity">
             <strong>{roleLabel(grant.role)}</strong>
             <span class="muted small">
@@ -250,9 +250,9 @@
   {/if}
 </section>
 
-<section class="share-section" aria-labelledby="share-add-role-title">
-  <h3 id="share-add-role-title">Add role access</h3>
-  <div class="share-add-controls">
+<section class="access-section" aria-labelledby="access-add-role-title">
+  <h3 id="access-add-role-title">Add role access</h3>
+  <div class="access-add-controls">
     <SearchPicker
       value={null}
       options={availableRoleOptions}
@@ -273,16 +273,16 @@
   </div>
 </section>
 
-<section class="share-section" aria-labelledby="share-people-title">
-  <h3 id="share-people-title">People with direct access</h3>
+<section class="access-section" aria-labelledby="access-people-title">
+  <h3 id="access-people-title">People with direct access</h3>
   {#if grants.length === 0}
-    <p class="muted small share-hint">
+    <p class="muted small access-hint">
       No one has direct access yet. Search below to add someone.
     </p>
   {:else}
-    <ul class="share-list">
+    <ul class="access-list">
       {#each grants as grant (grant.id)}
-        <li class="share-row">
+        <li class="access-row">
           <div class="user-identity">
             <button
               type="button"
@@ -308,9 +308,9 @@
   {/if}
 </section>
 
-<section class="share-section" aria-labelledby="share-add-title">
-  <h3 id="share-add-title">Add people</h3>
-  <div class="share-add-controls">
+<section class="access-section" aria-labelledby="access-add-title">
+  <h3 id="access-add-title">Add people</h3>
+  <div class="access-add-controls">
     <SearchPicker
       value={null}
       options={peopleOptions}
@@ -330,6 +330,6 @@
     />
   </div>
   {#if loading}
-    <p class="muted small share-hint">Loading members…</p>
+    <p class="muted small access-hint">Loading members…</p>
   {/if}
 </section>

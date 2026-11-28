@@ -5529,7 +5529,7 @@ button:disabled {
   filter: none;
 }
 
-.share-dialog {
+.access-dialog {
   position: fixed;
   top: 50%;
   left: 50%;
@@ -5548,7 +5548,7 @@ button:disabled {
   transform: translate(-50%, -50%);
 }
 
-.share-header {
+.access-header {
   display: flex;
   flex: none;
   align-items: flex-start;
@@ -5559,7 +5559,7 @@ button:disabled {
   background: var(--page);
 }
 
-.share-body {
+.access-body {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -5569,13 +5569,13 @@ button:disabled {
   overflow-y: auto;
 }
 
-.share-section {
+.access-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.share-section h3 {
+.access-section h3 {
   margin: 0;
   color: var(--muted);
   font-size: 11px;
@@ -5584,7 +5584,7 @@ button:disabled {
   text-transform: uppercase;
 }
 
-.share-list {
+.access-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -5593,17 +5593,17 @@ button:disabled {
   list-style: none;
 }
 
-.share-hint {
+.access-hint {
   margin: 0;
   padding: 2px 0;
 }
 
-.share-add-controls {
+.access-add-controls {
   display: flex;
   gap: 8px;
 }
 
-.share-add-controls select {
+.access-add-controls select {
   flex: none;
   padding: 7px 8px;
   border: 1px solid var(--border);
@@ -5614,17 +5614,17 @@ button:disabled {
   font-size: 12px;
 }
 
-.share-add-controls .select-control,
-.share-add-controls .select-control select {
+.access-add-controls .select-control,
+.access-add-controls .select-control select {
   flex: none;
 }
 
-.share-add-controls .search-picker {
+.access-add-controls .search-picker {
   flex: 1;
   min-width: 0;
 }
 
-.share-row {
+.access-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5634,19 +5634,19 @@ button:disabled {
   border-radius: 8px;
 }
 
-.share-owner-picker {
+.access-owner-picker {
   flex: 0 0 210px;
   min-width: 0;
 }
 
 @media (max-width: 520px) {
-  .share-owner-picker {
+  .access-owner-picker {
     flex-basis: 100%;
     width: 100%;
   }
 }
 
-.share-row select {
+.access-row select {
   min-width: 190px;
   padding: 6px 8px;
   border: 1px solid var(--border);
@@ -5657,12 +5657,12 @@ button:disabled {
   font-size: 12px;
 }
 
-.share-row .select-control {
+.access-row .select-control {
   min-width: 190px;
 }
 
-.share-row .select-control select,
-.share-add-controls .select-control select {
+.access-row .select-control select,
+.access-add-controls .select-control select {
   -webkit-appearance: none;
   -moz-appearance: none;
   appearance: none;
@@ -5670,32 +5670,32 @@ button:disabled {
   background-image: none;
 }
 
-.share-row .select-control .select-chevron,
-.share-add-controls .select-control .select-chevron {
+.access-row .select-control .select-chevron,
+.access-add-controls .select-control .select-chevron {
   right: 12px;
 }
 
 @media (max-width: 520px) {
-  .share-row {
+  .access-row {
     flex-wrap: wrap;
   }
 
-  .share-row select,
-  .share-row .select-control {
+  .access-row select,
+  .access-row .select-control {
     width: 100%;
   }
 
-  .share-add-controls {
+  .access-add-controls {
     flex-wrap: wrap;
   }
 
-  .share-add-controls select,
-  .share-add-controls .select-control {
+  .access-add-controls select,
+  .access-add-controls .select-control {
     width: 100%;
   }
 }
 
-.share-footer {
+.access-footer {
   display: flex;
   flex: none;
   align-items: center;
@@ -5706,7 +5706,7 @@ button:disabled {
   background: var(--page);
 }
 
-.share-empty {
+.access-empty {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5716,7 +5716,7 @@ button:disabled {
   border-radius: 8px;
 }
 
-.share-footer .muted {
+.access-footer .muted {
   flex: 1;
   min-width: 0;
 }
