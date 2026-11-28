@@ -68,6 +68,7 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ShareDialog', () => {
+  // FR-SHARE-030
   it('labels folder editors as able to create and edit pages', () => {
     setup({
       shareTarget: {
@@ -91,6 +92,7 @@ describe('ShareDialog', () => {
     ).toBeInTheDocument()
   })
 
+  // FR-SHARE-030
   it('shows general access and the people with direct grants', () => {
     setup({ relations: { [bob]: 'editor' } })
 
@@ -104,6 +106,7 @@ describe('ShareDialog', () => {
     expect(screen.getByText('bob')).toBeInTheDocument()
   })
 
+  // FR-SHARE-040, FR-SHARE-044
   it('finds members with no direct grant through search', async () => {
     const { onUserChange } = setup({ relations: {} })
 
@@ -122,6 +125,7 @@ describe('ShareDialog', () => {
     expect(onUserChange).toHaveBeenCalledWith(alice, 'viewer')
   })
 
+  // FR-SHARE-044
   it('keeps the member search available while refreshing', async () => {
     setup({ loading: true })
 
@@ -138,6 +142,7 @@ describe('ShareDialog', () => {
     ).toBeInTheDocument()
   })
 
+  // FR-SHARE-044
   it('offers a reload instead of rendering an empty member list', async () => {
     const { onReloadUsers } = setup({ users: [] })
 
@@ -148,6 +153,7 @@ describe('ShareDialog', () => {
     expect(onReloadUsers).toHaveBeenCalled()
   })
 
+  // FR-SHARE-047
   it('renders safely when cached directory data is malformed', () => {
     setup({ users: null })
 
@@ -155,6 +161,7 @@ describe('ShareDialog', () => {
     expect(screen.getByText('Owner')).toBeInTheDocument()
   })
 
+  // FR-SHARE-037, FR-SHARE-045
   it('shows share and member errors separately', () => {
     setup({
       error: 'Could not save sharing changes.',
@@ -167,6 +174,7 @@ describe('ShareDialog', () => {
     expect(screen.getByText('Could not load members.')).toBeInTheDocument()
   })
 
+  // FR-SHARE-050
   it('shows the owner and can transfer ownership', async () => {
     const { onOwnerChange } = setup({ ownerId: alice })
 
@@ -182,6 +190,7 @@ describe('ShareDialog', () => {
     expect(onOwnerChange).toHaveBeenCalledWith(bob)
   })
 
+  // FR-SHARE-025, FR-SHARE-026
   it('shows inherited folder access as read-only rows', () => {
     setup({
       inherited: [
@@ -208,6 +217,7 @@ describe('ShareDialog', () => {
     expect(screen.queryByText(`From ${WORKSPACE}`)).not.toBeInTheDocument()
   })
 
+  // FR-SHARE-024
   it('hides inherited access overridden by a direct grant', () => {
     setup({
       relations: { [bob]: 'viewer' },
@@ -230,6 +240,7 @@ describe('ShareDialog', () => {
     )
   })
 
+  // FR-SHARE-022, FR-SHARE-023
   it('keeps inherited parent folder grants on folders', () => {
     setup({
       shareTarget: { kind: 'folder', id: WORKSPACE, label: 'Workspace' },
@@ -253,6 +264,7 @@ describe('ShareDialog', () => {
     ).toBeInTheDocument()
   })
 
+  // FR-SHARE-034
   it('saves, closes, and reports access changes', async () => {
     const { onPublicChange, onUserChange, onClose, onSave } = setup({
       relations: { [bob]: 'editor' },

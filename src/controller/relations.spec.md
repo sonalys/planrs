@@ -4,10 +4,16 @@ Status: implemented (2026-11-28)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
-This specification covers the server-side relation API used by the share dialog
-and the authenticated member directory. It is implemented in
-`src/controller/router.rs`, `src/ports/repository.rs`, and the Postgres/In-memory
-access repositories.
+Scope: the server-side relation GraphQL API used by sharing and the
+authenticated member directory, including authorization and validation.
+
+Implemented by: `src/controller/router.rs`, `src/ports/repository.rs`, and the
+Postgres/In-memory access repositories.
+
+Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDialog.spec.md)
+(client flow), [workspaceSocket.spec.md](../../web/src/lib/api/workspaceSocket.spec.md)
+(transport), [product.spec.md](../../docs/specs/product.spec.md) (`FR-ACCESS`,
+`FR-SYNC`), and DR-0003 / DR-0008.
 
 ## Authorization model
 
@@ -96,3 +102,15 @@ access repositories.
 - `src/adapters/postgres.rs` implements the single-query folder-chain read.
 - `crates/planrs-local-graphql/src/lib.rs` mirrors `folderRelations` for the
   offline transport.
+
+## Out of scope
+
+- Share-dialog state and presentation: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDialog.spec.md).
+- Offline outbox and transport fallback:
+  [workspaceSocket.spec.md](../../web/src/lib/api/workspaceSocket.spec.md).
+- The underlying ReBAC model: product spec (`FR-ACCESS`) and DR-0003.
+
+## Open questions
+
+- Should `applyRelationChanges` become atomic in the repository? DR-0008 records
+  the current sequential behavior and the partial-success caveat.

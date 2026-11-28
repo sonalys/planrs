@@ -12,7 +12,7 @@ DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/nul
 
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
-	web-browser-test web-storybook check verify
+	web-browser-test web-storybook web-cache check verify
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -70,6 +70,9 @@ web-check: ## Type-check the web application
 web-lint: ## Lint the web application with Biome
 	cd web && bun run lint
 
+web-cache: ## Reject unchecked array reads from local storage
+	cd web && bun run lint:cache
+
 web-deadcode: ## Detect unused web files, exports, and dependencies
 	cd web && bun run lint:dead
 
@@ -85,6 +88,6 @@ web-browser-test: ## Run menu z-index and hit-testing tests in Chromium
 web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
 
-check: spec-check fmt-check clippy machete test web-check web-lint web-deadcode web-test ## Run the full CI check set
+check: spec-check fmt-check clippy machete test web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

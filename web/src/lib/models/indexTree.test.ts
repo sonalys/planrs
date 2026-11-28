@@ -70,6 +70,7 @@ describe('folder keys', () => {
     expect(accessObjectId(WORKSPACE_FOLDER_KEY)).toBe(WORKSPACE_FOLDER_KEY)
   })
 
+  // FR-INDEX-001, FR-INDEX-004
   it('preserves manual page order and treats it as a tree change', () => {
     const pageA = '0190a000-0000-7000-8000-000000000411'
     const pageB = '0190a000-0000-7000-8000-000000000412'
@@ -102,6 +103,7 @@ describe('folder keys', () => {
     )
   })
 
+  // FR-INDEX-002
   it('rejects malformed page order entries', () => {
     expect(() =>
       parseIndexTree(

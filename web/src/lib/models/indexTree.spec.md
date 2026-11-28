@@ -4,8 +4,14 @@ Status: implemented (2026-11-28)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
-This specification covers the persisted ordering fields in the workspace-index
-document. It is implemented by `indexTree.ts` and consumed by `folders.ts`.
+Scope: the persisted ordering fields in the workspace-index document: folder
+array order and optional manual page order.
+
+Implemented by: `indexTree.ts`; consumed by `folders.ts`.
+
+Related specs: [Sidebar.spec.md](../components/navigation/Sidebar.spec.md)
+(drag/reorder behavior), [product.spec.md](../../../../docs/specs/product.spec.md)
+(`FR-DOC`), and DR-0009.
 
 ## Data model
 
@@ -51,3 +57,13 @@ interface IndexNode {
 - `web/src/lib/models/indexTree.test.ts` covers order parsing, invalid entries,
   and structure-change detection.
 - `web/src/lib/models/folders.test.ts` covers listed-before-unlisted ordering.
+
+## Out of scope
+
+- Drag gestures and selection: [Sidebar.spec.md](../components/navigation/Sidebar.spec.md).
+- Document properties and CRDT content: product spec (`FR-DOC`).
+
+## Open questions
+
+- Should stale page ids be pruned eagerly when a page is purged, or only when
+  the folder is next reordered? DR-0009 records the current lazy behavior.

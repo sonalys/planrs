@@ -53,6 +53,7 @@ beforeEach(() => {
 })
 
 describe('WorkspaceClient object relations', () => {
+  // FR-REL-016
   it('caches the server snapshot so offline share dialogs keep their data', async () => {
     const relation = {
       subject_id: member,
@@ -83,6 +84,7 @@ describe('WorkspaceClient object relations', () => {
     expect(graphqlRequest).toHaveBeenCalledTimes(1)
   })
 
+  // FR-REL-014, FR-REL-016
   it('falls back to the cached workspace relations without an object snapshot', async () => {
     const relation = {
       subject_id: member,
@@ -99,6 +101,7 @@ describe('WorkspaceClient object relations', () => {
     expect(graphqlRequest).not.toHaveBeenCalled()
   })
 
+  // FR-REL-016, FR-REL-035
   it('keeps local grants and revokes in the cached snapshot', () => {
     enqueueMutation({
       kind: 'set_relation',
@@ -117,6 +120,7 @@ describe('WorkspaceClient object relations', () => {
     expect(readObjectRelationsCache('document', doc)).toEqual([])
   })
 
+  // FR-REL-010, FR-REL-011, FR-REL-012
   it('reads an inherited folder chain in one request and caches each folder', async () => {
     const root = folderKey('0190a000-0000-7000-8000-000000000721')
     const child = folderKey(
@@ -160,6 +164,7 @@ describe('WorkspaceClient object relations', () => {
     ])
   })
 
+  // FR-REL-013, FR-REL-014
   it('falls back to cached folder relations offline', async () => {
     const root = folderKey('0190a000-0000-7000-8000-000000000723')
     const relation = {
@@ -183,6 +188,7 @@ describe('WorkspaceClient object relations', () => {
 })
 
 describe('WorkspaceClient relation outbox', () => {
+  // FR-REL-035, FR-REL-036
   it('replays an offline relation edit and clears it once accepted', async () => {
     let online = false
     const rejected = vi.fn()
@@ -203,6 +209,7 @@ describe('WorkspaceClient relation outbox', () => {
     expect(rejected).not.toHaveBeenCalled()
   })
 
+  // FR-REL-036
   it('drops an offline relation edit rejected because authorization changed', async () => {
     let online = false
     const rejected = vi.fn()
@@ -228,6 +235,7 @@ describe('WorkspaceClient relation outbox', () => {
     expect(rejected.mock.calls[0]?.[0]).toBeInstanceOf(ApiError)
   })
 
+  // FR-REL-036
   it('keeps an offline relation edit queued on a network failure', async () => {
     let online = false
     const rejected = vi.fn()
@@ -252,6 +260,7 @@ describe('WorkspaceClient relation outbox', () => {
     expect(readMutations()).toHaveLength(1)
   })
 
+  // FR-REL-030, FR-REL-031
   it('saves a batch of relation edits in one request', async () => {
     const client = new WorkspaceClient({ isOnline: () => true })
     vi.mocked(graphqlRequest).mockResolvedValueOnce({
@@ -278,6 +287,7 @@ describe('WorkspaceClient relation outbox', () => {
     expect(readMutations()).toEqual([])
   })
 
+  // FR-REL-032, FR-REL-033
   it('queues every relation edit when the batch runs offline', async () => {
     const client = new WorkspaceClient({ isOnline: () => false })
     await client.applyRelationChanges([

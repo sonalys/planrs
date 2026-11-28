@@ -194,6 +194,9 @@ members or public links.
 - **FR-SYNC-006** Concurrent edits shall converge through the CRDT; a
   same-section rewrite performed concurrently shall resolve to one complete
   value without duplicates.
+- **FR-SYNC-007** Cached arrays shall be validated before use; a missing or
+  non-array cached value shall be treated as an empty array rather than
+  reaching a component as malformed data.
 
 ## API and deployment
 
@@ -251,8 +254,6 @@ regression test with the requirement ID when fixing.
 - `NFR-RELIABILITY-001` — repository and controller tests use the in-memory
   adapter; no CI test exercises `PostgresRepository`, and the Postgres authz
   conformance suite skips without `DATABASE_URL`.
-- `FR-GRAPHQL-060` — the GraphQL request handler accepts camelCase
-  `operationName` only; snake_case `operation_name` is ignored.
 - `FR-DOC-006` — pagination filters readability after fetching `4 * limit + 1`
   rows, so an unreadable prefix can return an empty page even when readable
   rows exist later.

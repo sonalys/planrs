@@ -4,9 +4,17 @@ Status: implemented (2026-11-28)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
-This specification covers the client relation transport shared by the online
-GraphQL socket and the offline WASM core. It is implemented by
-`workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, and `workspaceQueue.ts`.
+Scope: the client relation transport shared by the online GraphQL socket and the
+offline WASM core, including relation reads, batched saves, per-object caching,
+and the offline outbox.
+
+Implemented by: `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, and
+`workspaceQueue.ts`.
+
+Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
+(server contract), [ShareDialog.spec.md](../components/auth/ShareDialog.spec.md)
+(consumer), [product.spec.md](../../../../docs/specs/product.spec.md)
+(`FR-SYNC`), and DR-0005 / DR-0008.
 
 ## Definitions
 
@@ -76,3 +84,15 @@ GraphQL socket and the offline WASM core. It is implemented by
   `applyRelationChanges` GraphQL fields.
 - `crates/planrs-local-graphql/src/lib.rs` tests cover local
   `folderRelations`.
+
+## Out of scope
+
+- Server authorization and route behavior: [relations.spec.md](../../../../src/controller/relations.spec.md).
+- Dialog presentation: [ShareDialog.spec.md](../components/auth/ShareDialog.spec.md).
+- IndexedDB snapshot layout: product spec (`FR-SYNC`) and DR-0001.
+
+## Open questions
+
+- Should the batched save be retried as a unit after a partial server failure,
+  or should the client re-fetch and diff again? DR-0008 records the current
+  error-and-refresh behavior.

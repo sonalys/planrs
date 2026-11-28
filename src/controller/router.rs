@@ -2898,6 +2898,7 @@ fn graphql_schema() -> GraphqlSchema {
 struct GraphqlRequest {
     query: String,
     variables: Option<Value>,
+    #[serde(alias = "operation_name")]
     operation_name: Option<String>,
 }
 
@@ -6051,6 +6052,25 @@ mod tests {
         );
     }
 
+    // FR-GRAPHQL-060
+    #[test]
+    fn graphql_request_accepts_both_operation_name_styles() {
+        for value in [
+            serde_json::json!({
+                "query": "{ status }",
+                "operationName": "Status"
+            }),
+            serde_json::json!({
+                "query": "{ status }",
+                "operation_name": "Status"
+            }),
+        ] {
+            let request: GraphqlRequest = serde_json::from_value(value).unwrap();
+            assert_eq!(request.operation_name.as_deref(), Some("Status"));
+        }
+    }
+
+    // FR-GRAPHQL-050
     #[tokio::test]
     async fn graphql_applies_relation_change_batches() {
         let state = test_state();
@@ -8601,6 +8621,7 @@ mod tests {
         ));
     }
 
+    // FR-GRAPHQL-020
     #[tokio::test]
     async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
         let state = test_state();
