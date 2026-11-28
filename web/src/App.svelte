@@ -2797,6 +2797,37 @@
     focusSectionTarget(editor, direction)
   }
 
+  /** Arrow out of the checklist draft; discard it when it is still empty. */
+  function navigateChecklistDraft(
+    direction: -1 | 1,
+    sectionId: PageSectionKey,
+  ): void {
+    const draft = checklistDraft
+    if (!draft || draft.creating) return
+    if (isRichTextEmpty(draft.label)) checklistDraft = null
+    const anchor = draft.afterTargetId
+      ? checklistItems.findIndex(
+          (item) => item.targetId === draft.afterTargetId,
+        )
+      : -1
+    const item =
+      direction > 0
+        ? checklistItems[anchor + 1]
+        : checklistItems[anchor >= 0 ? anchor : checklistItems.length - 1]
+    if (item) {
+      const wrapper = document.querySelector<HTMLElement>(
+        `[data-focus-key="checklist:${CSS.escape(item.targetId)}"]`,
+      )
+      const editor = wrapper?.querySelector<HTMLElement>('.rich-text-content')
+      if (editor) {
+        focusSectionTarget(editor, direction)
+        return
+      }
+    }
+    if (focusAdjacentPageSection(sectionId, direction)) return
+    if (direction > 0) void addSectionAfter(sectionId)
+  }
+
   function pageTitle(id: DocumentId): string {
     const known = pageTitles[id]
     if (known) return known
@@ -5081,12 +5112,20 @@
     direction: TableCellDirection,
   ): void {
     finishTableCellEdit()
+    const sectionId = tableSection?.id
+    // A blank draft row at the end is disposable: arrowing out of it drops it
+    // instead of leaving an empty row behind.
+    const trailingDraft =
+      pageCanWrite &&
+      (direction === 'up' || direction === 'down') &&
+      tableConfig.rows[tableConfig.rows.length - 1]?.$ref === rowRef &&
+      isTableRowDraftEmpty(rowRef)
+    if (trailingDraft) void removeTableRow({ $ref: rowRef })
     const next = adjacentTableCell(tableConfig, rowRef, column.id, direction)
     if (next) {
       focusTableCell(next.rowRef, next.columnId)
       return
     }
-    const sectionId = tableSection?.id
     if (direction === 'up') {
       if (sectionId) focusAdjacentPageSection(sectionId, -1)
       return
@@ -5096,9 +5135,9 @@
         if (sectionId) focusAdjacentPageSection(sectionId, 1)
         return
       }
-      // A blank draft row at the end acts as the table's exit: moving past it
-      // continues into the next section instead of creating endless rows.
-      if (isTableRowDraftEmpty(rowRef)) {
+      // Moving past the blank draft continues into the next section instead
+      // of creating endless rows.
+      if (trailingDraft) {
         if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
           void addSectionAfter(sectionId)
         }
@@ -7752,6 +7791,9 @@
     if (pageSections.length <= 1) return false
     if (pageSections[pageSections.length - 1]?.id !== id) return false
     void removeSection(section)
+    // Flow editors keep virtual section nodes until the app says the list is
+    // authoritative, so let them prune this one.
+    flowRevision += 1
     return true
   }
 
@@ -13044,6 +13086,7 @@
               {focusAdjacentChecklistEntry}
               {focusAdjacentPageSection}
               {handleChecklistDraftEnter}
+              {navigateChecklistDraft}
               {handleChecklistReorderKeydown}
               {handleNewSectionKeydown}
               {openEditChecklistEntryEditor}

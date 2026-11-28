@@ -108,4 +108,66 @@ describe('RichTextEditor flow collaboration', () => {
       expect(doc.getXmlFragment(section).toString()).toContain('Added section')
     })
   })
+
+  it('prunes a section the app removed without losing the caret', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000401'
+    const keep = {
+      id: '0190a000-0000-7000-8000-000000000401',
+      type: 'text' as const,
+      value: '<p>Keep me</p>',
+    }
+    const drop = {
+      id: '0190a000-0000-7000-8000-000000000402',
+      type: 'text' as const,
+      value: '<p>Drop me</p>',
+    }
+    const collaboration = {
+      doc,
+      section,
+      awareness,
+      user: { name: 'Alice', color: '#ff0000' },
+    }
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: [keep, drop],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => expect(editor).toHaveTextContent('Drop me'), {
+      timeout: 2000,
+    })
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: keep.id, atEnd: true },
+      }),
+    )
+    await waitFor(() =>
+      expect(window.getSelection()?.anchorNode?.textContent).toContain(
+        'Keep me',
+      ),
+    )
+
+    await rendered.rerender({
+      value: '',
+      flowSections: [keep],
+      flowRevision: 1,
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+
+    await waitFor(() => {
+      expect(editor).not.toHaveTextContent('Drop me')
+      expect(doc.getXmlFragment(section).toString()).not.toContain('Drop me')
+      expect(window.getSelection()?.anchorNode?.textContent).toContain(
+        'Keep me',
+      )
+    })
+  })
 })

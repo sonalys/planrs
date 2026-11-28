@@ -14,6 +14,10 @@ const referenceId = '0190a000-0000-7000-8000-000000000099'
 function renderFlow(
   readOnly = false,
   onEnterAtEnd?: (sectionId?: string) => void,
+  onNavigateSection?: (
+    direction: 'previous' | 'next',
+    sectionId?: string,
+  ) => void,
 ) {
   const onFlowSectionsChange = vi.fn()
   const onFlowBlur = vi.fn()
@@ -44,6 +48,7 @@ function renderFlow(
     onFlowBlur,
     onreferenceschange,
     onEnterAtEnd,
+    onNavigateSection,
     onOpenReference: () => {},
     onchange: () => {},
   })
@@ -164,6 +169,102 @@ describe('RichTextEditor flow mode', () => {
         'Neighbor heading text',
       )
     })
+  })
+
+  it('navigates out of the flow at the first and last line without a gap cursor', async () => {
+    const onNavigateSection = vi.fn()
+    const { editor } = renderFlow(false, undefined, onNavigateSection)
+    await waitFor(() => expect(editor.textContent).toContain('Last section'))
+    await userEvent.click(editor)
+
+    const focusSection = (id: string, atEnd: boolean) => {
+      editor.dispatchEvent(
+        new CustomEvent('planrs-focus-section', {
+          bubbles: true,
+          detail: { id, atEnd },
+        }),
+      )
+    }
+
+    focusSection('0190a000-0000-7000-8000-000000000103', true)
+    await waitFor(() => {
+      expect(window.getSelection()?.isCollapsed).toBe(true)
+      expect(window.getSelection()?.anchorNode?.textContent).toContain(
+        'Last section',
+      )
+    })
+
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() =>
+      expect(onNavigateSection).toHaveBeenCalledWith(
+        'next',
+        '0190a000-0000-7000-8000-000000000103',
+      ),
+    )
+    expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
+
+    focusSection('0190a000-0000-7000-8000-000000000101', false)
+    await waitFor(() => {
+      expect(window.getSelection()?.isCollapsed).toBe(true)
+      expect(window.getSelection()?.anchorNode?.textContent).toContain('Before')
+    })
+
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() =>
+      expect(onNavigateSection).toHaveBeenCalledWith(
+        'previous',
+        '0190a000-0000-7000-8000-000000000101',
+      ),
+    )
+    expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
+  })
+
+  it('reports an empty trailing section when the caret leaves it', async () => {
+    const onDiscardEmptySection = vi.fn()
+    const result = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000111',
+          type: 'text',
+          value: '<p>Keep me</p>',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000112',
+          type: 'text',
+          value: '',
+        },
+      ],
+      onDiscardEmptySection,
+      onFlowSectionsChange: vi.fn(),
+      onchange: () => {},
+      onOpenReference: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor missing')
+    await waitFor(() => expect(editor.textContent).toContain('Keep me'))
+    await userEvent.click(editor)
+
+    const focusSection = (id: string, atEnd: boolean) => {
+      editor.dispatchEvent(
+        new CustomEvent('planrs-focus-section', {
+          bubbles: true,
+          detail: { id, atEnd },
+        }),
+      )
+    }
+
+    focusSection('0190a000-0000-7000-8000-000000000112', true)
+    await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+    focusSection('0190a000-0000-7000-8000-000000000111', false)
+
+    await waitFor(() =>
+      expect(onDiscardEmptySection).toHaveBeenCalledWith(
+        '0190a000-0000-7000-8000-000000000112',
+      ),
+    )
   })
 
   it('changes a virtual heading level through its menu', async () => {

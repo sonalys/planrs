@@ -124,6 +124,7 @@
     handleChecklistDraftEnter: () => {},
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},
+    navigateChecklistDraft: () => {},
     openEditChecklistEntryEditor: () => {},
     pageSectionLabel: (section) =>
       typeof section === 'string' ? section : section.id,

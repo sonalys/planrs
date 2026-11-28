@@ -126,6 +126,7 @@
     ) => void
     focusAdjacentPageSection: (id: string, direction: -1 | 1) => boolean
     handleChecklistDraftEnter: (sectionId: string, html: string) => void
+    navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
     handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
     openEditChecklistEntryEditor: (item: ChecklistItemState) => void
@@ -233,6 +234,7 @@
     focusAdjacentChecklistEntry,
     focusAdjacentPageSection,
     handleChecklistDraftEnter,
+    navigateChecklistDraft,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
     openEditChecklistEntryEditor,
@@ -515,6 +517,7 @@
               referenceValues={referenceValues}
               onFlowSectionsChange={handleFlowChange}
               onFlowBlur={handleFlowBlur}
+              onDiscardEmptySection={(id) => saveSection(id, '')}
               onreferenceschange={handleFlowReferences}
               onEnterAtEnd={handleFlowEnter}
               sectionCommands={editorSectionCommands}
@@ -585,6 +588,8 @@
             if (checklistDraft) checklistDraft.label = html
           }}
           onDraftBlur={(html) => void commitChecklistDraft(html)}
+          onDraftNavigate={(direction) =>
+            navigateChecklistDraft(direction, section.id)}
           onReferencesChange={(item, ids) =>
             updateRichTextReferences(
               `checklist:${item.targetId}`,

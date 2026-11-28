@@ -778,6 +778,8 @@ import { isDocumentId, isUserId } from '../../models/ids'
       sectionId?: string,
     ) => (() => void) | undefined
     onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
+    /** The caret left an empty trailing flow section; the app may drop it. */
+    onDiscardEmptySection?: (sectionId: string) => void
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
     onfocus?: () => void
@@ -812,6 +814,7 @@ import { isDocumentId, isUserId } from '../../models/ids'
     sectionCommands = SECTION_COMMANDS,
     onSectionCommand,
     onFlowSectionsChange,
+    onDiscardEmptySection,
     onFlowBlur,
     onchange,
     onfocus,
@@ -826,6 +829,7 @@ import { isDocumentId, isUserId } from '../../models/ids'
   // our own command is authoritative.
   let allowFlowPrune = false
   let lastFlowRevision = 0
+  let lastSelectionSection: string | null = null
   let lastFlowSignature = ''
   let lastSectionReferenceKeys = new Map<string, string>()
 
@@ -962,6 +966,27 @@ import { isDocumentId, isUserId } from '../../models/ids'
   /** The first caret position the editor accepts, for any block structure. */
   function documentStartPosition(state: EditorState): number {
     return Selection.near(state.doc.resolve(0), 1).from
+  }
+
+  /**
+   * Caret positions at the start of the first and end of the last text block.
+   * In flow mode `doc.content.size - 1` points at the virtual section's end,
+   * not the last line, which made arrow navigation miss the boundary and let
+   * ProseMirror place a gap cursor below the section.
+   */
+  function documentTextBounds(doc: ProseMirrorNode): {
+    first: number
+    last: number
+  } {
+    let first: number | null = null
+    let last = doc.content.size
+    doc.descendants((node, position) => {
+      if (!node.isTextblock) return true
+      if (first === null) first = position + 1
+      last = position + node.nodeSize - 1
+      return false
+    })
+    return { first: first ?? 1, last: Math.max(1, last) }
   }
 
   /**
@@ -1222,13 +1247,21 @@ import { isDocumentId, isUserId } from '../../models/ids'
     if (left.length !== right.length) return false
     return left.every((section, index) => {
       const other = right[index]
-      return (
-        other !== undefined &&
-        other.id === section.id &&
-        other.type === section.type &&
-        other.value === section.value &&
-        (other.level ?? 2) === (section.level ?? 2)
-      )
+      if (other === undefined) return false
+      if (other.id !== section.id || other.type !== section.type) return false
+      if ((other.level ?? 2) !== (section.level ?? 2)) return false
+      if (section.type === 'heading') {
+        return (other.value ?? '').trim() === (section.value ?? '').trim()
+      }
+      // An empty section is stored as the empty string but serializes as
+      // `<p></p>`; treat both spellings as equal so the sync loop settles.
+      if (
+        isRichTextEmpty(other.value ?? '') &&
+        isRichTextEmpty(section.value ?? '')
+      ) {
+        return true
+      }
+      return other.value === section.value
     })
   }
 
@@ -1264,6 +1297,28 @@ import { isDocumentId, isUserId } from '../../models/ids'
     syncing = false
     lastFlowSignature = JSON.stringify(serializeFlowSections(editor.state.doc))
     reportReferences()
+  }
+
+  /**
+   * Delete virtual sections the app removed, keeping the caret where it is.
+   * The whole document is not rebuilt, so an undo or a discarded empty draft
+   * does not move the caret back to the start.
+   */
+  function pruneFlowSections(keep: Set<string>): boolean {
+    if (!editor) return false
+    const ranges: Array<{ from: number; to: number }> = []
+    editor.state.doc.forEach((section, offset) => {
+      if (section.type.name !== 'flowSection') return
+      if (keep.has(String(section.attrs.id ?? ''))) return
+      ranges.push({ from: offset, to: offset + section.nodeSize })
+    })
+    if (ranges.length === 0) return false
+    const transaction = editor.state.tr
+    for (const range of ranges.reverse()) {
+      transaction.delete(range.from, range.to)
+    }
+    editor.view.dispatch(transaction)
+    return true
   }
 
   function sectionTextRange(
@@ -1887,6 +1942,26 @@ import { isDocumentId, isUserId } from '../../models/ids'
     }
   }
 
+  /** Drop an empty trailing section once the caret leaves it. */
+  function trackFlowSectionFocus(current: Editor): void {
+    if (!flowMode) return
+    const id = current.state.selection.empty
+      ? sectionIdAt(current.state.doc, current.state.selection.from)
+      : null
+    const previous = lastSelectionSection
+    lastSelectionSection = id
+    if (!previous || previous === id || !onDiscardEmptySection) return
+    const sections = serializeFlowSections(current.state.doc)
+    const last = sections[sections.length - 1]
+    if (!last || last.id !== previous) return
+    if (last.type === 'heading') {
+      if (last.value.trim() !== '') return
+    } else if (!isRichTextEmpty(last.value)) {
+      return
+    }
+    onDiscardEmptySection(previous)
+  }
+
   /** End of the last text block inside a virtual section. */
   function flowSectionTextEnd(
     doc: ProseMirrorNode,
@@ -2367,10 +2442,9 @@ import { isDocumentId, isUserId } from '../../models/ids'
           ) {
             try {
               const current = view.coordsAtPos(view.state.selection.from)
-              const first = view.coordsAtPos(1)
-              const last = view.coordsAtPos(
-                Math.max(1, view.state.doc.content.size - 1),
-              )
+              const bounds = documentTextBounds(view.state.doc)
+              const first = view.coordsAtPos(bounds.first)
+              const last = view.coordsAtPos(bounds.last)
               const tolerance = 3
               if (
                 event.key === 'ArrowUp' &&
@@ -2526,9 +2600,13 @@ import { isDocumentId, isUserId } from '../../models/ids'
           }
         }
         trackKeyboardCaret(current)
+        trackFlowSectionFocus(current)
       },
       onFocus: ({ editor: current }) => {
         armKeyboardCaretGuard(current)
+        lastSelectionSection = flowMode
+          ? sectionIdAt(current.state.doc, current.state.selection.from)
+          : null
         onfocus?.()
       },
       onBlur: ({ editor: current }) => {
@@ -2819,6 +2897,13 @@ import { isDocumentId, isUserId } from '../../models/ids'
         if (current.some((section) => !incomingIds.has(section.id))) {
           if (!allowFlowPrune) return
           allowFlowPrune = false
+          if (pruneFlowSections(incomingIds)) {
+            lastFlowSignature = JSON.stringify(
+              serializeFlowSections(editor.state.doc),
+            )
+            reportReferences()
+            return
+          }
         }
         if (!sameFlowStructure(next, current)) setFlowContent(next)
         return
