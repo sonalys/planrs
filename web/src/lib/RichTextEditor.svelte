@@ -35,6 +35,7 @@
     isRichTextEmpty,
     normalizeRichText,
   } from './richText'
+  import { suppressInternalDrag } from './internalDrag'
   import {
     clipboardTextFromSlice,
     mentionifySlice,
@@ -1810,6 +1811,11 @@
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
+          // Reorder drags from checklists and tables move their source item;
+          // they must never insert their payload as text here.
+          dragover: (_view, event) =>
+            suppressInternalDrag(event as DragEvent),
+          drop: (_view, event) => suppressInternalDrag(event as DragEvent),
           copy: (view, event) =>
             copySelectionToClipboard(
               view,

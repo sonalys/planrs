@@ -4,6 +4,7 @@ import {
   arrangeSelectionOffset,
   nearestDropCenter,
   planSectionGroupMove,
+  rowDropTargetAtY,
 } from './arrange'
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
@@ -74,6 +75,30 @@ describe('nearestDropCenter', () => {
 
   it('falls back to the first slot when there are none', () => {
     expect(nearestDropCenter([], 120)).toBe(0)
+  })
+})
+
+describe('rowDropTargetAtY', () => {
+  const rows = [
+    { value: 'a', top: 100, height: 40 },
+    { value: 'b', top: 140, height: 60 },
+    { value: 'c', top: 200, height: 40 },
+  ]
+
+  it('uses only the vertical position to pick the row side', () => {
+    expect(rowDropTargetAtY(rows, -20)).toEqual({ value: 'a', after: false })
+    expect(rowDropTargetAtY(rows, 100)).toEqual({ value: 'a', after: false })
+    expect(rowDropTargetAtY(rows, 115)).toEqual({ value: 'a', after: false })
+    expect(rowDropTargetAtY(rows, 125)).toEqual({ value: 'a', after: true })
+    expect(rowDropTargetAtY(rows, 145)).toEqual({ value: 'b', after: false })
+    expect(rowDropTargetAtY(rows, 180)).toEqual({ value: 'b', after: true })
+    expect(rowDropTargetAtY(rows, 215)).toEqual({ value: 'c', after: false })
+    expect(rowDropTargetAtY(rows, 230)).toEqual({ value: 'c', after: true })
+    expect(rowDropTargetAtY(rows, 500)).toEqual({ value: 'c', after: true })
+  })
+
+  it('returns null when the table has no rows', () => {
+    expect(rowDropTargetAtY([], 120)).toBeNull()
   })
 })
 
