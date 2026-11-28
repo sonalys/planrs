@@ -3109,7 +3109,11 @@ tr.property-editing td {
   text-decoration: none;
   text-underline-offset: 2px;
   cursor: pointer;
-  user-select: none;
+  /* References are part of the surrounding prose: the native selection
+     highlight must cover them and drags must pass through into the next
+     section instead of stopping at the atom. */
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .rich-text-content .document-reference:hover {
