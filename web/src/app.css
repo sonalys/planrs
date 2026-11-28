@@ -2011,6 +2011,21 @@ tr.property-editing td {
   width: calc(var(--rail-size) + var(--rail-gap));
 }
 
+/* Arrange mode reorders whole sections, so the inner checklist and table
+   grips do not need their reserved gutters. */
+.page.reordering .checklist,
+.page.reordering .data-table-wrap {
+  width: 100%;
+  margin-right: 0;
+  padding-right: 0;
+}
+
+.page.reordering .check-drag,
+.page.reordering .table-row-drag,
+.page.reordering .table-row-drag-outside {
+  display: none;
+}
+
 .page-block-arrange-frame {
   position: absolute;
   top: 50%;

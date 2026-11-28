@@ -254,6 +254,7 @@
   import {
     arrangeMoveOffset,
     arrangeSelectionOffset,
+    isSameSectionDrop,
     nearestDropCenter,
   } from './lib/arrange'
   import {
@@ -8405,8 +8406,15 @@
     if (!pageSectionDrag) return
     event.preventDefault()
     event.stopPropagation()
-    pageSectionDrop = { index }
+    pageSectionDrop = pageSectionDropAt(index)
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  }
+
+  function pageSectionDropAt(index: number): { index: number } | null {
+    if (!pageSectionDrag) return null
+    return isSameSectionDrop(pageSectionIndex(pageSectionDrag), index)
+      ? null
+      : { index }
   }
 
   function pageSectionDropIndexAt(event: DragEvent, index: number): number {
@@ -8418,7 +8426,7 @@
     if (!pageSectionDrag) return
     event.preventDefault()
     event.stopPropagation()
-    pageSectionDrop = { index: pageSectionDropIndexAt(event, index) }
+    pageSectionDrop = pageSectionDropAt(pageSectionDropIndexAt(event, index))
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 
@@ -8486,7 +8494,9 @@
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
     if (pageSectionDrag) {
-      pageSectionDrop = { index: pageSectionDropIndexAtY(event.clientY) }
+      pageSectionDrop = pageSectionDropAt(
+        pageSectionDropIndexAtY(event.clientY),
+      )
       return
     }
     const index = checklistDropIndexAtY(event.clientY)
