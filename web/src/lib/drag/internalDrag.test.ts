@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   beginInternalDrag,
   endInternalDrag,
+  INTERNAL_DRAG_BODY_CLASS,
   INTERNAL_DRAG_MIME,
   isInternalDrag,
   suppressInternalDrag,
@@ -54,6 +55,14 @@ describe('internal drags', () => {
 
     endInternalDrag()
     expect(isInternalDrag(null)).toBe(false)
+  })
+
+  it('marks the document while a reorder drag is active', () => {
+    beginInternalDrag(null)
+    expect(document.body).toHaveClass(INTERNAL_DRAG_BODY_CLASS)
+
+    endInternalDrag()
+    expect(document.body).not.toHaveClass(INTERNAL_DRAG_BODY_CLASS)
   })
 
   it('prevents the default drop for internal drags only', () => {

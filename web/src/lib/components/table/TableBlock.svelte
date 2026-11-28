@@ -111,9 +111,11 @@
             <td colspan={row.getAllCells().length}></td>
           </tr>
         {/if}
+        <!-- The row is not a native drag source so mouse presses in a cell keep
+             selecting text; the gutter grip starts native drags and the hold
+             marker keeps the touch path. -->
         <tr
           class:dragging={rowDrag === row.original.$ref}
-          draggable={dragEnabled}
           data-touch-drag={dragEnabled ? 'hold' : undefined}
           data-table-row-ref={row.original.$ref}
           ondragstart={dragEnabled

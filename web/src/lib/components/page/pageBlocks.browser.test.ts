@@ -33,6 +33,24 @@ describe('Page block rails', () => {
     pageElement.remove()
   })
 
+  // FR-TABLE-002
+  it('hides the ProseMirror drop cursor during an internal reorder drag', async () => {
+    await page.viewport(1024, 768)
+    const cursor = document.createElement('div')
+    cursor.className = 'prosemirror-dropcursor-block'
+    document.body.append(cursor)
+
+    expect(getComputedStyle(cursor).display).not.toBe('none')
+
+    document.body.classList.add('internal-drag')
+    expect(getComputedStyle(cursor).display).toBe('none')
+
+    document.body.classList.remove('internal-drag')
+    expect(getComputedStyle(cursor).display).not.toBe('none')
+
+    cursor.remove()
+  })
+
   it('extends arrange dropzones and delete actions to the page edges', async () => {
     await page.viewport(1024, 768)
     const pageElement = document.createElement('div')

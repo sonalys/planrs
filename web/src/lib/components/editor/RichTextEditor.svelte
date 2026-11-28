@@ -39,7 +39,10 @@
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
   import type { Awareness } from 'y-protocols/awareness'
   import type { Doc } from 'yjs'
-  import { suppressInternalDrag } from '@/lib/drag/internalDrag'
+  import {
+    isInternalDrag,
+    suppressInternalDrag,
+  } from '@/lib/drag/internalDrag'
   import {
     isPlainEnter,
     isRichTextEmpty,
@@ -2424,9 +2427,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             return readOnly
           },
           // Reorder drags from checklists and tables move their source item;
-          // they must never insert their payload as text here.
+          // they must never insert their payload as text here. Refuse to mark
+          // the editor as a drop target on dragover, but still claim the drop.
           dragover: (_view, event) =>
-            suppressInternalDrag(event as DragEvent),
+            isInternalDrag(event.dataTransfer ?? null),
           drop: (_view, event) => suppressInternalDrag(event as DragEvent),
           copy: (view, event) =>
             copySelectionToClipboard(
