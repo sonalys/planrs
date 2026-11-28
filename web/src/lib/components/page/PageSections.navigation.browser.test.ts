@@ -206,4 +206,66 @@ describe('PageSections arrow navigation', () => {
 
     expect(caretPosition().sectionId).toBe(textA)
   })
+
+  it('does not create a gap cursor when clicking between a flow and a checklist', async () => {
+    render(PageSectionsHarness, {
+      sections,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistSupported: true,
+    })
+
+    const flows = await waitFor(() => {
+      const editors = [
+        ...document.querySelectorAll<HTMLElement>('[data-flow-editor]'),
+      ]
+      if (editors.length !== 2) throw new Error('flow editors missing')
+      return editors
+    })
+    await waitFor(() =>
+      expect(document.querySelectorAll('.check-row')).toHaveLength(2),
+    )
+
+    const flow = flows[0]
+    const lastSection = flow?.querySelector<HTMLElement>(
+      `[data-section-id="${headingB}"]`,
+    )
+    const checklistBlock = document.querySelector<HTMLElement>(
+      `[data-page-section="${checklist}"]`,
+    )
+    if (!flow || !lastSection || !checklistBlock) {
+      throw new Error('boundary missing')
+    }
+    const flowRect = flow.getBoundingClientRect()
+    const lastRect = lastSection.getBoundingClientRect()
+    const checklistRect = checklistBlock.getBoundingClientRect()
+    expect(checklistRect.top).toBeGreaterThan(flowRect.bottom)
+
+    const x = lastRect.left + 40
+    // Blank space below the last heading but still inside the flow editor.
+    await userEvent.pointer([
+      {
+        target: document.body,
+        coords: { x, y: flowRect.bottom - 1 },
+        keys: '[MouseLeft]',
+      },
+    ])
+    await waitFor(() =>
+      expect(document.querySelector('.ProseMirror-gapcursor')).toBeNull(),
+    )
+    expect(caretPosition().sectionId).toBe(headingB)
+
+    // The visible gap between the flow run and the checklist.
+    await userEvent.pointer([
+      {
+        target: document.body,
+        coords: { x, y: (flowRect.bottom + checklistRect.top) / 2 },
+        keys: '[MouseLeft]',
+      },
+    ])
+    await waitFor(() =>
+      expect(document.querySelector('.ProseMirror-gapcursor')).toBeNull(),
+    )
+    expect(document.querySelector('.ProseMirror-selectednode')).toBeNull()
+  })
 })

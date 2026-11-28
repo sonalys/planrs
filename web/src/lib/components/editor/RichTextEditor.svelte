@@ -502,6 +502,9 @@ import { isDocumentId, isUserId } from '../../models/ids'
     return [
       StarterKit.configure({
         ...(flow ? {} : { heading: false }),
+        // Page sections have explicit focus/navigation. ProseMirror's gap
+        // cursor only adds the black line at flow and checklist boundaries.
+        gapcursor: false,
         link: false,
         trailingNode: false,
       }),
