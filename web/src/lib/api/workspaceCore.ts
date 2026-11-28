@@ -276,10 +276,33 @@ export async function workspaceCoreRelations(
     },
   )
   throwIfErrors(result)
-  return (result.data?.relations ?? []).map((relation) => ({
+  return (result.data?.relations ?? []).map(fromLocalRelation)
+}
+
+export async function workspaceCoreFolderRelations(
+  keys: FolderKey[],
+): Promise<AccessRelation[]> {
+  if (keys.length === 0) return []
+  const result = await executeWorkspaceCore<{ folderRelations: LocalRelation[] }>(
+    `query FolderRelations($keys: [String!]!) {
+      folderRelations(keys: $keys) {
+        subjectId
+        objectType
+        objectId
+        relation
+      }
+    }`,
+    { keys },
+  )
+  throwIfErrors(result)
+  return (result.data?.folderRelations ?? []).map(fromLocalRelation)
+}
+
+function fromLocalRelation(relation: LocalRelation): AccessRelation {
+  return {
     subject_id: subjectId(relation.subjectId),
     object_type: relation.objectType,
     object_id: accessObjectId(relation.objectId),
     relation: relation.relation,
-  }))
+  }
 }

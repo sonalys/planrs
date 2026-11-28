@@ -1,8 +1,10 @@
 import type { ResolvedFolder } from './folders'
 import {
+  isDocumentId,
   isUuidFolderPath,
   tryFolderKey,
   uuidv7,
+  type DocumentId,
   type FolderKey,
   WORKSPACE_FOLDER_KEY,
 } from './ids'
@@ -12,6 +14,8 @@ export interface IndexNode {
   name: string
   icon?: string
   filter: Record<string, string>
+  /** Manual page order inside this folder; unlisted pages follow by recency. */
+  order?: DocumentId[]
   children?: IndexNode[]
 }
 
@@ -60,6 +64,7 @@ export function treeStructureKey(nodes: IndexNode[]): string {
   return JSON.stringify(
     nodes.map((node) => ({
       filter: node.filter,
+      order: node.order ?? [],
       children: treeStructureKey(node.children ?? []),
     })),
   )
@@ -170,8 +175,20 @@ function parseIndexNode(value: unknown, path: string): IndexNode {
       parseIndexNode(child, `${path}.children[${index}]`),
     )
   }
+  let order: DocumentId[] | undefined
+  if (node.order !== undefined) {
+    if (!Array.isArray(node.order)) {
+      throw new Error(`${path}.order must be an array`)
+    }
+    order = node.order.map((value, index) => {
+      if (!isDocumentId(value)) {
+        throw new Error(`${path}.order[${index}] must be a document id`)
+      }
+      return value
+    })
+  }
   const icon = normalizeFolderIcon(node.icon)
-  return { name, icon, filter, children }
+  return { name, icon, filter, order, children }
 }
 
 export function parseIndexTree(raw: string): IndexTree {

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_INDEX_TREE_TEXT,
   nextFolderKey,
+  parseIndexTree,
   PROJECTS_FOLDER_KEY,
   RESOURCES_FOLDER_KEY,
+  treeStructureKey,
 } from './indexTree'
 import {
   accessObjectId,
@@ -66,5 +68,53 @@ describe('folder keys', () => {
   it('passes system relation ids through without treating them as folders', () => {
     expect(accessObjectId('workspace')).toBe('workspace')
     expect(accessObjectId(WORKSPACE_FOLDER_KEY)).toBe(WORKSPACE_FOLDER_KEY)
+  })
+
+  it('preserves manual page order and treats it as a tree change', () => {
+    const pageA = '0190a000-0000-7000-8000-000000000411'
+    const pageB = '0190a000-0000-7000-8000-000000000412'
+    const raw = JSON.stringify({
+      nodes: [
+        {
+          name: 'Workspace',
+          filter: { folder: WORKSPACE_FOLDER_KEY },
+          order: [pageB, pageA],
+          children: [],
+        },
+      ],
+    })
+    const parsed = parseIndexTree(raw)
+    expect(parsed.nodes[0].order).toEqual([pageB, pageA])
+    const reordered = parseIndexTree(
+      JSON.stringify({
+        nodes: [
+          {
+            name: 'Workspace',
+            filter: { folder: WORKSPACE_FOLDER_KEY },
+            order: [pageA, pageB],
+            children: [],
+          },
+        ],
+      }),
+    )
+    expect(treeStructureKey(parsed.nodes)).not.toBe(
+      treeStructureKey(reordered.nodes),
+    )
+  })
+
+  it('rejects malformed page order entries', () => {
+    expect(() =>
+      parseIndexTree(
+        JSON.stringify({
+          nodes: [
+            {
+              name: 'Workspace',
+              filter: { folder: WORKSPACE_FOLDER_KEY },
+              order: ['not-a-document'],
+            },
+          ],
+        }),
+      ),
+    ).toThrow('order[0] must be a document id')
   })
 })

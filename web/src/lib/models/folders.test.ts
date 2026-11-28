@@ -94,6 +94,31 @@ const TREE: IndexNode[] = [
 ]
 
 describe('resolved folder tree visibility', () => {
+  it('uses manual page order before recency and appends unlisted pages', () => {
+    const first = documentId('0190a000-0000-7000-8000-000000000411')
+    const second = documentId('0190a000-0000-7000-8000-000000000412')
+    const third = documentId('0190a000-0000-7000-8000-000000000413')
+    const tree: IndexNode[] = [
+      {
+        name: 'Workspace',
+        filter: { folder: ROOT_FOLDER },
+        order: [second, first],
+        children: [],
+      },
+    ]
+    const pages = [
+      { ...page(first, 'First', ROOT_FOLDER), updated_at: '2026-01-03T00:00:00Z' },
+      { ...page(second, 'Second', ROOT_FOLDER), updated_at: '2026-01-02T00:00:00Z' },
+      { ...page(third, 'Third', ROOT_FOLDER), updated_at: '2026-01-01T00:00:00Z' },
+    ]
+    const { folders } = resolveFolderTree(tree, pages)
+    expect(folders[0]?.pages.map((entry) => entry.id)).toEqual([
+      second,
+      first,
+      third,
+    ])
+  })
+
   it('shows only documents the session may read', async () => {
     await initWasm()
     const workspacePages = [

@@ -118,6 +118,11 @@ pub trait WorkspaceBackend: Send + Sync {
         object_type: &str,
         object_id: &str,
     ) -> Result<Vec<AccessRelation>, WorkspaceError>;
+    /// Reads grants for a whole folder chain in one call.
+    async fn folder_relations(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<AccessRelation>, WorkspaceError>;
     async fn user_activity(
         &self,
         query: UserPageQuery,

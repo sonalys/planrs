@@ -156,6 +156,8 @@ export interface InheritedAccess {
   subject_id: SubjectId
   relation: AccessGrant
   folder: FolderKey
+  /** Human-readable folder name when the client can resolve it. */
+  folderLabel?: string
 }
 
 interface Shape {

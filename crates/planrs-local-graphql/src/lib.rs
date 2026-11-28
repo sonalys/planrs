@@ -516,6 +516,22 @@ impl Query {
             .map_err(field_error)
     }
 
+    fn folder_relations(context: &Context, keys: Vec<String>) -> FieldResult<Vec<AccessRelation>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut database = lock_database(context)?;
+        database
+            .relations(None, Some("folder"), None)
+            .map(|relations| {
+                relations
+                    .into_iter()
+                    .filter(|relation| keys.contains(&relation.object_id))
+                    .collect()
+            })
+            .map_err(field_error)
+    }
+
     fn status() -> &'static str {
         "wasm-graphql-ok"
     }
@@ -796,6 +812,55 @@ mod tests {
             None,
         );
         assert!(relations.contains("\"relation\":\"viewer\""), "{relations}");
+
+        let upsert_folders = execute(
+            "mutation($relations: [RelationInput!]!) { upsertRelations(relations: $relations) }",
+            &json!({
+                "relations": [
+                    {
+                        "subjectId": "user-1",
+                        "objectType": "folder",
+                        "objectId": "folder-a",
+                        "relation": "viewer"
+                    },
+                    {
+                        "subjectId": "user-2",
+                        "objectType": "folder",
+                        "objectId": "folder-b",
+                        "relation": "editor"
+                    },
+                    {
+                        "subjectId": "user-3",
+                        "objectType": "document",
+                        "objectId": "doc-a",
+                        "relation": "viewer"
+                    }
+                ]
+            })
+            .to_string(),
+            None,
+        );
+        assert!(
+            upsert_folders.contains("\"upsertRelations\":true"),
+            "{upsert_folders}"
+        );
+        let folder_relations = execute(
+            "query($keys: [String!]!) { folderRelations(keys: $keys) { subjectId objectType objectId relation } }",
+            &json!({ "keys": ["folder-a", "folder-b"] }).to_string(),
+            None,
+        );
+        assert!(
+            folder_relations.contains("\"user-1\""),
+            "{folder_relations}"
+        );
+        assert!(
+            folder_relations.contains("\"user-2\""),
+            "{folder_relations}"
+        );
+        assert!(
+            !folder_relations.contains("\"user-3\""),
+            "{folder_relations}"
+        );
 
         let owner = execute(
             "mutation { setRelation(subjectId: \"user-1\", objectType: \"document\", objectId: \"doc-a\", relation: \"owner\") }",

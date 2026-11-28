@@ -267,6 +267,31 @@ impl AccessRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_object_relations_for(
+        &self,
+        object_type: &str,
+        object_ids: &[String],
+    ) -> Result<Vec<AccessRelation>, String> {
+        if object_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let relations = sqlx::query(
+            "SELECT subject_id, object_type, object_id, relation \
+             FROM access_relations WHERE object_type = $1 AND object_id = ANY($2) \
+             ORDER BY object_id ASC, subject_id ASC",
+        )
+        .bind(object_type)
+        .bind(object_ids.to_vec())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to list access relations: {error}"))?
+        .into_iter()
+        .map(|row| access_relation_from_row(&row))
+        .collect::<Result<Vec<_>, String>>()?;
+        Ok(relations)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_subject_relations(
         &self,
         subject_id: &SubjectId,

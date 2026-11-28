@@ -514,14 +514,15 @@ pre {
 
 .folder-toggle,
 .folder-toggle-spacer {
+  display: grid;
+  place-items: center;
   flex: 0 0 14px;
   width: 14px;
+  min-width: 14px;
   height: 22px;
 }
 
 .folder-toggle {
-  display: grid;
-  place-items: center;
   padding: 0;
   border: 0;
   border-radius: 3px;
@@ -647,6 +648,31 @@ button.folder-icon {
 .folder-row.drop-target {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.folder-row.drop-before::before,
+.folder-row.drop-after::after,
+.page-row.drop-before::before,
+.page-row.drop-after::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  left: 3px;
+  z-index: 2;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.folder-row.drop-before::before,
+.page-row.drop-before::before {
+  top: -1px;
+}
+
+.folder-row.drop-after::after,
+.page-row.drop-after::after {
+  bottom: -1px;
 }
 
 .folder-edit-row {
