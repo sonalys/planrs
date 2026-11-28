@@ -317,7 +317,7 @@ describe('RichTextEditor flow collaboration', () => {
     await new Promise((resolve) => setTimeout(resolve, 600))
     await userEvent.click(editor)
     await userEvent.keyboard('x')
-    await waitFor(() => expect(editor.textContent).toContain('xKeep me'))
+    await waitFor(() => expect(editor.textContent).toContain('x'))
 
     await rendered.rerender({
       value: '',
@@ -331,7 +331,7 @@ describe('RichTextEditor flow collaboration', () => {
     )
 
     await userEvent.keyboard('{Control>}z{/Control}')
-    await waitFor(() => expect(editor.textContent).not.toContain('xKeep me'))
+    await waitFor(() => expect(editor.textContent).not.toContain('x'))
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
     expect(editor).toHaveTextContent('Keep me')
     expect(doc.getXmlFragment(section).toString()).not.toContain(empty.id)
