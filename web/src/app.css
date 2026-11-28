@@ -2276,6 +2276,16 @@ tr.property-editing td {
   position: relative;
 }
 
+/* Markdown-style heading spacing also applies to the first heading of a run
+   that follows a checklist, table, or view. The generic first-child rule in
+   .rich-text-content otherwise trims that gap to the preceding block margin. */
+.page-block:not(.flow-run)
+  + .page-section-dropzone
+  + .flow-run
+  .flow-heading:first-child {
+  margin-top: calc(var(--section-gap) + 0.1lh);
+}
+
 .flow-run > .page-block-content {
   width: 100%;
   min-width: 0;
@@ -2285,6 +2295,12 @@ tr.property-editing td {
   position: relative;
   top: -3px;
   padding-bottom: 0;
+}
+
+/* The run's own bottom margin spaces it from the next section; the trailing
+   virtual section must not add a second gap. */
+.rich-text-content > .flow-section:last-child {
+  margin-bottom: 0;
 }
 
 .flow-heading[data-heading-level="1"] .heading-input {
@@ -3850,8 +3866,8 @@ tr.property-editing td {
   grid-template-columns: 14px minmax(0, 1fr) 22px 22px;
   align-items: center;
   gap: 4px;
-  min-height: 30px;
-  padding: 1px 0;
+  min-height: 26px;
+  padding: 0;
   border-radius: 4px;
 }
 
