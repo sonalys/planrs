@@ -65,6 +65,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md) | Sidebar interaction | `FR-SIDEBAR` | implemented | `Sidebar.svelte`, `App.svelte`, `indexTree.ts` | `folders.test.ts`, `indexTree.test.ts`, browser sidebar suites |
 | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | Relation transport and offline queue | `FR-REL` | implemented | `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, `workspaceQueue.ts` | `workspaceSocket.test.ts`, router relation tests, local GraphQL tests |
 | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | Workspace-index ordering | `FR-INDEX` | implemented | `indexTree.ts`, `folders.ts` | `indexTree.test.ts`, `folders.test.ts` |
+| [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | Table row drag ordering | `FR-TABLE` | implemented | `TableBlock.svelte`, `LocalTableView.svelte`, `App.svelte` | `PropertyValueDisplay.test.ts`, `PageSections.test.ts`, `TableBlock.test.ts` |
 
 ## Code anchor map
 
@@ -90,7 +91,7 @@ owning spec has the exact requirement IDs.
 | `web/src/lib/components/auth/ShareDialog.svelte`, `ShareOptions.svelte` | share dialog (`FR-SHARE`) | DR-0003, DR-0005, DR-0008 |
 | `web/src/lib/components/navigation/Sidebar.svelte` | sidebar (`FR-SIDEBAR`) | DR-0002 |
 | `web/src/lib/components/editor/`, `web/src/lib/editor/` | gap: editor (`FR-EDITOR`) | DR-0002 |
-| `web/src/lib/components/table/`, `web/src/lib/models/properties.ts` | gap: tables and properties (`FR-TABLE`, `FR-PROP`) | DR-0002 |
+| `web/src/lib/components/table/`, `web/src/lib/models/properties.ts` | table row drag ordering (`FR-TABLE`) in [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md); gap: other table editing and properties (`FR-PROP`) | DR-0002 |
 | `web/src/lib/collab/` | product (`FR-COLLAB`); gap for presence detail (`FR-PRESENCE`) | DR-0004 |
 | `web/src/lib/navigation/` | gap: routing (`FR-NAV`) | DR-0001 |
 | `Makefile`, `.gitea/workflows/ci.yml` | product (`FR-API`) | — |
@@ -105,7 +106,7 @@ permanent substitute.
 | Area | Current evidence | Next spec |
 | --- | --- | --- |
 | Editor, sections, slash commands, rich text | `web/src/lib/components/editor/*.test.ts`, `web/src/lib/editor/*.test.ts`, `web/src/lib/models/pageFlow.test.ts` | `web/src/lib/components/editor/RichTextEditor.spec.md` (`FR-EDITOR`) |
-| Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) |
+| Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | extend `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) for editing, cell bindings, and linked views |
 | Properties and typed values | `web/src/lib/models/properties.test.ts`, `PropertyValueEditor.test.ts` | `web/src/lib/models/properties.spec.md` (`FR-PROP`) |
 | WebSocket protocol details | Router WebSocket tests, `web/src/lib/api/socket.test.ts` | `src/controller/websocket.spec.md` (`FR-WS`) |
 | Offline storage and service worker | `web/src/lib/api/offline.test.ts`, `offlineLinks.test.ts`, `web/public/sw.js` | `web/src/lib/api/offline.spec.md` (`FR-OFFLINE`) |

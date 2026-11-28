@@ -168,4 +168,27 @@ describe('PropertyValueDisplay references', () => {
     )
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
+
+  // FR-TABLE-001
+  it('keeps reference and url links out of the native drag source', () => {
+    const { unmount } = render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: READABLE } },
+      documents: [{ id: READABLE, title: 'Readable page' }],
+      onOpenDocument: vi.fn(),
+    })
+    expect(screen.getByRole('link', { name: 'Readable page' })).toHaveAttribute(
+      'draggable',
+      'false',
+    )
+    unmount()
+
+    render(PropertyValueDisplay, {
+      value: { type: 'url', value: 'https://example.com' },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(
+      screen.getByRole('link', { name: 'https://example.com' }),
+    ).toHaveAttribute('draggable', 'false')
+  })
 })
