@@ -25,6 +25,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0007](0007-specification-model.md) | Product spec, co-located feature specs, design records, tests as evidence | all |
 | [DR-0008](0008-batched-share-relations.md) | Batched ancestor relation reads and share saves | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` |
 | [DR-0009](0009-manual-page-order.md) | Page order stored on workspace-index folder nodes | `FR-INDEX`, `FR-SIDEBAR` |
+| [DR-0010](0010-drag-preview-overlay.md) | Drag previews rendered in a fixed overlay instead of the browser drag image | `FR-DRAG`, `FR-SECTION`, `FR-TABLE` |
 
 ## Conventions
 

@@ -68,10 +68,11 @@ body.touch-dragging * {
   cursor: grabbing;
 }
 
-.touch-drag-preview {
+/* The drag preview is a clone of the dragged surface. The frame clips tall
+   surfaces around the grab point; the surface keeps its own layout inside. */
+.drag-preview {
   position: fixed;
   z-index: 1000;
-  margin: 0;
   overflow: hidden;
   max-height: 60vh;
   border-radius: 6px;
@@ -81,7 +82,12 @@ body.touch-dragging * {
   pointer-events: none;
 }
 
-.touch-drag-preview-table {
+.drag-preview-surface {
+  margin: 0;
+  pointer-events: none;
+}
+
+.drag-preview-table {
   border-collapse: collapse;
 }
 
