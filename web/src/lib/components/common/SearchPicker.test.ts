@@ -1,8 +1,14 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import SearchPicker from './SearchPicker.svelte'
 import { documentId } from '../../models/ids'
+import SearchPicker from './SearchPicker.svelte'
 
 const pages = [
   { id: documentId('0190a000-0000-7000-8000-000000000101'), title: 'Roadmap' },
@@ -50,6 +56,9 @@ describe('SearchPicker', () => {
 
     expect(onchange).toHaveBeenCalledWith(pages[1]?.id)
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: 'Search pages' }),
+    ).toHaveFocus()
   })
 
   it('filters options by title and selects the first match with Enter', async () => {
@@ -80,6 +89,14 @@ describe('SearchPicker', () => {
     await fireEvent.pointerDown(document.body)
 
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('opens the menu immediately when autoOpen is set', async () => {
+    setup({ autoOpen: true })
+
+    expect(await screen.findByRole('listbox')).toBeInTheDocument()
+    const input = screen.getByRole('combobox', { name: 'Search pages' })
+    await waitFor(() => expect(input).toHaveFocus())
   })
 
   it('keeps one chevron and marks the picker open while expanded', async () => {

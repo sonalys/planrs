@@ -2,10 +2,10 @@
   import type { ComponentProps } from 'svelte'
   import FieldDropdown from '../../forms/FieldDropdown.svelte'
   import PopupForm from '../../forms/PopupForm.svelte'
-  import SearchPicker from '../common/SearchPicker.svelte'
-  import { floatAnchoredPanel } from '../../utils/actions'
   import type { DocumentId } from '../../models/ids'
   import type { ViewSourceEditorState } from '../../table/tableEditors'
+  import { floatAnchoredPanel } from '../../utils/actions'
+  import SearchPicker from '../common/SearchPicker.svelte'
 
   interface Props {
     editor: ViewSourceEditorState
@@ -55,6 +55,7 @@
       options={pageOptions}
       placeholder="Search pages…"
       ariaLabel="Search view source pages"
+      autoOpen={!editor.docId}
       onchange={(id) => {
         editor.docId = id as DocumentId
         editor.error = ''

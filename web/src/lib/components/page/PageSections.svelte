@@ -1,19 +1,29 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
   import type * as Y from 'yjs'
-  import ChecklistBlock from './ChecklistBlock.svelte'
-  import Icon from '../common/Icon.svelte'
-  import RemoteTextSelection from '../editor/RemoteTextSelection.svelte'
-  import TableBlock from '../table/TableBlock.svelte'
-  import ViewTableBlock from '../table/ViewTableBlock.svelte'
+  import { preserveTextSelection } from '../../collab/textSelection'
+  import type {
+    FlowSectionInput,
+    SerializedFlowSection,
+  } from '../../editor/virtualSections'
   import type { Draft } from '../../forms/draft.svelte'
   import type { ChecklistItemState } from '../../models/checklist'
+  import type { ColumnId, SectionId, TableRowKey } from '../../models/ids'
   import { trySectionId } from '../../models/ids'
-  import type { ColumnId, DocumentId, SectionId, TableRowKey } from '../../models/ids'
+  import { type PageFlowRun, pageFlowRuns } from '../../models/pageFlow'
   import type { PageReference } from '../../models/references'
   import type { SectionCommand, SectionCommandId } from '../../models/sectionCommands'
-  import { preserveTextSelection } from '../../collab/textSelection'
-  import type { PageSectionEntry, Snapshot } from '../../models/types'
+  import type {
+    PageSectionEntry,
+    Snapshot,
+    TableSectionConfig,
+  } from '../../models/types'
+  import Icon from '../common/Icon.svelte'
+  import RemoteTextSelection from '../editor/RemoteTextSelection.svelte'
+  import LinkedTableView from '../table/LinkedTableView.svelte'
+  import LocalTableView from '../table/LocalTableView.svelte'
+  import TableBlock from '../table/TableBlock.svelte'
+  import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
@@ -21,11 +31,23 @@
 
   type ChecklistProps = ComponentProps<typeof ChecklistBlock>
   type TableProps = ComponentProps<typeof TableBlock>
-  type ViewTableProps = ComponentProps<typeof ViewTableBlock>
 
   interface Props {
     pageSections: NonNullable<Snapshot['page_sections']>
-    viewTableSourceId: DocumentId | null
+    flowRevision: number
+    viewTableConfigs: Record<string, TableSectionConfig>
+    viewTableStatuses: Record<
+      string,
+      'idle' | 'loading' | 'ready' | 'error'
+    >
+    viewTableErrors: Record<string, string>
+    viewTableHeaderSnippet: ComponentProps<
+      typeof LinkedTableView
+    >['headerSnippet']
+    viewTableCellSnippet: ComponentProps<
+      typeof LinkedTableView
+    >['cellSnippet']
+    discardViewDraft: (sectionId: string) => void
     pageCanWrite: boolean
     pageReorderMode: boolean
     arrangeActiveSection: string | null
@@ -51,11 +73,15 @@
     openDocumentReference: ChecklistProps['openDocumentReference']
     openUserProfile: ChecklistProps['openUser']
     loadReferenceTarget: ChecklistProps['loadReferenceTarget']
-    dataTable: TableProps['table']
-    viewDataTable: ViewTableProps['table']
-    viewTableConfig: ViewTableProps['config']
-    viewTableStatus: ViewTableProps['status']
-    viewTableError: ViewTableProps['error']
+    tableHeaderSnippet: ComponentProps<typeof LocalTableView>['headerSnippet']
+    tableCellSnippet: ComponentProps<typeof LocalTableView>['cellSnippet']
+    tableActionsSnippet: ComponentProps<
+      typeof LocalTableView
+    >['actionsSnippet']
+    tableToolsHeaderSnippet: ComponentProps<
+      typeof LocalTableView
+    >['toolsHeaderSnippet']
+    activateTableSection: (sectionId: string) => void
     tableColumnDrag: TableProps['columnDrag']
     tableColumnDrop: TableProps['columnDrop']
     tableRowDrag: TableProps['rowDrag']
@@ -70,7 +96,7 @@
     sectionDrafts: Draft<Record<string, string>>
     headingDrafts: Draft<Record<string, string>>
     collabDoc: Y.Doc | null
-    editorSectionCommands: SectionCommand[]
+    editorSectionCommands: readonly SectionCommand[]
     availableNewSectionCommands: () => SectionCommand[]
     rail: Snippet<[string]>
     dropzone: Snippet<[number]>
@@ -79,13 +105,16 @@
     viewSourceEditor: Snippet<[]>
     checklistEntryEditor: ChecklistProps['editor']
     checklistEntryEditorPanel: Snippet<[]>
-    addChecklistItemAfter: (item: ChecklistItemState) => void
+    addChecklistItemAfter: (
+      item: ChecklistItemState,
+      sectionId: string,
+    ) => void
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>
     applyTextSectionCommand: (
       sectionId: string,
       commandId: SectionCommandId,
       html: string,
-    ) => void
+    ) => (() => void) | undefined
     beginChecklistDrag: (
       event: DragEvent,
       key: string,
@@ -120,6 +149,7 @@
     ) => void
     focusAdjacentPageSection: (id: string, direction: -1 | 1) => boolean
     handleChecklistDraftEnter: (sectionId: string, html: string) => void
+    navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
     handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
     openEditChecklistEntryEditor: (item: ChecklistItemState) => void
@@ -151,7 +181,13 @@
 
   let {
     pageSections,
-    viewTableSourceId,
+    flowRevision = 0,
+    viewTableConfigs,
+    viewTableStatuses,
+    viewTableErrors,
+    viewTableHeaderSnippet,
+    viewTableCellSnippet,
+    discardViewDraft,
     pageCanWrite,
     pageReorderMode,
     arrangeActiveSection,
@@ -177,11 +213,11 @@
     openDocumentReference,
     openUserProfile,
     loadReferenceTarget,
-    dataTable,
-    viewDataTable,
-    viewTableConfig,
-    viewTableStatus,
-    viewTableError,
+    tableHeaderSnippet,
+    tableCellSnippet,
+    tableActionsSnippet,
+    tableToolsHeaderSnippet,
+    activateTableSection,
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
@@ -226,6 +262,7 @@
     focusAdjacentChecklistEntry,
     focusAdjacentPageSection,
     handleChecklistDraftEnter,
+    navigateChecklistDraft,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
     openEditChecklistEntryEditor,
@@ -259,6 +296,142 @@
     ) {
       beginPageSectionDrag(event, key)
     }
+  }
+
+  let headingLevelDrafts = $state<Record<string, number>>({})
+
+  const flowRuns = $derived(pageFlowRuns(pageSections))
+  const flowRunByStart = $derived(
+    new Map(
+      flowRuns
+        .filter(
+          (run): run is Extract<PageFlowRun, { kind: 'flow' }> =>
+            run.kind === 'flow',
+        )
+        .map((run) => [run.sections[0]?.id ?? '', run]),
+    ),
+  )
+  const flowSectionIds = $derived(
+    new Set(
+      flowRuns.flatMap((run) =>
+        run.kind === 'flow'
+          ? run.sections.map((section) => section.id)
+          : [],
+      ),
+    ),
+  )
+
+  function flowRunStartingAt(id: SectionId) {
+    return flowRunByStart.get(id) ?? null
+  }
+
+  function flowRunOwns(id: SectionId): boolean {
+    return flowSectionIds.has(id)
+  }
+
+  function flowInputs(
+    run: Extract<PageFlowRun, { kind: 'flow' }>,
+  ): FlowSectionInput[] {
+    return run.sections.map((section) =>
+      section.type === 'heading'
+        ? {
+            id: section.id,
+            type: 'heading',
+            value:
+              headingDrafts.value[section.id] ?? section.value ?? '',
+            level:
+              headingLevelDrafts[section.id] ?? section.level ?? 2,
+          }
+        : {
+            id: section.id,
+            type: 'text',
+            value:
+              sectionDrafts.value[section.id] ?? section.value ?? '',
+          },
+    )
+  }
+
+  function setFlowDraft(section: SerializedFlowSection): void {
+    if (section.type === 'heading') {
+      if (headingDrafts.value[section.id] === section.value) return
+      headingDrafts.value = {
+        ...headingDrafts.value,
+        [section.id]: section.value,
+      }
+      return
+    }
+    if (sectionDrafts.value[section.id] === section.value) return
+    sectionDrafts.value = {
+      ...sectionDrafts.value,
+      [section.id]: section.value,
+    }
+  }
+
+  function handleFlowChange(sections: SerializedFlowSection[]): void {
+    for (const section of sections) {
+      if (section.type === 'heading') {
+        const source = pageSections.find(
+          (entry) => entry.id === section.id,
+        )
+        const level = section.level ?? 2
+        if (
+          pageCanWrite &&
+          source?.type === 'heading' &&
+          (headingLevelDrafts[section.id] ?? source.level ?? 2) !== level
+        ) {
+          headingLevelDrafts = {
+            ...headingLevelDrafts,
+            [section.id]: level,
+          }
+          void setHeadingLevel(source, level as 1 | 2 | 3)
+        }
+        if (headingDrafts.value[section.id] === section.value) continue
+        if (collabDoc) setFlowDraft(section)
+        else scheduleHeadingSave(section.id, section.value)
+        continue
+      }
+      if (sectionDrafts.value[section.id] === section.value) continue
+      if (collabDoc) setFlowDraft(section)
+      else scheduleSectionSave(section.id, section.value)
+    }
+  }
+
+  function handleFlowBlur(sections: SerializedFlowSection[]): void {
+    for (const section of sections) {
+      if (section.type === 'heading') {
+        saveHeadingSection(section.id, section.value)
+      } else {
+        saveSection(section.id, section.value)
+      }
+    }
+  }
+
+  function handleFlowReferences(
+    references: PageReference[],
+    sectionId?: string,
+  ): void {
+    if (sectionId) updateRichTextReferences(sectionId, references)
+  }
+
+  function handleFlowCommand(
+    commandId: SectionCommandId,
+    html: string,
+    sectionId?: string,
+  ): (() => void) | undefined {
+    if (!sectionId) return
+    return applyTextSectionCommand(sectionId, commandId, html)
+  }
+
+  function handleFlowEnter(sectionId?: string): void {
+    if (sectionId) void addSectionAfter(sectionId)
+  }
+
+  function handleFlowNavigate(
+    direction: 'previous' | 'next',
+    sectionId?: string,
+  ): void {
+    if (!sectionId) return
+    focusAdjacentPageSection(sectionId, direction === 'previous' ? -1 : 1)
   }
 </script>
 
@@ -337,9 +510,56 @@
   {/if}
 {/if}
 {#each pageSections as section, index (section.id)}
-  {@render dropzone(index)}
-  {#if section.type === 'checklist' ||
-    (section.type === 'view' && !viewTableSourceId)}
+  {@const flowRun = !pageReorderMode ? flowRunStartingAt(section.id) : null}
+  {#if !pageReorderMode && flowRunOwns(section.id) && !flowRun}
+    <!-- Rendered by the flow editor owned by the run's first section. -->
+  {:else}
+    {@render dropzone(index)}
+    {#if flowRun}
+      <section
+        class="block flow-run page-block"
+        data-flow-run={flowRun.key}
+        role="group"
+        aria-label="Text flow"
+      >
+        <div class="page-block-content">
+          {#await import('../editor/RichTextEditor.svelte')}
+            <div class="rich-text-loading" aria-hidden="true"></div>
+          {:then { default: RichTextEditor }}
+            <RichTextEditor
+              value=""
+              flowSections={flowInputs(flowRun)}
+              {flowRevision}
+              collaboration={collaborationFor(flowRun.key)}
+              readOnly={!pageCanWrite}
+              placeholder="Type / for commands, or start writing…"
+              ariaLabel="Text flow"
+              referenceOptions={linkOptions}
+              users={userDirectory}
+              currentUser={currentUserSummary}
+              referenceValueResolver={resolveReferenceValue}
+              referencePropertyValueResolver={resolveReferencePropertyValue}
+              onOpenReference={openDocumentReference}
+              onOpenUser={openUserProfile}
+              loadReferenceTarget={loadReferenceTarget}
+              referenceValues={referenceValues}
+              onFlowSectionsChange={handleFlowChange}
+              onFlowBlur={handleFlowBlur}
+              onDiscardEmptySection={(id) => saveSection(id, '')}
+              onreferenceschange={handleFlowReferences}
+              onEnterAtEnd={handleFlowEnter}
+              sectionCommands={editorSectionCommands}
+              onSectionCommand={handleFlowCommand}
+              onNavigateSection={handleFlowNavigate}
+              onchange={() => {}}
+            />
+          {/await}
+        </div>
+      </section>
+    {:else if section.type === 'checklist' ||
+      (section.type === 'view' &&
+        !section.draft &&
+        section.view?.section !== 'table')}
     <section
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}
@@ -365,7 +585,9 @@
       >
         <ChecklistBlock
           items={checklistItems}
-          draft={checklistDraft}
+          draft={checklistDraft?.sectionId === section.id
+            ? checklistDraft
+            : null}
           supported={checklistSupported}
           labelName={checklistLabelName}
           editor={checklistEntryEditor}
@@ -391,13 +613,16 @@
             void saveChecklistLabel(item, html)}
           onEdit={openEditChecklistEntryEditor}
           onRemove={(item) => void removeChecklistItem(item)}
-          onEnterItem={(item) => addChecklistItemAfter(item)}
+          onEnterItem={(item) =>
+            addChecklistItemAfter(item, section.id)}
           onDraftEnter={(html) =>
             handleChecklistDraftEnter(section.id, html)}
           onDraftLabel={(html) => {
             if (checklistDraft) checklistDraft.label = html
           }}
           onDraftBlur={(html) => void commitChecklistDraft(html)}
+          onDraftNavigate={(direction) =>
+            navigateChecklistDraft(direction, section.id)}
           onReferencesChange={(item, ids) =>
             updateRichTextReferences(
               `checklist:${item.targetId}`,
@@ -420,12 +645,14 @@
     {@render pageSectionArrangeChrome(section.id)}
     </section>
   {:else if section.type === 'view'}
+    {@const link = section.view}
     <section
       class="block table-block page-block view-block"
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-view-link={section.id}
       data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
       ondragstart={pageReorderMode
         ? (event) => startSectionDrag(event, section.id)
@@ -442,12 +669,43 @@
         data-focus-key={section.id}
         inert={pageReorderMode}
       >
-        <ViewTableBlock
-          table={viewDataTable}
-          config={viewTableConfig}
-          status={viewTableStatus}
-          error={viewTableError}
-        />
+        {#if link?.section === 'table'}
+          <LinkedTableView
+            config={viewTableConfigs[link.$ref] ?? null}
+            status={viewTableStatuses[link.$ref] ?? 'idle'}
+            error={viewTableErrors[link.$ref] ?? ''}
+            headerSnippet={viewTableHeaderSnippet}
+            cellSnippet={viewTableCellSnippet}
+          />
+        {:else}
+          <button
+            type="button"
+            class="view-source-draft"
+            data-view-draft={section.id}
+            aria-label="Link a view source"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => openViewSourceEditor(section.id)}
+            onkeydown={(event) => {
+              if (event.key === 'Backspace' || event.key === 'Delete') {
+                event.preventDefault()
+                discardViewDraft(section.id)
+              }
+            }}
+            onfocusout={(event) => {
+              const next = event.relatedTarget
+              if (
+                next instanceof Element &&
+                next.closest('.table-cell-setup')
+              ) {
+                return
+              }
+              discardViewDraft(section.id)
+            }}
+          >
+            <Icon name="clip" />
+            <span>Link a view source</span>
+          </button>
+        {/if}
       </div>
     {@render pageSectionArrangeChrome(section.id)}
     </section>
@@ -473,9 +731,12 @@
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        onpointerdowncapture={() => activateTableSection(section.id)}
+        onfocusincapture={() => activateTableSection(section.id)}
       >
-        <TableBlock
-          table={dataTable}
+        <LocalTableView
+          sectionId={section.id}
+          config={section.table ?? { columns: [], rows: [], cells: {} }}
           pageCanWrite={pageCanWrite}
           dragEnabled={pageCanWrite && tableCellEdit === null}
           columnDrag={tableColumnDrag}
@@ -495,10 +756,12 @@
           onRowDragOver={(event, rowRef) =>
             dragOverTableRow(event, rowRef)}
           onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+          headerSnippet={tableHeaderSnippet}
+          cellSnippet={tableCellSnippet}
+          actionsSnippet={tableActionsSnippet}
+          toolsHeaderSnippet={tableToolsHeaderSnippet}
         />
       </div>
-      {@render tableColumnEditor()}
-      {@render tableCellSetup()}
     {@render pageSectionArrangeChrome(section.id)}
     </section>
   {:else if section.type === 'heading'}
@@ -677,7 +940,9 @@
         {:then { default: RichTextEditor }}
           <RichTextEditor
             value={sectionDrafts.value[section.id] ?? section.value ?? ''}
-            collaboration={collaborationFor(section.id)}
+            collaboration={pageReorderMode
+              ? null
+              : collaborationFor(section.id)}
             readOnly={!pageCanWrite}
             placeholder="Type / for commands, or start writing…"
             ariaLabel="Text section"
@@ -758,6 +1023,9 @@
       {/if}
     </div>
   {/if}
+  {/if}
 {/each}
+{@render tableColumnEditor()}
+{@render tableCellSetup()}
 {@render viewSourceEditor()}
 {@render dropzone(pageSections.length)}

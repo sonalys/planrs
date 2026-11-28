@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
+  import type { AwarenessSelection } from '../../collab/awareness'
+  import { remoteSelectionRects } from '../../collab/textSelection'
   import { isRichTextEmpty, richTextToPlainText } from '../../editor/richText'
-  import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
   import type {
     ChecklistDraft,
     ChecklistEntryEditor,
     ChecklistItemState,
   } from '../../models/checklist'
-  import type RichTextEditor from '../editor/RichTextEditor.svelte'
-  import type { AwarenessSelection } from '../../collab/awareness'
-  import { remoteSelectionRects } from '../../collab/textSelection'
+  import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
   import Icon from '../common/Icon.svelte'
+  import type RichTextEditor from '../editor/RichTextEditor.svelte'
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
 
@@ -50,6 +50,7 @@
     onDraftEnter: (html: string) => void
     onDraftLabel: (html: string) => void
     onDraftBlur: (html: string) => void
+    onDraftNavigate: (direction: -1 | 1) => void
     onReferencesChange: (
       item: ChecklistItemState,
       references: Parameters<
@@ -95,6 +96,7 @@
     onDraftEnter,
     onDraftLabel,
     onDraftBlur,
+    onDraftNavigate,
     onReferencesChange,
     onFocusAdjacent,
     onDragStart,
@@ -147,6 +149,8 @@
                 onchange={onDraftLabel}
                 onEnter={onDraftEnter}
                 onblur={onDraftBlur}
+                onNavigateSection={(direction) =>
+                  onDraftNavigate(direction === 'previous' ? -1 : 1)}
               />
             {/await}
           </div>

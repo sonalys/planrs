@@ -1,9 +1,5 @@
 <script lang="ts">
-  import { isDocumentId, isUserId } from '../../models/ids'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import { iconMarkup } from '../common/icons'
-
-  import { onMount } from 'svelte'
+  
   import {
     Editor,
     Extension,
@@ -19,8 +15,19 @@
   import Placeholder from '@tiptap/extension-placeholder'
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
-  import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
-  import { Plugin, PluginKey, Selection, type EditorState } from '@tiptap/pm/state'
+  import { GapCursor } from '@tiptap/pm/gapcursor'
+  import type {
+    Node as ProseMirrorNode,
+    ResolvedPos,
+    Slice,
+  } from '@tiptap/pm/model'
+  import {
+    type EditorState,
+    Plugin,
+    PluginKey,
+    Selection,
+    TextSelection,
+  } from '@tiptap/pm/state'
   import {
     Decoration,
     DecorationSet,
@@ -28,28 +35,40 @@
   } from '@tiptap/pm/view'
   import StarterKit from '@tiptap/starter-kit'
   import { yCursorPlugin } from '@tiptap/y-tiptap'
-  import type { Awareness } from 'y-protocols/awareness'
+  import { onMount } from 'svelte'
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
+  import type { Awareness } from 'y-protocols/awareness'
   import type { Doc } from 'yjs'
+  import { suppressInternalDrag } from '../../drag/internalDrag'
   import {
     isPlainEnter,
     isRichTextEmpty,
     normalizeRichText,
   } from '../../editor/richText'
-  import { suppressInternalDrag } from '../../drag/internalDrag'
   import {
     clipboardTextFromSlice,
     mentionifySlice,
-    parsePlanrsClipboard,
     PLANRS_CLIPBOARD_MIME,
+    parsePlanrsClipboard,
     serializePlanrsClipboard,
   } from '../../editor/richTextClipboard'
-  import ReferencePicker from '../page/ReferencePicker.svelte'
   import {
-    referencePickerRows,
+    type FlowSectionInput,
+    FlowSectionNode,
+    flowDocumentJSON,
+    type SerializedFlowSection,
+    sectionAt,
+    sectionIdAt,
+    sectionRange,
+    serializeFlowSections,
+  } from '../../editor/virtualSections'
+  import type { DocumentId, UserId } from '../../models/ids'
+import { isDocumentId, isUserId } from '../../models/ids'
+  import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
     type ReferenceTargetDetails,
+    referencePickerRows,
   } from '../../models/referencePicker'
   import {
     CIRCULAR_REFERENCE,
@@ -57,11 +76,14 @@
     REDACTED_REFERENCE,
   } from '../../models/references'
   import {
-    SECTION_COMMANDS,
     filterSectionCommands,
+    SECTION_COMMANDS,
     type SectionCommand,
     type SectionCommandId,
   } from '../../models/sectionCommands'
+  import { caretRangeAtPoint } from '../../navigation/caretColumn'
+  import { iconMarkup } from '../common/icons'
+  import ReferencePicker from '../page/ReferencePicker.svelte'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
 
@@ -476,13 +498,17 @@
     },
   })
 
-  function collaborationSchemaExtensions() {
+  function collaborationSchemaExtensions(flow = false) {
     return [
       StarterKit.configure({
-        heading: false,
+        ...(flow ? {} : { heading: false }),
+        // Page sections have explicit focus/navigation. ProseMirror's gap
+        // cursor only adds the black line at flow and checklist boundaries.
+        gapcursor: false,
         link: false,
         trailingNode: false,
       }),
+      ...(flow ? [FlowSectionNode] : []),
       DocumentReference,
       UserMention,
       LinkWithTitle.configure({
@@ -493,6 +519,11 @@
       TextStyle,
       Color,
     ]
+  }
+
+  /** Parse one section's stored HTML without wrapping it in a flowSection. */
+  function flowContentExtensions() {
+    return collaborationSchemaExtensions(false)
   }
 
   function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
@@ -554,19 +585,24 @@
 
   async function seedCollaborationFragment(
     config: CollaborationConfig,
-    html: string,
+    content: string | Record<string, unknown>,
+    flow = false,
   ): Promise<void> {
     const meta = config.doc.getMap('planrs-collab')
     const flag = `seeded:${config.section}`
     const fragment = config.doc.getXmlFragment(config.section)
+    const hasContent = () =>
+      flow ? fragment.length > 0 : fragmentHasText(fragment)
     if (meta.get(flag) === true) return
-    if (fragmentHasText(fragment)) {
+    if (hasContent()) {
       meta.set(flag, true)
       return
     }
     if (
-      isRichTextEmpty(html) &&
-      !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(html)
+      !flow &&
+      typeof content === 'string' &&
+      isRichTextEmpty(content) &&
+      !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(content)
     ) {
       meta.set(flag, true)
       return
@@ -579,14 +615,17 @@
     if (meta.get(flag) !== token) return
     await new Promise((resolve) => setTimeout(resolve, 350))
     if (meta.get(flag) !== token) return
-    if (fragmentHasText(fragment)) {
+    if (hasContent()) {
       meta.set(flag, true)
       return
     }
 
     try {
-      const extensions = collaborationSchemaExtensions()
-      const json = generateJSON(normalizeRichText(html), extensions)
+      const extensions = collaborationSchemaExtensions(flow)
+      const json =
+        typeof content === 'string'
+          ? generateJSON(normalizeRichText(content), extensions)
+          : content
       const schema = getSchema(extensions)
       prosemirrorJSONToYXmlFragment(schema, json, fragment)
       meta.set(flag, true)
@@ -724,13 +763,34 @@
       id: DocumentId,
     ) => Promise<ReferenceTargetDetails>
     referenceValues?: Record<string, string>
-    onreferenceschange?: (references: ReferenceSelection[]) => void
-    onEnterAtEnd?: () => void
+    /**
+     * Render one editor for several text/heading sections. Section boundaries
+     * become virtual top-level nodes instead of separate contenteditables.
+     */
+    flowSections?: FlowSectionInput[] | null
+    /** Bumped by the app when an undo made the section list authoritative. */
+    flowRevision?: number
+    onreferenceschange?: (
+      references: ReferenceSelection[],
+      sectionId?: string,
+    ) => void
+    onEnterAtEnd?: (sectionId?: string) => void
     onEnter?: (html: string) => void
-    onNavigateSection?: (direction: 'previous' | 'next') => void
+    onNavigateSection?: (
+      direction: 'previous' | 'next',
+      sectionId?: string,
+    ) => void
     sectionCommands?: readonly SectionCommand[]
-    onSectionCommand?: (commandId: SectionCommandId, html: string) => void
-    onchange: (html: string) => void
+    onSectionCommand?: (
+      commandId: SectionCommandId,
+      html: string,
+      sectionId?: string,
+    ) => (() => void) | undefined
+    onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
+    /** The caret left an empty trailing flow section; the app may drop it. */
+    onDiscardEmptySection?: (sectionId: string) => void
+    onFlowBlur?: (sections: SerializedFlowSection[]) => void
+    onchange?: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
   }
@@ -754,16 +814,33 @@
     referencePropertyValueResolver,
     loadReferenceTarget,
     referenceValues = {},
+    flowSections = null,
+    flowRevision = 0,
     onreferenceschange,
     onEnterAtEnd,
     onEnter,
     onNavigateSection,
     sectionCommands = SECTION_COMMANDS,
     onSectionCommand,
+    onFlowSectionsChange,
+    onDiscardEmptySection,
+    onFlowBlur,
     onchange,
     onfocus,
     onblur,
   }: Props = $props()
+
+  const flowMode = $derived(flowSections !== null)
+  let pendingFlowValue: FlowSectionInput[] | null = null
+  // Set while a slash-command undo is removing a section this editor inserted.
+  // A normal external update may not prune section nodes (a remote insertion
+  // can arrive in the document before its page_sections entry), but undoing
+  // our own command is authoritative.
+  let allowFlowPrune = false
+  let lastFlowRevision = 0
+  let lastSelectionSection: string | null = null
+  let lastFlowSignature = ''
+  let lastSectionReferenceKeys = new Map<string, string>()
 
   const TEXT_COLORS = [
     { name: 'Gray', value: '#787774' },
@@ -832,6 +909,15 @@
     bottom: number
   } | null>(null)
   let slashPickerElement = $state<HTMLDivElement | null>(null)
+  // A slash command is the last action, so Ctrl+Z takes it back: restore the
+  // typed text and let the app remove the block it inserted. Cleared by the
+  // next edit so later undo gestures keep their normal meaning.
+  let commandUndo: {
+    sectionId: string | null
+    from: number
+    text: string
+    cancel: () => void
+  } | null = null
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
@@ -889,6 +975,27 @@
   /** The first caret position the editor accepts, for any block structure. */
   function documentStartPosition(state: EditorState): number {
     return Selection.near(state.doc.resolve(0), 1).from
+  }
+
+  /**
+   * Caret positions at the start of the first and end of the last text block.
+   * In flow mode `doc.content.size - 1` points at the virtual section's end,
+   * not the last line, which made arrow navigation miss the boundary and let
+   * ProseMirror place a gap cursor below the section.
+   */
+  function documentTextBounds(doc: ProseMirrorNode): {
+    first: number
+    last: number
+  } {
+    let first: number | null = null
+    let last = doc.content.size
+    doc.descendants((node, position) => {
+      if (!node.isTextblock) return true
+      if (first === null) first = position + 1
+      last = position + node.nodeSize - 1
+      return false
+    })
+    return { first: first ?? 1, last: Math.max(1, last) }
   }
 
   /**
@@ -1138,8 +1245,320 @@
     )
   }
 
+  function currentFlowSections(): SerializedFlowSection[] {
+    return editor ? serializeFlowSections(editor.state.doc) : []
+  }
+
+  function sameFlowSections(
+    left: readonly FlowSectionInput[],
+    right: readonly SerializedFlowSection[],
+  ): boolean {
+    if (left.length !== right.length) return false
+    return left.every((section, index) => {
+      const other = right[index]
+      if (other === undefined) return false
+      if (other.id !== section.id || other.type !== section.type) return false
+      if ((other.level ?? 2) !== (section.level ?? 2)) return false
+      if (section.type === 'heading') {
+        return (other.value ?? '').trim() === (section.value ?? '').trim()
+      }
+      // An empty section is stored as the empty string but serializes as
+      // `<p></p>`; treat both spellings as equal so the sync loop settles.
+      if (
+        isRichTextEmpty(other.value ?? '') &&
+        isRichTextEmpty(section.value ?? '')
+      ) {
+        return true
+      }
+      return other.value === section.value
+    })
+  }
+
+  function sameFlowStructure(
+    left: readonly FlowSectionInput[],
+    right: readonly SerializedFlowSection[],
+  ): boolean {
+    if (left.length !== right.length) return false
+    return left.every(
+      (section, index) =>
+        right[index]?.id === section.id &&
+        right[index]?.type === section.type,
+    )
+  }
+
+  function emitFlowSections(): SerializedFlowSection[] {
+    const sections = currentFlowSections()
+    const signature = JSON.stringify(sections)
+    if (signature !== lastFlowSignature) {
+      lastFlowSignature = signature
+      onFlowSectionsChange?.(sections)
+    }
+    return sections
+  }
+
+  function setFlowContent(sections: readonly FlowSectionInput[]): void {
+    if (!editor) return
+    syncing = true
+    editor.commands.setContent(
+      flowDocumentJSON(sections, flowContentExtensions()),
+      { emitUpdate: false },
+    )
+    syncing = false
+    lastFlowSignature = JSON.stringify(serializeFlowSections(editor.state.doc))
+    reportReferences()
+  }
+
+  /**
+   * Delete virtual sections the app removed, keeping the caret where it is.
+   * The whole document is not rebuilt, so an undo or a discarded empty draft
+   * does not move the caret back to the start. Pruning is housekeeping: it must
+   * not enter the undo stack, or Ctrl+Z after a paste brings removed sections
+   * back as empty blocks.
+   */
+  function pruneFlowSections(prune: ReadonlySet<string>): boolean {
+    if (!editor || prune.size === 0) return false
+    const ranges: Array<{ from: number; to: number }> = []
+    editor.state.doc.forEach((section, offset) => {
+      if (section.type.name !== 'flowSection') return
+      if (!prune.has(String(section.attrs.id ?? ''))) return
+      ranges.push({ from: offset, to: offset + section.nodeSize })
+    })
+    if (ranges.length === 0) return false
+    const transaction = editor.state.tr.setMeta('addToHistory', false)
+    for (const range of ranges.reverse()) {
+      transaction.delete(range.from, range.to)
+    }
+    editor.view.dispatch(transaction)
+    return true
+  }
+
+  function flowSectionValueEmpty(section: SerializedFlowSection): boolean {
+    return section.type === 'heading'
+      ? section.value.trim() === ''
+      : isRichTextEmpty(section.value)
+  }
+
+  function sectionTextRange(
+    id: string,
+  ): { from: number; to: number } | null {
+    if (!editor) return null
+    const range = sectionRange(editor.state.doc, id)
+    if (!range) return null
+    try {
+      const start = Selection.findFrom(
+        editor.state.doc.resolve(range.from + 1),
+        1,
+        true,
+      )
+      const end = Selection.findFrom(
+        editor.state.doc.resolve(range.to - 1),
+        -1,
+        true,
+      )
+      if (!start || !end) return null
+      return { from: start.from, to: end.to }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Move the caret into the neighboring virtual section when the arrow key is
+   * pressed on the last (or first) line of the current one. Isolated section
+   * nodes make ProseMirror fall back to its gap cursor at this boundary, which
+   * showed up as a stray black line instead of a text caret.
+   */
+  function moveAcrossFlowSection(
+    view: EditorView,
+    direction: -1 | 1,
+  ): boolean {
+    if (!editor || !flowMode || !view.state.selection.empty) return false
+    const currentId = sectionIdAt(view.state.doc, view.state.selection.from)
+    if (!currentId) return false
+    const current = sectionTextRange(currentId)
+    if (!current) return false
+    const cursor = view.coordsAtPos(view.state.selection.from)
+    const first = view.coordsAtPos(current.from)
+    const last = view.coordsAtPos(current.to)
+    const tolerance = 3
+    if (direction > 0) {
+      if (Math.abs(cursor.top - last.top) > tolerance) return false
+    } else if (Math.abs(cursor.top - first.top) > tolerance) {
+      return false
+    }
+    const ids: string[] = []
+    view.state.doc.forEach((node) => {
+      if (node.type.name === 'flowSection') ids.push(String(node.attrs.id))
+    })
+    const index = ids.indexOf(currentId)
+    const siblingId = ids[index + direction]
+    if (!siblingId) return false
+    const sibling = sectionTextRange(siblingId)
+    if (!sibling) return false
+    const anchor = view.coordsAtPos(
+      direction > 0 ? sibling.from : sibling.to,
+    )
+    const hit = view.posAtCoords({
+      left: cursor.left,
+      top: anchor.bottom - 1,
+    })
+    const position = hit
+      ? Math.min(Math.max(hit.pos, sibling.from), sibling.to)
+      : direction > 0
+        ? sibling.from
+        : sibling.to
+    view.dispatch(
+      view.state.tr
+        .setSelection(TextSelection.create(view.state.doc, position))
+        .scrollIntoView(),
+    )
+    return true
+  }
+
+  /**
+   * Resolve a click in blank space inside the shared flow editor. The browser
+   * caret is used when it lands in text; otherwise pick the nearest section
+   * edge from the section boxes. Falling back to the document start here made
+   * clicks near a later boundary jump to the first section.
+   */
+  function selectFlowCaretAtPoint(
+    view: EditorView,
+    event: MouseEvent,
+  ): boolean {
+    const doc = view.state.doc
+    const range = caretRangeAtPoint(event.clientX, event.clientY)
+    if (
+      range &&
+      view.dom.contains(range.startContainer) &&
+      range.startContainer instanceof Text
+    ) {
+      try {
+        const caret = view.posAtDOM(
+          range.startContainer,
+          range.startOffset,
+        )
+        if (doc.resolve(caret).depth > 0) {
+          view.focus()
+          view.dispatch(
+            view.state.tr
+              .setSelection(TextSelection.create(doc, caret))
+              .scrollIntoView(),
+          )
+          return true
+        }
+      } catch {
+        // Fall through to the geometric fallback.
+      }
+    }
+
+    const boxes: Array<{
+      from: number
+      to: number
+      top: number
+      bottom: number
+    }> = []
+    doc.forEach((section, offset) => {
+      if (section.type.name !== 'flowSection') return
+      const dom = view.nodeDOM(offset)
+      if (!(dom instanceof HTMLElement)) return
+      const rect = dom.getBoundingClientRect()
+      boxes.push({
+        from: offset + 1,
+        to: offset + section.nodeSize - 1,
+        top: rect.top,
+        bottom: rect.bottom,
+      })
+    })
+
+    let containing: (typeof boxes)[number] | null = null
+    let previous: { position: number; bottom: number } | null = null
+    let next: { position: number; top: number } | null = null
+    for (const box of boxes) {
+      if (box.top <= event.clientY && event.clientY <= box.bottom) {
+        containing = box
+      } else if (box.bottom < event.clientY) {
+        previous = { position: box.to, bottom: box.bottom }
+      } else if (next === null && box.top > event.clientY) {
+        next = { position: box.from, top: box.top }
+      }
+    }
+
+    let position: number | null = null
+    if (containing !== null) {
+      position =
+        event.clientY - containing.top <=
+        containing.bottom - event.clientY
+          ? containing.from
+          : containing.to
+    } else if (previous !== null && next !== null) {
+      position =
+        event.clientY - previous.bottom <= next.top - event.clientY
+          ? previous.position
+          : next.position
+    } else if (previous !== null) {
+      position = previous.position
+    } else if (next !== null) {
+      position = next.position
+    }
+    if (position === null) return false
+
+    view.focus()
+    view.dispatch(
+      view.state.tr
+        .setSelection(TextSelection.create(doc, position))
+        .scrollIntoView(),
+    )
+    return true
+  }
+
+  /** Move the caret into a virtual section, keeping the visual column. */
+  export function focusSection(
+    id: string,
+    atEnd = false,
+    columnX: number | null = null,
+  ): boolean {
+    if (!editor) return false
+    const range = sectionTextRange(id)
+    if (!range) return false
+    let position = atEnd ? range.to : range.from
+    if (columnX !== null) {
+      try {
+        const boundary = editor.view.coordsAtPos(position)
+        const hit = editor.view.posAtCoords({
+          left: columnX,
+          // Aim inside the first (or last) line rather than at its baseline.
+          top: boundary.bottom - 1,
+        })
+        if (hit && hit.pos >= range.from && hit.pos <= range.to) {
+          position = hit.pos
+        }
+      } catch {
+        // Keep the section boundary when coordinates are unavailable.
+      }
+    }
+    editor.chain().focus().setTextSelection(position).run()
+    return true
+  }
+
   function reportReferences(): void {
     if (!editor || !onreferenceschange) return
+    if (flowMode) {
+      const next = new Map<string, string>()
+      for (const section of currentFlowSections()) {
+        const references =
+          section.type === 'text' ? extractReferences(section.value) : []
+        const key = JSON.stringify(references)
+        next.set(section.id, key)
+        if (lastSectionReferenceKeys.get(section.id) !== key) {
+          onreferenceschange(references, section.id)
+        }
+      }
+      for (const id of lastSectionReferenceKeys.keys()) {
+        if (!next.has(id)) onreferenceschange([], id)
+      }
+      lastSectionReferenceKeys = next
+      return
+    }
     const references = extractReferences(editor.getHTML())
     const key = JSON.stringify(references)
     if (key === lastReferenceIds) return
@@ -1265,6 +1684,8 @@
   function shouldShowBubbleMenu(
     state: EditorState,
     editable: boolean,
+    view?: EditorView,
+    element?: HTMLElement,
   ): boolean {
     return (
       editable &&
@@ -1273,7 +1694,15 @@
       !mentionOpen &&
       !slashOpen &&
       !state.selection.empty &&
-      !selectionTouchesReference(state)
+      !selectionTouchesReference(state) &&
+      // The menu is appended to the body, so the extension's own
+      // "related target is a child of the menu parent" check is always true
+      // and it never hides on blur. Require focus here, or an interaction
+      // with the toolbar itself, so a stale menu from another checklist entry
+      // cannot stay on screen.
+      (view === undefined ||
+        view.hasFocus() ||
+        Boolean(element?.contains(document.activeElement)))
     )
   }
 
@@ -1677,9 +2106,113 @@
       closeSlashPicker()
       return
     }
+    const text = editor.state.doc.textBetween(start, end, '\n', '\0')
+    const sectionId = flowMode
+      ? sectionIdAt(editor.state.doc, start)
+      : undefined
     closeSlashPicker()
+    commandUndo = null
     editor.chain().focus().deleteRange({ from: start, to: end }).run()
-    onSectionCommand?.(command.command, editor.getHTML())
+    if (flowMode) {
+      const source = currentFlowSections().find(
+        (section) => section.id === sectionId,
+      )
+      const cancel = onSectionCommand?.(
+        command.command,
+        source?.value ?? '',
+        sectionId ?? undefined,
+      )
+      emitFlowSections()
+      if (typeof cancel === 'function') {
+        commandUndo = { sectionId: sectionId ?? null, from: start, text, cancel }
+      }
+      return
+    }
+    const cancel = onSectionCommand?.(command.command, editor.getHTML())
+    if (typeof cancel === 'function') {
+      commandUndo = { sectionId: null, from: start, text, cancel }
+    }
+  }
+
+  /** Drop an empty trailing section once the caret leaves it. */
+  function trackFlowSectionFocus(current: Editor): void {
+    if (!flowMode) return
+    const id = current.state.selection.empty
+      ? sectionIdAt(current.state.doc, current.state.selection.from)
+      : null
+    const previous = lastSelectionSection
+    lastSelectionSection = id
+    if (!previous || previous === id || !onDiscardEmptySection) return
+    const sections = serializeFlowSections(current.state.doc)
+    const last = sections[sections.length - 1]
+    if (!last || last.id !== previous) return
+    if (last.type === 'heading') {
+      if (last.value.trim() !== '') return
+    } else if (!isRichTextEmpty(last.value)) {
+      return
+    }
+    onDiscardEmptySection(previous)
+  }
+
+  /** End of the last text block inside a virtual section. */
+  function flowSectionTextEnd(
+    doc: ProseMirrorNode,
+    range: { from: number; to: number; contentTo: number },
+  ): number {
+    let end = range.contentTo
+    doc.nodesBetween(range.from, range.to, (node, position) => {
+      if (node.isTextblock) end = position + node.nodeSize - 1
+      return true
+    })
+    return end
+  }
+
+  function undoSectionCommand(pending: NonNullable<typeof commandUndo>): void {
+    const current = editor
+    if (current && pending.text !== '') {
+      const { doc } = current.state
+      const range = pending.sectionId
+        ? sectionRange(doc, pending.sectionId)
+        : null
+      if (!pending.sectionId || range) {
+        // The structural sync may have rebuilt the document since the command
+        // removed the text, so the recorded position can now fall between
+        // blocks. Fall back to the end of the section's last text block.
+        let position = pending.from
+        const inline =
+          range !== null &&
+          position >= range.from &&
+          position < range.contentTo &&
+          doc.resolve(position).parent.isTextblock
+        if (range && !inline) position = flowSectionTextEnd(doc, range)
+        position = Math.max(0, Math.min(position, doc.content.size))
+        let text = pending.text
+        if (range && !inline) {
+          // The rebuild dropped the whitespace that separated the command
+          // from the preceding words; put it back.
+          const resolved = doc.resolve(position)
+          const before = resolved.parent.textBetween(
+            Math.max(0, resolved.parentOffset - 1),
+            resolved.parentOffset,
+            '\n',
+            '\0',
+          )
+          if (before !== '' && !/\s/.test(before)) text = ` ${text}`
+        }
+        const transaction = current.state.tr.insertText(text, position)
+        transaction.setSelection(
+          TextSelection.create(transaction.doc, position + text.length),
+        )
+        current.view.dispatch(transaction.scrollIntoView())
+      }
+    }
+    if (flowMode) {
+      allowFlowPrune = true
+      setTimeout(() => {
+        allowFlowPrune = false
+      }, 2000)
+    }
+    pending.cancel()
   }
 
   function insertMention(user: MentionUser): void {
@@ -1786,11 +2319,13 @@
       editable: !readOnly,
       extensions: [
         StarterKit.configure({
-          heading: false,
+          ...(flowMode ? {} : { heading: false }),
+          gapcursor: false,
           link: false,
           trailingNode: false,
           ...(collaboration ? { undoRedo: false } : {}),
         }),
+        ...(flowMode ? [FlowSectionNode] : []),
         HardBreakFill,
         DocumentReference,
         UserMention,
@@ -1801,16 +2336,45 @@
         }),
         TextStyle,
         Color,
-        Placeholder.configure({ placeholder }),
+        Placeholder.configure({
+          placeholder: ({ node }) =>
+            flowMode && node.type.name === 'heading'
+              ? 'Heading'
+              : placeholder,
+        }),
         BubbleMenu.configure({
           element: toolbarElement,
           pluginKey: BUBBLE_MENU_KEY,
-          shouldShow: ({ editor: current, state }) =>
-            shouldShowBubbleMenu(state, current.isEditable),
+          // Selection changes must reposition right away. The default 250ms
+          // debounce leaves a re-shown menu at its previous coordinates.
+          updateDelay: 0,
+          appendTo: () => document.body,
+          shouldShow: ({ editor: current, state, view, element }) =>
+            shouldShowBubbleMenu(
+              state,
+              current.isEditable,
+              view,
+              element as HTMLElement | undefined,
+            ),
           options: {
             placement: 'top',
             offset: 8,
             strategy: 'fixed',
+            // The extension reveals the toolbar before floating-ui computes
+            // coordinates, so a menu hidden during a drag re-appears at its
+            // stale spot (or the CSS default 0,0). Keep it invisible until
+            // the position has been measured for the current selection.
+            onShow: () => {
+              const element = toolbarElement
+              if (!element) return
+              element.style.visibility = 'hidden'
+              queueMicrotask(() => {
+                if (!editor || !element.isConnected) return
+                editor.view.dispatch(
+                  editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
+                )
+              })
+            },
           },
         }),
         ...(collaboration
@@ -1823,8 +2387,26 @@
             ]
           : []),
       ],
-      content: collaboration ? '' : normalizeRichText(value),
+      content: collaboration
+        ? ''
+        : flowMode
+          ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+          : normalizeRichText(value),
       editorProps: {
+        handleClick: (view, position, event) => {
+          if (!flowMode || !view.editable) return false
+          const isValidGap = (
+            GapCursor as unknown as {
+              valid: (position: ResolvedPos) => boolean
+            }
+          ).valid(view.state.doc.resolve(position))
+          if (!isValidGap) return false
+          // A click in the gap between two isolated sections would otherwise
+          // leave ProseMirror's gap cursor (the black horizontal line). Use the
+          // browser's nearest caret instead, so clicking there behaves like
+          // clicking the adjacent line.
+          return selectFlowCaretAtPoint(view, event)
+        },
         clipboardTextSerializer: (slice) =>
           clipboardTextFromSlice(
             slice,
@@ -1933,6 +2515,27 @@
           return false
         },
         handleKeyDown: (view, event) => {
+          if (commandUndo) {
+            const undoShortcut =
+              (event.metaKey || event.ctrlKey) &&
+              !event.altKey &&
+              !event.shiftKey &&
+              event.key.toLowerCase() === 'z'
+            if (undoShortcut) {
+              const pending = commandUndo
+              commandUndo = null
+              event.preventDefault()
+              undoSectionCommand(pending)
+              return true
+            }
+            if (
+              !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(
+                event.key,
+              )
+            ) {
+              commandUndo = null
+            }
+          }
           clearKeyboardCaretGuard()
           if (
             !referenceOpen &&
@@ -2041,6 +2644,22 @@
             }
           }
           if (
+            flowMode &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+            view.state.selection.empty &&
+            moveAcrossFlowSection(
+              view,
+              event.key === 'ArrowDown' ? 1 : -1,
+            )
+          ) {
+            event.preventDefault()
+            return true
+          }
+          if (
             onNavigateSection &&
             !event.shiftKey &&
             !event.ctrlKey &&
@@ -2051,17 +2670,24 @@
           ) {
             try {
               const current = view.coordsAtPos(view.state.selection.from)
-              const first = view.coordsAtPos(1)
-              const last = view.coordsAtPos(
-                Math.max(1, view.state.doc.content.size - 1),
-              )
+              const bounds = documentTextBounds(view.state.doc)
+              const first = view.coordsAtPos(bounds.first)
+              const last = view.coordsAtPos(bounds.last)
               const tolerance = 3
               if (
                 event.key === 'ArrowUp' &&
                 Math.abs(current.top - first.top) <= tolerance
               ) {
                 event.preventDefault()
-                onNavigateSection('previous')
+                onNavigateSection(
+                  'previous',
+                  flowMode
+                    ? (sectionIdAt(
+                        view.state.doc,
+                        view.state.selection.from,
+                      ) ?? undefined)
+                    : undefined,
+                )
                 return true
               }
               if (
@@ -2069,7 +2695,15 @@
                 Math.abs(current.top - last.top) <= tolerance
               ) {
                 event.preventDefault()
-                onNavigateSection('next')
+                onNavigateSection(
+                  'next',
+                  flowMode
+                    ? (sectionIdAt(
+                        view.state.doc,
+                        view.state.selection.from,
+                      ) ?? undefined)
+                    : undefined,
+                )
                 return true
               }
             } catch {
@@ -2083,12 +2717,29 @@
             view.state.selection.empty
           ) {
             const selection = view.state.selection
-            const atEndOfDocument =
-              selection.from === view.state.doc.content.size - 1
-            if (atEndOfDocument) {
-              event.preventDefault()
-              onEnterAtEnd()
-              return true
+            if (flowMode) {
+              const section = sectionAt(view.state.doc, selection.from)
+              const range = section
+                ? sectionRange(view.state.doc, section.id)
+                : null
+              const atSectionEnd =
+                range !== null && selection.from >= range.contentTo - 1
+              if (
+                section &&
+                (section.kind === 'heading' || atSectionEnd)
+              ) {
+                event.preventDefault()
+                onEnterAtEnd(section.id)
+                return true
+              }
+            } else {
+              const atEndOfDocument =
+                selection.from === view.state.doc.content.size - 1
+              if (atEndOfDocument) {
+                event.preventDefault()
+                onEnterAtEnd()
+                return true
+              }
             }
           }
           if (singleLine && event.key === 'Enter' && !event.shiftKey) {
@@ -2102,6 +2753,7 @@
         },
         attributes: {
           class: 'rich-text-content',
+          ...(flowMode ? { 'data-flow-editor': '' } : {}),
           role: 'textbox',
           'aria-label': ariaLabel,
           'aria-multiline': singleLine ? 'false' : 'true',
@@ -2109,7 +2761,10 @@
         },
       },
       onUpdate: ({ editor: current }) => {
-        if (!syncing) onchange(current.getHTML())
+        if (!syncing) {
+          if (flowMode) emitFlowSections()
+          else onchange?.(current.getHTML())
+        }
         detectReferenceTrigger(current)
         detectMentionTrigger(current)
         detectSlashTrigger(current)
@@ -2173,12 +2828,20 @@
           }
         }
         trackKeyboardCaret(current)
+        trackFlowSectionFocus(current)
       },
       onFocus: ({ editor: current }) => {
         armKeyboardCaretGuard(current)
+        lastSelectionSection = flowMode
+          ? sectionIdAt(current.state.doc, current.state.selection.from)
+          : null
         onfocus?.()
       },
       onBlur: ({ editor: current }) => {
+        if (flowMode && pendingFlowValue !== null) {
+          setFlowContent(pendingFlowValue)
+          pendingFlowValue = null
+        }
         if (
           pendingExternalValue !== null &&
           pendingExternalValue !== current.getHTML()
@@ -2191,6 +2854,10 @@
           reportReferences()
         }
         pendingExternalValue = null
+        if (flowMode) {
+          const sections = emitFlowSections()
+          onFlowBlur?.(sections)
+        }
         onblur?.(current.getHTML())
         // Tiptap reports a blur even when focus moves into the floating
         // reference picker. Close only once focus has actually left the
@@ -2319,7 +2986,34 @@
     }
     const selectAllContent = () => {
       if (!editor) return
+      if (flowMode) {
+        const id = sectionIdAt(
+          editor.state.doc,
+          editor.state.selection.from,
+        )
+        const range = id ? sectionTextRange(id) : null
+        if (range) {
+          editor
+            .chain()
+            .focus()
+            .setTextSelection(range)
+            .run()
+          return
+        }
+      }
       editor.chain().focus().selectAll().run()
+    }
+    const focusSectionListener = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          id?: string
+          atEnd?: boolean
+          columnX?: number | null
+        }>
+      ).detail
+      if (!detail?.id) return
+      event.preventDefault()
+      focusSection(detail.id, detail.atEnd ?? false, detail.columnX ?? null)
     }
     const handleBubblePointerDown = (event: PointerEvent): void => {
       if (event.button > 0 || !editor) return
@@ -2352,15 +3046,26 @@
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
+    editorElement.addEventListener(
+      'planrs-focus-section',
+      focusSectionListener,
+    )
     ready = true
     reportReferences()
     if (collaboration) {
-      void seedCollaborationFragment(collaboration, value)
+      void seedCollaborationFragment(
+        collaboration,
+        flowMode
+          ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+          : value,
+        flowMode,
+      )
     }
     return () => {
       ready = false
       colorOpen = false
       bubblePointerDown = false
+      commandUndo = null
       document.removeEventListener('pointerdown', handleBubblePointerDown, true)
       document.removeEventListener('pointerup', handleBubblePointerUp, true)
       document.removeEventListener(
@@ -2372,6 +3077,13 @@
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
+      editorElement?.removeEventListener(
+        'planrs-focus-section',
+        focusSectionListener,
+      )
+      if (flowMode && editor) {
+        onFlowBlur?.(serializeFlowSections(editor.state.doc))
+      }
       editor?.destroy()
       editor = null
     }
@@ -2388,6 +3100,72 @@
   })
 
   $effect(() => {
+    if (flowMode) {
+      const next = flowSections ?? []
+      if (!ready || !editor) return
+      const current = currentFlowSections()
+      if (flowRevision !== lastFlowRevision) {
+        lastFlowRevision = flowRevision
+        // An undo made the app's section list authoritative: allow the next
+        // structural update to drop virtual section nodes the command left.
+        allowFlowPrune = true
+        setTimeout(() => {
+          allowFlowPrune = false
+        }, 1000)
+      }
+      if (sameFlowSections(next, current)) {
+        pendingFlowValue = null
+        return
+      }
+      if (collaboration) {
+        // Values arrive through the Yjs fragment. Only App-driven structural
+        // additions/reorders are written back into the fragment. Before the
+        // fragment loads the editor doc is empty; seeding owns that path so
+        // two clients do not both insert the legacy sections. Never delete a
+        // section node that the map has not seen yet: it may be a remote
+        // insertion whose page_sections update is still in flight.
+        if (editor.state.doc.childCount === 0) return
+        const incomingIds = new Set(next.map((section) => section.id))
+        const extra = current.filter(
+          (section) => !incomingIds.has(section.id),
+        )
+        if (extra.length > 0) {
+          // A remote insertion may reach the fragment before its page_sections
+          // entry. Keep unknown non-empty nodes until the app says the list is
+          // authoritative, but always drop unknown empty nodes: an undo can
+          // leave them behind as blank space, and the next sync recreates any
+          // legitimate remote section that is still in the page list.
+          const pruneIds = new Set(
+            extra
+              .filter(
+                (section) =>
+                  allowFlowPrune || flowSectionValueEmpty(section),
+              )
+              .map((section) => section.id),
+          )
+          if (pruneIds.size === 0) return
+          allowFlowPrune = false
+          if (pruneFlowSections(pruneIds)) {
+            lastFlowSignature = JSON.stringify(
+              serializeFlowSections(editor.state.doc),
+            )
+            reportReferences()
+            return
+          }
+        }
+        if (!sameFlowStructure(next, current)) setFlowContent(next)
+        return
+      }
+      // Hold external value updates while focused for the same keyboard-resize
+      // reason as the single-section path.
+      if (editor.isFocused) {
+        pendingFlowValue = next
+        return
+      }
+      pendingFlowValue = null
+      setFlowContent(next)
+      return
+    }
     if (collaboration) return
     const next = normalizeRichText(value)
     if (!ready || !editor) return
@@ -2469,6 +3247,17 @@
   function handleRootFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget
     if (next instanceof Element && rootElement?.contains(next)) return
+    if (next instanceof Element && toolbarElement?.contains(next)) return
+    // The floating toolbar lives on document.body, which defeats the bubble
+    // menu extension's own blur handling. Hide it explicitly when focus leaves
+    // the editor, otherwise the previous checklist entry keeps its toolbar.
+    if (editor) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'),
+      )
+    }
+    colorOpen = false
+    linkOpen = false
     if (referenceOpen) closeReferencePicker()
     if (mentionOpen) closeMentionPicker()
     if (slashOpen) closeSlashPicker()

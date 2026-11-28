@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte'
+  import { onDestroy, onMount, type Snippet } from 'svelte'
 
   interface PositionCleanup {
     destroy(): void
@@ -28,6 +28,8 @@
   }: Props = $props()
 
   let panel = $state<HTMLDivElement | null>(null)
+  let lastFocused: HTMLElement | null = null
+  let closeTimer: ReturnType<typeof setTimeout> | null = null
 
   onMount(() => {
     if (!focusPanel) return
@@ -50,14 +52,41 @@
     )
   }
 
+  function handleFocusIn(event: FocusEvent): void {
+    const target = event.target
+    if (target instanceof HTMLElement) lastFocused = target
+  }
+
   function handleFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget as Node | null
     if (next && event.currentTarget instanceof Node) {
       if (event.currentTarget.contains(next)) return
       if (keepsFocus(next)) return
+      onclose()
+      return
     }
-    onclose()
+    // A control inside the panel can be replaced while the panel stays open,
+    // for example when a search picker swaps its input for a trigger. Wait a
+    // tick so that transition is not mistaken for the user leaving the panel.
+    const current = event.currentTarget as Node
+    if (closeTimer !== null) clearTimeout(closeTimer)
+    closeTimer = setTimeout(() => {
+      closeTimer = null
+      const active = document.activeElement
+      if (active instanceof Node && current.contains(active)) return
+      if (lastFocused && !lastFocused.isConnected) {
+        // The focused control was replaced inside the panel; forget it so a
+        // later outside click still closes the panel.
+        lastFocused = null
+        return
+      }
+      onclose()
+    }, 0)
   }
+
+  onDestroy(() => {
+    if (closeTimer !== null) clearTimeout(closeTimer)
+  })
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -70,6 +99,7 @@
   aria-label={ariaLabel}
   tabindex="-1"
   use:float
+  onfocusin={handleFocusIn}
   onfocusout={handleFocusOut}
   onkeydown={(event) => {
     if (event.key === 'Escape') {

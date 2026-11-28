@@ -47,6 +47,29 @@ describe('PopupForm', () => {
     expect(onclose).toHaveBeenCalledOnce()
   })
 
+  it('keeps the panel open when the focused control is replaced', async () => {
+    const { panel, onclose } = setup()
+    const input = screen.getByRole('textbox', { name: 'Field' })
+
+    await fireEvent.focusIn(input)
+    input.remove()
+    await fireEvent.focusOut(panel, { relatedTarget: null })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+
+    expect(onclose).not.toHaveBeenCalled()
+  })
+
+  it('closes when focus drops to the document', async () => {
+    const { panel, onclose } = setup()
+    const input = screen.getByRole('textbox', { name: 'Field' })
+
+    await fireEvent.focusIn(input)
+    await fireEvent.focusOut(panel, { relatedTarget: null })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+
+    expect(onclose).toHaveBeenCalledOnce()
+  })
+
   it('keeps the panel open for focus inside it', async () => {
     const { panel, onclose } = setup()
     const input = screen.getByRole('textbox', { name: 'Field' })

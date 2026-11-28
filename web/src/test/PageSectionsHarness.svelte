@@ -2,8 +2,13 @@
   import type { ComponentProps } from 'svelte'
   import PageSections from '../lib/components/page/PageSections.svelte'
   import { createDraft } from '../lib/forms/draft.svelte'
+  import type { ChecklistItemState } from '../lib/models/checklist'
   import type { SectionCommand } from '../lib/models/sectionCommands'
   import type { PageSectionEntry } from '../lib/models/types'
+  import {
+    focusAdjacentChecklistEntry as focusAdjacentChecklist,
+    focusAdjacentPageSection,
+  } from '../lib/navigation/pageSectionFocus'
 
   interface Props {
     sections: PageSectionEntry[]
@@ -11,6 +16,12 @@
     commands?: SectionCommand[]
     initialIndex?: number
     onToggleArrange?: () => void
+    pageCanWrite?: boolean
+    pageReorderMode?: boolean
+    onDiscardViewDraft?: (sectionId: string) => void
+    onActivateTable?: (sectionId: string) => void
+    checklistItems?: ChecklistItemState[]
+    checklistSupported?: boolean
   }
 
   let {
@@ -19,6 +30,12 @@
     commands = [],
     initialIndex = 0,
     onToggleArrange,
+    pageCanWrite = true,
+    pageReorderMode = false,
+    onDiscardViewDraft,
+    onActivateTable,
+    checklistItems = [],
+    checklistSupported = false,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -43,21 +60,31 @@
   const pageProps: HarnessProps = {
     // svelte-ignore state_referenced_locally
     pageSections: sections,
-    viewTableSourceId: null,
-    pageCanWrite: true,
-    pageReorderMode: false,
+    flowRevision: 0,
+    viewTableConfigs: {},
+    viewTableStatuses: {},
+    viewTableErrors: {},
+    viewTableHeaderSnippet: (() => {}) as never,
+    viewTableCellSnippet: (() => {}) as never,
+    discardViewDraft: (id) => onDiscardViewDraft?.(id),
+    // svelte-ignore state_referenced_locally
+    pageCanWrite,
+    // svelte-ignore state_referenced_locally
+    pageReorderMode,
     arrangeActiveSection: null,
     arrangeActiveEntry: null,
     arrangeSelection: [],
-    checklistItems: [],
+    // svelte-ignore state_referenced_locally
+    checklistItems,
     checklistDraft: null,
-    checklistSupported: false,
+    // svelte-ignore state_referenced_locally
+    checklistSupported,
     checklistLabelName: 'Label',
     checklistDragKey: null,
     checklistDrop: null,
     checklistDragSection: null,
-    checklistItemCanWrite: () => false,
-    checklistSourceCanWrite: () => false,
+    checklistItemCanWrite: () => true,
+    checklistSourceCanWrite: () => true,
     collaborationFor: () => undefined as never,
     remoteSelections: {},
     linkOptions: [],
@@ -72,11 +99,11 @@
       properties: [],
       sections: [],
     }),
-    dataTable: null as never,
-    viewDataTable: null as never,
-    viewTableConfig: null,
-    viewTableStatus: 'idle',
-    viewTableError: '',
+    tableHeaderSnippet: (() => {}) as never,
+    tableCellSnippet: (() => {}) as never,
+    tableActionsSnippet: (() => {}) as never,
+    tableToolsHeaderSnippet: (() => {}) as never,
+    activateTableSection: (id) => onActivateTable?.(id),
     tableColumnDrag: null,
     tableColumnDrop: null,
     tableRowDrag: null,
@@ -112,11 +139,21 @@
     endChecklistDrag: () => {},
     endTableColumnDrag: () => {},
     endTableRowDrag: () => {},
-    focusAdjacentChecklistEntry: () => {},
-    focusAdjacentPageSection: () => false,
+    focusAdjacentChecklistEntry: (item, direction, sectionId) =>
+      focusAdjacentChecklist({
+        sections,
+        sectionId,
+        items: checklistItems,
+        itemKey: item.key,
+        direction,
+        onAddSection: () => {},
+      }),
+    focusAdjacentPageSection: (id, direction) =>
+      focusAdjacentPageSection(sections, id, direction),
     handleChecklistDraftEnter: () => {},
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},
+    navigateChecklistDraft: () => {},
     openEditChecklistEntryEditor: () => {},
     pageSectionLabel: (section) =>
       typeof section === 'string' ? section : section.id,

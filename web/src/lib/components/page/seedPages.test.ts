@@ -1,14 +1,14 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import ChecklistBlock from './ChecklistBlock.svelte'
-import PageTitle from './PageTitle.svelte'
-import PropertyValueDisplay from './PropertyValueDisplay.svelte'
-import RichTextEditor from '../editor/RichTextEditor.svelte'
 import type { ChecklistItemState } from '../../models/checklist'
 import { documentId, userId } from '../../models/ids'
 import { splitPageName } from '../../models/pageModel'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
+import RichTextEditor from '../editor/RichTextEditor.svelte'
+import ChecklistBlock from './ChecklistBlock.svelte'
+import PageTitle from './PageTitle.svelte'
+import PropertyValueDisplay from './PropertyValueDisplay.svelte'
 
 /*
  * Requirements: server onboarding seeds the demo workspace: **Welcome to
@@ -87,9 +87,9 @@ describe('seed page rendering', () => {
     expect(
       screen.getByRole('button', { name: 'Change page icon' }),
     ).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Change page icon' })).toHaveTextContent(
-      '👋',
-    )
+    expect(
+      screen.getByRole('button', { name: 'Change page icon' }),
+    ).toHaveTextContent('👋')
     const input = screen.getByRole('textbox', { name: 'Page title' })
     expect(input).toHaveValue('Welcome to planrs')
     expect(input).toHaveAttribute('readonly')
@@ -165,9 +165,7 @@ describe('seed page rendering', () => {
       onOpenDocument,
       onOpenUser,
     })
-    await userEvent.click(
-      screen.getByRole('link', { name: '📚 Project hub' }),
-    )
+    await userEvent.click(screen.getByRole('link', { name: '📚 Project hub' }))
     expect(onOpenDocument).toHaveBeenCalledWith(PROJECT)
 
     render(PropertyValueDisplay, {
@@ -233,6 +231,7 @@ describe('seed page rendering', () => {
       onDraftEnter: vi.fn(),
       onDraftLabel: vi.fn(),
       onDraftBlur: vi.fn(),
+      onDraftNavigate: vi.fn(),
       onReferencesChange: vi.fn(),
       onFocusAdjacent: vi.fn(),
       onDragStart: vi.fn(),

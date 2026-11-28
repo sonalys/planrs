@@ -1,11 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import ChecklistBlock from './ChecklistBlock.svelte'
 import type { AwarenessSelection } from '../../collab/awareness'
 import type { ChecklistDraft, ChecklistItemState } from '../../models/checklist'
 import { newDocumentId } from '../../models/ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
+import ChecklistBlock from './ChecklistBlock.svelte'
 
 /*
  * Requirements: a checklist entry is a page reference with its own label and
@@ -25,9 +25,7 @@ import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
  * reorder back to the source section, using each entry's own mapping.
  */
 
-function item(
-  overrides: Partial<ChecklistItemState> = {},
-): ChecklistItemState {
+function item(overrides: Partial<ChecklistItemState> = {}): ChecklistItemState {
   const targetId = newDocumentId()
   return {
     key: `checklist:${targetId}`,
@@ -62,6 +60,7 @@ function setup(
   const onEnterItem = vi.fn()
   const onDraftEnter = vi.fn()
   const onDraftBlur = vi.fn()
+  const onDraftNavigate = vi.fn()
   const onReorderKeydown = vi.fn()
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
@@ -97,6 +96,7 @@ function setup(
     onDraftEnter,
     onDraftLabel: vi.fn(),
     onDraftBlur,
+    onDraftNavigate,
     onReferencesChange: vi.fn(),
     onFocusAdjacent: vi.fn(),
     onDragStart: vi.fn(),
@@ -116,6 +116,7 @@ function setup(
     onEnterItem,
     onDraftEnter,
     onDraftBlur,
+    onDraftNavigate,
     onReorderKeydown,
     onSlotDragOver,
     onSlotDrop,
@@ -220,6 +221,7 @@ describe('ChecklistBlock', () => {
         label: '',
         creating: false,
         afterTargetId: null,
+        sectionId: 'section-one',
       },
     })
     const editor = await screen.findByRole('textbox', {
@@ -241,6 +243,7 @@ describe('ChecklistBlock', () => {
         label: '',
         creating: false,
         afterTargetId: items[0]?.targetId ?? null,
+        sectionId: 'section-one',
       },
     })
     const editor = await screen.findByRole('textbox', {
@@ -253,6 +256,28 @@ describe('ChecklistBlock', () => {
     await vi.waitFor(() => expect(onDraftEnter).toHaveBeenCalled())
     expect(onDraftEnter).toHaveBeenCalledWith(expect.any(String))
     expect(onDraftBlur).toHaveBeenCalled()
+  })
+
+  it('leaves an empty draft when an arrow is pressed', async () => {
+    const items = [item()]
+    const { onDraftNavigate } = setup({
+      items,
+      draft: {
+        key: 'draft:1',
+        label: '',
+        creating: false,
+        afterTargetId: items[0]?.targetId ?? null,
+        sectionId: 'section-one',
+      },
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{ArrowDown}')
+
+    await vi.waitFor(() => expect(onDraftNavigate).toHaveBeenCalledWith(1))
   })
 
   it('reorders from the gutter grip or the row with Alt+Arrow', async () => {

@@ -87,11 +87,8 @@
   import { contextMenuTitle, type ContextTarget } from './lib/navigation/contextTarget'
   import type { ConfirmOptions } from './lib/utils/confirm'
   import {
-    createTable,
-    renderSnippet,
     tableFeatures,
     type CellContext,
-    type ColumnDef,
     type HeaderContext,
   } from '@tanstack/svelte-table'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
@@ -225,12 +222,19 @@
   } from './lib/models/references'
   import { linkedDocumentIds } from './lib/api/offlineLinks'
   import type { ReferenceState } from './lib/models/referenceState'
+  import { caretColumnX } from './lib/navigation/caretColumn'
+  import {
+    checklistLabelEditor,
+    focusAdjacentChecklistEntry as focusAdjacentChecklist,
+    focusAdjacentPageSection as focusAdjacentSection,
+  } from './lib/navigation/pageSectionFocus'
   import {
     cellFocusKeyFromTarget,
     flashTarget,
     focusChecklistDraftLabel,
     focusChecklistLabel,
     focusElementForKey,
+    focusKeyFromSelection,
     focusKeyFromTarget,
     focusSectionTarget,
     focusTableCell,
@@ -781,6 +785,12 @@
   let sectionDrafts = createDraft<Record<string, string>>({}, sameRecord)
   let headingDrafts = createDraft<Record<string, string>>({}, sameRecord)
   const sectionSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  // The block a slash command just inserted, while Ctrl+Z can still take the
+  // command back. Typing or choosing another command clears it.
+  let pendingSectionCommandUndo: (() => void) | null = null
+  // Bumped when an undo makes the section list authoritative again, so flow
+  // editors drop virtual section nodes the command left behind.
+  let flowRevision = $state(0)
   let propertyDrafts = createDraft<Record<string, string>>({}, sameRecord)
   let editingProperty = $state<string | null>(null)
   let propertyNameDraft = $state('')
@@ -998,13 +1008,7 @@
       : null,
   )
   let pageSections = $derived(snapshot.page_sections ?? [])
-  let editorSectionCommands = $derived(
-    SECTION_COMMANDS.filter(
-      (command) =>
-        command.command !== 'table' ||
-        !pageSections.some((section) => section.type === 'table'),
-    ),
-  )
+  let editorSectionCommands = $derived(SECTION_COMMANDS)
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
     if (
@@ -1030,16 +1034,10 @@
   let checklistSourceSection = $derived(
     checklistSourceRef?.section ?? 'checklist',
   )
-  let viewSection = $derived(
-    pageSections.find((section) => section.type === 'view') ?? null,
-  )
-  let viewLink = $derived(viewSection?.view ?? null)
-  let viewSourceId = $derived<DocumentId | null>(
-    viewLink?.$ref ?? checklistSourceId,
-  )
-  let viewSourceKind = $derived(viewLink?.section ?? 'checklist')
-  let viewTableSourceId = $derived<DocumentId | null>(
-    viewSourceKind === 'table' ? viewSourceId : null,
+  let viewLinks = $derived(
+    pageSections.flatMap((section) =>
+      section.type === 'view' && section.view ? [section.view] : [],
+    ),
   )
   let viewSourcePageOptions = $derived(
     propertyDocumentOptions.filter((option) => option.id !== selectedId),
@@ -1060,6 +1058,7 @@
   let tableDocRedacted = $state<Record<DocumentId, boolean>>({})
   const tableDocSockets = new Map<DocumentId, DocumentSocket>()
   let tableCellEdit = $state<{
+    sectionId: string
     rowRef: TableRowKey
     columnId: ColumnId
   } | null>(null)
@@ -1083,12 +1082,15 @@
     rowRef: TableRowKey
     after: boolean
   } | null>(null)
-  let viewTableConfig = $state<TableSectionConfig | null>(null)
-  let viewTableStatus = $state<'idle' | 'loading' | 'ready' | 'error'>('idle')
-  let viewTableError = $state('')
-  let viewTableSocket: DocumentSocket | null = null
-  let viewTableDocument: WasmCrdtDocument | null = null
+  let viewTableConfigs = $state<Record<string, TableSectionConfig>>({})
+  let viewTableStatuses = $state<
+    Record<string, 'idle' | 'loading' | 'ready' | 'error'>
+  >({})
+  let viewTableErrors = $state<Record<string, string>>({})
+  const viewTableSockets = new Map<DocumentId, DocumentSocket>()
+  const viewTableDocuments = new Map<DocumentId, WasmCrdtDocument>()
   let viewSourceEditor = $state<ViewSourceEditorState | null>(null)
+  let viewDraftSection = $state<string | null>(null)
   const ownedTablePages = new Set<DocumentId>()
   // Pages created only to back table rows keep normal value rendering. Every
   // field pulled from any other page renders as a reference to that page.
@@ -1285,74 +1287,26 @@
         note: field.path.includes('.') ? field.path : '',
       }))
   })
+  let activeTableSectionId = $state<string | null>(null)
   let tableSection = $derived(
-    pageSections.find((section) => section.type === 'table') ?? null,
+    pageSections.find(
+      (section) =>
+        section.id === activeTableSectionId && section.type === 'table',
+    ) ??
+      pageSections.find((section) => section.type === 'table') ??
+      null,
   )
   let tableConfig = $derived<TableSectionConfig>(
     tableSection?.table ?? { columns: [], rows: [], cells: {} },
   )
+  let tableConfigs = $derived(
+    pageSections.flatMap((section) =>
+      section.type === 'table'
+        ? [section.table ?? { columns: [], rows: [], cells: {} }]
+        : [],
+    ),
+  )
   const tableFeatureSet = tableFeatures({})
-  let tableColumns = $derived.by(() => {
-    const columns: Array<ColumnDef<typeof tableFeatureSet, TableRowConfig>> =
-      tableConfig.columns.map((column) => ({
-        id: column.id,
-        header: (context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>) =>
-          renderSnippet(tableHeaderSnippet, context),
-        cell: (context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>) =>
-          renderSnippet(tableCellSnippet, context),
-      }))
-    if (pageCanWrite) {
-      columns.push({
-        id: '__tools',
-        header: () => renderSnippet(tableToolsHeaderSnippet),
-        cell: (context) => renderSnippet(tableActionsSnippet, context),
-      })
-    }
-    return columns
-  })
-  const dataTable = createTable({
-    features: tableFeatureSet,
-    get columns() {
-      return tableColumns
-    },
-    get data() {
-      return tableConfig.rows
-    },
-  })
-  let viewTableColumns = $derived.by(() => {
-    const config = viewTableConfig
-    if (!config) {
-      return [] as Array<
-        ColumnDef<typeof tableFeatureSet, TableRowConfig>
-      >
-    }
-    return config.columns.map((column) => ({
-      id: column.id,
-      header: (
-        context: HeaderContext<
-          typeof tableFeatureSet,
-          TableRowConfig,
-          unknown
-        >,
-      ) => renderSnippet(viewTableHeaderSnippet, context),
-      cell: (
-        context: CellContext<
-          typeof tableFeatureSet,
-          TableRowConfig,
-          unknown
-        >,
-      ) => renderSnippet(viewTableCellSnippet, context),
-    }))
-  })
-  const viewDataTable = createTable({
-    features: tableFeatureSet,
-    get columns() {
-      return viewTableColumns
-    },
-    get data() {
-      return viewTableConfig?.rows ?? []
-    },
-  })
   let tableCellDocOptions = $derived.by(() => {
     const setup = tableCellSetup
     if (!setup) return []
@@ -1999,9 +1953,9 @@
       snapshot,
       Object.values(richTextReferences),
       linkedChecklistAnnotations,
-      viewLink,
-      tableConfig,
-      viewTableConfig,
+      viewLinks,
+      tableConfigs,
+      viewTableConfigs,
     )
   }
 
@@ -2011,9 +1965,9 @@
     void snapshot
     void richTextReferences
     void linkedChecklistAnnotations
-    void viewLink
-    void tableConfig
-    void viewTableConfig
+    void viewLinks
+    void tableConfigs
+    void viewTableConfigs
     void selectedId
     if (offlineDependencyTimer) clearTimeout(offlineDependencyTimer)
     offlineDependencyTimer = setTimeout(() => {
@@ -2727,30 +2681,7 @@
   }
 
   function focusAdjacentPageSection(id: string, direction: -1 | 1): boolean {
-    const index = pageSectionIndex(id)
-    const next = pageSections[index + direction]
-    if (!next) return false
-    const wrapper = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(next.id)}"]`,
-    )
-    if (!wrapper) return false
-    const content =
-      wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
-    const candidates = [
-      ...content.querySelectorAll<HTMLElement>(
-        '.rich-text-content, .heading-input, .table-cell',
-      ),
-    ]
-    const target =
-      direction < 0 ? candidates[candidates.length - 1] : candidates[0]
-    if (!target) return false
-    scrollToTarget(wrapper)
-    // A heading is a single-line field. Arriving from either direction should
-    // put the caret after its text rather than at index 0.
-    const caretAtEnd =
-      direction < 0 || target.classList.contains('heading-input')
-    focusSectionTarget(target, caretAtEnd ? -1 : 1)
-    return true
+    return focusAdjacentSection(pageSections, id, direction)
   }
 
   function focusAdjacentChecklistEntry(
@@ -2758,25 +2689,42 @@
     direction: -1 | 1,
     sectionId: string,
   ): void {
-    const index = checklistItems.findIndex((entry) => entry.key === item.key)
-    const target = checklistItems[index + direction]
-    if (!target) {
-      if (focusAdjacentPageSection(sectionId, direction)) return
-      if (
-        direction > 0 &&
-        !pageSections[pageSectionIndex(sectionId) + direction]
-      ) {
-        void addSectionAfter(sectionId)
+    focusAdjacentChecklist({
+      sections: pageSections,
+      sectionId,
+      items: checklistItems,
+      itemKey: item.key,
+      direction,
+      onAddSection: (id) => void addSectionAfter(id),
+    })
+  }
+
+  /** Arrow out of the checklist draft; discard it when it is still empty. */
+  function navigateChecklistDraft(
+    direction: -1 | 1,
+    sectionId: PageSectionKey,
+  ): void {
+    const draft = checklistDraft
+    if (!draft || draft.creating) return
+    if (isRichTextEmpty(draft.label)) checklistDraft = null
+    const anchor = draft.afterTargetId
+      ? checklistItems.findIndex(
+          (item) => item.targetId === draft.afterTargetId,
+        )
+      : -1
+    const item =
+      direction > 0
+        ? checklistItems[anchor + 1]
+        : checklistItems[anchor >= 0 ? anchor : checklistItems.length - 1]
+    if (item) {
+      const editor = checklistLabelEditor(sectionId, item.targetId)
+      if (editor) {
+        focusSectionTarget(editor, direction, caretColumnX())
+        return
       }
-      return
     }
-    const wrapper = document.querySelector<HTMLElement>(
-      `[data-focus-key="checklist:${CSS.escape(target.targetId)}"]`,
-    )
-    const editor = wrapper?.querySelector<HTMLElement>('.rich-text-content')
-    if (!wrapper || !editor) return
-    scrollToTarget(wrapper)
-    focusSectionTarget(editor, direction)
+    if (focusAdjacentPageSection(sectionId, direction)) return
+    if (direction > 0) void addSectionAfter(sectionId)
   }
 
   function pageTitle(id: DocumentId): string {
@@ -3107,6 +3055,25 @@
     focusEditor = true,
   ): void {
     if (!key || focusedSectionKey !== key) return
+    const flowSection = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(key)}"]`,
+    )
+    const flowEditor = flowSection?.closest<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    if (flowSection && flowEditor) {
+      scrollToTarget(flowSection)
+      flashTarget(flowSection)
+      if (focusEditor) {
+        flowEditor.dispatchEvent(
+          new CustomEvent('planrs-focus-section', {
+            bubbles: true,
+            detail: { id: key },
+          }),
+        )
+      }
+      return
+    }
     if (key.startsWith('toc:')) {
       const [, sectionId = '', indexValue = '0'] = key.split(':')
       const section = document.querySelector<HTMLElement>(
@@ -3214,7 +3181,14 @@
   }
 
   function handleSectionFocusIn(event: FocusEvent): void {
-    const key = focusKeyFromTarget(event.target)
+    let key = focusKeyFromTarget(event.target)
+    if (
+      key === null &&
+      event.target instanceof Element &&
+      event.target.closest('[data-flow-editor]')
+    ) {
+      key = focusKeyFromSelection()
+    }
     const cellPosition = tableCellPositionFromTarget(event.target, true)
     if (cellPosition) {
       focusedSectionKey = tableCellFocusKey(
@@ -3227,6 +3201,20 @@
     if (key !== null) publishCollabFocus(key)
     publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
     refreshCollabSelection()
+  }
+
+  function syncFlowSectionFocus(): void {
+    const active = document.activeElement
+    if (
+      !(active instanceof Element) ||
+      !active.closest('[data-flow-editor]')
+    ) {
+      return
+    }
+    const key = focusKeyFromSelection()
+    if (!key || key === focusedSectionKey) return
+    focusedSectionKey = key
+    publishCollabFocus(key)
   }
 
   function handleSectionFocusOut(_event: FocusEvent): void {
@@ -4457,7 +4445,7 @@
     let attempts = 120
     const attempt = () => {
       if (cancelled || checklistDraft !== draft) return
-      if (focusChecklistDraftLabel()) return
+      if (focusChecklistDraftLabel(draft.sectionId)) return
       attempts -= 1
       if (attempts > 0) requestAnimationFrame(attempt)
     }
@@ -4545,8 +4533,11 @@
     }
   }
 
-  function addChecklistItemAfter(item: ChecklistItemState): void {
-    beginChecklistDraft(item.targetId)
+  function addChecklistItemAfter(
+    item: ChecklistItemState,
+    sectionId: string,
+  ): void {
+    beginChecklistDraft(item.targetId, sectionId)
   }
 
   function handleChecklistDraftEnter(
@@ -4562,7 +4553,10 @@
     if (isLast) void addSectionAfter(sectionId)
   }
 
-  function beginChecklistDraft(afterTargetId: DocumentId | null): void {
+  function beginChecklistDraft(
+    afterTargetId: DocumentId | null,
+    sectionId: string,
+  ): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
@@ -4571,7 +4565,9 @@
     if (!requireOnline('Adding a checklist item')) return
     if (!isTemplatePage) return
     if (checklistDraft) {
-      void tick().then(() => focusChecklistDraftLabel())
+      void tick().then(() =>
+        focusChecklistDraftLabel(checklistDraft?.sectionId),
+      )
       return
     }
     checklistDraft = {
@@ -4579,6 +4575,7 @@
       label: '',
       creating: false,
       afterTargetId,
+      sectionId,
     }
   }
 
@@ -4993,10 +4990,27 @@
       return
     }
     tableCellSetup = null
-    tableCellEdit = { rowRef, columnId: column.id }
+    tableCellEdit = {
+      sectionId: tableSection?.id ?? '',
+      rowRef,
+      columnId: column.id,
+    }
     void tick().then(() =>
       focusTableCellEditor(rowRef, column.id),
     )
+  }
+
+  /** Editing state belongs to one table; switching tables closes it. */
+  function activateTableSection(sectionId: string): void {
+    if (tableSection?.id === sectionId) return
+    finishTableCellEdit()
+    tableCellSetup = null
+    tableColumnEditor = null
+    tableColumnDrag = null
+    tableColumnDrop = null
+    tableRowDrag = null
+    tableRowDrop = null
+    activeTableSectionId = sectionId
   }
 
   function finishTableCellEdit(restoreFocus = false): void {
@@ -5023,12 +5037,20 @@
     direction: TableCellDirection,
   ): void {
     finishTableCellEdit()
+    const sectionId = tableSection?.id
+    // A blank draft row at the end is disposable: arrowing out of it drops it
+    // instead of leaving an empty row behind.
+    const trailingDraft =
+      pageCanWrite &&
+      (direction === 'up' || direction === 'down') &&
+      tableConfig.rows[tableConfig.rows.length - 1]?.$ref === rowRef &&
+      isTableRowDraftEmpty(rowRef)
+    if (trailingDraft) void removeTableRow({ $ref: rowRef })
     const next = adjacentTableCell(tableConfig, rowRef, column.id, direction)
     if (next) {
       focusTableCell(next.rowRef, next.columnId)
       return
     }
-    const sectionId = tableSection?.id
     if (direction === 'up') {
       if (sectionId) focusAdjacentPageSection(sectionId, -1)
       return
@@ -5038,9 +5060,9 @@
         if (sectionId) focusAdjacentPageSection(sectionId, 1)
         return
       }
-      // A blank draft row at the end acts as the table's exit: moving past it
-      // continues into the next section instead of creating endless rows.
-      if (isTableRowDraftEmpty(rowRef)) {
+      // Moving past the blank draft continues into the next section instead
+      // of creating endless rows.
+      if (trailingDraft) {
         if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
           void addSectionAfter(sectionId)
         }
@@ -5477,17 +5499,16 @@
 
   $effect(() => {
     const page = selectedId
-    const section = tableSection
-    const config = tableConfig
-    const view = viewTableConfig
+    const tables = tableConfigs
+    const views = Object.values(viewTableConfigs)
     accessRelations
     accessControl
     tableDocValues
-    if (!page || (!section && !view)) {
+    if (!page || (tables.length === 0 && views.length === 0)) {
       stopTableSubscriptions()
       return
     }
-    syncTableSubscriptions(config, ...(view ? [view] : []))
+    syncTableSubscriptions(...tables, ...views)
   })
 
   $effect(() => {
@@ -5495,17 +5516,29 @@
     return () => stopTableSubscriptions()
   })
 
-  function stopViewTable(): void {
-    viewTableSocket?.close()
-    viewTableSocket = null
-    viewTableDocument = null
-    viewTableConfig = null
-    viewTableStatus = 'idle'
-    viewTableError = ''
+  function setViewTableStatus(
+    id: DocumentId,
+    status: 'idle' | 'loading' | 'ready' | 'error',
+    error = '',
+  ): void {
+    viewTableStatuses = { ...viewTableStatuses, [id]: status }
+    viewTableErrors = { ...viewTableErrors, [id]: error }
   }
 
-  function refreshViewTable(): void {
-    const document = viewTableDocument
+  function stopViewTable(id: DocumentId): void {
+    viewTableSockets.get(id)?.close()
+    viewTableSockets.delete(id)
+    viewTableDocuments.delete(id)
+    if (id in viewTableConfigs) {
+      const configs = { ...viewTableConfigs }
+      delete configs[id]
+      viewTableConfigs = configs
+    }
+    setViewTableStatus(id, 'idle')
+  }
+
+  function refreshViewTable(id: DocumentId): void {
+    const document = viewTableDocuments.get(id)
     if (!document) return
     try {
       const snapshot = parseSnapshot(document)
@@ -5514,74 +5547,87 @@
         (section) => section.type === 'table' && section.table,
       )
       if (!table?.table) {
-        viewTableConfig = null
-        viewTableStatus = 'error'
-        viewTableError = 'The linked page has no table section.'
+        const configs = { ...viewTableConfigs }
+        delete configs[id]
+        viewTableConfigs = configs
+        setViewTableStatus(id, 'error', 'The linked page has no table section.')
         return
       }
-      viewTableConfig = table.table
-      viewTableStatus = 'ready'
-      viewTableError = ''
+      viewTableConfigs = { ...viewTableConfigs, [id]: table.table }
+      setViewTableStatus(id, 'ready')
     } catch (error) {
-      viewTableConfig = null
-      viewTableStatus = 'error'
-      viewTableError = errorText(error)
+      setViewTableStatus(id, 'error', errorText(error))
     }
   }
 
   function startViewTable(id: DocumentId): void {
-    stopViewTable()
-    viewTableStatus = 'loading'
+    if (viewTableSockets.has(id)) return
+    setViewTableStatus(id, 'loading')
     const socket = new DocumentSocket(
       id,
       { kind: 'stream' },
       {
         canWrite: () => false,
         onInitial(state) {
-          if (viewTableSocket !== socket) return
+          if (viewTableSockets.get(id) !== socket) return
           try {
             const document = new WasmCrdtDocument()
             document.loadSnapshot(state)
-            viewTableDocument = document
-            refreshViewTable()
+            viewTableDocuments.set(id, document)
+            refreshViewTable(id)
           } catch (error) {
-            viewTableStatus = 'error'
-            viewTableError = errorText(error)
+            setViewTableStatus(id, 'error', errorText(error))
           }
         },
         onUpdate(update) {
-          if (viewTableSocket !== socket) return
-          if (!viewTableDocument) return
+          if (viewTableSockets.get(id) !== socket) return
+          const document = viewTableDocuments.get(id)
+          if (!document) return
           try {
-            viewTableDocument.applyUpdate(update)
-            refreshViewTable()
+            document.applyUpdate(update)
+            refreshViewTable(id)
           } catch (error) {
-            viewTableStatus = 'error'
-            viewTableError = errorText(error)
+            setViewTableStatus(id, 'error', errorText(error))
           }
         },
         onError(message) {
-          if (viewTableSocket !== socket) return
-          viewTableStatus = 'error'
-          viewTableError = message
+          if (viewTableSockets.get(id) !== socket) return
+          setViewTableStatus(id, 'error', message)
         },
       },
     )
-    viewTableSocket = socket
+    viewTableSockets.set(id, socket)
     socket.connect()
   }
 
+  let viewTableSourceKey = $derived.by(() => {
+    const sources = new Set<string>()
+    for (const section of pageSections) {
+      if (section.type === 'view' && section.view?.section === 'table') {
+        sources.add(section.view.$ref)
+      }
+    }
+    return [...sources].sort().join(',')
+  })
+
   $effect(() => {
     const page = selectedId
-    const source = viewTableSourceId
+    const key = viewTableSourceKey
+    void page
+    void key
     untrack(() => {
-      if (!page || !source) {
-        stopViewTable()
-        return
+      const sources = new Set(
+        (key === '' ? [] : key.split(',')) as DocumentId[],
+      )
+      for (const id of [...viewTableSockets.keys()]) {
+        if (!sources.has(id)) stopViewTable(id)
       }
-      startViewTable(source)
+      for (const id of sources) startViewTable(id)
     })
-    return () => untrack(stopViewTable)
+    return () =>
+      untrack(() => {
+        for (const id of [...viewTableSockets.keys()]) stopViewTable(id)
+      })
   })
 
   async function fetchPageSections(id: DocumentId): Promise<PageSectionEntry[]> {
@@ -6326,7 +6372,9 @@
     const rowRef = setup.rowRef
     const columnId = setup.columnId
     tableCellSetup = null
-    tableCellEdit = referenceLink ? null : { rowRef, columnId }
+    tableCellEdit = referenceLink
+      ? null
+      : { sectionId: tableSection?.id ?? '', rowRef, columnId }
   }
 
   async function clearTableCellProperty(): Promise<void> {
@@ -7092,11 +7140,7 @@
     const draft = newSectionDraft.value.trim()
     if (!draft.startsWith('/')) return []
     const query = draft.slice(1).trim().toLowerCase()
-    const hasTable = pageSections.some((section) => section.type === 'table')
-    const commands = SECTION_COMMANDS.filter(
-      (command) => command.command !== 'table' || !hasTable,
-    )
-    return filterSectionCommands(commands, query)
+    return filterSectionCommands(SECTION_COMMANDS, query)
   }
 
   async function insertBuiltInBlockAfter(
@@ -7133,31 +7177,17 @@
       return
     }
     if (command.type === 'view') {
-      if (pageSections.some((section) => section.type === 'view')) {
-        showError('This page already has a view.')
-        return
-      }
-      const checklist = pageSections.find(
-        (section) => section.type === 'checklist',
-      )
-      if (checklist) {
-        const checklistIndex = pageSectionIndex(checklist.id)
-        await removeSection(checklist)
-        await insertPageSection(
-          Math.max(0, Math.min(checklistIndex, pageSections.length)),
-          { id: newSectionId(), type: 'view' },
-        )
-        return
-      }
       const index = pageSectionIndex(afterKey)
-      await insertPageSection(
+      const sectionId = newSectionId()
+      const saved = await insertPageSection(
         index >= 0 ? index + 1 : pageSections.length,
-        { id: newSectionId(), type: 'view' },
+        { id: sectionId, type: 'view', draft: true },
       )
-      return
-    }
-    if (pageSections.some((section) => section.type === command.type)) {
-      showWarning(`${command.label} already exists.`)
+      if (!saved) return
+      viewDraftSection = sectionId
+      await tick()
+      // Skip the extra click: open the source picker straight away.
+      openViewSourceEditor(sectionId)
       return
     }
     const index = pageSectionIndex(afterKey)
@@ -7193,23 +7223,76 @@
     sectionId: PageSectionKey,
     commandId: SectionCommandId,
     html: string,
-  ): void {
+  ): (() => void) | undefined {
     if (!requirePageWrite()) return
     const command = SECTION_COMMANDS.find(
       (entry) => entry.command === commandId,
     )
     if (!command || command.type === 'text') return
-    const beforeIds = new Set(pageSections.map((section) => section.id))
-    void insertBuiltInBlockAfter(commandId, sectionId).then(() => {
-      const inserted = pageSections.some(
-        (section) => !beforeIds.has(section.id),
-      )
-      if (!inserted || !isRichTextEmpty(html)) return
+    const pageId = selectedDocument?.id ?? null
+    const before = pageSections.map((section) => ({ ...section }))
+    const beforeIds = new Set(before.map((section) => section.id))
+    let createdIds: string[] = []
+    let undone = false
+    let settled = false
+    let restoring = false
+
+    // Take the command back: drop the section it inserted and reinstate any
+    // section it replaced (the view command swaps a checklist out).
+    const restore = async (): Promise<void> => {
+      if (restoring) return
+      restoring = true
+      try {
+        // Reinstate replaced or removed sections first. Removing a created
+        // section while it is the page's only section would otherwise insert
+        // an extra empty text section.
+        for (const [index, section] of before.entries()) {
+          if (findPageSection(section.id)) continue
+          await insertPageSection(
+            Math.min(index, pageSections.length),
+            section,
+          )
+        }
+        for (const section of [...pageSections]) {
+          if (!createdIds.includes(section.id)) continue
+          await removeSection(section)
+        }
+        flowRevision += 1
+      } finally {
+        restoring = false
+      }
+    }
+
+    const work = (async () => {
+      await insertBuiltInBlockAfter(commandId, sectionId)
+      if (undone) return
+      createdIds = pageSections
+        .filter((section) => !beforeIds.has(section.id))
+        .map((section) => section.id)
+      if (createdIds.length === 0 || !isRichTextEmpty(html)) return
       // The source text held only the command; drop it so the page does not
       // keep an empty text block above the inserted section.
       const source = findPageSection(sectionId)
-      if (source?.type === 'text') void removeSection(source)
-    })
+      if (source?.type === 'text') await removeSection(source)
+    })()
+
+    const undo = (): void => {
+      if (pendingSectionCommandUndo === undo) {
+        pendingSectionCommandUndo = null
+      }
+      // Never take a command back on a page the user has since left.
+      if ((selectedDocument?.id ?? null) !== pageId) return
+      undone = true
+      if (settled) void restore()
+    }
+
+    const settle = (): void => {
+      settled = true
+      if (undone) void restore()
+    }
+    void work.then(settle, settle)
+    pendingSectionCommandUndo = undo
+    return undo
   }
 
   async function commitNewSection(): Promise<void> {
@@ -7458,17 +7541,37 @@
 
   function openViewSourceEditor(sectionId: SectionId): void {
     if (!pageCanWrite) return
-    const docId = viewSourceId
+    const section = pageSections.find((entry) => entry.id === sectionId)
+    const link = section?.view ?? null
+    const docId = link?.$ref ?? null
     viewSourceEditor = {
       anchor: `[data-view-link="${sectionId}"]`,
+      sectionId,
       docId,
-      section: viewSourceKind,
+      section: link?.section ?? 'checklist',
       availableSections: ['checklist', 'table'],
       loading: false,
       loadingSections: false,
       error: '',
     }
     if (docId) void refreshViewSourceSections(docId)
+  }
+
+  /** Close the source picker, discarding a view that never got a source. */
+  function closeViewSourceEditor(discardDraft = true): void {
+    const editor = viewSourceEditor
+    viewSourceEditor = null
+    if (!discardDraft || !editor) return
+    discardViewDraft(editor.sectionId)
+  }
+
+  function discardViewDraft(sectionId: string): void {
+    // The source picker may temporarily take focus outside the draft.
+    if (viewSourceEditor?.sectionId === sectionId) return
+    const section = findPageSection(sectionId)
+    if (!section || section.type !== 'view' || section.view) return
+    if (viewDraftSection === sectionId) viewDraftSection = null
+    void removeSection(section)
   }
 
   async function refreshViewSourceSections(docId: DocumentId): Promise<void> {
@@ -7520,6 +7623,7 @@
       view: { $ref: option.id, section: 'checklist' },
     })
     if (saved) {
+      if (viewDraftSection === sectionId) viewDraftSection = null
       viewSourceEditor = null
     } else if (editor) {
       editor.loading = false
@@ -7534,7 +7638,7 @@
       editor.error = 'Choose a page.'
       return
     }
-    const section = viewSection
+    const section = pageSections.find((entry) => entry.id === editor.sectionId)
     if (!section) return
     const option = { id: editor.docId, title: pageTitle(editor.docId) }
     if (editor.section === 'checklist') {
@@ -7568,7 +7672,10 @@
         type: 'view',
         view: { $ref: editor.docId, section: 'table' },
       })
-      if (saved) viewSourceEditor = null
+      if (saved) {
+        if (viewDraftSection === section.id) viewDraftSection = null
+        viewSourceEditor = null
+      }
     } catch (error) {
       editor.error = errorText(error)
     } finally {
@@ -7577,7 +7684,9 @@
   }
 
   async function clearViewSource(): Promise<void> {
-    const section = viewSection
+    const editor = viewSourceEditor
+    if (!editor) return
+    const section = pageSections.find((entry) => entry.id === editor.sectionId)
     if (!section) return
     if (checklistSourceId) {
       void applySectionValues([['checklist', []]])
@@ -7586,12 +7695,21 @@
     if (saved) viewSourceEditor = null
   }
 
+  function viewEditorLink(
+    editor: NonNullable<typeof viewSourceEditor>,
+  ): PageSectionEntry['view'] | null {
+    return (
+      pageSections.find((entry) => entry.id === editor.sectionId)?.view ?? null
+    )
+  }
+
   function viewSourceEditorUnpublished(
     editor: NonNullable<typeof viewSourceEditor>,
   ): boolean {
+    const link = viewEditorLink(editor)
     return (
-      (editor.docId ?? '') !== (viewSourceId ?? '') ||
-      editor.section !== viewSourceKind
+      (editor.docId ?? '') !== (link?.$ref ?? '') ||
+      editor.section !== (link?.section ?? 'checklist')
     )
   }
 
@@ -7641,6 +7759,9 @@
     if (pageSections.length <= 1) return false
     if (pageSections[pageSections.length - 1]?.id !== id) return false
     void removeSection(section)
+    // Flow editors keep virtual section nodes until the app says the list is
+    // authoritative, so let them prune this one.
+    flowRevision += 1
     return true
   }
 
@@ -7745,7 +7866,11 @@
       })
       if (!inserted) return
     }
-    await removePageSection(section.id)
+    if (await removePageSection(section.id)) {
+      // Let flow editors drop the virtual section node instead of leaving its
+      // blank block behind.
+      flowRevision += 1
+    }
   }
 
   function confirmRemoveSection(id: PageSectionKey): void {
@@ -8859,7 +8984,7 @@
     pendingChecklistFocus = null
     stopReferenceValueSubscriptions()
     stopReferenceResolvers(true)
-    stopViewTable()
+    for (const id of [...viewTableSockets.keys()]) stopViewTable(id)
     stopTableSubscriptions()
     viewSourceEditor = null
   }
@@ -11752,6 +11877,7 @@
     const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
     const focusOutListener = (event: FocusEvent) => handleSectionFocusOut(event)
     const selectionChangeListener = () => {
+      syncFlowSectionFocus()
       refreshCollabSelection()
       containEscapedSelectAll()
     }
@@ -11969,12 +12095,16 @@
   {/if}
 {/snippet}
 
-{#snippet tableHeaderSnippet(context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
-  {@const column = tableConfig.columns.find(
-    (entry) => entry.id === context.column.id,
+{#snippet tableHeaderSnippet(args: {
+  sectionId: string
+  config: TableSectionConfig
+  context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>
+})}
+  {@const column = args.config.columns.find(
+    (entry) => entry.id === args.context.column.id,
   )}
-  {@const columnIndex = tableConfig.columns.findIndex(
-    (entry) => entry.id === context.column.id,
+  {@const columnIndex = args.config.columns.findIndex(
+    (entry) => entry.id === args.context.column.id,
   )}
   {#if column}
     <div class="table-column-head">
@@ -12016,18 +12146,18 @@
     </div>
     {#if pageCanWrite &&
       columnIndex >= 0 &&
-      columnIndex < tableConfig.columns.length - 1}
+      columnIndex < args.config.columns.length - 1}
       <button
         type="button"
         class="table-column-handle"
-        data-table-column-handle={columnIndex}
+        data-table-column-handle={`${args.sectionId}:${columnIndex}`}
         data-touch-drag-ignore
         title="Add column here"
         aria-label={`Add column after ${column.name}`}
         onclick={() =>
           openNewTableColumn(
             columnIndex + 1,
-            `[data-table-column-handle="${columnIndex}"]`,
+            `[data-table-column-handle="${args.sectionId}:${columnIndex}"]`,
           )}
       >
         +
@@ -12036,23 +12166,30 @@
   {/if}
 {/snippet}
 
-{#snippet tableToolsHeaderSnippet()}
+{#snippet tableToolsHeaderSnippet(args: { sectionId: string })}
   {#if pageCanWrite}
     <button
       type="button"
       class="table-ghost-add"
-      data-table-add-column
+      data-table-add-column={args.sectionId}
       title="Add column"
       aria-label="Add column"
-      onclick={() => openNewTableColumn()}
+      onclick={() =>
+        openNewTableColumn(
+          null,
+          `[data-table-add-column="${args.sectionId}"]`,
+        )}
     >
       +
     </button>
   {/if}
 {/snippet}
 
-{#snippet tableActionsSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
-  {@const row = context.row.original}
+{#snippet tableActionsSnippet(args: {
+  sectionId: string
+  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
+})}
+  {@const row = args.context.row.original}
   {#if pageCanWrite}
     <button
       type="button"
@@ -12081,10 +12218,12 @@
   {/if}
 {/snippet}
 
-{#snippet viewTableHeaderSnippet(context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
-  {@const config = viewTableConfig}
-  {@const column = config?.columns.find(
-    (entry) => entry.id === context.column.id,
+{#snippet viewTableHeaderSnippet(args: {
+  config: TableSectionConfig
+  context: HeaderContext<typeof tableFeatureSet, TableRowConfig, unknown>
+})}
+  {@const column = args.config.columns.find(
+    (entry) => entry.id === args.context.column.id,
   )}
   {#if column}
     <div class="table-column-head">
@@ -12096,13 +12235,16 @@
   {/if}
 {/snippet}
 
-{#snippet viewTableCellSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
-  {@const config = viewTableConfig}
-  {@const row = context.row.original}
-  {@const column = config?.columns.find(
-    (entry) => entry.id === context.column.id,
+{#snippet viewTableCellSnippet(args: {
+  config: TableSectionConfig
+  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
+})}
+  {@const config = args.config}
+  {@const row = args.context.row.original}
+  {@const column = config.columns.find(
+    (entry) => entry.id === args.context.column.id,
   )}
-  {#if config && column}
+  {#if column}
     {@const cellValue = viewTableCellValue(config, row.$ref, column)}
     {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
     {@const cellReference = tableCellReferenceDisplay(
@@ -12152,16 +12294,20 @@
   {/if}
 {/snippet}
 
-{#snippet tableCellSnippet(context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>)}
-  {@const row = context.row.original}
-  {@const column = tableConfig.columns.find(
-    (entry) => entry.id === context.column.id,
+{#snippet tableCellSnippet(args: {
+  sectionId: string
+  config: TableSectionConfig
+  context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
+})}
+  {@const row = args.context.row.original}
+  {@const column = args.config.columns.find(
+    (entry) => entry.id === args.context.column.id,
   )}
   {#if column}
-    {@const cellValue = tableCellValue(row.$ref, column)}
-    {@const cellRedacted = tableCellRedacted(tableConfig, row.$ref, column)}
+    {@const cellValue = tableCellValueFrom(args.config, row.$ref, column)}
+    {@const cellRedacted = tableCellRedacted(args.config, row.$ref, column)}
     {@const cellReference = tableCellReferenceDisplay(
-      tableConfig,
+      args.config,
       row.$ref,
       column,
       tableRowPageIds,
@@ -12177,10 +12323,11 @@
     })}
     {@const editing =
       pageCanWrite &&
-      tableCellEdit?.rowRef === row.$ref &&
+      tableCellEdit?.sectionId === args.sectionId &&
+      tableCellEdit.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
     {@const hasLinkAction = pageCanWrite &&
-      tableCellConfig(row.$ref, column) !== null}
+      linkedTableCellConfig(args.config, row.$ref, column) !== null}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
@@ -12326,9 +12473,9 @@
     <ViewSourceEditorPanel
       editor={viewSourceEditor}
       pageOptions={viewSourcePageOptions}
-      showUnlink={viewSourceId !== ''}
+      showUnlink={viewEditorLink(viewSourceEditor) !== null}
       unpublished={viewSourceEditorUnpublished(viewSourceEditor)}
-      onclose={() => (viewSourceEditor = null)}
+      onclose={() => closeViewSourceEditor()}
       onChoosePage={(id) => void refreshViewSourceSections(id)}
       onClear={() => void clearViewSource()}
       onSave={() => void saveViewSource()}
@@ -12393,10 +12540,35 @@
 
 <svelte:window
   ondragend={endDrag}
+  onbeforeinput={() => {
+    // Typing is a newer edit than the slash command, so undo belongs to the
+    // text from here on.
+    pendingSectionCommandUndo = null
+  }}
   oncontextmenu={() => {
     if (contextMenu) closeContextMenu()
   }}
   onkeydown={(event) => {
+    if (pendingSectionCommandUndo) {
+      const commandUndo = pendingSectionCommandUndo
+      const undoShortcut =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'z'
+      const target = event.target
+      const typingField =
+        target instanceof Element &&
+        target.closest('input, textarea') !== null
+      if (undoShortcut && !event.defaultPrevented && !typingField) {
+        // A focused editor handles this itself so it can also restore the
+        // command text. This path covers a command that moved focus to a new
+        // section editor or removed the source section entirely.
+        event.preventDefault()
+        commandUndo()
+        return
+      }
+    }
     if (
       event.key === 'Escape' &&
       pageReorderMode &&
@@ -12827,7 +12999,13 @@
           {#if isTemplatePage}
             <PageSections
               {pageSections}
-              {viewTableSourceId}
+              {flowRevision}
+              {viewTableConfigs}
+              {viewTableStatuses}
+              {viewTableErrors}
+              {viewTableHeaderSnippet}
+              {viewTableCellSnippet}
+              {discardViewDraft}
               {pageCanWrite}
               {pageReorderMode}
               {checklistItems}
@@ -12850,11 +13028,11 @@
               {openDocumentReference}
               {openUserProfile}
               {loadReferenceTarget}
-              {dataTable}
-              {viewDataTable}
-              {viewTableConfig}
-              {viewTableStatus}
-              {viewTableError}
+              {tableHeaderSnippet}
+              {tableCellSnippet}
+              {tableActionsSnippet}
+              {tableToolsHeaderSnippet}
+              {activateTableSection}
               {tableColumnDrag}
               {tableColumnDrop}
               {tableRowDrag}
@@ -12906,6 +13084,7 @@
               {focusAdjacentChecklistEntry}
               {focusAdjacentPageSection}
               {handleChecklistDraftEnter}
+              {navigateChecklistDraft}
               {handleChecklistReorderKeydown}
               {handleNewSectionKeydown}
               {openEditChecklistEntryEditor}

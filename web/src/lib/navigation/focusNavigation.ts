@@ -2,23 +2,43 @@ import { tick } from 'svelte'
 import { tryColumnId, tryTableRowKey } from '../models/ids'
 import {
   parseTableCellFocusKey,
-  tableCellKey,
   type TableCellPosition,
+  tableCellKey,
 } from '../table/tableCells'
+import {
+  fieldOffsetForColumn,
+  setContentEditableCaretAtColumn,
+} from './caretColumn'
 
-/** Move the caret to the start or end of a focusable section target. */
+/**
+ * Move the caret into a focusable section target. When `columnX` is known the
+ * caret keeps its horizontal position, matching how a normal line move inside
+ * one editor behaves.
+ */
 export function focusSectionTarget(
   target: HTMLElement,
   direction: -1 | 1,
+  columnX: number | null = null,
 ): void {
   target.focus()
   if (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement
   ) {
-    const position = direction < 0 ? target.value.length : 0
+    const position =
+      columnX !== null
+        ? fieldOffsetForColumn(target, columnX)
+        : direction < 0
+          ? target.value.length
+          : 0
     target.setSelectionRange(position, position)
   } else if (target.isContentEditable) {
+    if (
+      columnX !== null &&
+      setContentEditableCaretAtColumn(target, columnX, direction)
+    ) {
+      return
+    }
     const range = document.createRange()
     range.selectNodeContents(target)
     range.collapse(direction > 0)
@@ -32,6 +52,16 @@ export function focusKeyFromTarget(target: EventTarget | null): string | null {
   if (!(target instanceof Element)) return null
   const element = target.closest<HTMLElement>('[data-focus-key]')
   return element?.dataset.focusKey ?? null
+}
+
+/** Section key behind the caret, used when one editor owns several sections. */
+export function focusKeyFromSelection(): string | null {
+  const node = window.getSelection()?.anchorNode
+  if (!node) return null
+  const element = node instanceof Element ? node : node.parentElement
+  return (
+    element?.closest<HTMLElement>('[data-focus-key]')?.dataset.focusKey ?? null
+  )
 }
 
 /**
@@ -69,7 +99,7 @@ export function keepsSectionFocus(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   return Boolean(
     target.closest(
-      '[data-focus-key], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
+      '[data-focus-key], [data-flow-editor], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
     ),
   )
 }
@@ -127,8 +157,13 @@ export function scrollToTarget(element: HTMLElement): void {
   host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
 }
 
-export function focusChecklistDraftLabel(): boolean {
-  const editor = document.querySelector<HTMLElement>(
+export function focusChecklistDraftLabel(sectionId?: string): boolean {
+  const scope = sectionId
+    ? document.querySelector<HTMLElement>(
+        `[data-page-section="${CSS.escape(sectionId)}"]`,
+      )
+    : document
+  const editor = scope?.querySelector<HTMLElement>(
     '[data-focus-key="checklist:draft"] .rich-text-content',
   )
   if (!editor) return false
@@ -195,9 +230,20 @@ export function focusTableCell(
 
 export async function focusTextSection(id: string, attempt = 0): Promise<void> {
   await tick()
-  const element = document.querySelector<HTMLElement>(
-    `[data-page-section="${CSS.escape(id)}"] .rich-text-content`,
+  const section = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(id)}"]`,
   )
+  const flowEditor = section?.closest<HTMLElement>('[data-flow-editor]')
+  if (flowEditor) {
+    flowEditor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id },
+      }),
+    )
+    return
+  }
+  const element = section?.querySelector<HTMLElement>('.rich-text-content')
   if (element) {
     element.focus()
     return

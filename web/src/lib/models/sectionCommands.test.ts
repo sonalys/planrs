@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SECTION_COMMANDS, filterSectionCommands } from './sectionCommands'
+import { filterSectionCommands, SECTION_COMMANDS } from './sectionCommands'
 
 /*
  * Requirements: a page uses an immutable shape plus a generic section layout.
@@ -19,7 +19,6 @@ import { SECTION_COMMANDS, filterSectionCommands } from './sectionCommands'
  * section creates a new text section below; Shift+Enter never does. Typing `/`
  * at the start of a text section opens the same section-type menu in the block.
  */
-
 
 describe('section commands', () => {
   it('lists every command when the query is empty', () => {
@@ -47,6 +46,24 @@ describe('section commands', () => {
         (command) => command.command,
       ),
     ).toEqual(['table'])
+  })
+
+  it('prefers the exact command over an alias that mentions it', () => {
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'table').map(
+        (command) => command.command,
+      )[0],
+    ).toBe('table')
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'checklist').map(
+        (command) => command.command,
+      )[0],
+    ).toBe('checklist')
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'view').map(
+        (command) => command.command,
+      )[0],
+    ).toBe('view')
   })
 
   it('returns no commands when nothing matches', () => {
