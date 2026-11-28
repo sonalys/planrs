@@ -41,6 +41,7 @@ for the shared touch path and
 
 ## Acceptance criteria
 
-- `FR-SECTION-001` — `dragImage.test.ts` covers anchoring the section image at
-  the pointer, and `beginPageSectionDrag` in `App.svelte` resolves the dragged
-  section by `data-page-section` and passes it to the preview helper.
+- `FR-SECTION-001` — `dragImage.test.ts` covers the preview helper with a
+  section element and the pointer anchor; `beginPageSectionDrag` in `App.svelte`
+  resolves the dragged section by `data-page-section` and passes it to the
+  helper.

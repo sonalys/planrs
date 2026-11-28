@@ -75,10 +75,10 @@ therefore has to be scoped to the table where the drag started.
 ## Acceptance criteria
 
 - `FR-TABLE-001` — `TableBlock.test.ts` dispatches a drag from a nested
-  draggable grip and proves the row handler receives it;
-  `dragImage.test.ts` covers anchoring the row image at the pointer;
-  `PropertyValueDisplay.test.ts` covers reference and URL links opting out of
-  the native drag source.
+  draggable grip and proves the row handler receives it; `dragImage.test.ts`
+  covers the preview helper with a table-row element, and `beginTableRowDrag`
+  in `App.svelte` passes the dragged `<tr>`; `PropertyValueDisplay.test.ts`
+  covers reference and URL links opting out of the native drag source.
 - `FR-TABLE-002` — `PageSections.test.ts` renders two tables with the same row
   keys and proves only the drag owner renders the placeholder and the dragging
   row, `TableBlock.test.ts` covers drop forwarding and no-op drops, and
