@@ -11,7 +11,7 @@ DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/nul
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
+	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook check verify
 
 help: ## Show this help
@@ -41,6 +41,9 @@ logs: ## Follow the application logs
 
 ps: ## Show the compose stack status
 	$(COMPOSE) ps
+
+spec-check: ## Validate requirement ids, spec index coverage, and doc links
+	bash scripts/check-specs.sh
 
 test: ## Run the Rust test suite
 	cargo test --workspace --all-targets
@@ -82,6 +85,6 @@ web-browser-test: ## Run menu z-index and hit-testing tests in Chromium
 web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
 
-check: fmt-check clippy machete test web-check web-lint web-deadcode web-test ## Run the full CI check set
+check: spec-check fmt-check clippy machete test web-check web-lint web-deadcode web-test ## Run the full CI check set
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

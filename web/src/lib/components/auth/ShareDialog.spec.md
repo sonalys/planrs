@@ -2,6 +2,8 @@
 
 Status: implemented (2026-11-28)
 
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
 This specification covers sharing documents and folders through the share
 dialog. It is implemented by `ShareDialog.svelte`, `ShareOptions.svelte`, and
 the share orchestration in `App.svelte`. Server enforcement lives in

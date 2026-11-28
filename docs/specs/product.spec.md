@@ -1,0 +1,266 @@
+# planrs Product Specification
+
+Status: accepted (2026-11-28)
+
+Scope: product-wide actors, workspace lifecycle, access model, collaboration,
+offline guarantees, and deployment contract. Detailed feature behavior lives in
+the specs listed in [`README.md`](README.md); this document states only the
+cross-cutting requirements those specs depend on.
+
+## Product intent
+
+planrs is a collaborative, local-first workspace. A Rust server owns durable
+state and authorization; a Svelte client keeps working offline through a shared
+WebAssembly core. Users organize pages in a folder tree, edit rich content and
+structured blocks together, and share documents or folders with workspace
+members or public links.
+
+## Actors
+
+- **Visitor** — unauthenticated; can complete setup, log in, or accept an
+  invitation, but cannot read workspace content.
+- **Public link visitor** — unauthenticated holder of a public share link;
+  resolves to the synthetic `public` role and can only read explicitly granted
+  documents.
+- **Member** — authenticated non-administrator; can read the workspace index and
+  the documents and folders granted to them, and write where they hold `editor`
+  or `owner`.
+- **Admin** — authenticated workspace administrator; can manage users, roles,
+  and invitations, share any folder or document, and administer the workspace.
+- **System** — startup and background maintenance; acts without a user principal
+  and is never used to bypass request authorization.
+
+## Capability map
+
+| Capability | Requirements | Owning spec | Status |
+| --- | --- | --- | --- |
+| Workspace setup and identity | `FR-WORKSPACE`, `FR-AUTH` | this spec | accepted |
+| Membership, roles, invitations | `FR-MEMBER` | this spec | accepted |
+| Documents, folders, and pages | `FR-DOC` | this spec; detailed spec pending | accepted |
+| Trash and retention | `FR-TRASH` | this spec; detailed spec pending | accepted |
+| Access control | `FR-ACCESS` | this spec; engine contract in [`crates/authz/README.md`](../../crates/authz/README.md) | accepted |
+| Sharing documents and folders | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md), [`relations.spec.md`](../../src/controller/relations.spec.md), [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
+| Sidebar navigation and ordering | `FR-SIDEBAR`, `FR-INDEX` | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md), [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | implemented |
+| Real-time collaboration | `FR-COLLAB` | this spec; protocol details pending | accepted |
+| Offline reads and queued writes | `FR-SYNC`, `FR-REL` | this spec; [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
+| Editor, blocks, tables, properties | — | no requirement-ID spec yet | gap |
+| Search, presence, and mentions | — | no requirement-ID spec yet | gap |
+| API and deployment | `FR-API` | this spec; [`README.md`](../../README.md) | accepted |
+
+## Workspace lifecycle
+
+- **FR-WORKSPACE-001** When a database has no accounts, startup shall report
+  that setup is required and shall not generate credentials or seed users.
+- **FR-WORKSPACE-002** The first visitor shall create the administrator account
+  through `POST /api/setup`; concurrent setup attempts shall create exactly one
+  administrator.
+- **FR-WORKSPACE-003** Creating the first administrator shall seed the demo
+  workspace exactly once; a later startup or setup attempt shall not duplicate
+  it.
+- **FR-WORKSPACE-004** A workspace shall contain exactly one live
+  `workspace-index` document; the storage layer shall enforce that uniqueness.
+- **FR-WORKSPACE-005** Folder keys shall be UUID paths rooted at the workspace
+  root; relation and folder-chain operations shall reject malformed or legacy
+  keys.
+- **FR-WORKSPACE-006** Workspace roles shall be data rows with an `admin` flag;
+  startup shall ensure the baseline `admin` and `member` roles exist without
+  duplicating them.
+
+## Authentication and sessions
+
+- **FR-AUTH-001** The server shall accept API, GraphQL, and WebSocket requests
+  only from an authenticated session or the public principal, and shall
+  authorize every request against that principal; setup, login, and invitation
+  endpoints remain public by design.
+- **FR-AUTH-002** Login shall set a session cookie only after password
+  verification; passwords shall be bcrypt-hashed, never returned, and never
+  logged.
+- **FR-AUTH-003** The session cookie shall be `HttpOnly`, `SameSite=Lax`,
+  scoped to `/`, and valid for 30 days; it shall be `Secure` unless the operator
+  explicitly opts out for plain-HTTP deployment.
+- **FR-AUTH-004** Session tokens shall be stored hashed and shall be rejected
+  after expiry or invalidation; deleting a user shall invalidate that user's
+  sessions.
+- **FR-AUTH-005** An unauthenticated public-link principal shall read only
+  documents with a public grant and shall never write.
+- **FR-AUTH-006** The server shall enforce authorization on every request; the
+  client-side gate is an affordance, not the authorization decision.
+
+## Membership and roles
+
+- **FR-MEMBER-001** Only administrators shall list, create, or delete users,
+  list roles, and create, list, revoke, or archive invitations; a user may
+  update their own profile, but only an administrator may change roles or
+  manage another user.
+- **FR-MEMBER-002** An invitation shall be single-use, expire seven days after
+  creation, carry an administrator-chosen role, and be revocable until used.
+- **FR-MEMBER-003** Accepting a valid invitation shall create the member with
+  the invited role and open an authenticated session.
+- **FR-MEMBER-004** Archiving an invitation shall hide it from the active list
+  without deleting its history; revoking shall cancel it before use.
+- **FR-MEMBER-005** Deleting a user shall be soft: the account, grants, document
+  ownership, and activity shall be retained, the username shall become
+  reusable, and the user shall disappear from listings and login.
+- **FR-MEMBER-006** A user shall not delete their own account, and the last
+  remaining account shall not be deleted.
+
+## Documents and workspace structure
+
+- **FR-DOC-001** Every document shall carry a JSONB `properties` object used for
+  listings and filters; `content_type`, `folder`, and `parent` are structural
+  metadata outside the CRDT and change only through the document-properties
+  mutation.
+- **FR-DOC-002** The workspace shall support `page`, `checklist`, and
+  `workspace-index` content types; a page is the ordinary user-authored
+  document.
+- **FR-DOC-003** A page shall keep layout in a `page_sections` map plus a
+  `page_section_order` array, while its title and user properties live in the
+  CRDT `properties` map.
+- **FR-DOC-004** Creating a document shall require create access to the target
+  folder; moving, updating, deleting, or restoring it shall require write access
+  to the document and, for moves, the target folder.
+- **FR-DOC-005** Every authenticated user shall be able to read the workspace
+  index; writing it shall require an explicit `editor` or `owner` grant.
+- **FR-DOC-006** A document the principal cannot read shall appear missing
+  rather than forbidden, so the API does not reveal its existence.
+- **FR-DOC-007** Every CRDT update shall be appended to the update log, with
+  periodic snapshots and bounded-log compaction, so a restart can rebuild the
+  latest state.
+- **FR-DOC-008** Domain mutations shall emit audit events on the `audit`
+  target, separate from session lifecycle events.
+
+## Trash and retention
+
+- **FR-TRASH-001** Deleting a document shall be soft; trashed documents shall be
+  excluded from ordinary listings but remain readable by principals that already
+  had read access, and read-only for all of them.
+- **FR-TRASH-002** Restoring a document shall require write access and shall
+  make it writable and listed again.
+- **FR-TRASH-003** The system shall permanently purge trashed documents,
+  including descendants and access relations, 30 days after deletion through
+  the background maintenance job.
+
+## Access control
+
+- **FR-ACCESS-001** Access shall be grant-only: relations grant `owner`,
+  `viewer`, `editor`, or `admin` capability and there is no deny relation.
+- **FR-ACCESS-002** A relation shall identify a typed subject, a relation, and a
+  `document`, `folder`, or `system` object; public grants use the `*` subject.
+- **FR-ACCESS-003** A document shall have at most one owner; ownership shall be
+  transferred rather than removed, and an owner may manage sharing.
+- **FR-ACCESS-004** Folder grants shall inherit to descendant documents and
+  folders; a direct grant on an object shall take precedence over an inherited
+  grant even when the inherited grant is stronger, and among inherited grants
+  the strongest shall win.
+- **FR-ACCESS-005** Administrators shall hold workspace-wide `admin`, editor
+  access to the workspace tree, and direct editor access to the workspace
+  index, expressed as ordinary relations.
+- **FR-ACCESS-006** Access changes shall take effect on live subscriptions;
+  writes queued or attempted after a downgrade or revocation shall be rejected.
+
+## Real-time collaboration
+
+- **FR-COLLAB-001** A client shall use one multiplexed WebSocket for document
+  updates, awareness, document events, and access snapshots.
+- **FR-COLLAB-002** The WebSocket shall not carry general API queries or
+  mutations.
+- **FR-COLLAB-003** Subscriptions shall support `stream`, `document`, and
+  `sections` modes and shall be reference-counted per document and mode.
+- **FR-COLLAB-004** A write shall require an active subscription and a current
+  write grant; the server shall recheck access at most every two seconds and
+  immediately when relations change.
+- **FR-COLLAB-005** Persisted updates shall be acknowledged with `update_ack`;
+  invalid messages shall produce a scoped error without closing unrelated
+  subscriptions.
+- **FR-COLLAB-006** Presence and awareness shall be relayed to subscribers,
+  including read-only subscribers, and shall never grant write access.
+
+## Offline and synchronization
+
+- **FR-SYNC-001** The browser shall persist a workspace snapshot containing the
+  SQL projection, CRDT states, and access state in IndexedDB.
+- **FR-SYNC-002** The client shall expose one workspace transport for online
+  and offline reads and relation edits; operations that require the server
+  shall fail with a clear offline error instead of making callers choose a
+  transport.
+- **FR-SYNC-003** Offline reads shall be served from the cached workspace and
+  cached linked documents; the service worker shall precache the app shell and
+  lazy assets.
+- **FR-SYNC-004** Offline relation edits shall be queued last-writer-wins and
+  replayed when the connection returns; rejected edits shall be dropped and
+  reported.
+- **FR-SYNC-005** The local GraphQL schema shall match the server shape for
+  every operation the offline client supports.
+- **FR-SYNC-006** Concurrent edits shall converge through the CRDT; a
+  same-section rewrite performed concurrently shall resolve to one complete
+  value without duplicates.
+
+## API and deployment
+
+- **FR-API-001** One origin shall serve the built frontend, REST under `/api`,
+  GraphQL at `/api/graphql`, and the WebSocket at `/api/ws`.
+- **FR-API-002** The frontend shall use hash routes and the server shall fall
+  back to `index.html` for non-API paths so deep links need no rewrite rules.
+- **FR-API-003** Startup shall run database migrations before serving traffic.
+- **FR-API-004** When no built frontend is present, the server shall serve the
+  API routes only.
+- **FR-API-005** Configuration shall be environment-driven: `DATABASE_URL`,
+  `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`, and the standard
+  OpenTelemetry variables.
+
+## Non-functional requirements
+
+- **NFR-RELIABILITY-001** A CRDT update shall be durably persisted before it is
+  acknowledged; after restart the server shall rebuild state from the latest
+  snapshot plus the retained update tail.
+- **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
+  repository, CRDT, ReBAC, and WebSocket work, and shall include the active
+  `trace_id` and `span_id` in console logs.
+- **NFR-COMPAT-001** The remote and local transports shall expose the same
+  operation set, and server schema changes shall keep existing client
+  selections working when the specification allows it.
+
+## Verification
+
+Feature-level acceptance criteria live in the owning specs. Product-level
+evidence is concentrated in these suites:
+
+| Area | Evidence |
+| --- | --- |
+| Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests |
+| Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/repository.rs`](../../src/adapters/repository.rs) tests |
+| Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
+| Collaboration and sync | Router WebSocket tests; [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
+| Sharing | Specs linked in the capability map |
+| Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
+
+## Known drift (2026-11-28)
+
+The following behavior does not yet satisfy the requirement above. Treat the
+requirement as authoritative and fix the code, not the requirement. Add a
+regression test with the requirement ID when fixing.
+
+- `FR-AUTH-005`, `FR-DOC-004` — a public `editor` grant is accepted, and
+  `updateDocumentProperties`/`restoreDocument` do not require an authenticated
+  actor. WebSocket writes are gated, but these GraphQL mutations are not.
+- `FR-AUTH-002` — a bcrypt failure path can panic while including the plaintext
+  password; hashing also runs synchronously inside async handlers.
+- `FR-WORKSPACE-003` — demo-workspace seeding is best effort. Setup returns
+  success even if seeding fails, which can leave the first administrator
+  without the admin relations created by the seeder.
+- `NFR-RELIABILITY-001` — repository and controller tests use the in-memory
+  adapter; no CI test exercises `PostgresRepository`, and the Postgres authz
+  conformance suite skips without `DATABASE_URL`.
+- `FR-GRAPHQL-060` — the GraphQL request handler accepts camelCase
+  `operationName` only; snake_case `operation_name` is ignored.
+- `FR-DOC-006` — pagination filters readability after fetching `4 * limit + 1`
+  rows, so an unreadable prefix can return an empty page even when readable
+  rows exist later.
+
+## Open questions
+
+- Detailed requirement-ID specs for the editor, tables, properties, search,
+  presence, and the WebSocket protocol are still missing; see the gap register
+  in [`README.md`](README.md).
+- The pre-release database baseline is recreated rather than migrated across
+  development data models; revisit before the first production release.

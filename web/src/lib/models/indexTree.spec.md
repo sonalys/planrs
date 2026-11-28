@@ -2,6 +2,8 @@
 
 Status: implemented (2026-11-28)
 
+Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
+
 This specification covers the persisted ordering fields in the workspace-index
 document. It is implemented by `indexTree.ts` and consumed by `folders.ts`.
 

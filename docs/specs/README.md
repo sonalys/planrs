@@ -1,0 +1,137 @@
+# Specification index
+
+Status: maintained (2026-11-28)
+
+This is the entry point for every requirement question. Read the matching row,
+then open only the spec section you need. Do not read the whole directory.
+Known implementation gaps are listed under "Known drift" in
+[`product.spec.md`](product.spec.md) and in the gap register below.
+
+```sh
+# List prefix, registry, and gap rows.
+rg -n '^\| .*(FR-|NFR-)|^## ' docs/specs/README.md
+
+# Find the owner of a requirement.
+rg -n 'FR-SHARE-' docs/specs/README.md
+
+# Find the spec for a file you are changing.
+rg -n 'workspaceSocket\.ts|src/controller/router\.rs' docs/specs/README.md
+
+# Read a spec's headings, then one requirement section.
+rg -n '^## |^### ' web/src/lib/components/auth/ShareDialog.spec.md
+```
+
+Status vocabulary and writing rules live in [`../README.md`](../README.md).
+Agent workflows for top-down and bottom-up questions live in
+[`../../AGENTS.md`](../../AGENTS.md).
+
+## Requirement prefixes
+
+| Prefix | Scope | Owner |
+| --- | --- | --- |
+| `FR-WORKSPACE` | Setup, singleton workspace, folder keys, roles | [`product.spec.md`](product.spec.md) |
+| `FR-AUTH` | Login, sessions, public principals, server enforcement | [`product.spec.md`](product.spec.md) |
+| `FR-MEMBER` | Users, roles, invitations, soft deletion | [`product.spec.md`](product.spec.md) |
+| `FR-DOC` | Document properties, content types, layout, persistence | [`product.spec.md`](product.spec.md) |
+| `FR-TRASH` | Soft delete, restore, retention | [`product.spec.md`](product.spec.md) |
+| `FR-ACCESS` | Relations, ownership, inheritance, admin grants | [`product.spec.md`](product.spec.md) |
+| `FR-COLLAB` | WebSocket, subscriptions, write gating, awareness | [`product.spec.md`](product.spec.md) |
+| `FR-SYNC` | IndexedDB cache, offline parity, CRDT convergence | [`product.spec.md`](product.spec.md) |
+| `FR-API` | Single origin, migrations, configuration | [`product.spec.md`](product.spec.md) |
+| `FR-GRAPHQL` | Server relation GraphQL API | [`relations.spec.md`](../../src/controller/relations.spec.md) |
+| `FR-SHARE` | Share dialog behavior | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md) |
+| `FR-SIDEBAR` | Sidebar selection, drag, reorder, layout | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md) |
+| `FR-REL` | Relation transport, cache, offline outbox | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) |
+| `FR-INDEX` | Workspace-index ordering fields | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) |
+| `NFR-RELIABILITY` | Durable persistence and recovery | [`product.spec.md`](product.spec.md) |
+| `NFR-OBS` | Tracing, audit, session lifecycle | [`product.spec.md`](product.spec.md) |
+| `NFR-COMPAT` | Remote/local parity and schema compatibility | [`product.spec.md`](product.spec.md) |
+
+Reserved for gap specs (do not reuse for another area): `FR-EDITOR`,
+`FR-TABLE`, `FR-PROP`, `FR-WS`, `FR-OFFLINE`, `FR-PRESENCE`, `FR-NAV`,
+`FR-SEARCH`, `FR-SEED`, `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
+owner; a capability row may reference related prefixes. `FR-OFFLINE` is
+reserved for storage and cleanup detail that refines `FR-SYNC`, and `FR-WS`
+owns frame/acknowledgement protocol only while broad socket behavior stays in
+`FR-COLLAB`.
+
+## Spec registry
+
+| Spec | Area | Prefixes | Status | Primary code anchors | Verification |
+| --- | --- | --- | --- | --- | --- |
+| [`product.spec.md`](product.spec.md) | Product-wide requirements | `FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-COLLAB`, `FR-SYNC`, `FR-API`, `NFR-*` | accepted | `src/controller/`, `src/ports/`, `src/adapters/`, `crates/planrs-auth/`, `crates/planrs-local-graphql/`, `web/src/lib/api/` | Router, repository, onboarding, ReBAC, socket, and offline suites; see the verification table in the spec |
+| [`relations.spec.md`](../../src/controller/relations.spec.md) | Server relation GraphQL API | `FR-GRAPHQL` | implemented | `src/controller/router.rs`, `src/ports/repository.rs`, `src/adapters/postgres.rs`, `crates/planrs-local-graphql/src/lib.rs` | Router relation tests; local GraphQL tests |
+| [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md) | Sharing UI | `FR-SHARE` | implemented | `ShareDialog.svelte`, `ShareOptions.svelte`, `App.svelte` | `ShareDialog.test.ts`, `workspaceSocket.test.ts`, router relation tests |
+| [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md) | Sidebar interaction | `FR-SIDEBAR` | implemented | `Sidebar.svelte`, `App.svelte`, `indexTree.ts` | `folders.test.ts`, `indexTree.test.ts`, browser sidebar suites |
+| [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | Relation transport and offline queue | `FR-REL` | implemented | `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, `workspaceQueue.ts` | `workspaceSocket.test.ts`, router relation tests, local GraphQL tests |
+| [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | Workspace-index ordering | `FR-INDEX` | implemented | `indexTree.ts`, `folders.ts` | `indexTree.test.ts`, `folders.test.ts` |
+
+## Code anchor map
+
+Use this when starting from a changed file. Rows are intentionally coarse; the
+owning spec has the exact requirement IDs.
+
+| Code area | Owning spec | Design record |
+| --- | --- | --- |
+| `src/controller/router.rs` | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006 |
+| `src/controller/onboarding.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`) | DR-0002, DR-0003 |
+| `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/repository.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `NFR-RELIABILITY`) | DR-0002, DR-0006 |
+| `src/crdt.rs`, `src/workspace_core.rs` | product (`FR-DOC`, `FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0002 |
+| `crates/authz/` | product (`FR-ACCESS`) | DR-0003 |
+| `crates/planrs-auth/` | product (`FR-ACCESS`, `FR-AUTH`) | DR-0003 |
+| `crates/planrs-local-graphql/` | product (`FR-SYNC`, `NFR-COMPAT`), relations | DR-0001, DR-0005 |
+| `src/telemetry.rs` | product (`NFR-OBS`) | — |
+| `web/src/App.svelte` | Sidebar, share dialog, product (`FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0005 |
+| `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005 |
+| `web/src/lib/api/offlineLinks.ts`, `web/public/sw.js` | product (`FR-SYNC`) | DR-0005 |
+| `web/src/lib/models/indexTree.ts`, `folders.ts` | index ordering (`FR-INDEX`), sidebar (`FR-SIDEBAR`) | DR-0002 |
+| `web/src/lib/models/pageFlow.ts` | gap: editor flow (`FR-EDITOR`) | DR-0002 |
+| `web/src/lib/components/auth/ShareDialog.svelte`, `ShareOptions.svelte` | share dialog (`FR-SHARE`) | DR-0003, DR-0005 |
+| `web/src/lib/components/navigation/Sidebar.svelte` | sidebar (`FR-SIDEBAR`) | DR-0002 |
+| `web/src/lib/components/editor/`, `web/src/lib/editor/` | gap: editor (`FR-EDITOR`) | DR-0002 |
+| `web/src/lib/components/table/`, `web/src/lib/models/properties.ts` | gap: tables and properties (`FR-TABLE`, `FR-PROP`) | DR-0002 |
+| `web/src/lib/collab/` | product (`FR-COLLAB`); gap for presence detail (`FR-PRESENCE`) | DR-0004 |
+| `web/src/lib/navigation/` | gap: routing (`FR-NAV`) | DR-0001 |
+| `Makefile`, `.gitea/workflows/ci.yml` | product (`FR-API`) | — |
+
+## Gap register
+
+Areas below have implemented behavior and tests but no requirement-ID spec yet.
+When changing one, read its tests to recover the current contract, then write
+the listed spec as part of the change. Do not treat the test file as a
+permanent substitute.
+
+| Area | Current evidence | Next spec |
+| --- | --- | --- |
+| Editor, sections, slash commands, rich text | `web/src/lib/components/editor/*.test.ts`, `web/src/lib/editor/*.test.ts`, `web/src/lib/models/pageFlow.test.ts` | `web/src/lib/components/editor/RichTextEditor.spec.md` (`FR-EDITOR`) |
+| Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) |
+| Properties and typed values | `web/src/lib/models/properties.test.ts`, `PropertyValueEditor.test.ts` | `web/src/lib/models/properties.spec.md` (`FR-PROP`) |
+| WebSocket protocol details | Router WebSocket tests, `web/src/lib/api/socket.test.ts` | `src/controller/websocket.spec.md` (`FR-WS`) |
+| Offline storage and service worker | `web/src/lib/api/offline.test.ts`, `offlineLinks.test.ts`, `web/public/sw.js` | `web/src/lib/api/offline.spec.md` (`FR-OFFLINE`) |
+| Presence and awareness | `web/src/lib/collab/awareness.test.ts`, `socket.test.ts` | `web/src/lib/collab/awareness.spec.md` (`FR-PRESENCE`) |
+| Routing, breadcrumb, folder navigation | `web/src/lib/navigation/*.test.ts`, `Breadcrumb.test.ts` | `web/src/lib/navigation/router.spec.md` (`FR-NAV`) |
+| Search, pickers, mentions | `SearchPicker.test.ts`, `ReferencePicker` tests | `web/src/lib/components/common/SearchPicker.spec.md` (`FR-SEARCH`) |
+| Demo workspace seeding | `src/seed.rs`, `web/src/lib/components/page/seedPages.test.ts` | `src/seed.spec.md` (`FR-SEED`) |
+| Generic ReBAC engine | `crates/authz/README.md`, `tests/semantics.rs`, `tests/fixtures/` | `crates/authz/spec.md` (`FR-AUTHZ`) |
+| Repository persistence and compaction | `src/adapters/repository.rs` tests, `src/adapters/postgres.rs` | `src/adapters/repository.spec.md` (`FR-STORE`) |
+
+## Running evidence
+
+- Rust: `cargo test -p planrs <test-name-filter>` (or
+  `cargo test --workspace --all-targets` for the full suite).
+- Web: `cd web && bun run test <path>`; browser-only tests use
+  `cd web && bun run test:browser`.
+- Docs structure: `make spec-check`.
+
+## Adding or changing a spec
+
+1. Copy [`template.md`](template.md) to the feature's module directory as
+   `<module>.spec.md`.
+2. Assign the next unused ID in the area's prefix; never renumber existing IDs.
+3. Add a registry row, a code-anchor row, and remove the gap-register row if
+   the new spec fills one.
+4. Update the owning product capability row if the new spec becomes the owner.
+5. Add acceptance criteria that point at test files, and tag tests with the
+   requirement ID.
+6. Run `make spec-check`. It validates structure, not behavior; the cited tests
+   remain the behavioral gate.

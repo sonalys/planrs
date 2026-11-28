@@ -2,6 +2,8 @@
 
 Status: implemented (2026-11-28)
 
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
 This specification covers sidebar selection, drag-and-drop movement, manual
 ordering, and the empty-folder row layout. It is implemented by
 `Sidebar.svelte`, the sidebar orchestration in `App.svelte`, and the ordering

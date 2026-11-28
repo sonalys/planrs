@@ -2,6 +2,8 @@
 
 Status: implemented (2026-11-28)
 
+Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
+
 This specification covers the client relation transport shared by the online
 GraphQL socket and the offline WASM core. It is implemented by
 `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, and `workspaceQueue.ts`.
