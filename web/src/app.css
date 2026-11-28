@@ -68,6 +68,23 @@ body.touch-dragging * {
   cursor: grabbing;
 }
 
+.touch-drag-preview {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  overflow: hidden;
+  max-height: 60vh;
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.touch-drag-preview-table {
+  border-collapse: collapse;
+}
+
 /* Reorder drags never insert their payload into text, so no text editor may
    show its drop cursor while one is active. */
 body.internal-drag .prosemirror-dropcursor-block,

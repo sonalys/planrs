@@ -1,18 +1,21 @@
+import { showTouchPreview } from './touchPreview'
+
 /**
- * Use a rendered element as the native drag preview, anchored at the pointer.
- * Native drags snapshot the image; synthetic touch drags have no native image,
- * so the call is a no-op there.
+ * Use a rendered element as the drag preview, anchored at the pointer. Native
+ * drags snapshot the image; synthetic touch drags have no native image, so
+ * they get a floating clone instead.
  */
 export function setDragPreview(
   event: DragEvent,
   element: HTMLElement | null,
 ): boolean {
+  if (!element) return false
+  if (document.body.classList.contains('touch-dragging')) {
+    showTouchPreview(element, event.clientX, event.clientY)
+    return true
+  }
   const dataTransfer = event.dataTransfer
-  if (
-    !element ||
-    !dataTransfer ||
-    typeof dataTransfer.setDragImage !== 'function'
-  ) {
+  if (!dataTransfer || typeof dataTransfer.setDragImage !== 'function') {
     return false
   }
   try {
