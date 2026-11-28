@@ -1005,13 +1005,7 @@
       : null,
   )
   let pageSections = $derived(snapshot.page_sections ?? [])
-  let editorSectionCommands = $derived(
-    SECTION_COMMANDS.filter(
-      (command) =>
-        command.command !== 'table' ||
-        !pageSections.some((section) => section.type === 'table'),
-    ),
-  )
+  let editorSectionCommands = $derived(SECTION_COMMANDS)
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
     if (
@@ -7189,11 +7183,7 @@
     const draft = newSectionDraft.value.trim()
     if (!draft.startsWith('/')) return []
     const query = draft.slice(1).trim().toLowerCase()
-    const hasTable = pageSections.some((section) => section.type === 'table')
-    const commands = SECTION_COMMANDS.filter(
-      (command) => command.command !== 'table' || !hasTable,
-    )
-    return filterSectionCommands(commands, query)
+    return filterSectionCommands(SECTION_COMMANDS, query)
   }
 
   async function insertBuiltInBlockAfter(
@@ -7251,10 +7241,6 @@
         index >= 0 ? index + 1 : pageSections.length,
         { id: newSectionId(), type: 'view' },
       )
-      return
-    }
-    if (pageSections.some((section) => section.type === command.type)) {
-      showWarning(`${command.label} already exists.`)
       return
     }
     const index = pageSectionIndex(afterKey)

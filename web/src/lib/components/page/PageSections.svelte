@@ -76,7 +76,7 @@
     sectionDrafts: Draft<Record<string, string>>
     headingDrafts: Draft<Record<string, string>>
     collabDoc: Y.Doc | null
-    editorSectionCommands: SectionCommand[]
+    editorSectionCommands: readonly SectionCommand[]
     availableNewSectionCommands: () => SectionCommand[]
     rail: Snippet<[string]>
     dropzone: Snippet<[number]>
