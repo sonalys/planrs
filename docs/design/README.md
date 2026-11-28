@@ -23,6 +23,8 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0005](0005-offline-consistency.md) | IndexedDB cache, LWW relation outbox, write-gated replay | `FR-SYNC`, `FR-REL`, `FR-COLLAB` |
 | [DR-0006](0006-storage-and-retention.md) | Snapshot plus append-only update log; 30-day trash and log retention | `FR-DOC`, `FR-TRASH`, `NFR-RELIABILITY` |
 | [DR-0007](0007-specification-model.md) | Product spec, co-located feature specs, design records, tests as evidence | all |
+| [DR-0008](0008-batched-share-relations.md) | Batched ancestor relation reads and share saves | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` |
+| [DR-0009](0009-manual-page-order.md) | Page order stored on workspace-index folder nodes | `FR-INDEX`, `FR-SIDEBAR` |
 
 ## Conventions
 

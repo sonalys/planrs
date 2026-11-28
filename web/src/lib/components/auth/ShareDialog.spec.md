@@ -4,10 +4,18 @@ Status: implemented (2026-11-28)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-This specification covers sharing documents and folders through the share
-dialog. It is implemented by `ShareDialog.svelte`, `ShareOptions.svelte`, and
-the share orchestration in `App.svelte`. Server enforcement lives in
-`src/controller/relations.spec.md`.
+Scope: loading, editing, saving, and explaining document and folder sharing
+access through the share dialog.
+
+Implemented by: `ShareDialog.svelte`, `ShareOptions.svelte`, and the share
+orchestration in `App.svelte`.
+
+Related specs: [relations.spec.md](../../../../../src/controller/relations.spec.md)
+(server contract), [workspaceSocket.spec.md](../../api/workspaceSocket.spec.md)
+(relation transport), and [product.spec.md](../../../../../docs/specs/product.spec.md)
+(`FR-ACCESS`, `FR-SYNC`).
+
+Server enforcement lives in `src/controller/relations.spec.md`.
 
 ## Actors
 
@@ -129,3 +137,15 @@ the share orchestration in `App.svelte`. Server enforcement lives in
   fallback, batched saves, and offline queueing.
 - `src/controller/router.rs` tests cover graph-level authorization, batched
   relation changes, and the single-call folder-chain query.
+
+## Out of scope
+
+- Server authorization and validation: [relations.spec.md](../../../../../src/controller/relations.spec.md).
+- Offline outbox replay and transport fallback:
+  [workspaceSocket.spec.md](../../api/workspaceSocket.spec.md).
+- Public-link navigation and route handling: product spec (`FR-AUTH`, `FR-DOC`).
+
+## Open questions
+
+- Should a failed batch save roll back earlier edits once the repository can
+  apply the batch in one transaction? DR-0008 records the current behavior.

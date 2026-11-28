@@ -4,10 +4,16 @@ Status: implemented (2026-11-28)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-This specification covers sidebar selection, drag-and-drop movement, manual
-ordering, and the empty-folder row layout. It is implemented by
-`Sidebar.svelte`, the sidebar orchestration in `App.svelte`, and the ordering
-model in `web/src/lib/models/indexTree.spec.md`.
+Scope: sidebar selection, drag-and-drop movement, manual ordering, drop
+feedback, and the empty-folder row layout.
+
+Implemented by: `Sidebar.svelte`, the sidebar orchestration in `App.svelte`, and
+the ordering model in `indexTree.ts` / `folders.ts`.
+
+Related specs: [indexTree.spec.md](../../models/indexTree.spec.md) (persisted
+page order), [product.spec.md](../../../../../docs/specs/product.spec.md)
+(`FR-DOC`, `FR-ACCESS`), and [ShareDialog.spec.md](../auth/ShareDialog.spec.md)
+for the folder dialog actions.
 
 ## Actors
 
@@ -119,3 +125,15 @@ model in `web/src/lib/models/indexTree.spec.md`.
 - Sidebar selection and drag requirements are exercised through the sidebar
   orchestration in `App.svelte` and the folder tree tests; browser-only pointer
   behavior remains covered by the existing browser test suite.
+
+## Out of scope
+
+- Folder access and share-dialog behavior: [ShareDialog.spec.md](../auth/ShareDialog.spec.md).
+- Index document persistence format: [indexTree.spec.md](../../models/indexTree.spec.md).
+- Page content and editor behavior: product spec (`FR-DOC`).
+
+## Open questions
+
+- Should page and folder entries participate in one mixed manual order? The
+  current model keeps pages before child folders, so entries are reorderable
+  within their own kind.

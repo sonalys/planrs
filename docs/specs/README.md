@@ -59,7 +59,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 
 | Spec | Area | Prefixes | Status | Primary code anchors | Verification |
 | --- | --- | --- | --- | --- | --- |
-| [`product.spec.md`](product.spec.md) | Product-wide requirements | `FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-COLLAB`, `FR-SYNC`, `FR-API`, `NFR-*` | accepted | `src/controller/`, `src/ports/`, `src/adapters/`, `crates/planrs-auth/`, `crates/planrs-local-graphql/`, `web/src/lib/api/` | Router, repository, onboarding, ReBAC, socket, and offline suites; see the verification table in the spec |
+| [`product.spec.md`](product.spec.md) | Product-wide requirements | `FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-COLLAB`, `FR-SYNC`, `FR-API`, `NFR-*` | accepted | `src/controller/`, `src/ports/`, `src/adapters/`, `crates/planrs-auth/`, `crates/planrs-local-graphql/`, `web/src/lib/api/` | Router, repository, onboarding, ReBAC, socket, and offline suites; `web/scripts/check-unsafe-json.mjs`; see the verification table in the spec |
 | [`relations.spec.md`](../../src/controller/relations.spec.md) | Server relation GraphQL API | `FR-GRAPHQL` | implemented | `src/controller/router.rs`, `src/ports/repository.rs`, `src/adapters/postgres.rs`, `crates/planrs-local-graphql/src/lib.rs` | Router relation tests; local GraphQL tests |
 | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md) | Sharing UI | `FR-SHARE` | implemented | `ShareDialog.svelte`, `ShareOptions.svelte`, `App.svelte` | `ShareDialog.test.ts`, `workspaceSocket.test.ts`, router relation tests |
 | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md) | Sidebar interaction | `FR-SIDEBAR` | implemented | `Sidebar.svelte`, `App.svelte`, `indexTree.ts` | `folders.test.ts`, `indexTree.test.ts`, browser sidebar suites |
@@ -73,7 +73,7 @@ owning spec has the exact requirement IDs.
 
 | Code area | Owning spec | Design record |
 | --- | --- | --- |
-| `src/controller/router.rs` | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006 |
+| `src/controller/router.rs` | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006, DR-0008 |
 | `src/controller/onboarding.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`) | DR-0002, DR-0003 |
 | `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/repository.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `NFR-RELIABILITY`) | DR-0002, DR-0006 |
 | `src/crdt.rs`, `src/workspace_core.rs` | product (`FR-DOC`, `FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0002 |
@@ -82,11 +82,12 @@ owning spec has the exact requirement IDs.
 | `crates/planrs-local-graphql/` | product (`FR-SYNC`, `NFR-COMPAT`), relations | DR-0001, DR-0005 |
 | `src/telemetry.rs` | product (`NFR-OBS`) | — |
 | `web/src/App.svelte` | Sidebar, share dialog, product (`FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0005 |
-| `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005 |
+| `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005, DR-0008 |
 | `web/src/lib/api/offlineLinks.ts`, `web/public/sw.js` | product (`FR-SYNC`) | DR-0005 |
-| `web/src/lib/models/indexTree.ts`, `folders.ts` | index ordering (`FR-INDEX`), sidebar (`FR-SIDEBAR`) | DR-0002 |
+| `web/scripts/check-unsafe-json.mjs` | product (`FR-SYNC`) | DR-0005 |
+| `web/src/lib/models/indexTree.ts`, `folders.ts` | index ordering (`FR-INDEX`), sidebar (`FR-SIDEBAR`) | DR-0002, DR-0009 |
 | `web/src/lib/models/pageFlow.ts` | gap: editor flow (`FR-EDITOR`) | DR-0002 |
-| `web/src/lib/components/auth/ShareDialog.svelte`, `ShareOptions.svelte` | share dialog (`FR-SHARE`) | DR-0003, DR-0005 |
+| `web/src/lib/components/auth/ShareDialog.svelte`, `ShareOptions.svelte` | share dialog (`FR-SHARE`) | DR-0003, DR-0005, DR-0008 |
 | `web/src/lib/components/navigation/Sidebar.svelte` | sidebar (`FR-SIDEBAR`) | DR-0002 |
 | `web/src/lib/components/editor/`, `web/src/lib/editor/` | gap: editor (`FR-EDITOR`) | DR-0002 |
 | `web/src/lib/components/table/`, `web/src/lib/models/properties.ts` | gap: tables and properties (`FR-TABLE`, `FR-PROP`) | DR-0002 |
@@ -121,6 +122,7 @@ permanent substitute.
   `cargo test --workspace --all-targets` for the full suite).
 - Web: `cd web && bun run test <path>`; browser-only tests use
   `cd web && bun run test:browser`.
+- Cache-boundary guard: `make web-cache`.
 - Docs structure: `make spec-check`.
 
 ## Adding or changing a spec

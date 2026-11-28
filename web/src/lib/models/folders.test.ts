@@ -94,6 +94,7 @@ const TREE: IndexNode[] = [
 ]
 
 describe('resolved folder tree visibility', () => {
+  // FR-INDEX-006, FR-INDEX-007
   it('uses manual page order before recency and appends unlisted pages', () => {
     const first = documentId('0190a000-0000-7000-8000-000000000411')
     const second = documentId('0190a000-0000-7000-8000-000000000412')

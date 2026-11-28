@@ -145,6 +145,7 @@ describe('offline rotation', () => {
     expect(clampOfflineDocumentLimit(10_000)).toBe(500)
   })
 
+  // FR-SYNC-007
   it('treats non-array cached values as empty arrays', () => {
     localStorage.clear()
     cacheJson('userSummaries', { stale: true })
