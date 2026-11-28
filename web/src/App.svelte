@@ -308,6 +308,7 @@
     planSectionGroupMove,
     rowDropTargetAtY,
   } from './lib/drag/arrange'
+  import { setDragPreview } from './lib/drag/dragImage'
   import {
     beginInternalDrag,
     endInternalDrag,
@@ -6074,9 +6075,14 @@
   function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
     if (!requirePageWrite()) return
     if (!tableConfig.rows.some((row) => row.$ref === rowRef)) return
+    const row =
+      event.currentTarget instanceof HTMLElement
+        ? event.currentTarget
+        : null
+    if (row) setDragPreview(event, row)
     tableRowDrag = rowRef
     tableRowDragSection =
-      (event.currentTarget as HTMLElement | null)
+      row
         ?.closest<HTMLElement>('[data-page-section]')
         ?.getAttribute('data-page-section') ??
       tableSection?.id ??
@@ -8137,6 +8143,13 @@
     event: DragEvent,
     key: PageSectionKey,
   ): void {
+    // Preview the section itself, not the grip that started the drag.
+    setDragPreview(
+      event,
+      document.querySelector<HTMLElement>(
+        `section[data-page-section="${CSS.escape(key)}"]`,
+      ),
+    )
     if (!arrangeSelection.includes(key)) setArrangeSelection([key])
     arrangeActiveSection = key
     pageSectionDrag = key
