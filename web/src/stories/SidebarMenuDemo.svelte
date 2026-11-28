@@ -1,6 +1,6 @@
 <script lang="ts">
-  import ContextMenu from '../lib/ContextMenu.svelte'
-  import SidebarMenuButton from '../lib/SidebarMenuButton.svelte'
+  import ContextMenu from '../lib/components/common/ContextMenu.svelte'
+  import SidebarMenuButton from '../lib/components/navigation/SidebarMenuButton.svelte'
 
   export interface SidebarMenuItem {
     label: string

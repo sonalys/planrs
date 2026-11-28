@@ -1,0 +1,1003 @@
+import {
+  seedWorkspaceCore,
+  workspaceCoreDocument,
+  workspaceCoreDocuments,
+  workspaceCoreRelations,
+} from './workspaceCore'
+import { graphqlRequest } from './graphql'
+import {
+  cacheJson,
+  isNetworkError,
+  readJson,
+  readOfflineDocumentIds,
+} from './offline'
+import { subscribeAccess as subscribeAccessTransport } from './socket'
+import {
+  applyRelationMutation,
+  cacheObjectRelations,
+  enqueueMutation,
+  mergeQueuedMutations,
+  pendingMutationCount,
+  readMutations,
+  readObjectRelationsCache,
+  removeMutation,
+  updateObjectRelationsCache,
+  type RelationMutation,
+} from './workspaceQueue'
+import {
+  accessObjectId,
+  documentId,
+  isDocumentId,
+  subjectId,
+  userId,
+} from '../models/ids'
+import type { DocumentId, FolderKey, SubjectId, UserId } from '../models/ids'
+import type {
+  AccessGrant,
+  AccessRelation,
+  DocumentActivity,
+  DocumentSummary,
+  HistoryEvent,
+  Page,
+  UserActivityEntry,
+} from '../models/types'
+
+/**
+ * Transport-neutral workspace operations.
+ *
+ * Feature code talks to this interface. A `RemoteWorkspaceSocket` executes the
+ * same operations against `/api/graphql`, while `LocalWorkspaceSocket` answers from
+ * IndexedDB/cached state through the unified WASM core.
+ */
+
+export interface DocumentFilter {
+  [key: string]: string | undefined
+}
+
+class OfflineUnavailableError extends Error {
+  readonly kind = 'offline'
+
+  constructor(message = 'This data is not available offline.') {
+    super(message)
+    this.name = 'OfflineUnavailableError'
+  }
+}
+
+export interface WorkspaceSocket {
+  readonly kind: 'remote' | 'local'
+  listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed?: boolean,
+  ): Promise<Page<DocumentSummary>>
+  getDocument(id: DocumentId): Promise<DocumentSummary | null>
+  createDocument(properties: Record<string, unknown>): Promise<DocumentSummary>
+  updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary>
+  deleteDocument(id: DocumentId): Promise<void>
+  restoreDocument(id: DocumentId): Promise<DocumentSummary>
+  documentActivity(id: DocumentId): Promise<DocumentActivity>
+  documentEvents(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<HistoryEvent>>
+  relations(): Promise<AccessRelation[]>
+  objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]>
+  setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void>
+  deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void>
+  userActivity(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserActivityEntry>>
+  userDocuments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSummary>>
+}
+
+function compactFilter(filter: DocumentFilter): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(filter).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && entry[1] !== '',
+    ),
+  )
+}
+
+function matchesFilter(
+  document: DocumentSummary,
+  filter: Record<string, string>,
+): boolean {
+  return Object.entries(filter).every(
+    ([key, value]) => document.properties?.[key] === value,
+  )
+}
+
+function cachedDocuments(): DocumentSummary[] {
+  return readJson<DocumentSummary[]>('documents', [])
+}
+
+/**
+ * Restrict cached pages to the user's offline set (plus ancestors needed to
+ * resolve inheritance). A missing set preserves the pre-existing behavior of
+ * making every cached page available; a configured empty set exposes none.
+ */
+function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
+  const selected = readOfflineDocumentIds()
+  if (selected === null) return source
+  const keep = new Set<DocumentId>(selected)
+  for (const id of [...keep]) {
+    let current = source.find((document) => document.id === id)
+    let depth = 0
+    while (current && depth < 16) {
+      const parent =
+        typeof current.properties.parent === 'string'
+          ? current.properties.parent
+          : ''
+      const parentId = isDocumentId(parent) ? parent : null
+      if (!parentId || keep.has(parentId)) break
+      keep.add(parentId)
+      current = source.find((document) => document.id === parentId)
+      depth += 1
+    }
+  }
+  return source.filter((document) => keep.has(document.id))
+}
+
+function cachedRelations(): AccessRelation[] {
+  const session = readJson<{ user_id?: string } | null>('session', null)
+  const snapshot = readJson<{
+    userId?: string
+    relations?: AccessRelation[]
+  } | null>('offlineAccess', null)
+  if (
+    snapshot?.relations &&
+    (!session || snapshot.userId === session.user_id || snapshot.userId === '*')
+  ) {
+    return snapshot.relations
+  }
+  return readJson<AccessRelation[]>('accessRelations', [])
+}
+
+interface GraphqlDocument {
+  id: string
+  createdAt: string
+  updatedAt: string
+  deletedAt: string | null
+  deletedBy: string | null
+  properties: string
+}
+
+interface GraphqlDocumentPage {
+  items: GraphqlDocument[]
+  nextCursor: string | null
+}
+
+interface GraphqlRelation {
+  subjectId: string
+  objectType: 'document' | 'folder'
+  objectId: string
+  relation: AccessGrant
+}
+
+interface GraphqlUserActivityEntry {
+  document: GraphqlDocument
+  lastActivityAt: string
+  activityCount: number
+}
+
+const DOCUMENT_FIELDS = `
+  id
+  createdAt
+  updatedAt
+  deletedAt
+  deletedBy
+  properties
+`
+
+function fromGraphqlDocument(document: GraphqlDocument): DocumentSummary {
+  let properties: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(document.properties)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      properties = parsed as Record<string, unknown>
+    }
+  } catch {
+    // A malformed local record still has a stable id and timestamps.
+  }
+  return {
+    id: documentId(document.id),
+    created_at: document.createdAt,
+    updated_at: document.updatedAt,
+    deleted_at: document.deletedAt,
+    deleted_by: document.deletedBy ? userId(document.deletedBy) : null,
+    properties,
+  }
+}
+
+function fromGraphqlPage(page: GraphqlDocumentPage): Page<DocumentSummary> {
+  return {
+    items: page.items.map(fromGraphqlDocument),
+    next_cursor: page.nextCursor,
+  }
+}
+
+function fromGraphqlRelation(relation: GraphqlRelation): AccessRelation {
+  return {
+    subject_id: subjectId(relation.subjectId),
+    object_type: relation.objectType,
+    object_id: accessObjectId(relation.objectId),
+    relation: relation.relation,
+  }
+}
+
+function parseActivityPerson(
+  value: {
+    id: string
+    username: string | null
+  } | null,
+): { id: UserId; username: string | null } | null {
+  return value ? { id: userId(value.id), username: value.username } : null
+}
+
+class RemoteWorkspaceSocket implements WorkspaceSocket {
+  readonly kind = 'remote' as const
+
+  async listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed = false,
+  ): Promise<Page<DocumentSummary>> {
+    const data = await graphqlRequest<{ documents: GraphqlDocumentPage }>(
+      `query Documents(
+        $filterJson: String
+        $before: String
+        $limit: Int
+        $trashed: Boolean
+      ) {
+        documents(
+          filterJson: $filterJson
+          before: $before
+          limit: $limit
+          trashed: $trashed
+        ) {
+          items { ${DOCUMENT_FIELDS} }
+          nextCursor
+        }
+      }`,
+      {
+        filterJson: JSON.stringify(compactFilter(filter)),
+        before,
+        limit,
+        trashed,
+      },
+    )
+    return fromGraphqlPage(data.documents)
+  }
+
+  async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
+    const data = await graphqlRequest<{ document: GraphqlDocument | null }>(
+      `query Document($id: String!) {
+        document(id: $id) { ${DOCUMENT_FIELDS} }
+      }`,
+      { id },
+    )
+    return data.document ? fromGraphqlDocument(data.document) : null
+  }
+
+  async createDocument(
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{ createDocument: GraphqlDocument }>(
+      `mutation CreateDocument($propertiesJson: String!) {
+        createDocument(propertiesJson: $propertiesJson) { ${DOCUMENT_FIELDS} }
+      }`,
+      { propertiesJson: JSON.stringify(properties) },
+    )
+    return fromGraphqlDocument(data.createDocument)
+  }
+
+  async updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{
+      updateDocumentProperties: GraphqlDocument
+    }>(
+      `mutation UpdateDocumentProperties(
+        $id: String!
+        $propertiesJson: String!
+      ) {
+        updateDocumentProperties(id: $id, propertiesJson: $propertiesJson) {
+          ${DOCUMENT_FIELDS}
+        }
+      }`,
+      { id, propertiesJson: JSON.stringify(properties) },
+    )
+    return fromGraphqlDocument(data.updateDocumentProperties)
+  }
+
+  async deleteDocument(id: DocumentId): Promise<void> {
+    await graphqlRequest(
+      `mutation DeleteDocument($id: String!) { deleteDocument(id: $id) }`,
+      { id },
+    )
+  }
+
+  async restoreDocument(id: DocumentId): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{ restoreDocument: GraphqlDocument }>(
+      `mutation RestoreDocument($id: String!) {
+        restoreDocument(id: $id) { ${DOCUMENT_FIELDS} }
+      }`,
+      { id },
+    )
+    return fromGraphqlDocument(data.restoreDocument)
+  }
+
+  async documentActivity(id: DocumentId): Promise<DocumentActivity> {
+    const data = await graphqlRequest<{
+      documentActivity: {
+        author: { id: string; username: string | null } | null
+        authorAt: string | null
+        lastEditor: { id: string; username: string | null } | null
+        lastEditorAt: string | null
+        deletedBy: { id: string; username: string | null } | null
+        deletedAt: string | null
+      }
+    }>(
+      `query DocumentActivity($id: String!) {
+        documentActivity(id: $id) {
+          author { id username }
+          authorAt
+          lastEditor { id username }
+          lastEditorAt
+          deletedBy { id username }
+          deletedAt
+        }
+      }`,
+      { id },
+    )
+    return {
+      author: parseActivityPerson(data.documentActivity.author),
+      author_at: data.documentActivity.authorAt,
+      last_editor: parseActivityPerson(data.documentActivity.lastEditor),
+      last_editor_at: data.documentActivity.lastEditorAt,
+      deleted_by: parseActivityPerson(data.documentActivity.deletedBy),
+      deleted_at: data.documentActivity.deletedAt,
+    }
+  }
+
+  async documentEvents(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<HistoryEvent>> {
+    const data = await graphqlRequest<{
+      documentEvents: {
+        items: Array<{
+          id: string
+          actorId: string
+          createdAt: string
+          updateBase64: string
+        }>
+        nextCursor: string | null
+      }
+    }>(
+      `query DocumentEvents($id: String!, $before: String, $limit: Int) {
+        documentEvents(id: $id, before: $before, limit: $limit) {
+          items { id actorId createdAt updateBase64 }
+          nextCursor
+        }
+      }`,
+      { id, before, limit },
+    )
+    return {
+      items: data.documentEvents.items.map((event) => ({
+        id: Number(event.id),
+        actor_id: userId(event.actorId),
+        created_at: event.createdAt,
+        update_base64: event.updateBase64,
+      })),
+      next_cursor: data.documentEvents.nextCursor,
+    }
+  }
+
+  async relations(): Promise<AccessRelation[]> {
+    const data = await graphqlRequest<{ relations: GraphqlRelation[] }>(
+      `query Relations {
+        relations { subjectId objectType objectId relation }
+      }`,
+    )
+    return data.relations.map(fromGraphqlRelation)
+  }
+
+  async objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const data = await graphqlRequest<{
+      objectRelations: GraphqlRelation[]
+    }>(
+      `query ObjectRelations($objectType: String!, $objectId: String!) {
+        objectRelations(objectType: $objectType, objectId: $objectId) {
+          subjectId objectType objectId relation
+        }
+      }`,
+      { objectType, objectId },
+    )
+    const relations = data.objectRelations.map(fromGraphqlRelation)
+    cacheObjectRelations(objectType, objectId, relations)
+    return relations
+  }
+
+  async setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void> {
+    await graphqlRequest(
+      `mutation SetRelation(
+        $subjectId: String!
+        $objectType: String!
+        $objectId: String!
+        $relation: String!
+      ) {
+        setRelation(
+          subjectId: $subjectId
+          objectType: $objectType
+          objectId: $objectId
+          relation: $relation
+        )
+      }`,
+      { subjectId, objectType, objectId, relation },
+    )
+  }
+
+  async deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void> {
+    await graphqlRequest(
+      `mutation DeleteRelation(
+        $subjectId: String!
+        $objectType: String!
+        $objectId: String!
+      ) {
+        deleteRelation(
+          subjectId: $subjectId
+          objectType: $objectType
+          objectId: $objectId
+        )
+      }`,
+      { subjectId, objectType, objectId },
+    )
+  }
+
+  async userActivity(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserActivityEntry>> {
+    const data = await graphqlRequest<{
+      userActivity: {
+        items: GraphqlUserActivityEntry[]
+        nextCursor: string | null
+      }
+    }>(
+      `query UserActivity($userId: String!, $before: String, $limit: Int) {
+        userActivity(userId: $userId, before: $before, limit: $limit) {
+          items {
+            document { ${DOCUMENT_FIELDS} }
+            lastActivityAt
+            activityCount
+          }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    const page: Page<UserActivityEntry> = {
+      items: data.userActivity.items.map((entry) => ({
+        document: fromGraphqlDocument(entry.document),
+        last_activity_at: entry.lastActivityAt,
+        activity_count: entry.activityCount,
+      })),
+      next_cursor: data.userActivity.nextCursor,
+    }
+    if (before === null) cacheJson(`profileActivity:${userId}`, page)
+    return page
+  }
+
+  async userDocuments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSummary>> {
+    const data = await graphqlRequest<{
+      userDocuments: GraphqlDocumentPage
+    }>(
+      `query UserDocuments($userId: String!, $before: String, $limit: Int) {
+        userDocuments(userId: $userId, before: $before, limit: $limit) {
+          items { ${DOCUMENT_FIELDS} }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    const page = fromGraphqlPage(data.userDocuments)
+    if (before === null) cacheJson(`profileDocuments:${userId}`, page)
+    return page
+  }
+}
+
+class LocalWorkspaceSocket implements WorkspaceSocket {
+  readonly kind = 'local' as const
+
+  async listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed = false,
+  ): Promise<Page<DocumentSummary>> {
+    const allDocuments = cachedDocuments()
+    const cached = offlineDocuments(allDocuments)
+    try {
+      await seedWorkspaceCore(allDocuments, cachedRelations())
+      return await workspaceCoreDocuments(
+        compactFilter(filter),
+        before,
+        limit,
+        trashed,
+      )
+    } catch {
+      // Keep the pre-WASM fallback for browsers without WebAssembly or when
+      // the local module fails to initialize.
+      if (trashed) return { items: [], next_cursor: null }
+      const properties = compactFilter(filter)
+      let documents = cached.filter((document) =>
+        matchesFilter(document, properties),
+      )
+      documents.sort((left, right) =>
+        left.id < right.id ? 1 : left.id > right.id ? -1 : 0,
+      )
+      if (before) {
+        documents = documents.filter((document) => document.id < before)
+      }
+      const items = documents.slice(0, limit)
+      return {
+        items,
+        next_cursor:
+          documents.length > limit ? (items.at(-1)?.id ?? null) : null,
+      }
+    }
+  }
+
+  async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
+    const documents = cachedDocuments()
+    try {
+      await seedWorkspaceCore(documents, cachedRelations())
+      const document = await workspaceCoreDocument(id)
+      // The core filters its list to the offline set, but references, views,
+      // and checklist items still need metadata for cached linked documents.
+      return document ?? documents.find((entry) => entry.id === id) ?? null
+    } catch {
+      return documents.find((document) => document.id === id) ?? null
+    }
+  }
+
+  async createDocument(): Promise<DocumentSummary> {
+    throw new OfflineUnavailableError(
+      'Creating documents requires a connection.',
+    )
+  }
+
+  async updateDocumentProperties(): Promise<DocumentSummary> {
+    throw new OfflineUnavailableError(
+      'Changing structural properties requires a connection.',
+    )
+  }
+
+  async deleteDocument(): Promise<void> {
+    throw new OfflineUnavailableError(
+      'Moving documents to trash requires a connection.',
+    )
+  }
+
+  async restoreDocument(): Promise<DocumentSummary> {
+    throw new OfflineUnavailableError(
+      'Restoring documents requires a connection.',
+    )
+  }
+
+  async documentActivity(_id: DocumentId): Promise<DocumentActivity> {
+    throw new OfflineUnavailableError(
+      'Document activity is not cached offline.',
+    )
+  }
+
+  async documentEvents(
+    _id: DocumentId,
+    _before: string | null,
+    _limit: number,
+  ): Promise<Page<HistoryEvent>> {
+    throw new OfflineUnavailableError('Document history is not cached offline.')
+  }
+
+  async relations(): Promise<AccessRelation[]> {
+    const relations = cachedRelations()
+    try {
+      await seedWorkspaceCore(cachedDocuments(), relations)
+      return await workspaceCoreRelations()
+    } catch {
+      return relations
+    }
+  }
+
+  async objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const cached = readObjectRelationsCache(objectType, objectId)
+    try {
+      // Seed from the full cached relation list too: an object-specific
+      // snapshot may be missing on a client that has never opened this share
+      // dialog, while the workspace cache already knows the grants.
+      await seedWorkspaceCore(cachedDocuments(), [
+        ...cachedRelations(),
+        ...cached,
+      ])
+      const relations = await workspaceCoreRelations(null, objectType, objectId)
+      return relations.length > 0 ? relations : cached
+    } catch {
+      return cached
+    }
+  }
+
+  async setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void> {
+    updateObjectRelationsCache({
+      kind: 'set_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+      relation,
+    })
+  }
+
+  async deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void> {
+    updateObjectRelationsCache({
+      kind: 'delete_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+    })
+  }
+
+  async userActivity(
+    userId: UserId,
+    before: string | null,
+    _limit: number,
+  ): Promise<Page<UserActivityEntry>> {
+    if (before !== null) {
+      throw new OfflineUnavailableError(
+        'Older activity pages are not cached offline.',
+      )
+    }
+    const cached = readJson<Page<UserActivityEntry> | null>(
+      `profileActivity:${userId}`,
+      null,
+    )
+    if (!cached) {
+      throw new OfflineUnavailableError('This profile is not cached offline.')
+    }
+    return cached
+  }
+
+  async userDocuments(
+    userId: UserId,
+    before: string | null,
+    _limit: number,
+  ): Promise<Page<DocumentSummary>> {
+    if (before !== null) {
+      throw new OfflineUnavailableError(
+        'Older created-page lists are not cached offline.',
+      )
+    }
+    const cached = readJson<Page<DocumentSummary> | null>(
+      `profileDocuments:${userId}`,
+      null,
+    )
+    if (!cached) {
+      throw new OfflineUnavailableError('This profile is not cached offline.')
+    }
+    return cached
+  }
+}
+
+export interface WorkspaceClientOptions {
+  isOnline: () => boolean
+  onOffline?: () => void
+  onMutationRejected?: (error: unknown) => void
+}
+
+/**
+ * Chooses the remote or local adapter and falls back when a request discovers
+ * the network is gone. Callers never branch on connectivity themselves.
+ */
+export class WorkspaceClient implements WorkspaceSocket {
+  private readonly remote = new RemoteWorkspaceSocket()
+  private readonly local = new LocalWorkspaceSocket()
+  private flushing = false
+
+  constructor(private readonly options: WorkspaceClientOptions) {}
+
+  get kind(): 'remote' | 'local' {
+    return this.options.isOnline() ? 'remote' : 'local'
+  }
+
+  /**
+   * Authoritative relation snapshots are transport-level, but exposing them
+   * here keeps feature code on the workspace abstraction.
+   */
+  subscribeAccess(handler: (relations: AccessRelation[]) => void): () => void {
+    return subscribeAccessTransport(handler)
+  }
+
+  private async call<T>(
+    remote: () => Promise<T>,
+    local: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.options.isOnline()) return local()
+    try {
+      return await remote()
+    } catch (error) {
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return local()
+    }
+  }
+
+  listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed = false,
+  ): Promise<Page<DocumentSummary>> {
+    return this.call(
+      () => this.remote.listDocuments(filter, before, limit, trashed),
+      () => this.local.listDocuments(filter, before, limit, trashed),
+    )
+  }
+
+  getDocument(id: DocumentId): Promise<DocumentSummary | null> {
+    return this.call(
+      () => this.remote.getDocument(id),
+      () => this.local.getDocument(id),
+    )
+  }
+
+  createDocument(
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.createDocument(properties),
+      () => this.local.createDocument(),
+    )
+  }
+
+  updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.updateDocumentProperties(id, properties),
+      () => this.local.updateDocumentProperties(),
+    )
+  }
+
+  deleteDocument(id: DocumentId): Promise<void> {
+    return this.call(
+      () => this.remote.deleteDocument(id),
+      () => this.local.deleteDocument(),
+    )
+  }
+
+  restoreDocument(id: DocumentId): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.restoreDocument(id),
+      () => this.local.restoreDocument(),
+    )
+  }
+
+  documentActivity(id: DocumentId): Promise<DocumentActivity> {
+    return this.call(
+      () => this.remote.documentActivity(id),
+      () => this.local.documentActivity(id),
+    )
+  }
+
+  documentEvents(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<HistoryEvent>> {
+    return this.call(
+      () => this.remote.documentEvents(id, before, limit),
+      () => this.local.documentEvents(id, before, limit),
+    )
+  }
+
+  async relations(): Promise<AccessRelation[]> {
+    const relations = await this.call(
+      () => this.remote.relations(),
+      () => this.local.relations(),
+    )
+    // Pending offline grants/revokes stay visible until the server accepts
+    // them and pushes an authoritative snapshot.
+    return mergeQueuedMutations(relations)
+  }
+
+  async objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const relations = await this.call(
+      () => this.remote.objectRelations(objectType, objectId),
+      () => this.local.objectRelations(objectType, objectId),
+    )
+    return readMutations()
+      .filter(
+        (entry) =>
+          entry.mutation.object_type === objectType &&
+          entry.mutation.object_id === objectId,
+      )
+      .reduce(
+        (current, entry) => applyRelationMutation(current, entry.mutation),
+        relations,
+      )
+  }
+
+  async setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void> {
+    await this.enqueueOrSend({
+      kind: 'set_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+      relation,
+    })
+  }
+
+  async deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void> {
+    await this.enqueueOrSend({
+      kind: 'delete_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+    })
+  }
+
+  pendingMutations(): number {
+    return pendingMutationCount()
+  }
+
+  /** Replay queued relation edits in order; the server validates each one. */
+  async flushMutations(): Promise<void> {
+    if (this.flushing || !this.options.isOnline()) return
+    this.flushing = true
+    try {
+      for (const entry of readMutations()) {
+        try {
+          await this.applyRemoteMutation(entry.mutation)
+          removeMutation(entry.id)
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            return
+          }
+          // The server rejected this edit (for example the user lost admin
+          // rights). Drop it and let the caller refresh authoritative state.
+          removeMutation(entry.id)
+          this.options.onMutationRejected?.(error)
+        }
+      }
+    } finally {
+      this.flushing = false
+    }
+  }
+
+  private async enqueueOrSend(mutation: RelationMutation): Promise<void> {
+    const entry = enqueueMutation(mutation)
+    updateObjectRelationsCache(mutation)
+    if (!this.options.isOnline()) return
+    try {
+      await this.applyRemoteMutation(mutation)
+      removeMutation(entry.id)
+    } catch (error) {
+      if (isNetworkError(error)) {
+        this.options.onOffline?.()
+        return
+      }
+      removeMutation(entry.id)
+      this.options.onMutationRejected?.(error)
+      throw error
+    }
+  }
+
+  private applyRemoteMutation(mutation: RelationMutation): Promise<void> {
+    switch (mutation.kind) {
+      case 'set_relation':
+        return this.remote.setRelation(
+          mutation.subject_id,
+          mutation.object_type,
+          mutation.object_id,
+          mutation.relation,
+        )
+      case 'delete_relation':
+        return this.remote.deleteRelation(
+          mutation.subject_id,
+          mutation.object_type,
+          mutation.object_id,
+        )
+    }
+  }
+
+  userActivity(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserActivityEntry>> {
+    return this.call(
+      () => this.remote.userActivity(userId, before, limit),
+      () => this.local.userActivity(userId, before, limit),
+    )
+  }
+
+  userDocuments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSummary>> {
+    return this.call(
+      () => this.remote.userDocuments(userId, before, limit),
+      () => this.local.userDocuments(userId, before, limit),
+    )
+  }
+}

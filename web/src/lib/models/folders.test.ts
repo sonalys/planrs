@@ -1,0 +1,359 @@
+import { describe, expect, it } from 'vitest'
+import {
+  createDocumentAccessControl,
+  documentMeta,
+  filterReadableDocuments,
+} from './documentAccess'
+import {
+  buildSidebarRows,
+  resolveFolderTree,
+  flattenFolders,
+  type ResolvedFolder,
+} from './folders'
+import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from './ids'
+import type { IndexNode } from './indexTree'
+import type { AccessRelation, DocumentSummary } from './types'
+import { initWasm } from '../api/wasm'
+
+/*
+ * Requirements: the sidebar is driven by the workspace-index tree, not by
+ * listing every page. Each folder node has a filter such as
+ * `{ "folder": "<uuid-path>" }`; the client fetches active pages once and
+ * evaluates every filter locally. A page appears under every matching folder,
+ * and the sidebar deduplicates in tree order so the first match claims it.
+ * Pages that match no folder filter are orphaned and moved to the trash.
+ * Folder editor access is inherited by descendant folders and pages; readable
+ * pages only are shown.
+ */
+
+const MEMBER = userId('0190a000-0000-7000-8000-000000000401')
+const ADMIN = userId('0190a000-0000-7000-8000-000000000405')
+const PUBLIC_PAGE = documentId('0190a000-0000-7000-8000-000000000402')
+const HIDDEN_PAGE = documentId('0190a000-0000-7000-8000-000000000403')
+const NESTED_PAGE = documentId('0190a000-0000-7000-8000-000000000404')
+
+const ROOT_FOLDER = WORKSPACE_FOLDER_KEY
+const PUBLIC_FOLDER = `${ROOT_FOLDER}/0190a000-0000-7000-8000-000000000006`
+const PUBLIC_ARCHIVE_FOLDER = `${PUBLIC_FOLDER}/0190a000-0000-7000-8000-00000000000a`
+const RESTRICTED_FOLDER = `${ROOT_FOLDER}/0190a000-0000-7000-8000-000000000007`
+const RESTRICTED_CHILD_FOLDER = `${RESTRICTED_FOLDER}/0190a000-0000-7000-8000-000000000008`
+
+function page(
+  id: ReturnType<typeof documentId>,
+  title: string,
+  folder: string,
+): DocumentSummary {
+  return {
+    id,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-02T00:00:00Z',
+    deleted_at: null,
+    properties: {
+      content_type: 'page',
+      folder,
+      title,
+    },
+  }
+}
+
+const RELATIONS: AccessRelation[] = [
+  {
+    subject_id: MEMBER,
+    object_type: 'folder',
+    object_id: folderKey(PUBLIC_FOLDER),
+    relation: 'editor',
+  },
+]
+
+const TREE: IndexNode[] = [
+  {
+    name: 'Workspace',
+    icon: '🏠',
+    filter: { folder: ROOT_FOLDER },
+    children: [
+      {
+        name: 'Public',
+        icon: '🌐',
+        filter: { folder: PUBLIC_FOLDER },
+        children: [],
+      },
+      {
+        name: 'Restricted',
+        icon: '🔒',
+        filter: { folder: RESTRICTED_FOLDER },
+        children: [
+          {
+            name: 'Restricted child',
+            filter: { folder: RESTRICTED_CHILD_FOLDER },
+            children: [],
+          },
+        ],
+      },
+    ],
+  },
+]
+
+describe('resolved folder tree visibility', () => {
+  it('shows only documents the session may read', async () => {
+    await initWasm()
+    const workspacePages = [
+      page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER),
+      page(HIDDEN_PAGE, 'Hidden page', RESTRICTED_FOLDER),
+      page(NESTED_PAGE, 'Nested hidden page', RESTRICTED_CHILD_FOLDER),
+    ]
+    const control = createDocumentAccessControl(
+      'member',
+      RELATIONS,
+      workspacePages.map((entry) => documentMeta(entry.id, entry.properties)),
+    )
+    const readable = filterReadableDocuments(workspacePages, {
+      role: 'member',
+      relations: RELATIONS,
+      isGuest: false,
+      control,
+    })
+    expect(readable.map((entry) => entry.id)).toEqual([PUBLIC_PAGE])
+
+    const { folders, folderMap, resolvedPageIds } = resolveFolderTree(
+      TREE,
+      readable,
+    )
+    expect(resolvedPageIds).toEqual([PUBLIC_PAGE])
+    expect(folderMap[PUBLIC_PAGE]).toBe('0.0')
+    expect(folderMap[HIDDEN_PAGE]).toBeUndefined()
+    expect(folderMap[NESTED_PAGE]).toBeUndefined()
+
+    const publicFolder = flattenFolders(folders).find(
+      (folder) => folder.filter.folder === PUBLIC_FOLDER,
+    )
+    expect(publicFolder?.pages.map((entry) => entry.properties.title)).toEqual([
+      'Public page',
+    ])
+    const restrictedFolders = flattenFolders(folders).filter((folder) =>
+      folder.filter.folder?.startsWith(RESTRICTED_FOLDER),
+    )
+    expect(restrictedFolders).toHaveLength(2)
+    expect(restrictedFolders.flatMap((folder) => folder.pages)).toEqual([])
+  })
+
+  it('shows a direct grant even without folder access', async () => {
+    await initWasm()
+    const workspacePages = [
+      page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER),
+      page(HIDDEN_PAGE, 'Hidden page', RESTRICTED_FOLDER),
+    ]
+    const relations: AccessRelation[] = [
+      {
+        subject_id: ADMIN,
+        object_type: 'document',
+        object_id: HIDDEN_PAGE,
+        relation: 'owner',
+      },
+    ]
+    const control = createDocumentAccessControl(
+      'admin',
+      relations,
+      workspacePages.map((entry) => documentMeta(entry.id, entry.properties)),
+    )
+    const readable = filterReadableDocuments(workspacePages, {
+      role: 'admin',
+      relations,
+      isGuest: false,
+      control,
+    })
+    expect(readable.map((entry) => entry.id)).toEqual([HIDDEN_PAGE])
+  })
+
+  it('shows no documents to guests without relations', async () => {
+    const workspacePages = [page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER)]
+    const readable = filterReadableDocuments(workspacePages, {
+      role: 'member',
+      relations: [],
+      isGuest: true,
+      control: null,
+    })
+    expect(readable).toEqual([])
+    expect(resolveFolderTree(TREE, readable).resolvedPageIds).toEqual([])
+  })
+
+  it('allows folder editors to create pages in that folder and below', async () => {
+    await initWasm()
+    const control = createDocumentAccessControl('member', RELATIONS, [])
+    expect(control).not.toBeNull()
+    expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(true)
+    expect(control?.canCreateFolder(PUBLIC_ARCHIVE_FOLDER)).toBe(true)
+    expect(control?.canCreateFolder(ROOT_FOLDER)).toBe(false)
+    expect(control?.canCreateFolder(RESTRICTED_FOLDER)).toBe(false)
+
+    const rootEditor = createDocumentAccessControl(
+      'member',
+      [
+        {
+          subject_id: MEMBER,
+          object_type: 'folder',
+          object_id: folderKey(ROOT_FOLDER),
+          relation: 'editor',
+        },
+      ],
+      [],
+    )
+    expect(rootEditor?.canCreateFolder(ROOT_FOLDER)).toBe(true)
+    expect(rootEditor?.canCreateFolder(RESTRICTED_CHILD_FOLDER)).toBe(true)
+  })
+
+  it('never grants creation to viewers', async () => {
+    await initWasm()
+    const control = createDocumentAccessControl(
+      'member',
+      [
+        {
+          subject_id: MEMBER,
+          object_type: 'folder',
+          object_id: folderKey(ROOT_FOLDER),
+          relation: 'viewer',
+        },
+      ],
+      [],
+    )
+    expect(control?.canCreateFolder(ROOT_FOLDER)).toBe(false)
+    expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(false)
+  })
+})
+
+describe('sidebar folder operations', () => {
+  it.todo(
+    'creates a sub-folder and derives a unique filter key from the parent',
+  )
+  it.todo('renames a folder inline and on double-click, cancelling on blur')
+  it.todo('changes a folder icon from its context menu')
+  it.todo(
+    'drags a page onto a folder and clears filter keys that no longer apply',
+  )
+  it.todo('drags a folder onto another folder and nests its subtree and pages')
+  it.todo('drops a folder on the Pages header to move it to the top level')
+  it.todo(
+    'moves a multi-selection together and treats a folder drop into its descendant as a no-op',
+  )
+  it.todo(
+    'deletes a folder subtree, trashing pages that match no folder filter',
+  )
+  it.todo('hides Delete folder for the last root folder')
+  it.todo(
+    'writes folder changes through the index tree so other tabs update live',
+  )
+})
+
+describe('sidebar selection and bulk actions', () => {
+  it.todo(
+    'toggles with Ctrl/Cmd+click, selects a range with Shift+click, and selects all with Ctrl/Cmd+A',
+  )
+  it.todo(
+    'keeps Ctrl/Cmd+A inside the sidebar tree instead of selecting the page body',
+  )
+  it.todo(
+    'moves selected pages to Trash, deletes selected folders, duplicates the selection, or clears it',
+  )
+  it.todo(
+    'duplicates a folder subtree and pages into a sibling with a new filter key',
+  )
+  it.todo(
+    'drags multiple selected items together onto a folder or the Pages header',
+  )
+  it.todo(
+    'uses an in-app confirmation dialog instead of the native browser prompt',
+  )
+})
+
+describe('sidebar search and trash', () => {
+  it.todo(
+    'filters the page tree fuzzily by page title and folder name as you type',
+  )
+  it.todo(
+    'keeps parent folders visible and only considers pages the session can read',
+  )
+  it.todo('searches the local tree, cache, and auth model so it works offline')
+  it.todo(
+    'groups trashed pages by folder, shows the deletion time, and offers one-click restore',
+  )
+  it.todo('opens trashed pages read-only from the trash panel')
+  it.todo('permanently purges trashed pages 30 days after deletion')
+})
+
+describe('workspace shell', () => {
+  it.todo(
+    'resizes the desktop sidebar between 200 and 520 px and restores the stored width',
+  )
+  it.todo('resets the sidebar width to 260 px on double-click or Home')
+  it.todo('turns the sidebar into an off-canvas drawer below 860 px')
+  it.todo('restores the last route from localStorage and moves through history')
+  it.todo('restores a focused page section and places the caret at its end')
+  it.todo('copies a page link from the clip button')
+  it.todo(
+    'opens the Dev tools drawer with the index tree editor, orphan cleanup, inspector, subscription modes, event history, stress checks, and protocol log',
+  )
+})
+
+describe('collapsible sidebar folders', () => {
+  const childPage = page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER)
+  const rootPage = page(NESTED_PAGE, 'Root page', ROOT_FOLDER)
+  const child: ResolvedFolder = {
+    id: '0.0',
+    name: 'Public',
+    icon: '🌐',
+    depth: 1,
+    filter: { folder: PUBLIC_FOLDER },
+    pages: [childPage],
+    children: [],
+  }
+  const root: ResolvedFolder = {
+    id: '0',
+    name: 'Workspace',
+    icon: '🏠',
+    depth: 0,
+    filter: { folder: ROOT_FOLDER },
+    pages: [rootPage],
+    children: [child],
+  }
+  const labels = (rows: ReturnType<typeof buildSidebarRows>) =>
+    rows.map((row) =>
+      row.kind === 'folder'
+        ? `folder:${row.folder.name}`
+        : row.kind === 'page'
+          ? `page:${row.page.properties?.title}`
+          : `new:${row.parentId}`,
+    )
+
+  it('shows every folder and page when nothing is collapsed', () => {
+    expect(labels(buildSidebarRows([root], null))).toEqual([
+      'folder:Workspace',
+      'page:Root page',
+      'folder:Public',
+      'page:Public page',
+    ])
+  })
+
+  it('hides the pages and child folders of a collapsed folder', () => {
+    expect(
+      labels(buildSidebarRows([root], null, true, new Set(['0']))),
+    ).toEqual(['folder:Workspace'])
+  })
+
+  it('collapses a nested folder without hiding its siblings', () => {
+    expect(
+      labels(buildSidebarRows([root], null, true, new Set(['0.0']))),
+    ).toEqual(['folder:Workspace', 'page:Root page', 'folder:Public'])
+  })
+
+  it('keeps an inline new-folder form visible inside a collapsed folder', () => {
+    expect(labels(buildSidebarRows([root], '0', true, new Set(['0'])))).toEqual(
+      ['folder:Workspace', 'new:0'],
+    )
+  })
+
+  it('flags hidden rows so the sidebar can animate them closed', () => {
+    const rows = buildSidebarRows([root], null, true, new Set(['0']), true)
+    expect(
+      rows.map((row) => `${row.kind}:${row.hidden ? 'hidden' : 'shown'}`),
+    ).toEqual(['folder:shown', 'page:hidden', 'folder:hidden', 'page:hidden'])
+  })
+})

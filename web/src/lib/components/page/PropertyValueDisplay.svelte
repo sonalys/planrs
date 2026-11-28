@@ -1,0 +1,386 @@
+<script lang="ts">
+  import { tryDocumentId, tryUserId } from '../../models/ids'
+  import type { DocumentId, UserId } from '../../models/ids'
+  import { propertyLabel } from '../../models/properties'
+  import {
+    CIRCULAR_REFERENCE,
+    REDACTED_REASON,
+    REDACTED_REFERENCE,
+    referenceValueKey,
+  } from '../../models/references'
+
+  interface DocumentOption {
+    id: DocumentId
+    title: string
+  }
+
+  interface UserOption {
+    id: UserId
+    username: string
+  }
+
+  interface Props {
+    value: unknown
+    documents: DocumentOption[]
+    users?: UserOption[]
+    referenceValues?: Record<string, string>
+    onOpenDocument: (
+      id: DocumentId,
+      section?: string | null,
+      property?: string | null,
+    ) => void
+    onOpenUser?: (id: UserId) => void
+    /**
+     * Render the whole value as a reference to this page, with the value as its
+     * label. Tables use it for fields pulled from an existing page so every
+     * field looks navigable, whatever the column type. Pages created only to
+     * back a table row leave this unset and keep normal value rendering.
+     */
+    referenceTarget?: DocumentId | null
+    /** Property path shown on the reference atom; `title` covers the page. */
+    referenceProperty?: string
+    /** Hide the value entirely, for example when its source page is unreadable. */
+    redacted?: boolean
+  }
+
+  let {
+    value,
+    documents,
+    users = [],
+    referenceValues = {},
+    onOpenDocument,
+    onOpenUser,
+    referenceTarget = null,
+    referenceProperty = 'title',
+    redacted = false,
+  }: Props = $props()
+
+  let reference = $derived(redacted ? null : referenceTarget)
+
+  type PropertyType =
+    | 'string'
+    | 'url'
+    | 'reference'
+    | 'user'
+    | 'integer'
+    | 'float'
+    | 'date'
+    | 'list'
+    | 'dict'
+    | 'coordinates'
+
+  const PROPERTY_TYPES: PropertyType[] = [
+    'string',
+    'url',
+    'reference',
+    'user',
+    'integer',
+    'float',
+    'date',
+    'list',
+    'dict',
+    'coordinates',
+  ]
+
+  function entryOf(input: unknown): {
+    type: PropertyType
+    value: unknown
+    itemType: PropertyType
+  } {
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+      const record = input as Record<string, unknown>
+      if (
+        typeof record.type === 'string' &&
+        PROPERTY_TYPES.includes(record.type as PropertyType)
+      ) {
+        const itemType =
+          typeof record.item_type === 'string' &&
+          PROPERTY_TYPES.includes(record.item_type as PropertyType)
+            ? (record.item_type as PropertyType)
+            : 'string'
+        return {
+          type: record.type as PropertyType,
+          value: record.value,
+          itemType,
+        }
+      }
+    }
+    return { type: 'string', value: input, itemType: 'string' }
+  }
+
+  let entry = $derived(entryOf(value))
+
+  function documentTitle(id: DocumentId | null): string {
+    if (!id) return 'Untitled'
+    return documents.find((document) => document.id === id)?.title ?? 'Untitled'
+  }
+
+  function hasDocument(id: DocumentId): boolean {
+    return documents.some((document) => document.id === id)
+  }
+
+  function isoDate(input: unknown): string {
+    return typeof input === 'string' ? input : ''
+  }
+
+  function scalarText(type: PropertyType, input: unknown): string {
+    if (type === 'reference') {
+      const id = referenceId(input)
+      return id ? documentTitle(id) : ''
+    }
+    if (type === 'user') {
+      const id = userId(input)
+      return id ? `@${userName(id)}` : ''
+    }
+    if (type === 'coordinates') {
+      const point = input as { lat?: unknown; lng?: unknown } | null
+      return typeof point?.lat === 'number' && typeof point?.lng === 'number'
+        ? `${point.lat}, ${point.lng}`
+        : ''
+    }
+    if (type === 'date') return isoDate(input)
+    if (input === undefined || input === null) return ''
+    return typeof input === 'string' ? input : String(input)
+  }
+
+  function referenceId(input: unknown): DocumentId | null {
+    if (!input || typeof input !== 'object') return null
+    const id = (input as { $ref?: unknown }).$ref
+    return tryDocumentId(id)
+  }
+
+  function referenceSectionOf(input: unknown): string | null {
+    if (!input || typeof input !== 'object') return null
+    const section = (input as { section?: unknown }).section
+    return typeof section === 'string' && section !== '' ? section : null
+  }
+
+  function referencePropertyOf(input: unknown): string | null {
+    if (!input || typeof input !== 'object') return null
+    const property = (input as { property?: unknown }).property
+    return typeof property === 'string' && property !== '' ? property : null
+  }
+
+  function resolvedReferenceValue(input: unknown): {
+    label: string
+    redacted: boolean
+    circular: boolean
+  } {
+    const id = referenceId(input)
+    const section = referenceSectionOf(input)
+    const property = referencePropertyOf(input)
+    const resolved = id
+      ? referenceValues[referenceValueKey(id, section, property)]
+      : undefined
+    if (resolved === REDACTED_REFERENCE) {
+      return { label: REDACTED_REFERENCE, redacted: true, circular: false }
+    }
+    if (resolved === CIRCULAR_REFERENCE) {
+      return {
+        label: CIRCULAR_REFERENCE,
+        redacted: false,
+        circular: true,
+      }
+    }
+    if (resolved !== undefined && resolved !== '') {
+      return { label: resolved, redacted: false, circular: false }
+    }
+    if (!id) return { label: '', redacted: false, circular: false }
+    if (property) {
+      return {
+        label: propertyLabel(property),
+        redacted: false,
+        circular: false,
+      }
+    }
+    return { label: documentTitle(id), redacted: false, circular: false }
+  }
+
+  function userId(input: unknown): UserId | null {
+    if (!input || typeof input !== 'object') return null
+    const id = (input as { $user?: unknown }).$user
+    return tryUserId(id)
+  }
+
+  function userName(id: UserId | null): string {
+    if (!id) return ''
+    return users.find((user) => user.id === id)?.username ?? id
+  }
+
+  function urlValue(input: unknown): string {
+    return typeof input === 'string' ? input : ''
+  }
+
+  function listValues(input: unknown): unknown[] {
+    return Array.isArray(input) ? input : []
+  }
+
+  function dictValues(input: unknown): Array<[string, unknown]> {
+    return input && typeof input === 'object' && !Array.isArray(input)
+      ? Object.entries(input as Record<string, unknown>)
+      : []
+  }
+
+  function isEmpty(input: unknown): boolean {
+    if (input === undefined || input === null || input === '') return true
+    if (Array.isArray(input)) return input.length === 0
+    if (typeof input === 'object') return Object.keys(input).length === 0
+    return false
+  }
+
+  function openReference(
+    event: MouseEvent,
+    id: DocumentId,
+    section: string | null = null,
+    property: string | null = null,
+  ): void {
+    event.preventDefault()
+    event.stopPropagation()
+    if (section !== null || property !== null) {
+      onOpenDocument(id, section, property)
+      return
+    }
+    onOpenDocument(id)
+  }
+
+  function openUser(event: MouseEvent, id: UserId): void {
+    if (!onOpenUser) return
+    event.preventDefault()
+    event.stopPropagation()
+    onOpenUser(id)
+  }
+</script>
+
+{#snippet scalar(type: PropertyType, input: unknown)}
+  {#if type === 'reference'}
+    {@const id = referenceId(input)}
+    {@const section = referenceSectionOf(input)}
+    {@const property = referencePropertyOf(input)}
+    {@const resolved = resolvedReferenceValue(input)}
+    {#if input === REDACTED_REFERENCE || resolved.redacted || (id && !hasDocument(id))}
+      <span class="property-reference-redacted" title={REDACTED_REASON}>
+        {REDACTED_REFERENCE}
+      </span>
+    {:else if id && reference}
+      <span>{resolved.label}</span>
+    {:else if id}
+      <a
+        class="property-display-link"
+        href={`#/p/${id}`}
+        data-doc-ref={id}
+        data-doc-section={section ?? undefined}
+        data-doc-property={property ?? undefined}
+        title={resolved.circular ? 'This reference points back to itself.' : undefined}
+        onclick={(event) => {
+          openReference(event, id, section, property)
+        }}
+      >
+        {resolved.label}
+      </a>
+    {:else}
+      <span class="muted">—</span>
+    {/if}
+  {:else if type === 'user'}
+    {#if userId(input) === ''}
+      <span class="muted">—</span>
+    {:else if reference}
+      {@const id = userId(input)}
+      <span class="property-user" data-user-id={id ?? undefined}>
+        @{userName(id)}
+      </span>
+    {:else if onOpenUser}
+      {@const id = userId(input)}
+      <button
+        type="button"
+        class="property-user property-user-link"
+        data-user-id={id ?? undefined}
+        onclick={(event) => {
+          if (id) openUser(event, id)
+        }}
+      >
+        @{userName(id)}
+      </button>
+    {:else}
+      <span class="property-user" data-user-id={userId(input) ?? undefined}>
+        @{userName(userId(input))}
+      </span>
+    {/if}
+  {:else if type === 'url' && urlValue(input) !== ''}
+    {#if reference}
+      <span>{urlValue(input)}</span>
+    {:else}
+      <a
+        class="property-display-link"
+        href={urlValue(input)}
+        target="_blank"
+        rel="noopener noreferrer"
+        onclick={(event) => event.stopPropagation()}
+      >
+        {urlValue(input)}
+      </a>
+    {/if}
+  {:else}
+    <span class:muted={isEmpty(input)}>{scalarText(type, input) || '—'}</span>
+  {/if}
+{/snippet}
+
+{#snippet content()}
+  {#if redacted}
+    <span class="property-reference-redacted" title={REDACTED_REASON}>
+      {REDACTED_REFERENCE}
+    </span>
+  {:else if entry.type === 'list'}
+    {@const items = listValues(entry.value)}
+    {#if items.length === 0}
+      <span class="muted">Empty</span>
+    {:else}
+      <span class="property-display-list">
+        {#each items as item, index (index)}
+          <span class="property-display-chip">
+            {@render scalar(entry.itemType, item)}
+          </span>
+        {/each}
+      </span>
+    {/if}
+  {:else if entry.type === 'dict'}
+    {@const entries = dictValues(entry.value)}
+    {#if entries.length === 0}
+      <span class="muted">Empty</span>
+    {:else}
+      <span class="property-display-dict">
+        {#each entries as [key, item] (key)}
+          <span class="property-display-key">{key}</span>
+          <span>
+            {#if item && typeof item === 'object' && !Array.isArray(item) && 'type' in item}
+              {@const child = entryOf(item)}
+              {@render scalar(child.type, child.value)}
+            {:else}
+              <span>{typeof item === 'object' ? JSON.stringify(item) : String(item ?? '—')}</span>
+            {/if}
+          </span>
+        {/each}
+      </span>
+    {/if}
+  {:else}
+    {@render scalar(entry.type, entry.value)}
+  {/if}
+{/snippet}
+
+<span
+  class="property-display"
+  class:property-display-reference={reference !== null}
+>
+  {#if reference}
+    <a
+      class="property-display-link"
+      href={`#/p/${reference}`}
+      data-doc-ref={reference}
+      data-doc-property={referenceProperty}
+      onclick={(event) => openReference(event, reference)}
+    >
+      {@render content()}
+    </a>
+  {:else}
+    {@render content()}
+  {/if}
+</span>

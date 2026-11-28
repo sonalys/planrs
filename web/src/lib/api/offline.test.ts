@@ -1,0 +1,332 @@
+import { describe, expect, it } from 'vitest'
+import { indexStateWithFolder } from '../../test/crdtFixtures'
+import { documentId } from '../models/ids'
+import {
+  cacheJson,
+  cacheLocalUpdate,
+  clampOfflineDocumentLimit,
+  effectiveOfflineDocumentIds,
+  forgetDocument,
+  forgetSyncedDocument,
+  listCachedDocumentIds,
+  newUpdateKey,
+  normalizeOfflinePagePolicy,
+  pendingDocumentUpdateCount,
+  pruneOfflineDocuments,
+  pruneSyncedOfflineDocuments,
+  readCachedState,
+  readJson,
+  readOfflineDependencyIds,
+  readOfflineDocumentIds,
+  readOfflineDocumentUsage,
+  readOfflinePagePolicies,
+  readPendingUpdates,
+  readRecentOfflineDocuments,
+  removeJson,
+  removePendingUpdates,
+  resetWorkspaceCaches,
+  touchRecentDocument,
+  writeOfflineDependencyIds,
+  writeOfflineDocumentIds,
+  writeOfflinePagePolicies,
+} from './offline'
+
+/*
+ * Requirements: the app keeps an offline cache of recently opened documents.
+ * Opening a page moves it to the newest end of the rotation; the oldest pages
+ * are evicted past the configured limit (default 30). Pages with unsynced
+ * edits are never evicted. Each page can override the rotation with a policy:
+ * `auto` (rotate), `pinned` (always keep and download), or `never` (exclude and
+ * remove its cached copy once unsynced edits reach the server; structural
+ * metadata may remain when an included descendant needs it). **Settings →
+ * Offline** lists cached pages with sizes, changes the limit, removes copies,
+ * prunes pages outside the rotation, or clears the cache. Clearing resets
+ * per-page rules, keeps pages with unsynced edits, and keeps the workspace
+ * index. Incoming updates are applied to the UI first; full-state writes are
+ * coalesced in memory and flushed after a short delay or on page hide, while
+ * pending local updates are written eagerly.
+ */
+
+describe('pending document update count', () => {
+  it('counts queued updates and drops them after they are acknowledged', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000213')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const before = await pendingDocumentUpdateCount()
+    const key = newUpdateKey()
+
+    await cacheLocalUpdate(id, key, update)
+    expect(await pendingDocumentUpdateCount()).toBe(before + 1)
+
+    await removePendingUpdates(id, [key])
+    expect(await pendingDocumentUpdateCount()).toBe(before)
+  })
+})
+
+/** publishState coalesces IndexedDB writes behind a 600ms timer. */
+function waitForStateFlush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 700))
+}
+
+describe('forgetDocument', () => {
+  it('drops cached state and pending updates', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000214')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const key = newUpdateKey()
+    await cacheLocalUpdate(id, key, update)
+    await waitForStateFlush()
+    expect(await readCachedState(id)).not.toBeNull()
+    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toContain(
+      key,
+    )
+
+    await forgetDocument(id)
+
+    expect(await readCachedState(id)).toBeNull()
+    expect(await readPendingUpdates(id)).toEqual([])
+  })
+})
+
+describe('pruneOfflineDocuments', () => {
+  it('removes only documents outside the keep set', async () => {
+    const keepId = documentId('0190a000-0000-7000-8000-000000000215')
+    const staleId = documentId('0190a000-0000-7000-8000-000000000216')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(keepId, newUpdateKey(), update)
+    await cacheLocalUpdate(staleId, newUpdateKey(), update)
+    await waitForStateFlush()
+
+    const removed = await pruneOfflineDocuments(new Set([keepId]))
+
+    expect(removed).toContain(staleId)
+    expect(removed).not.toContain(keepId)
+    const cached = await listCachedDocumentIds()
+    expect(cached).toContain(keepId)
+    expect(cached).not.toContain(staleId)
+    expect(await readPendingUpdates(staleId)).toEqual([])
+  })
+})
+
+describe('offline rotation', () => {
+  it('moves a touched page to the newest end', () => {
+    const first = documentId('0190a000-0000-7000-8000-000000000217')
+    const second = documentId('0190a000-0000-7000-8000-000000000218')
+
+    const entries = touchRecentDocument(
+      [
+        { id: first, accessedAt: 1 },
+        { id: second, accessedAt: 2 },
+      ],
+      first,
+      3,
+    )
+
+    expect(entries.map((entry) => entry.id)).toEqual([second, first])
+    expect(entries.at(-1)?.accessedAt).toBe(3)
+  })
+
+  it('migrates the legacy pin list into access order', () => {
+    localStorage.clear()
+    const first = documentId('0190a000-0000-7000-8000-000000000219')
+    const second = documentId('0190a000-0000-7000-8000-00000000021a')
+    cacheJson('offlineDocuments', [first, second, 'not-a-document'])
+
+    const entries = readRecentOfflineDocuments()
+
+    expect(entries.map((entry) => entry.id)).toEqual([first, second])
+    expect(readJson('offlineDocuments', [])).toEqual([first, second])
+    expect(readJson<unknown[]>('offlineRecent', [])).toHaveLength(2)
+  })
+
+  it('clamps the rotation limit', () => {
+    expect(clampOfflineDocumentLimit(0)).toBe(1)
+    expect(clampOfflineDocumentLimit(25.9)).toBe(25)
+    expect(clampOfflineDocumentLimit('not a number')).toBe(30)
+    expect(clampOfflineDocumentLimit(10_000)).toBe(500)
+  })
+
+  it('reports state and pending update sizes per document', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000021b')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const key = newUpdateKey()
+    await cacheLocalUpdate(id, key, update)
+    await waitForStateFlush()
+
+    const usage = await readOfflineDocumentUsage()
+    const entry = usage.find((item) => item.id === id)
+
+    expect(entry?.stateBytes).toBeGreaterThan(0)
+    expect(entry?.pendingCount).toBe(1)
+    expect(entry?.pendingBytes).toBeGreaterThan(0)
+  })
+})
+
+describe('synced-only eviction', () => {
+  it('keeps documents with unsynced updates', async () => {
+    const pendingId = documentId('0190a000-0000-7000-8000-00000000021c')
+    const syncedId = documentId('0190a000-0000-7000-8000-00000000021d')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(pendingId, newUpdateKey(), update)
+    const syncedKey = newUpdateKey()
+    await cacheLocalUpdate(syncedId, syncedKey, update)
+    await removePendingUpdates(syncedId, [syncedKey])
+    await waitForStateFlush()
+
+    expect(await forgetSyncedDocument(pendingId)).toBe(false)
+    const removed = await pruneSyncedOfflineDocuments(new Set())
+    const cached = await listCachedDocumentIds()
+
+    expect(removed).toContain(syncedId)
+    expect(removed).not.toContain(pendingId)
+    expect(cached).toContain(pendingId)
+    expect(cached).not.toContain(syncedId)
+  })
+})
+
+describe('offline rotation loading', () => {
+  it('deduplicates the stored rotation and trims migrated pins', () => {
+    localStorage.clear()
+    const first = documentId('0190a000-0000-7000-8000-00000000021e')
+    const second = documentId('0190a000-0000-7000-8000-00000000021f')
+    cacheJson('offlineRecent', [
+      { id: first, accessedAt: 5 },
+      { id: first, accessedAt: 9 },
+      { id: second, accessedAt: 7 },
+    ])
+
+    expect(readRecentOfflineDocuments().map((entry) => entry.id)).toEqual([
+      second,
+      first,
+    ])
+
+    localStorage.clear()
+    cacheJson('offlineLimit', 1)
+    cacheJson('offlineDocuments', [first, second])
+
+    expect(readRecentOfflineDocuments().map((entry) => entry.id)).toEqual([
+      second,
+    ])
+  })
+})
+
+describe('offline page policies', () => {
+  it('normalizes unknown policy values to auto', () => {
+    expect(normalizeOfflinePagePolicy('pinned')).toBe('pinned')
+    expect(normalizeOfflinePagePolicy('excluded')).toBe('excluded')
+    expect(normalizeOfflinePagePolicy('auto')).toBe('auto')
+    expect(normalizeOfflinePagePolicy('nonsense')).toBe('auto')
+  })
+
+  it('stores only pinned and excluded overrides', () => {
+    localStorage.clear()
+    const pinned = documentId('0190a000-0000-7000-8000-000000000221')
+    const excluded = documentId('0190a000-0000-7000-8000-000000000222')
+    const auto = documentId('0190a000-0000-7000-8000-000000000223')
+
+    writeOfflinePagePolicies({
+      [pinned]: 'pinned',
+      [excluded]: 'excluded',
+      [auto]: 'auto',
+      'not-a-document': 'pinned',
+    })
+
+    expect(readOfflinePagePolicies()).toEqual({
+      [pinned]: 'pinned',
+      [excluded]: 'excluded',
+    })
+  })
+
+  it('distinguishes a missing offline set from a configured empty one', () => {
+    localStorage.clear()
+    const id = documentId('0190a000-0000-7000-8000-000000000224')
+
+    expect(readOfflineDocumentIds()).toBeNull()
+    writeOfflineDocumentIds([])
+    // An empty legacy pin list still means "all cached pages".
+    expect(readOfflineDocumentIds()).toBeNull()
+    writeOfflineDocumentIds([id])
+    expect(readOfflineDocumentIds()).toEqual([id])
+    // Once a rotation exists, an empty set is intentional, even when the
+    // id-only mirror is missing.
+    cacheJson('offlineRecent', [])
+    expect(readOfflineDocumentIds()).toEqual([])
+    removeJson('offlineDocuments')
+    expect(readOfflineDocumentIds()).toEqual([])
+  })
+})
+
+describe('effective offline set', () => {
+  it('adds pinned pages and drops excluded pages from a stale mirror', () => {
+    localStorage.clear()
+    const autoId = documentId('0190a000-0000-7000-8000-000000000225')
+    const pinnedId = documentId('0190a000-0000-7000-8000-000000000226')
+    const excludedId = documentId('0190a000-0000-7000-8000-000000000227')
+    cacheJson('offlineRecent', [
+      { id: autoId, accessedAt: 1 },
+      { id: excludedId, accessedAt: 2 },
+    ])
+    writeOfflinePagePolicies({
+      [pinnedId]: 'pinned',
+      [excludedId]: 'excluded',
+    })
+    writeOfflineDocumentIds([excludedId])
+
+    const ids = readOfflineDocumentIds()
+
+    expect(ids).toEqual(expect.arrayContaining([autoId, pinnedId]))
+    expect(ids).not.toContain(excludedId)
+  })
+})
+
+describe('offline dependencies', () => {
+  it('stores valid, unique linked document ids', () => {
+    localStorage.clear()
+    const first = documentId('0190a000-0000-7000-8000-00000000022b')
+    const second = documentId('0190a000-0000-7000-8000-00000000022c')
+
+    writeOfflineDependencyIds([first, 'not-a-document', second, first])
+
+    expect(readOfflineDependencyIds()).toEqual([first, second])
+  })
+})
+
+describe('effectiveOfflineDocumentIds', () => {
+  it('keeps recent pages unless excluded and always adds pinned pages', () => {
+    const autoId = documentId('0190a000-0000-7000-8000-000000000228')
+    const excludedId = documentId('0190a000-0000-7000-8000-000000000229')
+    const pinnedOnlyId = documentId('0190a000-0000-7000-8000-00000000022a')
+
+    const ids = effectiveOfflineDocumentIds(
+      [
+        { id: autoId, accessedAt: 1 },
+        { id: excludedId, accessedAt: 2 },
+      ],
+      {
+        [excludedId]: 'excluded',
+        [pinnedOnlyId]: 'pinned',
+      },
+    )
+
+    expect(ids).toEqual(expect.arrayContaining([autoId, pinnedOnlyId]))
+    expect(ids).not.toContain(excludedId)
+  })
+})
+
+describe('resetWorkspaceCaches', () => {
+  it('drops cached workspace/auth data but keeps UI preferences', async () => {
+    localStorage.clear()
+    cacheJson('documents', [{ id: 'stale' }])
+    cacheJson('session', { user_id: 'stale' })
+    cacheJson('localAuth', { username: 'stale' })
+    cacheJson('sidebarWidth', 320)
+    localStorage.setItem('planrs:route', '#/p/stale')
+
+    await resetWorkspaceCaches()
+
+    expect(readJson('documents', null)).toBeNull()
+    expect(readJson('session', null)).toBeNull()
+    expect(readJson('localAuth', null)).toBeNull()
+    expect(readJson('sidebarWidth', null)).toBe(320)
+    expect(localStorage.getItem('planrs:route')).toBeNull()
+    expect(await listCachedDocumentIds()).toEqual([])
+  })
+})

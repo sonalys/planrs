@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import SearchPicker from '../lib/SearchPicker.svelte'
-import { documentId } from '../lib/ids'
+import SearchPicker from '../lib/components/common/SearchPicker.svelte'
+import { documentId } from '../lib/models/ids'
 
 const pages = [
   { id: documentId('0190a000-0000-7000-8000-000000000101'), title: 'Roadmap' },
@@ -36,9 +36,7 @@ export const OpensAndSelectsAnOption: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search pages' }))
 
     const menu = canvas.getByRole('listbox')
     const options = within(menu).getAllByRole('option')
@@ -61,9 +59,7 @@ export const FiltersAsYouType: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search pages' }))
     await userEvent.type(
       canvas.getByRole('combobox', { name: 'Search pages' }),
       'track',
@@ -81,9 +77,7 @@ export const KeyboardSelection: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search pages' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search pages' }))
     await userEvent.type(
       canvas.getByRole('combobox', { name: 'Search pages' }),
       'launch{Enter}',

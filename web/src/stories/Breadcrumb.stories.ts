@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, screen, userEvent, within } from 'storybook/test'
-import Breadcrumb from '../lib/Breadcrumb.svelte'
-import { documentId } from '../lib/ids'
+import Breadcrumb from '../lib/components/navigation/Breadcrumb.svelte'
+import { documentId } from '../lib/models/ids'
 
 const documents = [
   {
@@ -29,7 +29,10 @@ const meta = {
         icon: '🚀',
         documents,
       },
-      { id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003', label: 'Roadmap' },
+      {
+        id: '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-000000000002/0190a000-0000-7000-8000-000000000003',
+        label: 'Roadmap',
+      },
     ],
     onselect: fn(),
     onopenpage: fn(),

@@ -1,0 +1,646 @@
+import { describe, expect, it } from 'vitest'
+import {
+  adjacentTableCell,
+  parseTableCellClipboard,
+  parseTableCellFocusKey,
+  serializeTableCellClipboard,
+  TABLE_CELL_CLIPBOARD_MIME,
+  TABLE_CELL_FOCUS_PREFIX,
+  tableCellCanWrite,
+  tableCellClipboardHtml,
+  tableCellClipboardText,
+  tableCellConfig,
+  tableCellFocusKey,
+  tableCellKey,
+  tableCellNextValue,
+  tableCellPastedValue,
+  tableCellRedacted,
+  tableCellReferenceDisplay,
+  tableCellSelectionText,
+  tableCellSourceId,
+  tableCellValueUnchanged,
+  tableDocValuesAfterSave,
+  tableOwnedPageIds,
+  tableRowBinding,
+} from './tableCells'
+import {
+  newColumnId,
+  newDocumentId,
+  newLocalRowId,
+  tryColumnId,
+  tryTableRowKey,
+} from '../models/ids'
+import type { TableColumnConfig, TableSectionConfig } from '../models/types'
+
+/*
+ * Requirements: each cell independently links the attribute it displays, so
+ * one row can surface properties from several documents. A cell linked to a
+ * page that exists on its own renders every field as a reference to that page,
+ * whatever the column type. Cells linked to pages created just to back a table
+ * row keep normal value rendering, so the column type decides how they look.
+ * Adding or first filling a draft row creates its page document, adds one
+ * property per column, and links every cell to the matching property.
+ * Clicking a reference opens the document, while clicking elsewhere in the
+ * cell does not navigate. Reference text opens the document; the chain
+ * icon re-links or unlinks the cell. Inline edits only apply when the source
+ * document is writable, and unreadable sources are redacted. Up/Down move to
+ * the cell above/below in the same column, falling back to the adjacent
+ * section at the first/last row. Shift+Enter inserts a hard break in multiline
+ * cells; plain Enter commits.
+ */
+
+function linkedTable() {
+  const column: TableColumnConfig = {
+    id: newColumnId(),
+    name: 'Owner',
+    type: 'reference',
+  }
+  const row = newDocumentId()
+  const source = newDocumentId()
+  const config: TableSectionConfig = {
+    columns: [column],
+    rows: [{ $ref: row }],
+    cells: {
+      [tableCellKey(row, column.id)]: { $ref: source, path: 'title' },
+    },
+  }
+  return { config, row, column, source }
+}
+
+describe('table cell identity', () => {
+  it('accepts document, local-row, and column UUIDs only', () => {
+    const documentRow = newDocumentId()
+    const localRow = newLocalRowId()
+    const columnId = newColumnId()
+
+    expect(tryTableRowKey(documentRow)).toBe(documentRow)
+    expect(tryTableRowKey(localRow)).toBe(localRow)
+    expect(tryTableRowKey('row-1')).toBeNull()
+    expect(tryColumnId(columnId)).toBe(columnId)
+    expect(tryColumnId('column-1')).toBeNull()
+  })
+})
+
+describe('table cell access', () => {
+  it('resolves the linked source document for a cell', () => {
+    const { config, row, column, source } = linkedTable()
+    expect(tableCellConfig(config, row, column)).toEqual({
+      $ref: source,
+      path: 'title',
+    })
+    expect(tableCellSourceId(config, row, column)).toBe(source)
+  })
+
+  it('only allows inline edits when the source document is writable', () => {
+    const { config, row, column, source } = linkedTable()
+    expect(tableCellCanWrite(config, row, column, (id) => id === source)).toBe(
+      true,
+    )
+    expect(tableCellCanWrite(config, row, column, () => false)).toBe(false)
+  })
+
+  it('redacts cells whose source document is unreadable', () => {
+    const { config, row, column, source } = linkedTable()
+    expect(
+      tableCellRedacted(config, row, column, (id) => id === source, {}),
+    ).toBe(false)
+    expect(tableCellRedacted(config, row, column, () => false, {})).toBe(true)
+    expect(
+      tableCellRedacted(config, row, column, () => true, { [source]: true }),
+    ).toBe(true)
+  })
+
+  it('collects pages created only to back table rows', () => {
+    const rowPage = newDocumentId()
+    const subscribedRowPage = newDocumentId()
+    const existingPage = newDocumentId()
+
+    expect(
+      tableOwnedPageIds(
+        [
+          { id: rowPage, properties: { table_created: true } },
+          { id: existingPage, properties: { title: 'Roadmap' } },
+        ],
+        {
+          [subscribedRowPage]: { table_created: true },
+          [existingPage]: { table_created: false },
+          'not-a-document': { table_created: true },
+        },
+      ),
+    ).toEqual(new Set([rowPage, subscribedRowPage]))
+  })
+
+  it('keeps other row cell values when a saved snapshot is partial', () => {
+    const status = { type: 'string', value: 'In review' }
+    const due = { type: 'date', value: '2026-12-01' }
+    const next = { type: 'date', value: '2026-12-05' }
+
+    expect(
+      tableDocValuesAfterSave({ Status: status, Due: due }, null, 'Due', next),
+    ).toEqual({ Status: status, Due: next })
+    expect(
+      tableDocValuesAfterSave(
+        { Status: status, Due: due },
+        { Due: next, title: 'Release' },
+        'Due',
+        next,
+      ),
+    ).toEqual({ Status: status, Due: next, title: 'Release' })
+  })
+
+  it('turns fields from existing pages into page references only', () => {
+    const { config, row, column, source } = linkedTable()
+
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
+      $ref: source,
+      path: 'title',
+    })
+
+    config.cells[tableCellKey(row, column.id)] = { $ref: source, path: 'owner' }
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
+      $ref: source,
+      path: 'owner',
+    })
+
+    config.cells[tableCellKey(row, column.id)] = { $ref: source, path: '' }
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
+      $ref: source,
+      path: 'title',
+    })
+
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set([source])),
+    ).toBeNull()
+
+    config.cells = {}
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toBeNull()
+  })
+
+  it('binds a new row page to every column property', () => {
+    const row = newDocumentId()
+    const name: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const status: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'reference',
+    }
+    const title: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Title',
+      type: 'string',
+    }
+    const summary: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Summary',
+      type: 'integer',
+    }
+    const reserved: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'parent',
+      type: 'string',
+    }
+    const blank: TableColumnConfig = {
+      id: newColumnId(),
+      name: '   ',
+      type: 'string',
+    }
+    const duplicate: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'integer',
+    }
+
+    const binding = tableRowBinding(row, [
+      name,
+      status,
+      title,
+      summary,
+      reserved,
+      blank,
+      duplicate,
+    ])
+
+    expect(binding.properties).toEqual({
+      Status: { type: 'reference', value: null },
+      Summary: { type: 'integer', value: 0 },
+    })
+    expect(binding.cells[tableCellKey(row, name.id)]).toEqual({
+      $ref: row,
+      path: 'title',
+    })
+    expect(binding.cells[tableCellKey(row, status.id)]).toEqual({
+      $ref: row,
+      path: 'Status',
+    })
+    expect(binding.cells[tableCellKey(row, title.id)]).toEqual({
+      $ref: row,
+      path: 'title',
+    })
+    expect(binding.cells[tableCellKey(row, summary.id)]).toEqual({
+      $ref: row,
+      path: 'Summary',
+    })
+    expect(binding.cells[tableCellKey(row, duplicate.id)]).toEqual({
+      $ref: row,
+      path: 'Status',
+    })
+    expect(binding.cells[tableCellKey(row, reserved.id)]).toBeUndefined()
+    expect(binding.cells[tableCellKey(row, blank.id)]).toBeUndefined()
+  })
+
+  it('detects inline cell edits that keep the same value', () => {
+    // Title columns store a plain string.
+    expect(tableCellValueUnchanged('title', 'Roadmap', null, 'Roadmap')).toBe(
+      true,
+    )
+    expect(tableCellValueUnchanged('title', 'Roadmap', null, 'Other')).toBe(
+      false,
+    )
+
+    // Typed property objects are stored whole.
+    const typed = { type: 'string', value: 'Owner' }
+    expect(tableCellValueUnchanged('owner', typed, typed, 'Owner')).toBe(true)
+    expect(
+      tableCellValueUnchanged(
+        'owner',
+        typed,
+        { type: 'string', value: 'Owner' },
+        'Owner',
+      ),
+    ).toBe(true)
+    expect(
+      tableCellValueUnchanged(
+        'owner',
+        typed,
+        { type: 'string', value: 'Other' },
+        'Other',
+      ),
+    ).toBe(false)
+
+    // Plain scalar properties use the editor scalar.
+    expect(tableCellValueUnchanged('status', 'Open', null, 'Open')).toBe(true)
+    expect(tableCellValueUnchanged('status', 'Open', null, 'Done')).toBe(false)
+    expect(tableCellNextValue('title', undefined, null, 'New')).toBe('New')
+  })
+
+  it('does not treat cells without a linked source as writable or redacted', () => {
+    const { config, row, column } = linkedTable()
+    config.cells = {}
+    expect(tableCellSourceId(config, row, column)).toBeNull()
+    expect(tableCellCanWrite(config, row, column, () => true)).toBe(false)
+    expect(tableCellRedacted(config, row, column, () => false, {})).toBe(false)
+  })
+})
+
+describe('table cell navigation', () => {
+  it('moves across columns and rows', () => {
+    const first: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Title',
+      type: 'text',
+    }
+    const second: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Owner',
+      type: 'reference',
+    }
+    const topRow = newDocumentId()
+    const bottomRow = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [first, second],
+      rows: [{ $ref: topRow }, { $ref: bottomRow }],
+      cells: {},
+    }
+
+    expect(adjacentTableCell(config, topRow, first.id, 'right')).toEqual({
+      rowRef: topRow,
+      columnId: second.id,
+    })
+    expect(adjacentTableCell(config, topRow, second.id, 'left')).toEqual({
+      rowRef: topRow,
+      columnId: first.id,
+    })
+    expect(adjacentTableCell(config, topRow, first.id, 'down')).toEqual({
+      rowRef: bottomRow,
+      columnId: first.id,
+    })
+    expect(adjacentTableCell(config, bottomRow, second.id, 'up')).toEqual({
+      rowRef: topRow,
+      columnId: second.id,
+    })
+  })
+
+  it('keys cells by row and column ids rather than their position', () => {
+    const first: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Title',
+      type: 'text',
+    }
+    const second: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'text',
+    }
+    const firstRow = newDocumentId()
+    const secondRow = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [first, second],
+      rows: [{ $ref: firstRow }, { $ref: secondRow }],
+      cells: {},
+    }
+    const originalKey = tableCellKey(firstRow, first.id)
+    const reordered: TableSectionConfig = {
+      ...config,
+      columns: [second, first],
+      rows: [{ $ref: secondRow }, { $ref: firstRow }],
+    }
+
+    expect(tableCellKey(firstRow, first.id)).toBe(originalKey)
+    expect(tableCellConfig(reordered, firstRow, first)).toBe(
+      tableCellConfig(config, firstRow, first),
+    )
+    // Navigation follows the new visual order while still returning stable ids.
+    expect(adjacentTableCell(reordered, firstRow, first.id, 'left')).toEqual({
+      rowRef: firstRow,
+      columnId: second.id,
+    })
+    expect(adjacentTableCell(reordered, firstRow, first.id, 'up')).toEqual({
+      rowRef: secondRow,
+      columnId: first.id,
+    })
+  })
+
+  it('returns null when a direction leaves the table', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'text',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: {},
+    }
+
+    expect(adjacentTableCell(config, row, column.id, 'left')).toBeNull()
+    expect(adjacentTableCell(config, row, column.id, 'right')).toBeNull()
+    expect(adjacentTableCell(config, row, column.id, 'up')).toBeNull()
+    expect(adjacentTableCell(config, row, column.id, 'down')).toBeNull()
+  })
+
+  it('ignores rows and columns that are not in the table', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'text',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: {},
+    }
+
+    expect(
+      adjacentTableCell(config, newDocumentId(), column.id, 'down'),
+    ).toBeNull()
+    expect(adjacentTableCell(config, row, newColumnId(), 'right')).toBeNull()
+  })
+})
+
+describe('table cell focus keys', () => {
+  it('round-trips a document row and column', () => {
+    const row = newDocumentId()
+    const column = newColumnId()
+    const key = tableCellFocusKey(row, column)
+
+    expect(key).toBe(`${TABLE_CELL_FOCUS_PREFIX}${row}|${column}`)
+    expect(parseTableCellFocusKey(key)).toEqual({
+      rowRef: row,
+      columnId: column,
+    })
+  })
+
+  it('round-trips local rows and rejects malformed keys', () => {
+    const localRow = newLocalRowId()
+    const column = newColumnId()
+    const documentRow = newDocumentId()
+
+    expect(parseTableCellFocusKey(tableCellFocusKey(localRow, column))).toEqual(
+      { rowRef: localRow, columnId: column },
+    )
+    expect(parseTableCellFocusKey('cell:nope|invalid')).toBeNull()
+    expect(parseTableCellFocusKey(`cell:${documentRow}`)).toBeNull()
+    expect(parseTableCellFocusKey('section-1')).toBeNull()
+  })
+})
+
+describe('table cell selection text', () => {
+  it('returns the text rendered for scalar values', () => {
+    expect(tableCellSelectionText('Roadmap')).toBe('Roadmap')
+    expect(tableCellSelectionText({ type: 'string', value: 'Roadmap' })).toBe(
+      'Roadmap',
+    )
+    expect(
+      tableCellSelectionText({ type: 'url', value: 'https://example.com' }),
+    ).toBe('https://example.com')
+    expect(tableCellSelectionText({ type: 'integer', value: 12 })).toBe('12')
+    expect(
+      tableCellSelectionText({
+        type: 'coordinates',
+        value: { lat: 1.5, lng: -2 },
+      }),
+    ).toBe('1.5, -2')
+  })
+
+  it('resolves reference, user, and date display text', () => {
+    const refId = '0190a000-0000-7000-8000-000000000001'
+    const userId = '0190a000-0000-7000-8000-000000000002'
+    expect(
+      tableCellSelectionText(
+        { type: 'reference', value: { $ref: refId } },
+        { documents: [{ id: refId, title: 'Roadmap' }] },
+      ),
+    ).toBe('Roadmap')
+    expect(
+      tableCellSelectionText(
+        { type: 'user', value: { $user: userId } },
+        { users: [{ id: userId, username: 'alice' }] },
+      ),
+    ).toBe('@alice')
+    expect(tableCellSelectionText({ type: 'date', value: '2026-11-26' })).toBe(
+      '2026-11-26',
+    )
+  })
+
+  it('declines references that are not readable and structured values', () => {
+    expect(
+      tableCellSelectionText(
+        {
+          type: 'reference',
+          value: { $ref: '0190a000-0000-7000-8000-000000000001' },
+        },
+        { documents: [] },
+      ),
+    ).toBeNull()
+    expect(
+      tableCellSelectionText({ type: 'list', value: ['one', 'two'] }),
+    ).toBeNull()
+    expect(
+      tableCellSelectionText({ type: 'dict', value: { key: 'value' } }),
+    ).toBeNull()
+  })
+})
+
+describe('table cell clipboard text', () => {
+  it('uses display text for simple values and fallbacks for structured ones', () => {
+    expect(tableCellClipboardText('Roadmap')).toBe('Roadmap')
+    expect(tableCellClipboardText({ type: 'integer', value: 12 })).toBe('12')
+    expect(
+      tableCellClipboardText({ type: 'list', value: ['one', 'two'] }),
+    ).toBe('["one","two"]')
+    expect(
+      tableCellClipboardText({ type: 'dict', value: { key: 'value' } }),
+    ).toBe('{"key":"value"}')
+  })
+
+  it('keeps references and users in the HTML flavour', () => {
+    expect(
+      tableCellClipboardHtml(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        { documents: [{ id: 'doc-1', title: 'Roadmap' }] },
+      ),
+    ).toBe(
+      '<span data-doc-ref="doc-1" data-doc-property="title" class="document-reference">Roadmap</span>',
+    )
+    expect(
+      tableCellClipboardHtml(
+        { type: 'user', value: { $user: 'user-1' } },
+        { users: [{ id: 'user-1', username: 'alice' }] },
+      ),
+    ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
+  })
+})
+
+describe('table cell clipboard value', () => {
+  const lookups = {
+    documents: [{ id: 'doc-1', title: 'Roadmap' }],
+    users: [{ id: 'user-1', username: 'alice' }],
+  }
+
+  it('round-trips typed values through the custom flavour', () => {
+    const value = { type: 'user', value: { $user: 'user-1' } }
+    const raw = serializeTableCellClipboard(value)
+
+    expect(TABLE_CELL_CLIPBOARD_MIME).toBe('application/x-planrs-property+json')
+    expect(parseTableCellClipboard(raw)).toEqual(value)
+    expect(parseTableCellClipboard('')).toBeUndefined()
+    expect(parseTableCellClipboard('{"version":0}')).toBeUndefined()
+    expect(parseTableCellClipboard('not json')).toBeUndefined()
+  })
+
+  it('keeps matching types and converts compatible ones', () => {
+    expect(
+      tableCellPastedValue(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        'reference',
+        lookups,
+      ),
+    ).toEqual({ type: 'reference', value: { $ref: 'doc-1' } })
+    expect(
+      tableCellPastedValue(
+        { type: 'reference', value: { $ref: 'doc-1' } },
+        'string',
+        lookups,
+      ),
+    ).toEqual({ type: 'string', value: 'Roadmap' })
+    expect(
+      tableCellPastedValue(
+        { type: 'user', value: { $user: 'user-1' } },
+        'string',
+        lookups,
+      ),
+    ).toEqual({ type: 'string', value: '@alice' })
+    expect(tableCellPastedValue('Roadmap', 'reference', lookups)).toEqual({
+      type: 'reference',
+      value: { $ref: 'doc-1' },
+    })
+    const documentId = newDocumentId()
+    expect(tableCellPastedValue(documentId, 'reference')).toEqual({
+      type: 'reference',
+      value: { $ref: documentId },
+    })
+    expect(tableCellPastedValue('@alice', 'user', lookups)).toEqual({
+      type: 'user',
+      value: { $user: 'user-1' },
+    })
+    expect(
+      tableCellPastedValue({ type: 'list', value: ['one', 'two'] }, 'string'),
+    ).toEqual({ type: 'string', value: '["one","two"]' })
+    expect(tableCellPastedValue('12', 'integer', lookups)).toEqual({
+      type: 'integer',
+      value: 12,
+    })
+    expect(tableCellPastedValue('2026-11-26', 'date', lookups)).toEqual({
+      type: 'date',
+      value: '2026-11-26',
+    })
+    expect(tableCellPastedValue('1.5', 'float', lookups)).toEqual({
+      type: 'float',
+      value: 1.5,
+    })
+    expect(tableCellPastedValue('1, 2', 'coordinates', lookups)).toEqual({
+      type: 'coordinates',
+      value: { lat: 1, lng: 2 },
+    })
+    expect(tableCellPastedValue('["one","two"]', 'list', lookups)).toEqual({
+      type: 'list',
+      value: ['one', 'two'],
+    })
+  })
+
+  it('refuses incompatible source and target types', () => {
+    expect(
+      tableCellPastedValue(
+        { type: 'user', value: { $user: 'user-1' } },
+        'integer',
+        lookups,
+      ),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue('not a number', 'integer', lookups),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue('missing page', 'reference', lookups),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue({ type: 'list', value: ['one'] }, 'dict', lookups),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue('javascript:alert(1)', 'url', lookups),
+    ).toBeUndefined()
+  })
+
+  it('never reinterprets user ids as document refs or vice versa', () => {
+    const userRef = newDocumentId()
+    const documentRef = newDocumentId()
+
+    expect(
+      tableCellPastedValue(
+        { type: 'user', value: { $user: userRef } },
+        'reference',
+      ),
+    ).toBeUndefined()
+    expect(
+      tableCellPastedValue(
+        { type: 'reference', value: { $ref: documentRef } },
+        'user',
+      ),
+    ).toBeUndefined()
+  })
+})
