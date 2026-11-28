@@ -1,3 +1,10 @@
+import {
+  hasTouchPreview,
+  hideTouchPreview,
+  moveTouchPreview,
+  showTouchPreview,
+} from './touchPreview'
+
 const DRAGGABLE_SELECTOR = '[draggable="true"], [data-touch-drag]'
 const INTERACTIVE_SELECTOR = 'input, textarea, select, [contenteditable="true"]'
 const CONTROL_SELECTOR = 'button, a, [role="button"], summary'
@@ -125,6 +132,7 @@ export function installTouchDrag(): () => void {
     const drag = active
     active = null
     document.body.classList.remove('touch-dragging')
+    hideTouchPreview()
     if (!drag) return
     if (drag.frame !== null) cancelAnimationFrame(drag.frame)
     drag.handle.classList.remove('touch-drag-pending')
@@ -139,6 +147,7 @@ export function installTouchDrag(): () => void {
   const hover = (drag: ActiveDrag, x: number, y: number): void => {
     drag.lastX = x
     drag.lastY = y
+    moveTouchPreview(x, y)
     let general: Element | null = null
     const element = document.elementFromPoint(x, y)
     const ownElement =
@@ -226,6 +235,17 @@ export function installTouchDrag(): () => void {
     }
     window.getSelection()?.removeAllRanges()
     handle.dispatchEvent(dragEvent('dragstart', x, y, dataTransfer))
+    if (!hasTouchPreview()) {
+      // Drag sources that do not choose a preview still get something that
+      // follows the finger instead of the browser's default ghost.
+      showTouchPreview(
+        handle.closest<HTMLElement>('tr') ??
+          handle.closest<HTMLElement>('[data-page-section]') ??
+          handle,
+        x,
+        y,
+      )
+    }
   }
 
   const onPointerDown = (event: PointerEvent): void => {

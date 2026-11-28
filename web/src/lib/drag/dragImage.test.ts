@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setDragPreview } from './dragImage'
+import { hideTouchPreview } from './touchPreview'
 
 function dragEvent(
   dataTransfer: DataTransfer | null,
@@ -34,6 +35,12 @@ function element(): HTMLElement {
 }
 
 describe('setDragPreview', () => {
+  afterEach(() => {
+    hideTouchPreview()
+    document.body.classList.remove('touch-dragging')
+    document.body.replaceChildren()
+  })
+
   it('uses the element as the preview anchored at the pointer', () => {
     const { dataTransfer, setDragImage } = transfer()
     const node = element()
@@ -52,6 +59,17 @@ describe('setDragPreview', () => {
     expect(setDragPreview(dragEvent(dataTransfer, 120, 60), row)).toBe(true)
 
     expect(setDragImage).toHaveBeenCalledWith(row, 20, 10)
+  })
+
+  it('renders a floating preview for synthetic touch drags', () => {
+    document.body.classList.add('touch-dragging')
+    const { dataTransfer, setDragImage } = transfer()
+    const node = element()
+
+    expect(setDragPreview(dragEvent(dataTransfer, 40, 30), node)).toBe(true)
+
+    expect(setDragImage).not.toHaveBeenCalled()
+    expect(document.querySelector('.touch-drag-preview')).not.toBeNull()
   })
 
   it('falls back when the browser cannot use a preview', () => {

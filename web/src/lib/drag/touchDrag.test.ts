@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installTouchDrag } from './touchDrag'
+import { hideTouchPreview } from './touchPreview'
 
 function pointerEvent(
   type: string,
@@ -26,6 +27,7 @@ describe('installTouchDrag', () => {
 
   afterEach(() => {
     for (const cleanup of cleanups.splice(0)) cleanup()
+    hideTouchPreview()
     document.body.replaceChildren()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -62,6 +64,31 @@ describe('installTouchDrag', () => {
     document.dispatchEvent(pointerEvent('pointerup', 10, 20))
 
     expect(events).toEqual(['dragstart', 'dragover', 'drop', 'dragend'])
+  })
+
+  // FR-DRAG-012
+  it('shows a floating preview that follows the touch pointer', () => {
+    const handle = document.createElement('div')
+    handle.draggable = true
+    handle.dataset.touchDrag = 'immediate'
+    document.body.append(handle)
+    const originalElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = () => document.body
+    cleanups.push(installTouchDrag())
+    cleanups.push(() => {
+      document.elementFromPoint = originalElementFromPoint
+    })
+
+    handle.dispatchEvent(pointerEvent('pointerdown', 10, 10))
+    document.dispatchEvent(pointerEvent('pointermove', 24, 36))
+
+    const preview = document.querySelector<HTMLElement>('.touch-drag-preview')
+    expect(preview).not.toBeNull()
+    expect(preview?.style.left).toBe('24px')
+    expect(preview?.style.top).toBe('36px')
+
+    document.dispatchEvent(pointerEvent('pointerup', 24, 36))
+    expect(document.querySelector('.touch-drag-preview')).toBeNull()
   })
 
   // FR-DRAG-002

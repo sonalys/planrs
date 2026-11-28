@@ -74,6 +74,8 @@ the browser's native drag and must never receive a synthetic one.
 - **FR-DRAG-010** After a completed synthetic drag, the system shall suppress
   the click that follows the gesture.
 - **FR-DRAG-011** A synthetic drag shall not drop onto the drag source itself.
+- **FR-DRAG-012** While a synthetic drag is active, the system shall render a
+  preview of the dragged surface that follows the pointer.
 
 ## Out of scope
 
@@ -88,3 +90,6 @@ the browser's native drag and must never receive a synthetic one.
   `FR-DRAG-011` — `touchDrag.test.ts`.
 - `FR-DRAG-008` — `touchDrag.test.ts` and `touchDrag.browser.test.ts`; the
   browser suite replays pointer events as real drag events.
+- `FR-DRAG-012` — `touchPreview.test.ts` covers the floating clone, its pointer
+  anchor, movement, removal, and table-row wrapper; `touchDrag.test.ts` and
+  `touchDrag.browser.test.ts` cover the preview lifecycle during a drag.
