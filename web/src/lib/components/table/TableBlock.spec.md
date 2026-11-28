@@ -50,7 +50,8 @@ therefore has to be scoped to the table where the drag started.
 
 - **FR-TABLE-001** When a writer starts dragging a table row from its gutter
   handle, the system shall drag the row itself rather than a link or button
-  inside it.
+  inside it, and shall show the row as the drag preview that follows the
+  pointer.
 - **FR-TABLE-002** While a row is dragged, the system shall show drag and drop
   feedback only in the table that contains the dragged row and only while the
   pointer is vertically inside that table; outside it the system shall not offer
@@ -75,6 +76,7 @@ therefore has to be scoped to the table where the drag started.
 
 - `FR-TABLE-001` — `TableBlock.test.ts` dispatches a drag from a nested
   draggable grip and proves the row handler receives it;
+  `dragImage.test.ts` covers anchoring the row image at the pointer;
   `PropertyValueDisplay.test.ts` covers reference and URL links opting out of
   the native drag source.
 - `FR-TABLE-002` — `PageSections.test.ts` renders two tables with the same row
