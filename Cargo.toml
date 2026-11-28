@@ -50,6 +50,9 @@ tower = { version = "0.5.3", features = ["util"] }
 futures-util = "0.3.34"
 tokio-tungstenite = "0.29.0"
 
+[profile.dev]
+debug = 1
+
 [profile.release]
 lto = "thin"
 strip = true
