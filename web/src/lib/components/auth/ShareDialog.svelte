@@ -103,7 +103,7 @@
       .map((entry) => ({
         key: `${entry.folder}|${entry.subject_id}`,
         label: subjectLabel(entry.subject_id),
-        folder: entry.folder,
+        folder: entry.folderLabel ?? 'Unknown folder',
         access: entry.relation === 'editor'
           ? shareTarget.kind === 'folder'
             ? 'Can create and edit'

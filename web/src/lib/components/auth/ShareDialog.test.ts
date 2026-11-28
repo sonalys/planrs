@@ -182,20 +182,23 @@ describe('ShareDialog', () => {
           subject_id: bob,
           relation: 'viewer',
           folder: WORKSPACE,
+          folderLabel: 'Workspace',
         },
         {
           subject_id: 'role:member',
           relation: 'editor',
           folder: PROJECTS,
+          folderLabel: 'Projects',
         },
       ],
     })
 
     expect(screen.getByText('Inherited from folders')).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
-    expect(screen.getByText(`From ${WORKSPACE}`)).toBeInTheDocument()
+    expect(screen.getByText('From Workspace')).toBeInTheDocument()
     expect(screen.getByText('Members')).toBeInTheDocument()
-    expect(screen.getByText(`From ${PROJECTS}`)).toBeInTheDocument()
+    expect(screen.getByText('From Projects')).toBeInTheDocument()
+    expect(screen.queryByText(`From ${WORKSPACE}`)).not.toBeInTheDocument()
   })
 
   it('hides inherited access overridden by a direct grant', () => {
@@ -206,6 +209,7 @@ describe('ShareDialog', () => {
           subject_id: bob,
           relation: 'editor',
           folder: WORKSPACE,
+          folderLabel: 'Workspace',
         },
       ],
     })
@@ -213,7 +217,7 @@ describe('ShareDialog', () => {
     expect(
       screen.queryByText('Inherited from folders'),
     ).not.toBeInTheDocument()
-    expect(screen.queryByText(`From ${WORKSPACE}`)).not.toBeInTheDocument()
+    expect(screen.queryByText('From Workspace')).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Role for bob' })).toHaveValue(
       'viewer',
     )
@@ -228,13 +232,14 @@ describe('ShareDialog', () => {
           subject_id: bob,
           relation: 'editor',
           folder: PARENT,
+          folderLabel: 'Parent',
         },
       ],
     })
 
     expect(screen.getByText('Inherited from folders')).toBeInTheDocument()
-    expect(screen.getByText(`From ${PARENT}`)).toBeInTheDocument()
-    const inheritedRow = screen.getByText(`From ${PARENT}`).closest('li')
+    expect(screen.getByText('From Parent')).toBeInTheDocument()
+    const inheritedRow = screen.getByText('From Parent').closest('li')
     expect(inheritedRow).not.toBeNull()
     expect(
       within(inheritedRow as HTMLElement).getByText('Can create and edit'),

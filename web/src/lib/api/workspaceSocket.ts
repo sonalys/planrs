@@ -2,6 +2,7 @@ import {
   seedWorkspaceCore,
   workspaceCoreDocument,
   workspaceCoreDocuments,
+  workspaceCoreFolderRelations,
   workspaceCoreRelations,
 } from './workspaceCore'
 import { graphqlRequest } from './graphql'
@@ -97,6 +98,7 @@ export interface WorkspaceSocket {
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
   ): Promise<AccessRelation[]>
+  folderRelations(keys: FolderKey[]): Promise<AccessRelation[]>
   setRelation(
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
@@ -108,6 +110,8 @@ export interface WorkspaceSocket {
     objectType: 'document' | 'folder',
     objectId: DocumentId | FolderKey,
   ): Promise<void>
+  /** Applies several relation edits in one request where the transport allows it. */
+  applyRelationChanges(changes: RelationMutation[]): Promise<void>
   userActivity(
     userId: UserId,
     before: string | null,
@@ -456,6 +460,29 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     return relations
   }
 
+  async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
+    if (keys.length === 0) return []
+    const data = await graphqlRequest<{
+      folderRelations: GraphqlRelation[]
+    }>(
+      `query FolderRelations($keys: [String!]!) {
+        folderRelations(keys: $keys) {
+          subjectId objectType objectId relation
+        }
+      }`,
+      { keys },
+    )
+    const relations = data.folderRelations.map(fromGraphqlRelation)
+    for (const key of keys) {
+      cacheObjectRelations(
+        'folder',
+        key,
+        relations.filter((relation) => relation.object_id === key),
+      )
+    }
+    return relations
+  }
+
   async setRelation(
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
@@ -498,6 +525,24 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
         )
       }`,
       { subjectId, objectType, objectId },
+    )
+  }
+
+  async applyRelationChanges(changes: RelationMutation[]): Promise<void> {
+    if (changes.length === 0) return
+    await graphqlRequest(
+      `mutation ApplyRelationChanges($changes: [RelationChangeInput!]!) {
+        applyRelationChanges(changes: $changes)
+      }`,
+      {
+        changes: changes.map((change) => ({
+          subjectId: change.subject_id,
+          objectType: change.object_type,
+          objectId: change.object_id,
+          relation:
+            change.kind === 'set_relation' ? change.relation : null,
+        })),
+      },
     )
   }
 
@@ -687,6 +732,23 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
+  async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
+    if (keys.length === 0) return []
+    const cached = keys.flatMap((key) =>
+      readObjectRelationsCache('folder', key),
+    )
+    try {
+      await seedWorkspaceCore(cachedDocuments(), [
+        ...cachedRelations(),
+        ...cached,
+      ])
+      const relations = await workspaceCoreFolderRelations(keys)
+      return relations.length > 0 ? relations : cached
+    } catch {
+      return cached
+    }
+  }
+
   async setRelation(
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
@@ -713,6 +775,10 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
       object_type: objectType,
       object_id: objectId,
     })
+  }
+
+  async applyRelationChanges(changes: RelationMutation[]): Promise<void> {
+    for (const change of changes) updateObjectRelationsCache(change)
   }
 
   async userActivity(
@@ -902,6 +968,24 @@ export class WorkspaceClient implements WorkspaceSocket {
       )
   }
 
+  async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
+    const relations = await this.call(
+      () => this.remote.folderRelations(keys),
+      () => this.local.folderRelations(keys),
+    )
+    return readMutations()
+      .filter(
+        (entry) =>
+          entry.mutation.object_type === 'folder' &&
+          keys.some((key) => key === entry.mutation.object_id),
+      )
+      .reduce(
+        (current, entry) =>
+          applyRelationMutation(current, entry.mutation),
+        relations,
+      )
+  }
+
   async setRelation(
     subjectId: SubjectId,
     objectType: 'document' | 'folder',
@@ -928,6 +1012,28 @@ export class WorkspaceClient implements WorkspaceSocket {
       object_type: objectType,
       object_id: objectId,
     })
+  }
+
+  async applyRelationChanges(changes: RelationMutation[]): Promise<void> {
+    if (changes.length === 0) return
+    const queueLocally = () => {
+      for (const change of changes) {
+        enqueueMutation(change)
+        updateObjectRelationsCache(change)
+      }
+    }
+    if (!this.options.isOnline()) {
+      queueLocally()
+      return
+    }
+    try {
+      await this.remote.applyRelationChanges(changes)
+      for (const change of changes) updateObjectRelationsCache(change)
+    } catch (error) {
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      queueLocally()
+    }
   }
 
   pendingMutations(): number {

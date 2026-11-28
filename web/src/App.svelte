@@ -7,7 +7,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { ApiError, api } from './lib/api/client'
-  import { graphqlMe, graphqlUsers } from './lib/api/graphql'
+  import { graphqlMe, graphqlShareUsers, graphqlUsers } from './lib/api/graphql'
   import { CHUNK_SIZE } from './lib/api/chunks'
   import {
     cacheJson,
@@ -346,6 +346,7 @@
   import {
     forgetObjectRelationsCache,
     mergeQueuedMutations,
+    type RelationMutation,
   } from './lib/api/workspaceQueue'
   import {
     isChecklistView,
@@ -629,6 +630,7 @@
     | null
   >(null)
   let dropTargetId = $state<string | null>(null)
+  let dropPosition = $state<'inside' | 'before' | 'after'>('inside')
   let treeResolving = $state(false)
   let treeError = $state('')
   let orphanStatus = $state('')
@@ -9645,13 +9647,30 @@
   function endDrag(): void {
     dragging = null
     dropTargetId = null
+    dropPosition = 'inside'
     endInternalDrag()
+  }
+
+  function dropEdgeAt(event: DragEvent): 'before' | 'inside' | 'after' {
+    const element = event.currentTarget as HTMLElement | null
+    if (!element) return 'inside'
+    const rect = element.getBoundingClientRect()
+    if (rect.height <= 0) return 'inside'
+    const ratio = (event.clientY - rect.top) / rect.height
+    if (ratio < 0.28) return 'before'
+    if (ratio > 0.72) return 'after'
+    return 'inside'
   }
 
   function dragOverFolder(event: DragEvent, folderId: string): void {
     if (!dragging) return
     event.preventDefault()
     dropTargetId = folderId
+    // Folders can be nested by dropping on the middle of a row, or reordered
+    // among siblings by dropping near its top or bottom edge. Pages always
+    // move into the folder.
+    dropPosition =
+      dragging.kind === 'folders' ? dropEdgeAt(event) : 'inside'
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 
@@ -9662,18 +9681,47 @@
     if (!dragging) return
     event.preventDefault()
     const current = dragging
+    const position = dropPosition
     endDrag()
-    if (current.kind === 'pages') {
-      void movePagesToFolder(current.ids, folder)
-    } else {
-      void moveFoldersToFolder(current.ids, folder.id)
+    if (position === 'inside') {
+      if (current.kind === 'pages') {
+        void movePagesToFolder(current.ids, folder)
+      } else {
+        void moveFoldersToFolder(current.ids, folder.id)
+      }
+      return
     }
+    if (current.kind === 'folders') {
+      void reorderFolders(current.ids, folder.id, position === 'after')
+    }
+  }
+
+  function dragOverPage(event: DragEvent, pageId: DocumentId): void {
+    if (dragging?.kind !== 'pages') return
+    event.preventDefault()
+    dropTargetId = pageId
+    dropPosition = dropEdgeAt(event) === 'after' ? 'after' : 'before'
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  }
+
+  function dropOnPage(
+    event: DragEvent,
+    pageId: DocumentId,
+    folderId: string,
+  ): void {
+    if (dragging?.kind !== 'pages') return
+    event.preventDefault()
+    const current = dragging
+    const after = dropPosition === 'after'
+    endDrag()
+    void reorderPages(current.ids, pageId, folderId, after)
   }
 
   function dragOverRoot(event: DragEvent): void {
     if (dragging?.kind !== 'folders') return
     event.preventDefault()
     dropTargetId = 'root'
+    dropPosition = 'inside'
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 
@@ -9683,6 +9731,81 @@
     const ids = [...dragging.ids]
     endDrag()
     void moveFoldersToRoot(ids)
+  }
+
+  /**
+   * Reorder folders among the siblings of the target folder. The target's
+   * current tree position decides the insertion point; a folder can never be
+   * moved into its own subtree.
+   */
+  async function reorderFolders(
+    folderIds: string[],
+    targetId: string,
+    after: boolean,
+  ): Promise<void> {
+    const ids = topLevelFolderIds(folderIds)
+    if (ids.length === 0) return
+    if (
+      ids.some(
+        (id) => targetId === id || targetId.startsWith(`${id}.`),
+      )
+    ) {
+      return
+    }
+    const visualOrder = folderOrder()
+    const ordered = [...ids].sort(
+      (left, right) =>
+        visualOrder.indexOf(left) - visualOrder.indexOf(right),
+    )
+    const tree = cloneTree(indexTree)
+    const moving = ordered
+      .map((id) => findParentNode(tree.nodes, id)?.node)
+      .filter((node): node is IndexNode => node !== undefined)
+    if (moving.length === 0) return
+    for (const id of sortPathsDescending(ordered)) {
+      removeNodeAtPath(tree.nodes, id)
+    }
+    const target = findParentNode(tree.nodes, targetId)
+    if (!target) return
+    const insert = target.index + (after ? 1 : 0)
+    target.parentArray.splice(insert, 0, ...moving)
+    await saveTree(tree)
+  }
+
+  /**
+   * Reorder pages inside a folder. Dropping a page from another folder first
+   * moves it into the target folder, then applies the manual order.
+   */
+  async function reorderPages(
+    pageIds: DocumentId[],
+    targetPageId: DocumentId,
+    folderId: string,
+    after: boolean,
+  ): Promise<void> {
+    const folder = findFolderById(pageTree, folderId)
+    if (!folder) return
+    const moved = pageIds.filter((id) => pageFolderMap[id] !== folderId)
+    if (moved.length > 0) {
+      await movePagesToFolder(moved, folder)
+    }
+    const current = findFolderById(pageTree, folderId)
+    const targetOrder = current?.pages.map((page) => page.id) ?? []
+    if (targetOrder.length === 0) return
+    if (!targetOrder.includes(targetPageId)) return
+    const moving = targetOrder.filter((id) => pageIds.includes(id))
+    const remaining = targetOrder.filter((id) => !pageIds.includes(id))
+    const targetIndex = remaining.indexOf(targetPageId)
+    if (targetIndex < 0 || moving.length === 0) return
+    const insert = targetIndex + (after ? 1 : 0)
+    const tree = cloneTree(indexTree)
+    const node = findNodeAtPath(tree.nodes, folderId)
+    if (!node) return
+    node.order = [
+      ...remaining.slice(0, insert),
+      ...moving,
+      ...remaining.slice(insert),
+    ]
+    await saveTree(tree)
   }
 
   async function refreshWorkspace(): Promise<void> {
@@ -9696,11 +9819,7 @@
   }
 
   function trashFolderLabel(key: string): string {
-    if (key === 'root' || key === '') return 'Top level'
-    const folder = findFolderByFilterKey(pageTree, key)
-    if (folder) return folder.name
-    const segment = key.split('/').pop()
-    return segment && segment !== '' ? segment : key
+    return folderDisplayName(key)
   }
 
   function clearDocumentSearch(): void {
@@ -9914,6 +10033,42 @@
       }
       usersError = isNetworkError(error)
         ? 'User management needs a connection.'
+        : errorText(error)
+    } finally {
+      usersLoading = false
+    }
+  }
+
+  /**
+   * Share dialogs are available to document owners as well as admins. The REST
+   * user list is admin-only, so owners use the authenticated GraphQL directory,
+   * which also carries the workspace role the dialog displays.
+   */
+  async function loadShareUsers(): Promise<void> {
+    if (!networkOnline) {
+      usersError = 'Sharing needs a connection.'
+      return
+    }
+    usersLoading = true
+    usersError = ''
+    try {
+      setManagedUsers(
+        isAdmin ? await api.listUsers() : await graphqlShareUsers(),
+      )
+      if (!managedUsers.some((user) => user.id === session?.user_id)) {
+        const fresh = await graphqlMe()
+        if (fresh) {
+          session = fresh
+          cacheJson('session', fresh)
+        }
+      }
+    } catch (error) {
+      if (handleUnauthorized(error)) {
+        closeShare()
+        return
+      }
+      usersError = isNetworkError(error)
+        ? 'Sharing needs a connection.'
         : errorText(error)
     } finally {
       usersLoading = false
@@ -10240,6 +10395,11 @@
     shareDraft.publish({ ...map })
   }
 
+  function folderDisplayName(key: string): string {
+    if (key === 'root' || key === '') return 'Top level'
+    return findFolderByFilterKey(pageTree, key)?.name ?? 'Unknown folder'
+  }
+
   /** Folder keys from the nearest parent up to the workspace root. */
 
   async function loadInheritedAccess(target: {
@@ -10261,18 +10421,25 @@
     }
     const chain = folderShareChain(start, includeStart)
     if (chain.length === 0) return []
-    const lists = await Promise.all(
-      chain.map(async (folder) => {
-        try {
-          return await workspace.objectRelations('folder', folder)
-        } catch {
-          return []
-        }
-      }),
-    )
+    // One request for the whole ancestor chain. The server authorizes the
+    // admin capability once and reads the relations in a single query.
+    let relations: AccessRelation[] = []
+    try {
+      relations = await workspace.folderRelations(chain)
+    } catch {
+      relations = []
+    }
+    const byFolder = new Map<string, AccessRelation[]>()
+    for (const relation of relations) {
+      if (relation.object_type !== 'folder') continue
+      const key = relation.object_id
+      const list = byFolder.get(key) ?? []
+      list.push(relation)
+      byFolder.set(key, list)
+    }
     const inherited = new Map<string, InheritedAccess>()
-    chain.forEach((folder, index) => {
-      for (const relation of lists[index] ?? []) {
+    chain.forEach((folder) => {
+      for (const relation of byFolder.get(folder) ?? []) {
         if (relation.relation === 'owner') continue
         const current = inherited.get(relation.subject_id)
         const rank = (value: string) => (value === 'editor' ? 2 : 1)
@@ -10286,6 +10453,7 @@
           subject_id: relation.subject_id,
           relation: relation.relation,
           folder,
+          folderLabel: folderDisplayName(folder),
         })
       }
     })
@@ -10310,7 +10478,7 @@
     shareOwnerId = null
     shareInherited = []
     shareDraft.publish({})
-    if (networkOnline) void loadUsers()
+    if (networkOnline) void loadShareUsers()
     if (!shareTarget || shareTarget.id !== target.id) return
     try {
       const relations = await workspace.objectRelations(
@@ -10417,6 +10585,7 @@
     shareSaving = true
     shareError = ''
     try {
+      const mutations: RelationMutation[] = []
       for (const subject of changes) {
         const subjectValue =
           subject === '*' || isRoleSubject(subject)
@@ -10425,20 +10594,37 @@
         if (!subjectValue) continue
         const relation = shareDraft.value[subject] ?? ''
         if (relation === '') {
-          await workspace.deleteRelation(subjectValue, target.kind, target.id)
-          const applied = { ...shareRelations }
-          delete applied[subject]
-          shareRelations = applied
+          mutations.push({
+            kind: 'delete_relation',
+            subject_id: subjectValue,
+            object_type: target.kind,
+            object_id: target.id,
+          })
         } else if (relation === 'viewer' || relation === 'editor') {
-          await workspace.setRelation(
-            subjectValue,
-            target.kind,
-            target.id,
+          mutations.push({
+            kind: 'set_relation',
+            subject_id: subjectValue,
+            object_type: target.kind,
+            object_id: target.id,
             relation,
-          )
-          shareRelations = { ...shareRelations, [subject]: relation }
+          })
         }
       }
+      if (mutations.length === 0) {
+        closeShare()
+        return
+      }
+      // One request for the whole dialog save; the server validates each edit.
+      await workspace.applyRelationChanges(mutations)
+      const applied = { ...shareRelations }
+      for (const mutation of mutations) {
+        if (mutation.kind === 'set_relation') {
+          applied[mutation.subject_id] = mutation.relation
+        } else {
+          delete applied[mutation.subject_id]
+        }
+      }
+      shareRelations = applied
       const pending = workspace.pendingMutations() > 0
       closeShare()
       if (pending) {
@@ -12649,6 +12835,9 @@
       devToolsOpen = false
       trashOpen = false
       contextMenu = null
+      if (selectedPageIds.length > 0 || selectedFolderIds.length > 0) {
+        clearSelection()
+      }
     }
   }}
 />
@@ -12670,6 +12859,7 @@
     {creatingPage}
     {dragging}
     {dropTargetId}
+    {dropPosition}
     {indexError}
     {indexReady}
     {isAdmin}
@@ -12702,13 +12892,16 @@
     {canCreateFolderKey}
     {canWriteReference}
     {clearDocumentSearch}
+    {clearSelection}
     {closeContextMenu}
     {createFolder}
     {displayUsername}
     {documentDisplayTitle}
     {dragOverFolder}
+    {dragOverPage}
     {dragOverRoot}
     {dropOnFolder}
+    {dropOnPage}
     {dropOnRoot}
     {endSidebarResize}
     {folderMenuVisible}
@@ -12745,7 +12938,10 @@
       type="button"
       class="sidebar-backdrop"
       aria-label="Close sidebar"
-      onclick={() => (mobileSidebarOpen = false)}
+      onclick={() => {
+        clearSelection()
+        mobileSidebarOpen = false
+      }}
     ></button>
   {/if}
 
@@ -13236,7 +13432,7 @@
     onUserChange={(id, relation) => setShareDraft(id, relation)}
     onOwnerChange={requestOwnerTransfer}
     onOpenUser={openUserProfile}
-    onReloadUsers={() => void loadUsers()}
+    onReloadUsers={() => void loadShareUsers()}
     onClose={closeShare}
     onSave={() => void saveShareChanges()}
   />

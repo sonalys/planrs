@@ -2036,6 +2036,34 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         Ok(relations.into_iter().map(api_relation).collect())
     }
 
+    async fn folder_relations(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<ApiAccessRelation>, WorkspaceError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        if keys.iter().any(|key| !valid_folder_key(key)) {
+            return Err(workspace_invalid("Invalid folder key"));
+        }
+        // Folder sharing is admin-only, so one capability check covers the
+        // whole ancestor chain.
+        if !can_manage_workspace(self.state, self.principal)
+            .await
+            .map_err(workspace_backend_error)?
+        {
+            return Err(WorkspaceError::Unauthorized);
+        }
+        let relations = self
+            .state
+            .dependencies
+            .access_repository
+            .list_object_relations_for("folder", keys)
+            .await
+            .map_err(workspace_backend_error)?;
+        Ok(relations.into_iter().map(api_relation).collect())
+    }
+
     async fn user_activity(
         &self,
         query: UserPageQuery,
@@ -2372,6 +2400,7 @@ struct GraphqlUserInfo {
 struct GraphqlDirectoryUser {
     id: String,
     username: String,
+    role: String,
 }
 
 pub struct GraphqlContext {
@@ -2485,6 +2514,7 @@ impl GraphqlQuery {
             .map(|user| GraphqlDirectoryUser {
                 id: user.id.to_string(),
                 username: user.username,
+                role: user.role,
             })
             .collect())
     }
@@ -2555,6 +2585,17 @@ impl GraphqlQuery {
     ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
         graphql_backend(context)
             .object_relations(&object_type, &object_id)
+            .await
+            .map(|relations| relations.into_iter().map(graphql_relation).collect())
+            .map_err(graphql_error)
+    }
+
+    async fn folder_relations(
+        context: &GraphqlContext,
+        keys: Vec<String>,
+    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+        graphql_backend(context)
+            .folder_relations(&keys)
             .await
             .map(|relations| relations.into_iter().map(graphql_relation).collect())
             .map_err(graphql_error)
@@ -2712,6 +2753,15 @@ fn graphql_document_id(id: &str) -> FieldResult<DocumentId> {
 
 pub struct GraphqlMutation;
 
+#[derive(juniper::GraphQLInputObject)]
+struct RelationChangeInput {
+    subject_id: String,
+    object_type: String,
+    object_id: String,
+    /// Omitted or empty removes the grant.
+    relation: Option<String>,
+}
+
 #[graphql_object]
 impl GraphqlMutation {
     async fn create_document(
@@ -2800,6 +2850,41 @@ impl GraphqlMutation {
             .map_err(graphql_error)?;
         Ok(true)
     }
+
+    async fn apply_relation_changes(
+        context: &GraphqlContext,
+        changes: Vec<RelationChangeInput>,
+    ) -> FieldResult<bool> {
+        let backend = graphql_backend(context);
+        for change in changes {
+            let subject_id = SubjectId::parse(&change.subject_id)
+                .map_err(|_| graphql_message("Invalid user id"))?;
+            match change.relation.as_deref().filter(|value| !value.is_empty()) {
+                Some(relation) => {
+                    backend
+                        .set_relation(SetRelationInput {
+                            subject_id,
+                            object_type: change.object_type,
+                            object_id: change.object_id.into(),
+                            relation: relation.to_string(),
+                        })
+                        .await
+                        .map_err(graphql_error)?;
+                }
+                None => {
+                    backend
+                        .delete_relation(DeleteRelationInput {
+                            subject_id,
+                            object_type: change.object_type,
+                            object_id: change.object_id.into(),
+                        })
+                        .await
+                        .map_err(graphql_error)?;
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 type GraphqlSchema = RootNode<GraphqlQuery, GraphqlMutation, EmptySubscription<GraphqlContext>>;
@@ -2809,6 +2894,7 @@ fn graphql_schema() -> GraphqlSchema {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GraphqlRequest {
     query: String,
     variables: Option<Value>,
@@ -5965,6 +6051,59 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn graphql_applies_relation_change_batches() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let document = state
+            .dependencies
+            .document_repository
+            .create_document(&serde_json::json!({
+                "content_type": "page",
+                "folder": WORKSPACE_FOLDER,
+                "title": "Batch shared page"
+            }))
+            .await
+            .unwrap();
+        let user_id = UserId::new();
+        let user = Some(Extension(AuthenticatedUser {
+            user_id: UserId::new(),
+            username: "alice".to_string(),
+            role: "admin".to_string(),
+        }));
+        let response = execute_graphql(
+            State(state.clone()),
+            user,
+            Json(GraphqlRequest {
+                query: format!(
+                    "mutation {{ applyRelationChanges(changes: [{{subjectId: \"{user_id}\", objectType: \"document\", objectId: \"{}\", relation: \"viewer\"}}]) }}",
+                    document.id
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["data"]["applyRelationChanges"], true);
+        assert!(
+            state
+                .dependencies
+                .access_repository
+                .get_relation(
+                    &SubjectId::user(user_id),
+                    "document",
+                    &document.id.to_string()
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
     // Requirement: create a document with properties (or no body for empty
     // properties), and change structural metadata through
     // `updateDocumentProperties`. Listing/reading is filtered to readable
@@ -8457,6 +8596,61 @@ mod tests {
                     object_id: ObjectId::folder(HIDDEN_FOLDER),
                     relation: "owner".to_string(),
                 })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let member_id = UserId::new();
+        let member = member_principal(member_id);
+        let admin = admin_principal(UserId::new());
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(member_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "viewer",
+            )
+            .await
+            .unwrap();
+
+        let admin_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &admin,
+        };
+        let relations = admin_backend
+            .folder_relations(&[WORKSPACE_FOLDER.to_string(), PROJECTS_FOLDER.to_string()])
+            .await
+            .unwrap();
+        assert!(relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(member_id)
+                && relation.object_id.as_str() == PROJECTS_FOLDER
+                && relation.relation == "viewer"
+        }));
+        assert!(relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::role("admin")
+                && relation.object_id.as_str() == WORKSPACE_FOLDER
+        }));
+
+        let member_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &member,
+        };
+        assert!(matches!(
+            member_backend
+                .folder_relations(&[WORKSPACE_FOLDER.to_string()])
+                .await,
+            Err(WorkspaceError::Unauthorized)
+        ));
+        assert!(matches!(
+            admin_backend
+                .folder_relations(&["workspace/projects".to_string()])
                 .await,
             Err(WorkspaceError::Invalid { .. })
         ));

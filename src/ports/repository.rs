@@ -31,6 +31,20 @@ pub trait AccessRepository: Sync + Send {
         object_type: &str,
         object_id: &str,
     ) -> Result<Vec<AccessRelation>, String>;
+    /// Relations for several objects of the same type. The default keeps
+    /// in-memory/test repositories simple; SQL repositories should override it
+    /// with one query so share dialogs do not fan out per ancestor folder.
+    async fn list_object_relations_for(
+        &self,
+        object_type: &str,
+        object_ids: &[String],
+    ) -> Result<Vec<AccessRelation>, String> {
+        let mut relations = Vec::new();
+        for object_id in object_ids {
+            relations.extend(self.list_object_relations(object_type, object_id).await?);
+        }
+        Ok(relations)
+    }
     async fn list_subject_relations(
         &self,
         subject_id: &SubjectId,

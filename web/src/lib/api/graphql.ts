@@ -1,6 +1,6 @@
 import { ApiError } from './client'
 import { userId } from '@/lib/models/ids'
-import type { UserDirectoryEntry, WhoAmI } from '@/lib/models/types'
+import type { UserDirectoryEntry, UserSummary, WhoAmI } from '@/lib/models/types'
 
 /** Thin client for the single server GraphQL endpoint. The WS remains the
  * real-time transport; everything transactional goes through here. */
@@ -57,5 +57,21 @@ export async function graphqlUsers(): Promise<UserDirectoryEntry[]> {
   return data.users.map((user) => ({
     id: userId(user.id),
     username: user.username,
+  }))
+}
+
+/**
+ * Workspace members for the share dialog. Unlike the admin-only REST user
+ * list, this is available to any signed-in user, so document owners can add
+ * people without workspace administration rights.
+ */
+export async function graphqlShareUsers(): Promise<UserSummary[]> {
+  const data = await graphqlRequest<{
+    users: Array<{ id: string; username: string; role: string }>
+  }>(`query ShareUsers { users { id username role } }`)
+  return data.users.map((user) => ({
+    id: userId(user.id),
+    username: user.username,
+    role: user.role,
   }))
 }

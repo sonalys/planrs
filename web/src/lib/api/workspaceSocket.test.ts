@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { documentId, userId } from '@/lib/models/ids'
+import { documentId, folderKey, userId } from '@/lib/models/ids'
 import {
   enqueueMutation,
   readMutations,
@@ -12,13 +12,17 @@ vi.mock('./workspaceCore', () => ({
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
   workspaceCoreDocuments: vi.fn(),
+  workspaceCoreFolderRelations: vi.fn(async () => []),
   workspaceCoreRelations: vi.fn(async () => []),
 }))
 
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
 import { WorkspaceClient } from './workspaceSocket'
-import { workspaceCoreRelations } from './workspaceCore'
+import {
+  workspaceCoreFolderRelations,
+  workspaceCoreRelations,
+} from './workspaceCore'
 
 /*
  * Requirements: `WorkspaceClient` posts GraphQL to `/api/graphql` online and
@@ -42,6 +46,8 @@ const member = userId('0190a000-0000-7000-8000-000000000702')
 beforeEach(() => {
   localStorage.clear()
   vi.mocked(graphqlRequest).mockReset()
+  vi.mocked(workspaceCoreFolderRelations).mockReset()
+  vi.mocked(workspaceCoreFolderRelations).mockResolvedValue([])
   vi.mocked(workspaceCoreRelations).mockReset()
   vi.mocked(workspaceCoreRelations).mockResolvedValue([])
 })
@@ -109,6 +115,70 @@ describe('WorkspaceClient object relations', () => {
     })
 
     expect(readObjectRelationsCache('document', doc)).toEqual([])
+  })
+
+  it('reads an inherited folder chain in one request and caches each folder', async () => {
+    const root = folderKey('0190a000-0000-7000-8000-000000000721')
+    const child = folderKey(
+      '0190a000-0000-7000-8000-000000000721/0190a000-0000-7000-8000-000000000722',
+    )
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      folderRelations: [
+        {
+          subjectId: member,
+          objectType: 'folder',
+          objectId: root,
+          relation: 'viewer',
+        },
+        {
+          subjectId: member,
+          objectType: 'folder',
+          objectId: child,
+          relation: 'editor',
+        },
+      ],
+    })
+    const client = new WorkspaceClient({ isOnline: () => true })
+
+    await expect(client.folderRelations([root, child])).resolves.toHaveLength(2)
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readObjectRelationsCache('folder', child)).toEqual([
+      {
+        subject_id: member,
+        object_type: 'folder',
+        object_id: child,
+        relation: 'editor',
+      },
+    ])
+    expect(readObjectRelationsCache('folder', root)).toEqual([
+      {
+        subject_id: member,
+        object_type: 'folder',
+        object_id: root,
+        relation: 'viewer',
+      },
+    ])
+  })
+
+  it('falls back to cached folder relations offline', async () => {
+    const root = folderKey('0190a000-0000-7000-8000-000000000723')
+    const relation = {
+      subject_id: member,
+      object_type: 'folder' as const,
+      object_id: root,
+      relation: 'viewer' as const,
+    }
+    updateObjectRelationsCache({
+      kind: 'set_relation',
+      subject_id: member,
+      object_type: 'folder',
+      object_id: root,
+      relation: 'viewer',
+    })
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    await expect(client.folderRelations([root])).resolves.toEqual([relation])
+    expect(graphqlRequest).not.toHaveBeenCalled()
   })
 })
 
@@ -180,5 +250,53 @@ describe('WorkspaceClient relation outbox', () => {
     expect(offline).toHaveBeenCalledTimes(1)
     expect(rejected).not.toHaveBeenCalled()
     expect(readMutations()).toHaveLength(1)
+  })
+
+  it('saves a batch of relation edits in one request', async () => {
+    const client = new WorkspaceClient({ isOnline: () => true })
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      applyRelationChanges: true,
+    })
+
+    await client.applyRelationChanges([
+      {
+        kind: 'set_relation',
+        subject_id: member,
+        object_type: 'document',
+        object_id: doc,
+        relation: 'editor',
+      },
+      {
+        kind: 'delete_relation',
+        subject_id: userId('0190a000-0000-7000-8000-000000000703'),
+        object_type: 'document',
+        object_id: doc,
+      },
+    ])
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readMutations()).toEqual([])
+  })
+
+  it('queues every relation edit when the batch runs offline', async () => {
+    const client = new WorkspaceClient({ isOnline: () => false })
+    await client.applyRelationChanges([
+      {
+        kind: 'set_relation',
+        subject_id: member,
+        object_type: 'document',
+        object_id: doc,
+        relation: 'viewer',
+      },
+      {
+        kind: 'delete_relation',
+        subject_id: userId('0190a000-0000-7000-8000-000000000704'),
+        object_type: 'document',
+        object_id: doc,
+      },
+    ])
+
+    expect(graphqlRequest).not.toHaveBeenCalled()
+    expect(readMutations()).toHaveLength(2)
   })
 })

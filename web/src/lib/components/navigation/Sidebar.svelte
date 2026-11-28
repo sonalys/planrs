@@ -33,6 +33,7 @@
     collapsedFolderIds: string[]
     dragging: DragState
     dropTargetId: string | null
+    dropPosition: 'inside' | 'before' | 'after'
     indexError: string
     indexReady: boolean
     isAdmin: boolean
@@ -68,13 +69,20 @@
       parentId?: DocumentId,
     ) => boolean
     clearDocumentSearch: () => void
+    clearSelection: () => void
     closeContextMenu: () => void
     createFolder: (parentId: string, draftName: string) => Promise<void>
     displayUsername: () => string
     documentDisplayTitle: (document: DocumentSummary) => string
     dragOverFolder: (event: DragEvent, folderId: string) => void
+    dragOverPage: (event: DragEvent, pageId: DocumentId) => void
     dragOverRoot: (event: DragEvent) => void
     dropOnFolder: (event: DragEvent, folder: ResolvedFolder) => void
+    dropOnPage: (
+      event: DragEvent,
+      pageId: DocumentId,
+      folderId: string,
+    ) => void
     dropOnRoot: (event: DragEvent) => void
     endSidebarResize: (event: PointerEvent) => void
     folderMenuVisible: (folder: ResolvedFolder) => boolean
@@ -127,6 +135,7 @@
     collapsedFolderIds,
     dragging,
     dropTargetId,
+    dropPosition,
     indexError,
     indexReady,
     isAdmin,
@@ -159,13 +168,16 @@
     canCreateFolderKey,
     canWriteReference,
     clearDocumentSearch,
+    clearSelection,
     closeContextMenu,
     createFolder,
     displayUsername,
     documentDisplayTitle,
     dragOverFolder,
+    dragOverPage,
     dragOverRoot,
     dropOnFolder,
+    dropOnPage,
     dropOnRoot,
     endSidebarResize,
     folderMenuVisible,
@@ -210,16 +222,43 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated selection clearing for the whole sidebar) -->
 <aside
   id="primary-sidebar"
   class="sidebar"
   class:mobile-open={mobileSidebarOpen}
+  tabindex="-1"
+  aria-label="Sidebar"
+  onkeydown={(event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    event.preventDefault()
+    clearSelection()
+  }}
+  onfocusout={(event) => {
+    const next = event.relatedTarget
+    if (next instanceof Node && event.currentTarget.contains(next)) return
+    // Menus and dialogs are rendered outside the sidebar but act on its
+    // selection, so moving focus there must not collapse the selection.
+    if (
+      next instanceof Element &&
+      (next.closest('[role="menu"]') ||
+        next.closest('[role="dialog"]') ||
+        next.closest('[role="toolbar"]') ||
+        next.closest('.context-menu'))
+    ) {
+      return
+    }
+    clearSelection()
+  }}
 >
   <button
     type="button"
     class="sidebar-mobile-close"
     aria-label="Close sidebar"
-    onclick={() => (mobileSidebarOpen = false)}
+    onclick={() => {
+      clearSelection()
+      mobileSidebarOpen = false
+    }}
   >
     <Icon name="close" />
   </button>
@@ -339,7 +378,12 @@
             {:else}
               <div
                 class="folder-row"
-                class:drop-target={dropTargetId === row.folder.id}
+                class:drop-target={dropTargetId === row.folder.id &&
+                  dropPosition === 'inside'}
+                class:drop-before={dropTargetId === row.folder.id &&
+                  dropPosition === 'before'}
+                class:drop-after={dropTargetId === row.folder.id &&
+                  dropPosition === 'after'}
                 class:selected-folder={row.folder.id === selectedFolderId}
                 class:checked={selectedFolderIds.includes(row.folder.id)}
                 class:dragging={dragging?.kind === 'folders' &&
@@ -470,6 +514,10 @@
                 class:checked={selectedPageIds.includes(row.page.id)}
                 class:dragging={dragging?.kind === 'pages' &&
                   dragging.ids.includes(row.page.id)}
+                class:drop-before={dropTargetId === row.page.id &&
+                  dropPosition === 'before'}
+                class:drop-after={dropTargetId === row.page.id &&
+                  dropPosition === 'after'}
               >
                 <button
                   class="page-list-item"
@@ -478,6 +526,10 @@
                     (!!session && canWriteReference(row.page.id))}
                   ondragstart={(event) =>
                     beginPageDrag(event, row.page.id)}
+                  ondragover={(event) =>
+                    dragOverPage(event, row.page.id)}
+                  ondrop={(event) =>
+                    dropOnPage(event, row.page.id, row.folderId)}
                   ondblclick={() => {
                     if (isAdmin || canWriteReference(row.page.id)) {
                       startPageRename(row.page.id)

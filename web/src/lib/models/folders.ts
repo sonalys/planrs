@@ -92,10 +92,17 @@ function resolveFolderNodes(
       seen.add(page.id)
       folderMap[page.id] = id
     }
-    pages.sort(
-      (left, right) =>
-        Date.parse(right.updated_at) - Date.parse(left.updated_at),
-    )
+    pages.sort((left, right) => {
+      const order = node.order ?? []
+      const leftIndex = order.indexOf(left.id)
+      const rightIndex = order.indexOf(right.id)
+      if (leftIndex !== -1 || rightIndex !== -1) {
+        if (leftIndex === -1) return 1
+        if (rightIndex === -1) return -1
+        return leftIndex - rightIndex
+      }
+      return Date.parse(right.updated_at) - Date.parse(left.updated_at)
+    })
     const children = resolveFolderNodes(
       node.children ?? [],
       `${id}.`,
