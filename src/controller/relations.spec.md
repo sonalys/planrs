@@ -1,0 +1,96 @@
+# GraphQL Relation Specification
+
+Status: implemented (2026-11-28)
+
+This specification covers the server-side relation API used by the share dialog
+and the authenticated member directory. It is implemented in
+`src/controller/router.rs`, `src/ports/repository.rs`, and the Postgres/In-memory
+access repositories.
+
+## Authorization model
+
+- **FR-GRAPHQL-001** Folder sharing shall require workspace-administrator
+  capability.
+- **FR-GRAPHQL-002** Document sharing shall require workspace-administrator
+  capability or direct document ownership.
+- **FR-GRAPHQL-003** The server shall enforce authorization on every query and
+  mutation; client-side gating is additional only.
+- **FR-GRAPHQL-004** Document owners shall not be able to remove or demote the
+  owner relation; they transfer ownership instead.
+- **FR-GRAPHQL-005** Folder keys shall be UUID paths; legacy or malformed keys
+  shall be rejected for relation mutations and folder-chain reads.
+
+## Queries
+
+### `objectRelations(objectType, objectId)`
+
+- **FR-GRAPHQL-010** The query shall return the direct relation rows for one
+  document or folder.
+- **FR-GRAPHQL-011** The query shall authorize using the same admin/owner rules
+  as the corresponding mutation.
+
+### `folderRelations(keys: [String!]!)`
+
+- **FR-GRAPHQL-020** The query shall return the relation rows for every supplied
+  folder key.
+- **FR-GRAPHQL-021** The query shall validate every key before reading.
+- **FR-GRAPHQL-022** The query shall perform one capability check for the whole
+  chain because folder sharing is admin-only.
+- **FR-GRAPHQL-023** The query shall read all requested folders in one
+  repository call.
+- **FR-GRAPHQL-024** The Postgres repository shall implement the read as one
+  `object_type = $1 AND object_id = ANY($2)` query.
+- **FR-GRAPHQL-025** An empty key list shall return an empty relation list.
+- **FR-GRAPHQL-026** A non-admin caller shall receive `Unauthorized`; a
+  malformed key shall receive an invalid-input error.
+
+### `users`
+
+- **FR-GRAPHQL-030** The query shall remain available to any authenticated user.
+- **FR-GRAPHQL-031** The query shall return `id`, `username`, and `role`.
+- **FR-GRAPHQL-032** The directory shall contain workspace members and admins,
+  matching the existing share-directory filter.
+- **FR-GRAPHQL-033** Existing clients that select only `id` and `username` shall
+  remain compatible.
+
+## Mutations
+
+### `setRelation` / `deleteRelation`
+
+- **FR-GRAPHQL-040** Single mutations shall remain supported for owner transfer
+  and other single-edit callers.
+- **FR-GRAPHQL-041** Each mutation shall validate the subject, object type,
+  object id, and relation value before writing.
+- **FR-GRAPHQL-042** Each accepted change shall publish the affected subject's
+  new effective relations.
+
+### `applyRelationChanges(changes: [RelationChangeInput!]!)`
+
+- **FR-GRAPHQL-050** The mutation shall apply a list of relation edits in one
+  GraphQL request.
+- **FR-GRAPHQL-051** Each edit shall identify subject, object type, object id,
+  and an optional relation.
+- **FR-GRAPHQL-052** A missing or empty relation shall delete the grant.
+- **FR-GRAPHQL-053** A present relation shall follow the same validation and
+  ownership rules as `setRelation`.
+- **FR-GRAPHQL-054** Each edit shall be authorized independently before it is
+  written.
+- **FR-GRAPHQL-055** The mutation shall return `true` after all edits are
+  accepted.
+- **FR-GRAPHQL-056** An invalid or unauthorized edit shall stop processing and
+  return a GraphQL error. The batch is not a single database transaction;
+  earlier edits may already be persisted.
+
+## Request handling
+
+- **FR-GRAPHQL-060** The HTTP GraphQL request body shall accept camelCase
+  `operationName` as well as the existing snake_case form.
+
+## Acceptance criteria
+
+- `src/controller/router.rs` tests cover folder-chain authorization, malformed
+  keys, batched relation changes, owner protection, and GraphQL relation
+  queries.
+- `src/adapters/postgres.rs` implements the single-query folder-chain read.
+- `crates/planrs-local-graphql/src/lib.rs` mirrors `folderRelations` for the
+  offline transport.

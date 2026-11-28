@@ -162,3 +162,10 @@ README:
 - [Seed pages](src/lib/components/page/seedPages.test.ts) — the demo workspace content.
 - [CRDT conflicts](src/lib/api/crdtConflict.test.ts) — concurrent edits through the
   WASM document API.
+
+Co-located specifications carry the functional requirements in requirement-ID
+form: [share dialog](src/lib/components/auth/ShareDialog.spec.md),
+[sidebar](src/lib/components/navigation/Sidebar.spec.md),
+[relation transport](src/lib/api/workspaceSocket.spec.md), and
+[workspace index ordering](src/lib/models/indexTree.spec.md). The server
+contract is in [GraphQL relations](../src/controller/relations.spec.md).

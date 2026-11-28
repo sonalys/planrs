@@ -1,0 +1,119 @@
+# Sidebar Specification
+
+Status: implemented (2026-11-28)
+
+This specification covers sidebar selection, drag-and-drop movement, manual
+ordering, and the empty-folder row layout. It is implemented by
+`Sidebar.svelte`, the sidebar orchestration in `App.svelte`, and the ordering
+model in `web/src/lib/models/indexTree.spec.md`.
+
+## Actors
+
+- **Admin** — may drag folders, pages, and reorder them.
+- **Member** — may drag pages they can write.
+- **Guest** — may select and navigate but not drag.
+
+## Functional requirements
+
+### Selection
+
+- **FR-SIDEBAR-001** A plain click on a page or folder shall navigate to that
+  entry and clear multi-selection.
+- **FR-SIDEBAR-002** Ctrl/Cmd-click shall toggle the clicked entry in the
+  current multi-selection.
+- **FR-SIDEBAR-003** Shift-click shall select the contiguous range from the
+  previous anchor to the clicked entry.
+- **FR-SIDEBAR-004** Ctrl/Cmd+A inside the page list shall select every visible
+  page and every visible folder.
+- **FR-SIDEBAR-005** Starting a drag on an unselected entry shall select that
+  entry first; starting a drag on a selected entry shall drag the whole
+  selection.
+- **FR-SIDEBAR-006** The selection toolbar shall remain available while the
+  toolbar itself has focus.
+
+### Exiting multi-selection
+
+- **FR-SIDEBAR-010** Pressing Escape while the sidebar has focus shall clear
+  multi-selection.
+- **FR-SIDEBAR-011** Pressing Escape elsewhere in the application shall clear a
+  sidebar multi-selection after higher-priority overlays have handled Escape.
+- **FR-SIDEBAR-012** When focus leaves the sidebar, the system shall clear
+  multi-selection.
+- **FR-SIDEBAR-013** Moving focus into a context menu, dialog, or the selection
+  toolbar shall **not** clear selection, because those surfaces act on it.
+- **FR-SIDEBAR-014** Closing the mobile sidebar through its close button or
+  backdrop shall clear multi-selection.
+
+### Drag movement
+
+- **FR-SIDEBAR-020** Dragging a page onto the middle of a folder row shall move
+  the page into that folder.
+- **FR-SIDEBAR-021** Dragging a folder onto the middle of another folder row
+  shall nest the folder under the target and append it as the last child.
+- **FR-SIDEBAR-022** Dragging folders onto the Pages header shall move them to
+  the top level.
+- **FR-SIDEBAR-023** A folder shall never be moved into itself or one of its
+  descendants.
+- **FR-SIDEBAR-024** Dragging pages onto a page shall move them before or after
+  the target page according to the pointer position.
+- **FR-SIDEBAR-025** Dragging pages onto a page in another folder shall first
+  move them into that folder, then insert them at the requested position.
+- **FR-SIDEBAR-026** Dropping a group onto one of its own members shall be a
+  no-op.
+- **FR-SIDEBAR-027** A page dropped on one of its own position neighbours shall
+  be a no-op.
+
+### Reordering folders
+
+- **FR-SIDEBAR-030** Dragging a folder near the top edge of a folder row shall
+  insert the dragged folder before the target among its siblings.
+- **FR-SIDEBAR-031** Dragging a folder near the bottom edge of a folder row
+  shall insert the dragged folder after the target among its siblings.
+- **FR-SIDEBAR-032** Dragging the middle of a folder row shall nest rather than
+  reorder.
+- **FR-SIDEBAR-033** Multi-folder drags shall preserve the folders' current
+  visual order.
+- **FR-SIDEBAR-034** Folder order shall be persisted by the workspace-index
+  `nodes`/`children` array order.
+
+### Reordering pages
+
+- **FR-SIDEBAR-040** Dragging a page near the top of another page row shall
+  insert it before that page.
+- **FR-SIDEBAR-041** Dragging a page near the bottom of another page row shall
+  insert it after that page.
+- **FR-SIDEBAR-042** Page order shall be persisted on the matching index node's
+  `order` array.
+- **FR-SIDEBAR-043** Pages listed in `order` shall render in that order; pages
+  not listed shall follow in descending `updated_at` order.
+- **FR-SIDEBAR-044** Changing page order shall be treated as a tree structure
+  change and shall re-resolve the sidebar.
+
+### Drop feedback
+
+- **FR-SIDEBAR-050** While a folder or page can be inserted before a row, the
+  row shall show a horizontal insertion line above it.
+- **FR-SIDEBAR-051** While a folder or page can be inserted after a row, the
+  row shall show a horizontal insertion line below it.
+- **FR-SIDEBAR-052** While an entry can be dropped inside a folder, the folder
+  row shall show the existing accent highlight.
+- **FR-SIDEBAR-053** Drop feedback shall clear when the drag ends, is cancelled,
+  or dropped.
+
+### Row layout
+
+- **FR-SIDEBAR-060** The collapse button and the empty-folder spacer shall use
+  the same display, flex basis, width, minimum width, and height.
+- **FR-SIDEBAR-061** A folder with no visible pages or children shall reserve
+  the collapse-control width so its icon and title stay horizontally aligned
+  with folders that have a collapse chevron.
+
+## Acceptance criteria
+
+- `web/src/lib/models/indexTree.test.ts` covers `order` parsing, validation, and
+  structural comparison.
+- `web/src/lib/models/folders.test.ts` covers manual page ordering before
+  recency and appending unlisted pages.
+- Sidebar selection and drag requirements are exercised through the sidebar
+  orchestration in `App.svelte` and the folder tree tests; browser-only pointer
+  behavior remains covered by the existing browser test suite.
