@@ -17,3 +17,21 @@ export function arrangeMoveOffset(event: KeyboardEvent): -1 | 1 | null {
   if (event.key === 'ArrowDown') return 1
   return null
 }
+
+/** Pick the drop slot whose center is nearest to `y`, ignoring X entirely. */
+export function nearestDropCenter(
+  centers: readonly number[],
+  y: number,
+): number {
+  if (centers.length === 0) return 0
+  let nearest = 0
+  let nearestDistance = Number.POSITIVE_INFINITY
+  centers.forEach((center, index) => {
+    const distance = Math.abs(y - center)
+    if (distance < nearestDistance) {
+      nearestDistance = distance
+      nearest = index
+    }
+  })
+  return nearest
+}

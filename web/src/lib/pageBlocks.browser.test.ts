@@ -33,6 +33,71 @@ describe('Page block rails', () => {
     pageElement.remove()
   })
 
+  it('extends arrange dropzones and delete actions to the page edges', async () => {
+    await page.viewport(1024, 768)
+    const pageElement = document.createElement('div')
+    pageElement.className = 'page reordering'
+    pageElement.style.width = '640px'
+    const block = document.createElement('div')
+    block.className = 'page-block'
+    const content = document.createElement('div')
+    content.className = 'page-block-content'
+    content.style.height = '40px'
+    const frame = document.createElement('div')
+    frame.className = 'page-block-arrange-frame'
+    const rail = document.createElement('div')
+    rail.className = 'page-block-rail-right'
+    const remove = document.createElement('button')
+    remove.className = 'page-block-arrange-delete'
+    rail.append(remove)
+    block.append(content, frame, rail)
+    const dropzone = document.createElement('div')
+    dropzone.className = 'page-section-dropzone available'
+    pageElement.append(block, dropzone)
+    document.body.append(pageElement)
+
+    expect(rect(dropzone).left).toBeLessThanOrEqual(rect(pageElement).left + 1)
+    expect(rect(dropzone).right).toBeGreaterThanOrEqual(
+      rect(pageElement).right - 1,
+    )
+    expect(getComputedStyle(dropzone).height).toBe('16px')
+    expect(rect(frame).left).toBeLessThanOrEqual(rect(pageElement).left + 1)
+    expect(rect(frame).right).toBeGreaterThanOrEqual(rect(pageElement).right - 1)
+    expect(rect(remove).left).toBeGreaterThanOrEqual(rect(block).right)
+    expect(rect(frame).top).toBeLessThanOrEqual(rect(remove).top)
+    expect(rect(frame).bottom).toBeGreaterThanOrEqual(rect(remove).bottom)
+    expect(rect(remove).top - rect(frame).top).toBeLessThan(
+      rect(frame).bottom - rect(remove).bottom,
+    )
+
+    pageElement.remove()
+  })
+
+  it('keeps drop slots the same size when they become active', async () => {
+    const pageElement = document.createElement('div')
+    pageElement.className = 'page reordering'
+    const idleZone = document.createElement('div')
+    idleZone.className = 'page-section-dropzone available'
+    const activeZone = document.createElement('div')
+    activeZone.className = 'page-section-dropzone available active'
+    pageElement.append(idleZone, activeZone)
+    const idleSlot = document.createElement('div')
+    idleSlot.className = 'check-slot available'
+    const activeSlot = document.createElement('div')
+    activeSlot.className = 'check-slot available active'
+    pageElement.append(idleSlot, activeSlot)
+    document.body.append(pageElement)
+
+    expect(getComputedStyle(activeZone).height).toBe(
+      getComputedStyle(idleZone).height,
+    )
+    expect(getComputedStyle(activeSlot).height).toBe(
+      getComputedStyle(idleSlot).height,
+    )
+
+    pageElement.remove()
+  })
+
   it('centers the arrange control and keeps bar actions compact', async () => {
     await page.viewport(1024, 768)
     const row = document.createElement('div')
