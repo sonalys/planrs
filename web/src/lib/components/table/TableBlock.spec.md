@@ -18,11 +18,13 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 
 ## Context
 
-A local table renders `page_sections` rows as table rows. A writer can reorder
-them by dragging the row itself or the row handle in the gutter. Cells can show
-a linked page as a reference link, or show a URL. Those anchors must not replace
-the row as the browser's native drag source, otherwise the preview and the drop
-feedback follow the link instead of the row.
+A local table renders `page_sections` rows as table rows. A writer reorders
+them by dragging the row handle in the gutter, or on touch by holding the row.
+Cells can show a linked page as a reference link, or show a URL. Those anchors
+must not replace the row as the browser's native drag source, otherwise the
+preview and the drop feedback follow the link instead of the row. Cell text
+stays a normal text surface: a mouse press that starts there must select text
+rather than start a row drag.
 
 A page may contain more than one local table. Row keys are document ids, so the
 same row key can legitimately appear in more than one table; drag feedback
@@ -46,13 +48,17 @@ therefore has to be scoped to the table where the drag started.
 
 ### Row drag
 
-- **FR-TABLE-001** When a writer starts dragging a table row, including from a
-  cell that renders a reference or URL link, the system shall use the row as the
-  drag source so the drag preview is the row rather than the link.
+- **FR-TABLE-001** When a writer starts dragging a table row from its gutter
+  handle, the system shall drag the row itself rather than a link or button
+  inside it.
 - **FR-TABLE-002** While a row is dragged, the system shall show drag and drop
   feedback only in the table that contains the dragged row and only while the
-  pointer is vertically inside that table; dropping outside it shall leave the
+  pointer is vertically inside that table; outside it the system shall not offer
+  a drop target or show a text drop cursor, and dropping there shall leave the
   row order unchanged.
+- **FR-TABLE-004** The table row shall not be a browser-native drag source, so a
+  mouse press that starts on a cell selects its text; a native row drag shall
+  start from the gutter handle.
 
 ### Scope
 
@@ -67,11 +73,17 @@ therefore has to be scoped to the table where the drag started.
 
 ## Acceptance criteria
 
-- `FR-TABLE-001` — `PropertyValueDisplay.test.ts` covers reference and URL
-  links opting out of the native drag source so the enclosing row keeps the
-  drag.
+- `FR-TABLE-001` — `TableBlock.test.ts` dispatches a drag from a nested
+  draggable grip and proves the row handler receives it;
+  `PropertyValueDisplay.test.ts` covers reference and URL links opting out of
+  the native drag source.
 - `FR-TABLE-002` — `PageSections.test.ts` renders two tables with the same row
   keys and proves only the drag owner renders the placeholder and the dragging
-  row, while `TableBlock.test.ts` covers drop forwarding and no-op drops.
+  row, `TableBlock.test.ts` covers drop forwarding and no-op drops, and
+  `pageBlocks.browser.test.ts` proves the text drop cursor is hidden while an
+  internal reorder drag is active.
 - `FR-TABLE-003` — `TableBlock.test.ts` covers the read-only table having no
   drag sources or drop handlers.
+- `FR-TABLE-004` — `TableBlock.test.ts` proves the row keeps its touch hold
+  source but is not a browser-native drag source; the gutter grip in
+  `App.svelte` remains the native drag source.

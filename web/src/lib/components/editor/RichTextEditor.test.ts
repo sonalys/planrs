@@ -101,6 +101,26 @@ describe('RichTextEditor', () => {
     expect(onEnterAtEnd).not.toHaveBeenCalled()
   })
 
+  // FR-TABLE-002
+  it('does not advertise itself as a drop target for internal reorder drags', async () => {
+    const { editor } = await setup()
+
+    beginInternalDrag(null)
+    try {
+      const event = new Event('dragover', {
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(event, 'dataTransfer', { value: null })
+
+      editor.dispatchEvent(event)
+
+      expect(event.defaultPrevented).toBe(false)
+    } finally {
+      endInternalDrag()
+    }
+  })
+
   it('does not accept a checklist or table reorder drop as text', async () => {
     const { editor, onchange } = await setup()
     onchange.mockClear()

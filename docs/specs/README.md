@@ -66,7 +66,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md) | Sidebar interaction | `FR-SIDEBAR` | implemented | `Sidebar.svelte`, `App.svelte`, `indexTree.ts` | `folders.test.ts`, `indexTree.test.ts`, browser sidebar suites |
 | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | Relation transport and offline queue | `FR-REL` | implemented | `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, `workspaceQueue.ts` | `workspaceSocket.test.ts`, router relation tests, local GraphQL tests |
 | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | Workspace-index ordering | `FR-INDEX` | implemented | `indexTree.ts`, `folders.ts` | `indexTree.test.ts`, `folders.test.ts` |
-| [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | Table row drag ordering | `FR-TABLE` | implemented | `TableBlock.svelte`, `LocalTableView.svelte`, `App.svelte` | `PropertyValueDisplay.test.ts`, `PageSections.test.ts`, `TableBlock.test.ts` |
+| [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | Table row drag ordering | `FR-TABLE` | implemented | `TableBlock.svelte`, `LocalTableView.svelte`, `App.svelte` | `PropertyValueDisplay.test.ts`, `PageSections.test.ts`, `TableBlock.test.ts`, `pageBlocks.browser.test.ts` |
 | [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | Touch and pen drag gesture layer | `FR-DRAG` | implemented | `touchDrag.ts`, `App.svelte` | `touchDrag.test.ts`, `touchDrag.browser.test.ts` |
 
 ## Code anchor map

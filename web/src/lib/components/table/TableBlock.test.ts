@@ -121,7 +121,8 @@ describe('TableBlock', () => {
     expect(onColumnDrop).toHaveBeenCalledWith(expect.anything(), columnId)
   })
 
-  it('exposes rows and headers as long-press drag sources', async () => {
+  // FR-TABLE-004
+  it('keeps rows off the native drag path but available to touch holds', async () => {
     const {
       columnId,
       documentRow,
@@ -135,16 +136,24 @@ describe('TableBlock', () => {
     if (!row) throw new Error('row not found')
 
     expect(header).toHaveAttribute('data-touch-drag', 'hold')
+    expect(header).toHaveAttribute('draggable', 'true')
     expect(row).toHaveAttribute('data-touch-drag', 'hold')
+    expect(row).not.toHaveAttribute('draggable')
 
     await fireEvent.dragStart(header)
     expect(onColumnDragStart).toHaveBeenCalledWith(expect.anything(), columnId)
     await fireEvent.dragEnd(header)
     expect(onColumnDragEnd).toHaveBeenCalledOnce()
 
-    await fireEvent.dragStart(row)
+    const cell = row.querySelector('td')
+    if (!cell) throw new Error('row cell not found')
+    const grip = document.createElement('button')
+    grip.draggable = true
+    cell.append(grip)
+
+    await fireEvent.dragStart(grip)
     expect(onRowDragStart).toHaveBeenCalledWith(expect.anything(), documentRow)
-    await fireEvent.dragEnd(row)
+    await fireEvent.dragEnd(grip)
     expect(onRowDragEnd).toHaveBeenCalledOnce()
   })
 

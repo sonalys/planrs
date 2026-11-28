@@ -8276,9 +8276,9 @@
 
   function handlePageDragOver(event: DragEvent): void {
     if (!pageSectionDrag && !checklistDragKey && !tableRowDrag) return
-    event.preventDefault()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
     if (pageSectionDrag) {
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
       pageSectionDrop = pageSectionDropAt(
         pageSectionDropIndexAtY(event.clientY),
       )
@@ -8286,11 +8286,20 @@
     }
     if (checklistDragKey) {
       const index = checklistDropIndexAtY(event.clientY)
-      if (index !== null) checklistDrop = checklistDropAt(index)
+      if (index === null) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+      checklistDrop = checklistDropAt(index)
       return
     }
     if (tableRowDrag) {
-      tableRowDrop = tableRowDropAtY(event.clientY)
+      // A row drag is only valid over its own table. Refusing the drag
+      // everywhere else keeps text sections from advertising a drop zone.
+      const drop = tableRowDropAtY(event.clientY)
+      tableRowDrop = drop
+      if (!drop) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
     }
   }
 
@@ -8304,16 +8313,16 @@
       return
     }
     if (checklistDragKey && checklistDragSection) {
-      event.preventDefault()
-      event.stopPropagation()
       const index =
         checklistDrop?.index ?? checklistDropIndexAtY(event.clientY)
-      if (index !== null) {
-        dropChecklistSlot(event, checklistDragSection, index)
-      }
+      if (index === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      dropChecklistSlot(event, checklistDragSection, index)
       return
     }
     if (tableRowDrag) {
+      if (!tableRowDropAtY(event.clientY)) return
       event.preventDefault()
       event.stopPropagation()
       dropTableRowAtY(event.clientY)
@@ -12149,7 +12158,6 @@
     document.addEventListener('selectionchange', selectionChangeListener)
     document.addEventListener('selectstart', selectStartListener, true)
     // Reorder drags must never fall back to the browser's text drop.
-    document.addEventListener('dragover', internalDragListener, true)
     document.addEventListener('drop', internalDragListener, true)
     // Keep the WASM authorization model subscribed to authoritative relation
     // snapshots even when no document is open.
@@ -12279,7 +12287,6 @@
       document.removeEventListener('focusout', focusOutListener)
       document.removeEventListener('selectionchange', selectionChangeListener)
       document.removeEventListener('selectstart', selectStartListener, true)
-      document.removeEventListener('dragover', internalDragListener, true)
       document.removeEventListener('drop', internalDragListener, true)
       unsubscribeAccess()
       unsubscribeConnection()

@@ -5,10 +5,20 @@
  */
 export const INTERNAL_DRAG_MIME = 'application/x-planrs-internal-drag'
 
+/** Set while an internal reorder drag is active so styles can hide text drop
+ * feedback such as the ProseMirror drop cursor. */
+export const INTERNAL_DRAG_BODY_CLASS = 'internal-drag'
+
 let active = false
+
+function setBodyDragging(isDragging: boolean): void {
+  if (typeof document === 'undefined') return
+  document.body?.classList.toggle(INTERNAL_DRAG_BODY_CLASS, isDragging)
+}
 
 export function beginInternalDrag(dataTransfer: DataTransfer | null): void {
   active = true
+  setBodyDragging(true)
   if (!dataTransfer) return
   try {
     dataTransfer.effectAllowed = 'move'
@@ -21,6 +31,7 @@ export function beginInternalDrag(dataTransfer: DataTransfer | null): void {
 
 export function endInternalDrag(): void {
   active = false
+  setBodyDragging(false)
 }
 
 export function isInternalDrag(dataTransfer: DataTransfer | null): boolean {
