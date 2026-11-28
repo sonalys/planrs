@@ -120,6 +120,7 @@
     newSectionId,
     tryDocumentId,
     tryFolderKey,
+    tryTableRowKey,
     tryUserId,
     uuidv7,
   } from './lib/ids'
