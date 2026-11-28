@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
-import { documentId, trySectionId } from '@/lib/models/ids'
+import { documentId, newColumnId, trySectionId } from '@/lib/models/ids'
 import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
 import type { PageSectionEntry } from '@/lib/models/types'
 
@@ -167,6 +167,42 @@ describe('PageSections command menu binding', () => {
     await fireEvent.pointerDown(content)
 
     expect(onActivateTable).toHaveBeenCalledWith(second)
+  })
+
+  // FR-TABLE-002
+  it('shows row drag feedback only in the table that owns the drag', () => {
+    const first = trySectionId(
+      '0190a000-0000-7000-8000-000000000613',
+    ) as PageSectionEntry['id']
+    const second = trySectionId(
+      '0190a000-0000-7000-8000-000000000614',
+    ) as PageSectionEntry['id']
+    const dragged = documentId('0190a000-0000-7000-8000-000000000615')
+    const target = documentId('0190a000-0000-7000-8000-000000000616')
+    const table = {
+      columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+      rows: [{ $ref: dragged }, { $ref: target }],
+      cells: {},
+    }
+    renderHarness(0, {
+      sections: [
+        { id: first, type: 'table', table },
+        { id: second, type: 'table', table },
+      ],
+      newSectionAfterKey: null,
+      tableRowDrag: dragged,
+      tableRowDragSection: first,
+      tableRowDrop: { rowRef: target, after: true },
+    })
+
+    const sections = document.querySelectorAll<HTMLElement>(
+      'section[data-page-section]',
+    )
+    expect(sections).toHaveLength(2)
+    expect(sections[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
+    expect(sections[0]?.querySelector('tr.dragging')).not.toBeNull()
+    expect(sections[1]?.querySelector('.table-drop-placeholder')).toBeNull()
+    expect(sections[1]?.querySelector('tr.dragging')).toBeNull()
   })
 
   it('renders a linked table view from its own source', () => {

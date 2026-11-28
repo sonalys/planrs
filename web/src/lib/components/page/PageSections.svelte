@@ -85,6 +85,7 @@
     tableColumnDrag: TableProps['columnDrag']
     tableColumnDrop: TableProps['columnDrop']
     tableRowDrag: TableProps['rowDrag']
+    tableRowDragSection: string | null
     tableRowDrop: TableProps['rowDrop']
     tableCellEdit: { rowRef: TableRowKey; columnId: ColumnId } | null
     newSectionAfterKey: string | null
@@ -221,6 +222,7 @@
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
+    tableRowDragSection,
     tableRowDrop,
     tableCellEdit,
     newSectionAfterKey,
@@ -741,8 +743,8 @@
           dragEnabled={pageCanWrite && tableCellEdit === null}
           columnDrag={tableColumnDrag}
           columnDrop={tableColumnDrop}
-          rowDrag={tableRowDrag}
-          rowDrop={tableRowDrop}
+          rowDrag={tableRowDragSection === section.id ? tableRowDrag : null}
+          rowDrop={tableRowDragSection === section.id ? tableRowDrop : null}
           onColumnDragStart={(event, columnId) =>
             beginTableColumnDrag(event, columnId as ColumnId)}
           onColumnDragEnd={endTableColumnDrag}

@@ -1084,6 +1084,7 @@
     after: boolean
   } | null>(null)
   let tableRowDrag = $state<TableRowKey | null>(null)
+  let tableRowDragSection = $state<string | null>(null)
   let tableRowDrop = $state<{
     rowRef: TableRowKey
     after: boolean
@@ -5015,6 +5016,7 @@
     tableColumnDrag = null
     tableColumnDrop = null
     tableRowDrag = null
+    tableRowDragSection = null
     tableRowDrop = null
     activeTableSectionId = sectionId
   }
@@ -6072,12 +6074,19 @@
     if (!requirePageWrite()) return
     if (!tableConfig.rows.some((row) => row.$ref === rowRef)) return
     tableRowDrag = rowRef
+    tableRowDragSection =
+      (event.currentTarget as HTMLElement | null)
+        ?.closest<HTMLElement>('[data-page-section]')
+        ?.getAttribute('data-page-section') ??
+      tableSection?.id ??
+      null
     tableRowDrop = null
     beginInternalDrag(event.dataTransfer)
   }
 
   function endTableRowDrag(): void {
     tableRowDrag = null
+    tableRowDragSection = null
     tableRowDrop = null
     endInternalDrag()
   }
@@ -6095,22 +6104,28 @@
 
   /**
    * The row under the pointer is decided by the pointer's height alone, so a
-   * drop works over any column, the row gutter, or empty space around the
-   * table. The placeholder never becomes a dead drop zone.
+   * drop works over any column or the row gutter. A row drag only targets the
+   * table it started from: once the pointer leaves that table vertically, the
+   * placeholder disappears instead of following the pointer over other blocks.
    */
   function tableRowDropAtY(clientY: number): {
     rowRef: TableRowKey
     after: boolean
   } | null {
     if (!tableRowDrag) return null
-    const source = document.querySelector<HTMLElement>(
-      `tr[data-table-row-ref="${CSS.escape(tableRowDrag)}"]`,
-    )
+    const source = tableRowDragSection
+      ? document.querySelector<HTMLElement>(
+          `section[data-page-section="${CSS.escape(tableRowDragSection)}"] tr[data-table-row-ref="${CSS.escape(tableRowDrag)}"]`,
+        )
+      : document.querySelector<HTMLElement>(
+          `tr[data-table-row-ref="${CSS.escape(tableRowDrag)}"]`,
+        )
     const table = source?.closest('table')
+    if (!table) return null
+    const bounds = table.getBoundingClientRect()
+    if (clientY < bounds.top || clientY > bounds.bottom) return null
     const rows = Array.from(
-      table?.querySelectorAll<HTMLElement>(
-        'tbody tr[data-table-row-ref]',
-      ) ?? [],
+      table.querySelectorAll<HTMLElement>('tbody tr[data-table-row-ref]'),
     ).flatMap((row) => {
       const rowRef = tryTableRowKey(row.dataset.tableRowRef)
       if (!rowRef) return []
@@ -6133,7 +6148,7 @@
   function dropTableRowAtY(clientY: number): void {
     if (!pageCanWrite || !tableRowDrag) return
     const sourceRef = tableRowDrag
-    const drop = tableRowDropAtY(clientY) ?? tableRowDrop
+    const drop = tableRowDropAtY(clientY)
     endTableRowDrag()
     if (!drop) return
     reorderTableRow(sourceRef, drop.rowRef, drop.after)
@@ -7852,6 +7867,7 @@
       tableColumnDrag = null
       tableColumnDrop = null
       tableRowDrag = null
+      tableRowDragSection = null
       tableRowDrop = null
       stopTableSubscriptions()
     }
@@ -13267,6 +13283,7 @@
               {tableColumnDrag}
               {tableColumnDrop}
               {tableRowDrag}
+              {tableRowDragSection}
               {tableRowDrop}
               {tableCellEdit}
               {newSectionAfterKey}

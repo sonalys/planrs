@@ -267,6 +267,7 @@
       <a
         class="property-display-link"
         href={`#/p/${id}`}
+        draggable="false"
         data-doc-ref={id}
         data-doc-section={section ?? undefined}
         data-doc-property={property ?? undefined}
@@ -314,6 +315,7 @@
         href={urlValue(input)}
         target="_blank"
         rel="noopener noreferrer"
+        draggable="false"
         onclick={(event) => event.stopPropagation()}
       >
         {urlValue(input)}
@@ -374,6 +376,7 @@
     <a
       class="property-display-link"
       href={`#/p/${reference}`}
+      draggable="false"
       data-doc-ref={reference}
       data-doc-property={referenceProperty}
       onclick={(event) => openReference(event, reference)}

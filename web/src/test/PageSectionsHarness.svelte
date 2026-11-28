@@ -22,6 +22,11 @@
     onActivateTable?: (sectionId: string) => void
     checklistItems?: ChecklistItemState[]
     checklistSupported?: boolean
+    tableRowDrag?: ComponentProps<typeof PageSections>['tableRowDrag']
+    tableRowDragSection?: ComponentProps<
+      typeof PageSections
+    >['tableRowDragSection']
+    tableRowDrop?: ComponentProps<typeof PageSections>['tableRowDrop']
   }
 
   let {
@@ -36,6 +41,9 @@
     onActivateTable,
     checklistItems = [],
     checklistSupported = false,
+    tableRowDrag = null,
+    tableRowDragSection = null,
+    tableRowDrop = null,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -106,8 +114,12 @@
     activateTableSection: (id) => onActivateTable?.(id),
     tableColumnDrag: null,
     tableColumnDrop: null,
-    tableRowDrag: null,
-    tableRowDrop: null,
+    // svelte-ignore state_referenced_locally
+    tableRowDrag: tableRowDrag,
+    // svelte-ignore state_referenced_locally
+    tableRowDragSection: tableRowDragSection,
+    // svelte-ignore state_referenced_locally
+    tableRowDrop: tableRowDrop,
     tableCellEdit: null,
     // svelte-ignore state_referenced_locally
     newSectionAfterKey,
