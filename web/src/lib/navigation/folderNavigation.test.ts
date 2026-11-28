@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextFolderDocumentIndex } from './folderNavigation'
+import { nextFolderDocumentIndex } from '@/lib/navigation/folderNavigation'
 
 /*
  * Requirements: opening a folder focuses its first document; Up/Down move

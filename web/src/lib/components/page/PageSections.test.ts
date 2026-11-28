@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import PageSectionsHarness from '../../../test/PageSectionsHarness.svelte'
-import { documentId, trySectionId } from '../../models/ids'
-import { SECTION_COMMANDS } from '../../models/sectionCommands'
-import type { PageSectionEntry } from '../../models/types'
+import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { documentId, trySectionId } from '@/lib/models/ids'
+import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
  * Requirements: the slash-command menu highlight lives in App state because the

@@ -1,4 +1,4 @@
-import type { ActivityPerson } from '../models/types'
+import type { ActivityPerson } from '@/lib/models/types'
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
 

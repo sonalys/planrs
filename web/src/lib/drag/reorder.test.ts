@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNoopReorder, isSameInsertion, moveItemToIndex } from './reorder'
+import { isNoopReorder, isSameInsertion, moveItemToIndex } from '@/lib/drag/reorder'
 
 describe('isSameInsertion', () => {
   it('treats both slots around the source as no-ops', () => {

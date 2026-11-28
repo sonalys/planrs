@@ -1,7 +1,7 @@
-import { isDocumentId, type DocumentId } from './ids'
-import { propertyEntry } from './properties'
-import { richTextToPlainText } from '../editor/richText'
-import type { ReferenceAnnotation } from './types'
+import { isDocumentId, type DocumentId } from '@/lib/models/ids'
+import { propertyEntry } from '@/lib/models/properties'
+import { richTextToPlainText } from '@/lib/editor/richText'
+import type { ReferenceAnnotation } from '@/lib/models/types'
 
 export interface PageReference {
   id: DocumentId

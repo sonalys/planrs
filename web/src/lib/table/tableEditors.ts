@@ -1,5 +1,5 @@
-import type { ColumnId, DocumentId, TableRowKey } from '../models/ids'
-import type { PropertyType } from '../models/properties'
+import type { ColumnId, DocumentId, TableRowKey } from '@/lib/models/ids'
+import type { PropertyType } from '@/lib/models/properties'
 
 export interface TableColumnEditorState {
   mode: 'new' | 'edit'

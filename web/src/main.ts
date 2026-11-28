@@ -1,7 +1,7 @@
 import { mount } from 'svelte'
-import './app.css'
-import App from './App.svelte'
-import { resetLegacyWorkspaceCaches } from './lib/api/offline'
+import '@/app.css'
+import App from '@/App.svelte'
+import { resetLegacyWorkspaceCaches } from '@/lib/api/offline'
 
 await resetLegacyWorkspaceCaches()
 
@@ -55,7 +55,7 @@ if (import.meta.env.DEV) {
 // the update inside the app's HMR boundaries instead; the UI itself is
 // refreshed through the component that imports it.
 if (import.meta.hot) {
-  import.meta.hot.accept('./lib/api/offline', () => {
+  import.meta.hot.accept('@/lib/api/offline', () => {
     // The boot-time legacy cache reset only matters on a page load.
   })
 }

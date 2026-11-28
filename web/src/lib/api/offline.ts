@@ -1,6 +1,6 @@
-import { isDocumentId, type DocumentId } from '../models/ids'
-import type { Snapshot } from '../models/types'
-import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
+import { isDocumentId, type DocumentId } from '@/lib/models/ids'
+import type { Snapshot } from '@/lib/models/types'
+import { WasmCrdtDocument, initWasm, normalizeSnapshot } from '@/lib/api/wasm'
 
 /**
  * Local-first storage for the document CRDTs.

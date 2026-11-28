@@ -1,14 +1,14 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChecklistItemState } from '../../models/checklist'
-import { documentId, userId } from '../../models/ids'
-import { splitPageName } from '../../models/pageModel'
-import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
-import RichTextEditor from '../editor/RichTextEditor.svelte'
-import ChecklistBlock from './ChecklistBlock.svelte'
-import PageTitle from './PageTitle.svelte'
-import PropertyValueDisplay from './PropertyValueDisplay.svelte'
+import type { ChecklistItemState } from '@/lib/models/checklist'
+import { documentId, userId } from '@/lib/models/ids'
+import { splitPageName } from '@/lib/models/pageModel'
+import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
+import PageTitle from '@/lib/components/page/PageTitle.svelte'
+import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
 
 /*
  * Requirements: server onboarding seeds the demo workspace: **Welcome to

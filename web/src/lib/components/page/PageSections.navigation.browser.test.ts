@@ -1,10 +1,10 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import PageSectionsHarness from '../../../test/PageSectionsHarness.svelte'
-import type { ChecklistItemState } from '../../models/checklist'
-import { documentId, trySectionId } from '../../models/ids'
-import type { PageSectionEntry } from '../../models/types'
+import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import type { ChecklistItemState } from '@/lib/models/checklist'
+import { documentId, trySectionId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
  * Requirements: arrow keys move through the page one section at a time, in

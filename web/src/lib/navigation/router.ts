@@ -11,8 +11,8 @@
  *   #/join/<invitation-code>            redeem an invitation link
  *   #/settings/<tab>                    settings page (user|users|offline)
  */
-import { tryDocumentId, tryFolderKey, tryUserId } from '../models/ids'
-import type { DocumentId, FolderKey, UserId } from '../models/ids'
+import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
+import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
 
 export type SettingsTab = 'user' | 'users' | 'offline'
 

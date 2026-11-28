@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import ShareOptions from './ShareOptions.svelte'
-import { userId } from '../../models/ids'
+import ShareOptions from '@/lib/components/auth/ShareOptions.svelte'
+import { userId } from '@/lib/models/ids'
 
 /*
  * Requirements: each direct grant can be set to Remove access (fall back to

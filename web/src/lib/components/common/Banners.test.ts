@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import BannersHarness from '../../../test/BannersHarness.svelte'
+import BannersHarness from '@/test/BannersHarness.svelte'
 
 /*
  * Requirements: the banner stack renders each notice independently and its

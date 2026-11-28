@@ -1,14 +1,14 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import TableBlockHarness from '../../../test/TableBlockHarness.svelte'
+import TableBlockHarness from '@/test/TableBlockHarness.svelte'
 import {
   newColumnId,
   newDocumentId,
   newLocalRowId,
   type ColumnId,
   type TableRowKey,
-} from '../../models/ids'
-import type { TableSectionConfig } from '../../models/types'
+} from '@/lib/models/ids'
+import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: a table is a generic `page_sections` entry. Columns are simple

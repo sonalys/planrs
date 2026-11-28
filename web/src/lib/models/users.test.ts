@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { userId } from './ids'
-import { replaceDirectoryUser, replaceManagedUser } from './users'
-import type { UserDirectoryEntry, UserSummary } from './types'
+import { userId } from '@/lib/models/ids'
+import { replaceDirectoryUser, replaceManagedUser } from '@/lib/models/users'
+import type { UserDirectoryEntry, UserSummary } from '@/lib/models/types'
 
 function summary(id: string, username: string, role = 'writer'): UserSummary {
   return { id: userId(id), username, role }

@@ -8,8 +8,8 @@
     tableFeatures,
   } from '@tanstack/svelte-table'
   import type { Snippet } from 'svelte'
-  import type { TableRowConfig, TableSectionConfig } from '../../models/types'
-  import ViewTableBlock from './ViewTableBlock.svelte'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
+  import ViewTableBlock from '@/lib/components/table/ViewTableBlock.svelte'
 
   const features = tableFeatures({})
 

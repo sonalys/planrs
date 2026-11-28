@@ -1,28 +1,28 @@
 <script lang="ts">
-  import Icon from '../common/Icon.svelte'
-  import InvitationRow from './InvitationRow.svelte'
-  import Select from '../../forms/Select.svelte'
-  import { avatarColor } from '../../utils/avatar'
-  import { formatBytes, formatTime } from '../../utils/format'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
+  import Select from '@/lib/forms/Select.svelte'
+  import { avatarColor } from '@/lib/utils/avatar'
+  import { formatBytes, formatTime } from '@/lib/utils/format'
   import {
     OFFLINE_DOCUMENT_LIMIT_OPTIONS,
     type OfflineDocumentUsage,
     type OfflinePagePolicy,
-  } from '../../api/offline'
-  import type { SettingsTab } from '../../navigation/router'
+  } from '@/lib/api/offline'
+  import type { SettingsTab } from '@/lib/navigation/router'
   import type {
     CreatedInvitation,
     InvitationSummary,
     RoleSummary,
     UserSummary,
     WhoAmI,
-  } from '../../models/types'
+  } from '@/lib/models/types'
   import {
     invitationStatus,
     roleLabel,
     userInitial,
     type UserEditState,
-  } from '../../models/users'
+  } from '@/lib/models/users'
 
   interface OfflineStorageRow extends OfflineDocumentUsage {
     accessedAt: number

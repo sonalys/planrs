@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { documentId, newLocalRowId, newSectionId } from '../models/ids'
-import { linkedDocumentIds } from './offlineLinks'
-import type { Snapshot } from '../models/types'
+import { documentId, newLocalRowId, newSectionId } from '@/lib/models/ids'
+import { linkedDocumentIds } from '@/lib/api/offlineLinks'
+import type { Snapshot } from '@/lib/models/types'
 
 /*
  * Requirements: linked documents stay in the offline cache even when they are

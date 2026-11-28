@@ -1,8 +1,8 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import PresenceAvatars from './PresenceAvatars.svelte'
-import { userId } from '../../models/ids'
+import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+import { userId } from '@/lib/models/ids'
 
 /*
  * Requirements: the page byline shows who created the page and who last

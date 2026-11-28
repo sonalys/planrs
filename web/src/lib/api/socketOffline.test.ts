@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { documentId, newSectionId } from '../models/ids'
-import { cacheDocumentInitial } from './offline'
-import { DocumentSocket, markTransportOffline } from './socket'
-import { initWasm, WasmCrdtDocument } from './wasm'
+import { documentId, newSectionId } from '@/lib/models/ids'
+import { cacheDocumentInitial } from '@/lib/api/offline'
+import { DocumentSocket, markTransportOffline } from '@/lib/api/socket'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 
 class HangingWebSocket {
   static readonly CONNECTING = 0

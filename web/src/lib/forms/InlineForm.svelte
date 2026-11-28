@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { createDraft } from './draft.svelte'
-  import Icon from '../components/common/Icon.svelte'
+  import { createDraft } from '@/lib/forms/draft.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
 
   interface Props {
     initialValue: string

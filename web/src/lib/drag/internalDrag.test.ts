@@ -5,7 +5,7 @@ import {
   INTERNAL_DRAG_MIME,
   isInternalDrag,
   suppressInternalDrag,
-} from './internalDrag'
+} from '@/lib/drag/internalDrag'
 
 function transfer(types: string[] = []): {
   dataTransfer: DataTransfer

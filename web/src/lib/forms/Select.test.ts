@@ -1,6 +1,6 @@
 import { render } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import Select from './Select.svelte'
+import Select from '@/lib/forms/Select.svelte'
 
 describe('Select', () => {
   it('renders the inline alignment variant', () => {

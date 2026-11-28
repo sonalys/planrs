@@ -1,11 +1,11 @@
 <script lang="ts">
-  import Breadcrumb, { type BreadcrumbItem } from './Breadcrumb.svelte'
-  import Icon from '../common/Icon.svelte'
-  import PresenceAvatars from '../common/PresenceAvatars.svelte'
-  import type { AwarenessPresence } from '../../collab/awareness'
-  import type { ResolvedFolder } from '../../models/folders'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import type { WhoAmI } from '../../models/types'
+  import Breadcrumb, { type BreadcrumbItem } from '@/lib/components/navigation/Breadcrumb.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+  import type { AwarenessPresence } from '@/lib/collab/awareness'
+  import type { ResolvedFolder } from '@/lib/models/folders'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+  import type { WhoAmI } from '@/lib/models/types'
 
   type OfflineStatus = 'idle' | 'caching' | 'cached' | 'error'
 

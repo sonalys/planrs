@@ -1,5 +1,5 @@
-import type { AccessRelation, DocumentSummary } from './types'
-import { WasmAccessControl } from '../api/wasm'
+import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
+import { WasmAccessControl } from '@/lib/api/wasm'
 
 export interface DocumentMetaJson {
   id: string

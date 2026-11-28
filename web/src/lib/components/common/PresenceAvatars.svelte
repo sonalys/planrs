@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import type { UserId } from '../../models/ids'
+  import type { UserId } from '@/lib/models/ids'
 
   export interface PresenceUser {
     clientId: number

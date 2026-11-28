@@ -1,24 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { documentId, userId } from '../models/ids'
+import { documentId, userId } from '@/lib/models/ids'
 import {
   enqueueMutation,
   readMutations,
   readObjectRelationsCache,
   updateObjectRelationsCache,
-} from './workspaceQueue'
+} from '@/lib/api/workspaceQueue'
 
-vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
-vi.mock('./workspaceCore', () => ({
+vi.mock('@/lib/api/graphql', () => ({ graphqlRequest: vi.fn() }))
+vi.mock('@/lib/api/workspaceCore', () => ({
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
   workspaceCoreDocuments: vi.fn(),
   workspaceCoreRelations: vi.fn(async () => []),
 }))
 
-import { ApiError } from './client'
-import { graphqlRequest } from './graphql'
-import { WorkspaceClient } from './workspaceSocket'
-import { workspaceCoreRelations } from './workspaceCore'
+import { ApiError } from '@/lib/api/client'
+import { graphqlRequest } from '@/lib/api/graphql'
+import { WorkspaceClient } from '@/lib/api/workspaceSocket'
+import { workspaceCoreRelations } from '@/lib/api/workspaceCore'
 
 /*
  * Requirements: `WorkspaceClient` posts GraphQL to `/api/graphql` online and

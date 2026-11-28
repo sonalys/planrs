@@ -1,14 +1,14 @@
 <script lang="ts">
-  import Self from './PropertyValueEditor.svelte'
-  import ReferenceValuePicker from './ReferenceValuePicker.svelte'
-  import Icon from '../common/Icon.svelte'
-  import Select from '../../forms/Select.svelte'
+  import Self from '@/lib/components/page/PropertyValueEditor.svelte'
+  import ReferenceValuePicker from '@/lib/components/page/ReferenceValuePicker.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import {
     type ReferencePropertyOption,
     type ReferenceTargetDetails,
     type ReferenceValue,
-  } from '../../models/referencePicker'
-  import { preserveTextSelection } from '../../collab/textSelection'
+  } from '@/lib/models/referencePicker'
+  import { preserveTextSelection } from '@/lib/collab/textSelection'
 
   const PROPERTY_TYPES = [
     'string',

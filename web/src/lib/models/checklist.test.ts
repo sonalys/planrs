@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   checklistValueMatches,
   type ChecklistItemState,
-} from './checklist'
-import { newDocumentId } from './ids'
+} from '@/lib/models/checklist'
+import { newDocumentId } from '@/lib/models/ids'
 
 /*
  * Requirements: checklist values compare by value so unchanged entries keep

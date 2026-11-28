@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import PropertyValueEditor from './PropertyValueEditor.svelte'
+import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
 
 function topElementAt(element: Element): Element | null {
   const rect = element.getBoundingClientRect()

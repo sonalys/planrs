@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, screen, userEvent, within } from 'storybook/test'
-import SidebarMenuDemo from './SidebarMenuDemo.svelte'
+import SidebarMenuDemo from '@/stories/SidebarMenuDemo.svelte'
 
 const meta = {
   title: 'Menus/Sidebar row menu',

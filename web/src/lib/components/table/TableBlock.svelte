@@ -4,9 +4,9 @@
   import type {
     ColumnId,
     TableRowKey,
-  } from '../../models/ids'
-  import type { TableRowConfig } from '../../models/types'
-  import { isNoopReorder } from '../../drag/reorder'
+  } from '@/lib/models/ids'
+  import type { TableRowConfig } from '@/lib/models/types'
+  import { isNoopReorder } from '@/lib/drag/reorder'
 
   // biome-ignore lint/complexity/noBannedTypes: `{}` is the empty feature map for the table core.
   type WorkspaceTable = Table_Core<{}, TableRowConfig>

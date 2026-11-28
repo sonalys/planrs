@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { cacheJson, readJson } from '../../api/offline'
-  import Icon from '../common/Icon.svelte'
+  import { cacheJson, readJson } from '@/lib/api/offline'
+  import Icon from '@/lib/components/common/Icon.svelte'
 
   interface Props {
     pageId?: string | null

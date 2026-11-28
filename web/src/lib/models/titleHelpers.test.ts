@@ -4,7 +4,7 @@ import {
   isEmojiShortcut,
   titleAfterInput,
   withoutShortcutColon,
-} from './pageTitle'
+} from '@/lib/models/pageTitle'
 
 /*
  * Requirements: typing `:` at the start of an empty title or after whitespace

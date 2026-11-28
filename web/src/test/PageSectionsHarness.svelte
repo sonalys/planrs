@@ -1,14 +1,14 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import PageSections from '../lib/components/page/PageSections.svelte'
-  import { createDraft } from '../lib/forms/draft.svelte'
-  import type { ChecklistItemState } from '../lib/models/checklist'
-  import type { SectionCommand } from '../lib/models/sectionCommands'
-  import type { PageSectionEntry } from '../lib/models/types'
+  import PageSections from '@/lib/components/page/PageSections.svelte'
+  import { createDraft } from '@/lib/forms/draft.svelte'
+  import type { ChecklistItemState } from '@/lib/models/checklist'
+  import type { SectionCommand } from '@/lib/models/sectionCommands'
+  import type { PageSectionEntry } from '@/lib/models/types'
   import {
     focusAdjacentChecklistEntry as focusAdjacentChecklist,
     focusAdjacentPageSection,
-  } from '../lib/navigation/pageSectionFocus'
+  } from '@/lib/navigation/pageSectionFocus'
 
   interface Props {
     sections: PageSectionEntry[]

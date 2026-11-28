@@ -2,10 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { beginInternalDrag, endInternalDrag } from '../../drag/internalDrag'
-import { documentId, userId } from '../../models/ids'
-import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
-import RichTextEditor from './RichTextEditor.svelte'
+import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
+import { documentId, userId } from '@/lib/models/ids'
+import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 
 /*
  * Requirements: text sections use a lazily loaded TipTap editor, store HTML in

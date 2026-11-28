@@ -1,13 +1,13 @@
 <script lang="ts">
-  import ContextMenu from './ContextMenu.svelte'
-  import Icon from './Icon.svelte'
-  import type { ContextTarget } from '../../navigation/contextTarget'
-  import type { EmojiTarget } from './emojiDrawer.svelte'
-  import { findFolderById, type ResolvedFolder } from '../../models/folders'
-  import type { DocumentId } from '../../models/ids'
-  import type { IndexTree } from '../../models/indexTree'
-  import type { OfflinePagePolicy } from '../../api/offline'
-  import type { SettingsTab } from '../../navigation/router'
+  import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import type { ContextTarget } from '@/lib/navigation/contextTarget'
+  import type { EmojiTarget } from '@/lib/components/common/emojiDrawer.svelte'
+  import { findFolderById, type ResolvedFolder } from '@/lib/models/folders'
+  import type { DocumentId } from '@/lib/models/ids'
+  import type { IndexTree } from '@/lib/models/indexTree'
+  import type { OfflinePagePolicy } from '@/lib/api/offline'
+  import type { SettingsTab } from '@/lib/navigation/router'
 
   interface Props {
     menu: { x: number; y: number; target: ContextTarget }

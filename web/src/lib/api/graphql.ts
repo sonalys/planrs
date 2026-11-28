@@ -1,6 +1,6 @@
-import { ApiError } from './client'
-import { userId } from '../models/ids'
-import type { UserDirectoryEntry, WhoAmI } from '../models/types'
+import { ApiError } from '@/lib/api/client'
+import { userId } from '@/lib/models/ids'
+import type { UserDirectoryEntry, WhoAmI } from '@/lib/models/types'
 
 /** Thin client for the single server GraphQL endpoint. The WS remains the
  * real-time transport; everything transactional goes through here. */

@@ -8,9 +8,9 @@
     tableFeatures,
   } from '@tanstack/svelte-table'
   import type { Snippet } from 'svelte'
-  import type { ColumnId, TableRowKey } from '../../models/ids'
-  import type { TableRowConfig, TableSectionConfig } from '../../models/types'
-  import TableBlock from './TableBlock.svelte'
+  import type { ColumnId, TableRowKey } from '@/lib/models/ids'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
+  import TableBlock from '@/lib/components/table/TableBlock.svelte'
 
   const features = tableFeatures({})
 

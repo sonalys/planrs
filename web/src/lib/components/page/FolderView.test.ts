@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import FolderView from './FolderView.svelte'
-import type { ResolvedFolder } from '../../models/folders'
-import { documentId, type DocumentId } from '../../models/ids'
+import FolderView from '@/lib/components/page/FolderView.svelte'
+import type { ResolvedFolder } from '@/lib/models/folders'
+import { documentId, type DocumentId } from '@/lib/models/ids'
 
 /*
  * Requirements: the folder landing view shows the folder's subfolders and

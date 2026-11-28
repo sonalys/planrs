@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { documentId } from '../models/ids'
-import { DocumentSocket, subscribeConnectionStatus } from './socket'
-import { referenceSection, type PageReference } from '../models/references'
+import { documentId } from '@/lib/models/ids'
+import { DocumentSocket, subscribeConnectionStatus } from '@/lib/api/socket'
+import { referenceSection, type PageReference } from '@/lib/models/references'
 import {
   cacheLocalUpdate,
   newUpdateKey,
   readPendingUpdates,
   snapshotFromState,
-} from './offline'
-import { indexTreeOf, indexStateWithFolder } from '../../test/crdtFixtures'
-import { renameResolvedFolders, treeStructureKey } from '../models/indexTree'
-import { resolveFolderTree } from '../models/folders'
+} from '@/lib/api/offline'
+import { indexTreeOf, indexStateWithFolder } from '@/test/crdtFixtures'
+import { renameResolvedFolders, treeStructureKey } from '@/lib/models/indexTree'
+import { resolveFolderTree } from '@/lib/models/folders'
 
 /*
  * Requirements: the client opens one physical WebSocket at `/api/ws` and
@@ -547,7 +547,7 @@ function structureOf(
 }
 
 async function mergeStates(left: Uint8Array, right: Uint8Array): Promise<Uint8Array> {
-  const { WasmCrdtDocument } = await import('./wasm')
+  const { WasmCrdtDocument } = await import('@/lib/api/wasm')
   const document = new WasmCrdtDocument()
   document.loadSnapshot(left)
   document.applyUpdate(right)

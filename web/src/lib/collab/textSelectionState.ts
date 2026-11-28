@@ -1,5 +1,5 @@
-import { MAX_SELECTION_CONTEXT, MAX_SELECTION_TEXT } from './awareness'
-import { selectionOffsetWithin, withoutRemoteOverlays } from './textSelection'
+import { MAX_SELECTION_CONTEXT, MAX_SELECTION_TEXT } from '@/lib/collab/awareness'
+import { selectionOffsetWithin, withoutRemoteOverlays } from '@/lib/collab/textSelection'
 
 export interface CollabTextSelection {
   key: string

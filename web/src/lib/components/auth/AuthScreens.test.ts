@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import InvitationScreen from './InvitationScreen.svelte'
-import SetupScreen from './SetupScreen.svelte'
-import SignInScreen from './SignInScreen.svelte'
+import InvitationScreen from '@/lib/components/auth/InvitationScreen.svelte'
+import SetupScreen from '@/lib/components/auth/SetupScreen.svelte'
+import SignInScreen from '@/lib/components/auth/SignInScreen.svelte'
 
 /*
  * Requirements: the signed-out screens keep their form fields, submit through

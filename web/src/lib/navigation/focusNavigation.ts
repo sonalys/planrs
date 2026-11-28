@@ -1,14 +1,14 @@
 import { tick } from 'svelte'
-import { tryColumnId, tryTableRowKey } from '../models/ids'
+import { tryColumnId, tryTableRowKey } from '@/lib/models/ids'
 import {
   parseTableCellFocusKey,
   type TableCellPosition,
   tableCellKey,
-} from '../table/tableCells'
+} from '@/lib/table/tableCells'
 import {
   fieldOffsetForColumn,
   setContentEditableCaretAtColumn,
-} from './caretColumn'
+} from '@/lib/navigation/caretColumn'
 
 /**
  * Move the caret into a focusable section target. When `columnX` is known the

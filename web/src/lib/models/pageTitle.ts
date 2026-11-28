@@ -1,4 +1,4 @@
-import { pageNameWithIcon, splitPageName } from './pageModel'
+import { pageNameWithIcon, splitPageName } from '@/lib/models/pageModel'
 
 /** The full stored title is the icon followed by the editable title text. */
 export function titleAfterInput(currentTitle: string, text: string): string {

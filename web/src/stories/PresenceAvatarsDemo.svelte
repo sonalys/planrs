@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { UserId } from '../lib/models/ids'
-  import PresenceAvatars from '../lib/components/common/PresenceAvatars.svelte'
+  import type { UserId } from '@/lib/models/ids'
+  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
 
   interface Props {
     users: Array<{

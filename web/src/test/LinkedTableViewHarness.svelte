@@ -4,8 +4,8 @@
     type HeaderContext,
     tableFeatures,
   } from '@tanstack/svelte-table'
-  import LinkedTableView from '../lib/components/table/LinkedTableView.svelte'
-  import type { TableRowConfig, TableSectionConfig } from '../lib/models/types'
+  import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
 
   interface Props {
     config: TableSectionConfig

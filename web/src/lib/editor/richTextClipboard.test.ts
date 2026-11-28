@@ -6,7 +6,7 @@ import {
   mentionifySlice,
   parsePlanrsClipboard,
   serializePlanrsClipboard,
-} from './richTextClipboard'
+} from '@/lib/editor/richTextClipboard'
 
 const schema = new Schema({
   nodes: {

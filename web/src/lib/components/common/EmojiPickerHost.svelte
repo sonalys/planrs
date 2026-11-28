@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EmojiDrawer } from './emojiDrawer.svelte'
+  import type { EmojiDrawer } from '@/lib/components/common/emojiDrawer.svelte'
 
   interface Props {
     drawer: EmojiDrawer
@@ -11,7 +11,7 @@
 
 {#if drawer.open}
   {@const open = drawer.open}
-  {#await import('./EmojiPicker.svelte') then { default: EmojiPicker }}
+  {#await import('@/lib/components/common/EmojiPicker.svelte') then { default: EmojiPicker }}
     <EmojiPicker
       x={open.x}
       y={open.y}

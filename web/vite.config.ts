@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -54,6 +55,11 @@ const PREBUNDLED_DEPENDENCIES = [
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [svelte(), offlineAssetManifest()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
   optimizeDeps: {
     include: PREBUNDLED_DEPENDENCIES,
   },

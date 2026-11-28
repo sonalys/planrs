@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { referencePickerRows } from './referencePicker'
+import { referencePickerRows } from '@/lib/models/referencePicker'
 
 /*
  * Requirements: once a reference target page is chosen, its sections come

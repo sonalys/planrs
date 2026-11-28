@@ -1,11 +1,11 @@
 <script lang="ts">
-  import Icon from './Icon.svelte'
-  import type { Draft } from '../../forms/draft.svelte'
-  import { displayValue, formatTime, logTone, updateBytes } from '../../utils/format'
-  import type { ResolvedFolder } from '../../models/folders'
-  import type { DocumentId } from '../../models/ids'
-  import type { ReferenceState } from '../../models/referenceState'
-  import type { LogEntry } from '../../api/socket'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import type { Draft } from '@/lib/forms/draft.svelte'
+  import { displayValue, formatTime, logTone, updateBytes } from '@/lib/utils/format'
+  import type { ResolvedFolder } from '@/lib/models/folders'
+  import type { DocumentId } from '@/lib/models/ids'
+  import type { ReferenceState } from '@/lib/models/referenceState'
+  import type { LogEntry } from '@/lib/api/socket'
   import {
     SIMPLE_SECTION_TYPES,
     SECTION_TYPES,
@@ -16,7 +16,7 @@
     type Snapshot,
     type WatchedSection,
     type WhoAmI,
-  } from '../../models/types'
+  } from '@/lib/models/types'
 
   interface Props {
     snapshot: Snapshot

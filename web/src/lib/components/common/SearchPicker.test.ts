@@ -7,8 +7,8 @@ import {
 } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { documentId } from '../../models/ids'
-import SearchPicker from './SearchPicker.svelte'
+import { documentId } from '@/lib/models/ids'
+import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
 
 const pages = [
   { id: documentId('0190a000-0000-7000-8000-000000000101'), title: 'Roadmap' },

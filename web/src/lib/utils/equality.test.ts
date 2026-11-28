@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sameValue } from './equality'
+import { sameValue } from '@/lib/utils/equality'
 
 describe('sameValue', () => {
   it('compares primitives and missing values', () => {

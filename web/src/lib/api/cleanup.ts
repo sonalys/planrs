@@ -7,9 +7,9 @@ import {
   removeJson,
   writeOfflineDocumentIds,
   writeOfflinePagePolicies,
-} from './offline'
-import { isDocumentId } from '../models/ids'
-import { pruneRelationCaches } from './workspaceQueue'
+} from '@/lib/api/offline'
+import { isDocumentId } from '@/lib/models/ids'
+import { pruneRelationCaches } from '@/lib/api/workspaceQueue'
 
 /**
  * Local cache cleanup for data that is gone on the server.

@@ -1,9 +1,9 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import RichTextEditor from '../components/editor/RichTextEditor.svelte'
-import { fieldCaretX } from './caretColumn'
-import { focusSectionTarget } from './focusNavigation'
+import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import { fieldCaretX } from '@/lib/navigation/caretColumn'
+import { focusSectionTarget } from '@/lib/navigation/focusNavigation'
 
 /*
  * Requirements: arrow navigation across separate editing surfaces keeps the

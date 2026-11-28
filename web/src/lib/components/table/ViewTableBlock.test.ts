@@ -1,9 +1,9 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import ViewTableBlock from './ViewTableBlock.svelte'
-import ViewTableBlockHarness from '../../../test/ViewTableBlockHarness.svelte'
-import { newColumnId, newDocumentId } from '../../models/ids'
-import type { TableSectionConfig } from '../../models/types'
+import ViewTableBlock from '@/lib/components/table/ViewTableBlock.svelte'
+import ViewTableBlockHarness from '@/test/ViewTableBlockHarness.svelte'
+import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: a view can source another page's table and renders it read-only

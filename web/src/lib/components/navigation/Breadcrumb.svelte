@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { tryDocumentId } from '../../models/ids'
-  import type { DocumentId } from '../../models/ids'
-  import Icon from '../common/Icon.svelte'
+  import { tryDocumentId } from '@/lib/models/ids'
+  import type { DocumentId } from '@/lib/models/ids'
+  import Icon from '@/lib/components/common/Icon.svelte'
 
   export interface BreadcrumbDocument {
     id: DocumentId

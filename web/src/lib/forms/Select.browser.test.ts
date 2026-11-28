@@ -1,8 +1,8 @@
 import { render, screen } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import FieldDropdown from './FieldDropdown.svelte'
-import Select from './Select.svelte'
+import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
+import Select from '@/lib/forms/Select.svelte'
 
 async function expectRotated(element: Element, angle: 0 | 180): Promise<void> {
   const matrix = angle === 180 ? 'matrix(-1' : 'matrix(1'

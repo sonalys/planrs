@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '../components/common/Icon.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
 
   export interface FieldDropdownOption {
     value: string

@@ -3,7 +3,7 @@ import {
   applyPropertyPatch,
   propertyValueHtml,
   renamePropertyKey,
-} from './properties'
+} from '@/lib/models/properties'
 
 /*
  * Requirements: a page shows a table of CRDT-backed properties, including the

@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import SidebarMenuButtonHarness from '../../../test/SidebarMenuButtonHarness.svelte'
+import SidebarMenuButtonHarness from '@/test/SidebarMenuButtonHarness.svelte'
 
 /*
  * Requirements: opening the row menu must not select the row; the menu button
