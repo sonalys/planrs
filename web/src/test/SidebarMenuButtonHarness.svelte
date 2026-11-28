@@ -1,5 +1,5 @@
 <script lang="ts">
-  import SidebarMenuButton from '../lib/SidebarMenuButton.svelte'
+  import SidebarMenuButton from '../lib/components/navigation/SidebarMenuButton.svelte'
 
   interface Props {
     onopen: (event: MouseEvent) => void

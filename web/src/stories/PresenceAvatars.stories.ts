@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, screen, userEvent, within } from 'storybook/test'
-import { userId } from '../lib/ids'
+import { userId } from '../lib/models/ids'
 import PresenceAvatarsDemo from './PresenceAvatarsDemo.svelte'
 
 const colors = [

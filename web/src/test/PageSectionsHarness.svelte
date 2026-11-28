@@ -1,9 +1,9 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import PageSections from '../lib/PageSections.svelte'
-  import { createDraft } from '../lib/draft.svelte'
-  import type { SectionCommand } from '../lib/sectionCommands'
-  import type { PageSectionEntry } from '../lib/types'
+  import PageSections from '../lib/components/page/PageSections.svelte'
+  import { createDraft } from '../lib/forms/draft.svelte'
+  import type { SectionCommand } from '../lib/models/sectionCommands'
+  import type { PageSectionEntry } from '../lib/models/types'
 
   interface Props {
     sections: PageSectionEntry[]

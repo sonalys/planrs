@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Banners from '../lib/Banners.svelte'
+  import Banners from '../lib/components/common/Banners.svelte'
 
   interface Props {
     initialBoot?: string

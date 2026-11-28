@@ -111,41 +111,41 @@ interaction tests, and the Storybook build.
 Functional requirements are encoded in the web test suite instead of this
 README:
 
-- [Folders and the index tree](src/lib/folders.test.ts),
-  [tree parsing](src/lib/indexTree.test.ts), and
-  [folder navigation](src/lib/folderNavigation.test.ts) — folder filters,
+- [Folders and the index tree](src/lib/models/folders.test.ts),
+  [tree parsing](src/lib/models/indexTree.test.ts), and
+  [folder navigation](src/lib/navigation/folderNavigation.test.ts) — folder filters,
   rename/move/nest/delete, orphan handling, selection, and drag rules.
-- [Breadcrumb](src/lib/Breadcrumb.test.ts) and
-  [browser breadcrumb](src/lib/Breadcrumb.browser.test.ts) — folder pages,
+- [Breadcrumb](src/lib/components/navigation/Breadcrumb.test.ts) and
+  [browser breadcrumb](src/lib/components/navigation/Breadcrumb.browser.test.ts) — folder pages,
   crumb menus, and collapsed paths.
-- [Sidebar menus](src/lib/sidebarMenus.test.ts),
-  [row menus](src/lib/SidebarMenuButton.test.ts), and
-  [touch sidebar menu](src/lib/SidebarMenu.browser.test.ts) — context-menu
+- [Sidebar menus](src/lib/navigation/sidebarMenus.test.ts),
+  [row menus](src/lib/components/navigation/SidebarMenuButton.test.ts), and
+  [touch sidebar menu](src/lib/components/navigation/SidebarMenu.browser.test.ts) — context-menu
   availability, inline rename, and the mobile drawer.
-- [Page title](src/lib/PageTitle.test.ts) and
-  [title helpers](src/lib/titleHelpers.test.ts) — emoji icons and inline
+- [Page title](src/lib/components/page/PageTitle.test.ts) and
+  [title helpers](src/lib/models/titleHelpers.test.ts) — emoji icons and inline
   renaming.
-- [Page contents](src/lib/PageToc.test.ts) — headings, docking, and focus links.
-- [Checklist](src/lib/ChecklistBlock.test.ts) and
-  [checklist helpers](src/lib/checklist.test.ts) — draft rows, entry editing,
+- [Page contents](src/lib/components/page/PageToc.test.ts) — headings, docking, and focus links.
+- [Checklist](src/lib/components/page/ChecklistBlock.test.ts) and
+  [checklist helpers](src/lib/models/checklist.test.ts) — draft rows, entry editing,
   reordering, and view sources.
-- [Table](src/lib/TableBlock.test.ts),
-  [table cells](src/lib/tableCells.test.ts), and
-  [linked tables](src/lib/ViewTableBlock.test.ts) — row/column identity, cell
+- [Table](src/lib/components/table/TableBlock.test.ts),
+  [table cells](src/lib/table/tableCells.test.ts), and
+  [linked tables](src/lib/components/table/ViewTableBlock.test.ts) — row/column identity, cell
   links, navigation, and read-only rendering.
-- [Rich text](src/lib/RichTextEditor.test.ts),
-  [rich-text model](src/lib/richText.test.ts), and
-  [section commands](src/lib/sectionCommands.test.ts) — slash commands, Enters,
+- [Rich text](src/lib/components/editor/RichTextEditor.test.ts),
+  [rich-text model](src/lib/editor/richText.test.ts), and
+  [section commands](src/lib/models/sectionCommands.test.ts) — slash commands, Enters,
   block actions, and collaboration.
-- [Properties](src/lib/properties.test.ts) and
-  [property editor](src/lib/PropertyValueEditor.test.ts) — typed values,
+- [Properties](src/lib/models/properties.test.ts) and
+  [property editor](src/lib/components/page/PropertyValueEditor.test.ts) — typed values,
   references, users, dates, lists, and dictionaries.
-- [Awareness](src/lib/awareness.test.ts) and [sockets](src/lib/socket.test.ts) —
+- [Awareness](src/lib/collab/awareness.test.ts) and [sockets](src/lib/api/socket.test.ts) —
   presence, cursors, subscriptions, and write gating.
-- [Offline storage](src/lib/offline.test.ts),
-  [offline links](src/lib/offlineLinks.test.ts), and
-  [workspace client](src/lib/workspaceSocket.test.ts) — rotation, page policies,
+- [Offline storage](src/lib/api/offline.test.ts),
+  [offline links](src/lib/api/offlineLinks.test.ts), and
+  [workspace client](src/lib/api/workspaceSocket.test.ts) — rotation, page policies,
   linked-document caching, relation outbox, and reconnect replay.
-- [Seed pages](src/lib/seedPages.test.ts) — the demo workspace content.
-- [CRDT conflicts](src/lib/crdtConflict.test.ts) — concurrent edits through the
+- [Seed pages](src/lib/components/page/seedPages.test.ts) — the demo workspace content.
+- [CRDT conflicts](src/lib/api/crdtConflict.test.ts) — concurrent edits through the
   WASM document API.

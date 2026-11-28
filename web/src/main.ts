@@ -1,7 +1,7 @@
 import { mount } from 'svelte'
 import './app.css'
 import App from './App.svelte'
-import { resetLegacyWorkspaceCaches } from './lib/offline'
+import { resetLegacyWorkspaceCaches } from './lib/api/offline'
 
 await resetLegacyWorkspaceCaches()
 
@@ -51,11 +51,11 @@ if (import.meta.env.DEV) {
 }
 
 // This entry module is not a component, so Vite would fall back to a full page
-// reload whenever `src/lib/offline.ts` changes. Accepting that dependency keeps
-// the update inside the app's HMR boundaries instead; the UI itself is
+// reload whenever `src/lib/api/offline.ts` changes. Accepting that dependency
+// keeps the update inside the app's HMR boundaries instead; the UI itself is
 // refreshed through the component that imports it.
 if (import.meta.hot) {
-  import.meta.hot.accept('./lib/offline', () => {
+  import.meta.hot.accept('./lib/api/offline', () => {
     // The boot-time legacy cache reset only matters on a page load.
   })
 }

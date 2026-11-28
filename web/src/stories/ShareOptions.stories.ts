@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import ShareOptions from '../lib/ShareOptions.svelte'
-import { userId } from '../lib/ids'
+import ShareOptions from '../lib/components/auth/ShareOptions.svelte'
+import { userId } from '../lib/models/ids'
 
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 const bob = userId('0190a000-0000-7000-8000-000000000302')
@@ -115,9 +115,7 @@ export const SearchesPeopleToAdd: Story = {
       canvas.getByRole('combobox', { name: 'Role for new people' }),
       'editor',
     )
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Search people' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Search people' }))
     await userEvent.type(
       canvas.getByRole('combobox', { name: 'Search people' }),
       'bob',

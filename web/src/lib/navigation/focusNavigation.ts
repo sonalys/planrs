@@ -1,0 +1,219 @@
+import { tick } from 'svelte'
+import { tryColumnId, tryTableRowKey } from '../models/ids'
+import {
+  parseTableCellFocusKey,
+  tableCellKey,
+  type TableCellPosition,
+} from '../table/tableCells'
+
+/** Move the caret to the start or end of a focusable section target. */
+export function focusSectionTarget(
+  target: HTMLElement,
+  direction: -1 | 1,
+): void {
+  target.focus()
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement
+  ) {
+    const position = direction < 0 ? target.value.length : 0
+    target.setSelectionRange(position, position)
+  } else if (target.isContentEditable) {
+    const range = document.createRange()
+    range.selectNodeContents(target)
+    range.collapse(direction > 0)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+  }
+}
+
+export function focusKeyFromTarget(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null
+  const element = target.closest<HTMLElement>('[data-focus-key]')
+  return element?.dataset.focusKey ?? null
+}
+
+/**
+ * Resolve the table cell behind a focus target. The identity is built from
+ * the row and column UUIDs, never their current order, so deep links and
+ * awareness markers follow the logical cell when the table is reordered.
+ */
+export function tableCellPositionFromTarget(
+  target: EventTarget | null,
+  includeEditor = false,
+): TableCellPosition | null {
+  if (!(target instanceof Element)) return null
+  const cell = target.closest<HTMLElement>('[data-table-cell]')
+  if (!cell) return null
+  if (!includeEditor && target.closest('.table-cell-editor')) return null
+  const rowRef = tryTableRowKey(cell.dataset.tableRowRef)
+  const columnId = tryColumnId(cell.dataset.tableColumnId)
+  if (!rowRef || !columnId) return null
+  return { rowRef, columnId }
+}
+
+/**
+ * Cell focus is reported separately from text selections. While a cell's
+ * editor has focus, the normal caret/selection awareness represents it
+ * instead.
+ */
+export function cellFocusKeyFromTarget(
+  target: EventTarget | null,
+): string | null {
+  const position = tableCellPositionFromTarget(target)
+  return position ? tableCellKey(position.rowRef, position.columnId) : null
+}
+
+export function keepsSectionFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return Boolean(
+    target.closest(
+      '[data-focus-key], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
+    ),
+  )
+}
+
+export function focusElementForKey(key: string): HTMLElement | null {
+  if (key === 'title') {
+    return document.querySelector<HTMLElement>('.page-title-input')
+  }
+  const cellPosition = parseTableCellFocusKey(key)
+  if (cellPosition) {
+    return document.querySelector<HTMLElement>(
+      `[data-table-cell="${CSS.escape(
+        tableCellKey(cellPosition.rowRef, cellPosition.columnId),
+      )}"]`,
+    )
+  }
+  const wrapper = document.querySelector<HTMLElement>(
+    `[data-focus-key="${CSS.escape(key)}"]`,
+  )
+  if (!wrapper) return null
+  return (
+    wrapper.querySelector<HTMLElement>('.rich-text-content, .heading-input') ??
+    wrapper
+  )
+}
+
+const flashTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
+
+export function flashTarget(element: HTMLElement): void {
+  const existing = flashTimers.get(element)
+  if (existing) clearTimeout(existing)
+  element.classList.remove('section-target-flash')
+  void element.offsetWidth
+  element.classList.add('section-target-flash')
+  flashTimers.set(
+    element,
+    setTimeout(() => {
+      element.classList.remove('section-target-flash')
+      flashTimers.delete(element)
+    }, 1600),
+  )
+}
+
+export function scrollToTarget(element: HTMLElement): void {
+  const host = document.querySelector<HTMLElement>('.main')
+  if (!host) {
+    element.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    return
+  }
+  const top =
+    element.getBoundingClientRect().top -
+    host.getBoundingClientRect().top +
+    host.scrollTop -
+    82
+  host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+}
+
+export function focusChecklistDraftLabel(): boolean {
+  const editor = document.querySelector<HTMLElement>(
+    '[data-focus-key="checklist:draft"] .rich-text-content',
+  )
+  if (!editor) return false
+  if (document.activeElement === editor) return true
+  editor.focus()
+  const range = document.createRange()
+  range.selectNodeContents(editor)
+  range.collapse(false)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  return true
+}
+
+export function focusChecklistLabel(targetId: string): boolean {
+  const editor = document.querySelector<HTMLElement>(
+    `[data-focus-key="checklist:${CSS.escape(targetId)}"] .rich-text-content`,
+  )
+  if (!editor) return false
+  editor.focus()
+  const range = document.createRange()
+  range.selectNodeContents(editor)
+  range.collapse(false)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  return true
+}
+
+export function focusTableCellEditor(
+  rowRef: Parameters<typeof tableCellKey>[0],
+  columnId: Parameters<typeof tableCellKey>[1],
+): void {
+  const cell = document.querySelector<HTMLElement>(
+    `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
+  )
+  const editor = cell?.querySelector<HTMLElement>('.table-cell-editor')
+  const field = editor?.querySelector<HTMLElement>(
+    'textarea, input:not([type="hidden"]), select',
+  )
+  if (!field) return
+  field.focus()
+  if (
+    field instanceof HTMLInputElement ||
+    field instanceof HTMLTextAreaElement
+  ) {
+    const position = field.value.length
+    field.setSelectionRange(position, position)
+  }
+}
+
+export function focusTableCell(
+  rowRef: Parameters<typeof tableCellKey>[0],
+  columnId: Parameters<typeof tableCellKey>[1],
+): boolean {
+  const element = document.querySelector<HTMLElement>(
+    `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
+  )
+  if (!element) return false
+  element.focus()
+  element.scrollIntoView?.({ block: 'nearest' })
+  return true
+}
+
+export async function focusTextSection(id: string, attempt = 0): Promise<void> {
+  await tick()
+  const element = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(id)}"] .rich-text-content`,
+  )
+  if (element) {
+    element.focus()
+    return
+  }
+  if (attempt < 20) {
+    setTimeout(() => void focusTextSection(id, attempt + 1), 50)
+  }
+}
+
+export function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  const input = target.closest('input')
+  if (input instanceof HTMLInputElement) {
+    // Checkboxes and radios have no text of their own; Ctrl+A on one should
+    // fall through to the checklist entry that contains it.
+    return input.type !== 'checkbox' && input.type !== 'radio'
+  }
+  return target.closest('textarea, [contenteditable="true"]') !== null
+}
