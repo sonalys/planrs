@@ -460,6 +460,72 @@ describe('RichTextEditor flow mode', () => {
     expect(element?.closest('[data-section-id]')).not.toBeNull()
   })
 
+  it('uses the nearest section when the browser caret falls back to the editor root', async () => {
+    const { editor } = renderFlow()
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+    )
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!first || !heading) throw new Error('sections missing')
+    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const firstRect = first.getBoundingClientRect()
+    const headingRect = heading.getBoundingClientRect()
+    const rootRange = document.createRange()
+    rootRange.setStart(editor, 0)
+    rootRange.collapse(true)
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null
+    }
+    const original = doc.caretRangeFromPoint
+    const caretStub = vi.fn(() => rootRange)
+    doc.caretRangeFromPoint = caretStub
+    try {
+      await userEvent.pointer([
+        {
+          target: editor,
+          coords: {
+            x: firstRect.left - editorRect.left + 40,
+            y: (firstRect.bottom + headingRect.top) / 2 - editorRect.top,
+          },
+          keys: '[MouseLeft>]',
+        },
+      ])
+      // Let the tap caret guard expire so this asserts where the click itself
+      // places the caret, not the guard's later correction.
+      await new Promise((resolve) => setTimeout(resolve, 2100))
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    } finally {
+      if (original) doc.caretRangeFromPoint = original
+      else
+        Reflect.deleteProperty(
+          doc as unknown as Record<string, unknown>,
+          'caretRangeFromPoint',
+        )
+    }
+
+    expect(caretStub).toHaveBeenCalled()
+    const selection = window.getSelection()
+    const node = selection?.anchorNode
+    const element =
+      node instanceof Element ? node : (node?.parentElement ?? null)
+    const sectionId =
+      element?.closest<HTMLElement>('[data-section-id]')?.dataset.sectionId
+    const offset = selection?.anchorOffset ?? -1
+    // Either the end of the previous section or the start of the next one is
+    // fine. The start of the first section is not.
+    if (sectionId === '0190a000-0000-7000-8000-000000000101') {
+      expect(offset).toBeGreaterThan(0)
+    } else {
+      expect(sectionId).toBe('0190a000-0000-7000-8000-000000000102')
+      expect(offset).toBe(0)
+    }
+    expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
+  })
+
   it('keeps section boundaries when deleting at a section edge', async () => {
     const { editor } = renderFlow()
     await waitFor(() => expect(editor.textContent).toContain('Last section'))

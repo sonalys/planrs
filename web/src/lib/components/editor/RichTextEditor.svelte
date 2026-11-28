@@ -1415,6 +1415,102 @@ import { isDocumentId, isUserId } from '../../models/ids'
     return true
   }
 
+  /**
+   * Resolve a click in blank space inside the shared flow editor. The browser
+   * caret is used when it lands in text; otherwise pick the nearest section
+   * edge from the section boxes. Falling back to the document start here made
+   * clicks near a later boundary jump to the first section.
+   */
+  function selectFlowCaretAtPoint(
+    view: EditorView,
+    event: MouseEvent,
+  ): boolean {
+    const doc = view.state.doc
+    const range = caretRangeAtPoint(event.clientX, event.clientY)
+    if (
+      range &&
+      view.dom.contains(range.startContainer) &&
+      range.startContainer instanceof Text
+    ) {
+      try {
+        const caret = view.posAtDOM(
+          range.startContainer,
+          range.startOffset,
+        )
+        if (doc.resolve(caret).depth > 0) {
+          view.focus()
+          view.dispatch(
+            view.state.tr
+              .setSelection(TextSelection.create(doc, caret))
+              .scrollIntoView(),
+          )
+          return true
+        }
+      } catch {
+        // Fall through to the geometric fallback.
+      }
+    }
+
+    const boxes: Array<{
+      from: number
+      to: number
+      top: number
+      bottom: number
+    }> = []
+    doc.forEach((section, offset) => {
+      if (section.type.name !== 'flowSection') return
+      const dom = view.nodeDOM(offset)
+      if (!(dom instanceof HTMLElement)) return
+      const rect = dom.getBoundingClientRect()
+      boxes.push({
+        from: offset + 1,
+        to: offset + section.nodeSize - 1,
+        top: rect.top,
+        bottom: rect.bottom,
+      })
+    })
+
+    let containing: (typeof boxes)[number] | null = null
+    let previous: { position: number; bottom: number } | null = null
+    let next: { position: number; top: number } | null = null
+    for (const box of boxes) {
+      if (box.top <= event.clientY && event.clientY <= box.bottom) {
+        containing = box
+      } else if (box.bottom < event.clientY) {
+        previous = { position: box.to, bottom: box.bottom }
+      } else if (next === null && box.top > event.clientY) {
+        next = { position: box.from, top: box.top }
+      }
+    }
+
+    let position: number | null = null
+    if (containing !== null) {
+      position =
+        event.clientY - containing.top <=
+        containing.bottom - event.clientY
+          ? containing.from
+          : containing.to
+    } else if (previous !== null && next !== null) {
+      position =
+        event.clientY - previous.bottom <= next.top - event.clientY
+          ? previous.position
+          : next.position
+    } else if (previous !== null) {
+      position = previous.position
+    } else if (next !== null) {
+      position = next.position
+    }
+    if (position === null) return false
+
+    view.focus()
+    view.dispatch(
+      view.state.tr
+        .setSelection(TextSelection.create(doc, position))
+        .scrollIntoView(),
+    )
+    return true
+  }
+
   /** Move the caret into a virtual section, keeping the visual column. */
   export function focusSection(
     id: string,
@@ -2309,27 +2405,7 @@ import { isDocumentId, isUserId } from '../../models/ids'
           // leave ProseMirror's gap cursor (the black horizontal line). Use the
           // browser's nearest caret instead, so clicking there behaves like
           // clicking the adjacent line.
-          const range = caretRangeAtPoint(
-            event.clientX,
-            event.clientY,
-          )
-          if (!range || !view.dom.contains(range.startContainer)) {
-            return false
-          }
-          let caret: number
-          try {
-            caret = view.posAtDOM(range.startContainer, range.startOffset)
-          } catch {
-            return false
-          }
-          const resolved = view.state.doc.resolve(caret)
-          const selection =
-            resolved.depth > 0
-              ? TextSelection.create(view.state.doc, caret)
-              : Selection.near(resolved, 1)
-          view.focus()
-          view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
-          return true
+          return selectFlowCaretAtPoint(view, event)
         },
         clipboardTextSerializer: (slice) =>
           clipboardTextFromSlice(
