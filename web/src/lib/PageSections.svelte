@@ -1,0 +1,735 @@
+<script lang="ts">
+  import type { ComponentProps, Snippet } from 'svelte'
+  import type * as Y from 'yjs'
+  import ChecklistBlock from './ChecklistBlock.svelte'
+  import Icon from './Icon.svelte'
+  import RemoteTextSelection from './RemoteTextSelection.svelte'
+  import TableBlock from './TableBlock.svelte'
+  import ViewTableBlock from './ViewTableBlock.svelte'
+  import type { Draft } from './draft.svelte'
+  import type { ChecklistItemState } from './checklist'
+  import { trySectionId } from './ids'
+  import type { ColumnId, DocumentId, SectionId, TableRowKey } from './ids'
+  import type { PageReference } from './references'
+  import type { SectionCommand, SectionCommandId } from './sectionCommands'
+  import { preserveTextSelection } from './textSelection'
+  import type { PageSectionEntry, Snapshot } from './types'
+
+  type PageSectionKey = string
+  type HeadingLevel = 1 | 2 | 3
+  const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
+
+  type ChecklistProps = ComponentProps<typeof ChecklistBlock>
+  type TableProps = ComponentProps<typeof TableBlock>
+  type ViewTableProps = ComponentProps<typeof ViewTableBlock>
+
+  interface Props {
+    pageSections: NonNullable<Snapshot['page_sections']>
+    viewTableSourceId: DocumentId | null
+    pageCanWrite: boolean
+    pageReorderMode: boolean
+    arrangeActiveSection: string | null
+    arrangeActiveEntry: PageSectionEntry | null
+    checklistItems: ChecklistProps['items']
+    checklistDraft: ChecklistProps['draft']
+    checklistSupported: ChecklistProps['supported']
+    checklistLabelName: string
+    checklistDragKey: string | null
+    checklistDrop: { index: number } | null
+    checklistDragSection: string | null
+    checklistItemCanWrite: ChecklistProps['itemCanWrite']
+    checklistSourceCanWrite: () => boolean
+    collaborationFor: ChecklistProps['collaborationFor']
+    remoteSelections: ChecklistProps['remoteSelections']
+    linkOptions: ChecklistProps['linkOptions']
+    currentUserSummary: ChecklistProps['currentUser']
+    userDirectory: ChecklistProps['users']
+    referenceValues: ChecklistProps['referenceValues']
+    resolveReferenceValue: ChecklistProps['resolveReferenceValue']
+    resolveReferencePropertyValue: ChecklistProps['resolveReferencePropertyValue']
+    openDocumentReference: ChecklistProps['openDocumentReference']
+    openUserProfile: ChecklistProps['openUser']
+    loadReferenceTarget: ChecklistProps['loadReferenceTarget']
+    dataTable: TableProps['table']
+    viewDataTable: ViewTableProps['table']
+    viewTableConfig: ViewTableProps['config']
+    viewTableStatus: ViewTableProps['status']
+    viewTableError: ViewTableProps['error']
+    tableColumnDrag: TableProps['columnDrag']
+    tableColumnDrop: TableProps['columnDrop']
+    tableRowDrag: TableProps['rowDrag']
+    tableRowDrop: TableProps['rowDrop']
+    tableCellEdit: { rowRef: TableRowKey; columnId: ColumnId } | null
+    newSectionAfterKey: string | null
+    newSectionDraft: Draft<string>
+    newSectionMenuIndex: number
+    pageSectionDrag: string | null
+    sectionDrafts: Draft<Record<string, string>>
+    headingDrafts: Draft<Record<string, string>>
+    collabDoc: Y.Doc | null
+    editorSectionCommands: SectionCommand[]
+    availableNewSectionCommands: () => SectionCommand[]
+    rail: Snippet<[string]>
+    dropzone: Snippet<[number]>
+    tableColumnEditor: Snippet<[]>
+    tableCellSetup: Snippet<[]>
+    viewSourceEditor: Snippet<[]>
+    checklistEntryEditor: ChecklistProps['editor']
+    checklistEntryEditorPanel: Snippet<[]>
+    addChecklistItemAfter: (item: ChecklistItemState) => void
+    addSectionAfter: (afterKey: string, value?: string) => Promise<void>
+    applyTextSectionCommand: (
+      sectionId: string,
+      commandId: SectionCommandId,
+      html: string,
+    ) => void
+    beginChecklistDrag: (
+      event: DragEvent,
+      key: string,
+      sectionId: string,
+    ) => void
+    beginTableColumnDrag: (event: DragEvent, columnId: ColumnId) => void
+    beginTableRowDrag: (event: DragEvent, rowRef: TableRowKey) => void
+    chooseNewSectionCommand: (commandId: SectionCommandId) => void
+    commitChecklistDraft: (html: string) => Promise<void>
+    commitNewSection: () => Promise<void>
+    dragOverChecklistSlot: (
+      event: DragEvent,
+      sectionId: string,
+      index: number,
+    ) => void
+    dragOverTableColumn: (event: DragEvent, columnId: string) => void
+    dragOverTableRow: (event: DragEvent, rowRef: TableRowKey) => void
+    dropChecklistSlot: (
+      event: DragEvent,
+      sectionId: string,
+      index: number,
+    ) => void
+    dropTableColumn: (event: DragEvent, columnId: string) => void
+    dropTableRow: (event: DragEvent, rowRef: TableRowKey) => void
+    endChecklistDrag: () => void
+    endTableColumnDrag: () => void
+    endTableRowDrag: () => void
+    focusAdjacentChecklistEntry: (
+      item: ChecklistItemState,
+      direction: -1 | 1,
+      sectionId: string,
+    ) => void
+    focusAdjacentPageSection: (id: string, direction: -1 | 1) => boolean
+    handleChecklistDraftEnter: (sectionId: string, html: string) => void
+    handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
+    handleNewSectionKeydown: (event: KeyboardEvent) => void
+    openEditChecklistEntryEditor: (item: ChecklistItemState) => void
+    pageSectionLabel: (section: PageSectionEntry | PageSectionKey) => string
+    removeChecklistItem: (item: ChecklistItemState) => Promise<void>
+    saveChecklistLabel: (
+      item: ChecklistItemState,
+      value: string,
+    ) => Promise<void>
+    saveHeadingSection: (id: string, value: string) => void
+    saveSection: (id: string, html: string) => void
+    scheduleHeadingSave: (id: string, value: string) => void
+    scheduleSectionSave: (id: string, html: string) => void
+    setHeadingLevel: (
+      section: PageSectionEntry,
+      level: HeadingLevel,
+    ) => Promise<void>
+    toggleChecklist: (item: ChecklistItemState) => Promise<void>
+    togglePageReorderMode: () => void
+    openViewSourceEditor: (id: SectionId) => void
+    confirmRemoveSection: (key: string) => void
+    dragOverPageSectionBody: (event: DragEvent, index: number) => void
+    dropPageSectionBody: (event: DragEvent, index: number) => void
+    updateRichTextReferences: (
+      key: string,
+      references: PageReference[],
+    ) => void
+  }
+
+  let {
+    pageSections,
+    viewTableSourceId,
+    pageCanWrite,
+    pageReorderMode,
+    arrangeActiveSection,
+    arrangeActiveEntry,
+    checklistItems,
+    checklistDraft,
+    checklistSupported,
+    checklistLabelName,
+    checklistDragKey,
+    checklistDrop,
+    checklistDragSection,
+    checklistItemCanWrite,
+    checklistSourceCanWrite,
+    collaborationFor,
+    remoteSelections,
+    linkOptions,
+    currentUserSummary,
+    userDirectory,
+    referenceValues,
+    resolveReferenceValue,
+    resolveReferencePropertyValue,
+    openDocumentReference,
+    openUserProfile,
+    loadReferenceTarget,
+    dataTable,
+    viewDataTable,
+    viewTableConfig,
+    viewTableStatus,
+    viewTableError,
+    tableColumnDrag,
+    tableColumnDrop,
+    tableRowDrag,
+    tableRowDrop,
+    tableCellEdit,
+    newSectionAfterKey,
+    newSectionDraft,
+    newSectionMenuIndex = $bindable(),
+    pageSectionDrag,
+    sectionDrafts,
+    headingDrafts,
+    collabDoc,
+    editorSectionCommands,
+    availableNewSectionCommands,
+    rail,
+    dropzone,
+    tableColumnEditor,
+    tableCellSetup,
+    viewSourceEditor,
+    checklistEntryEditor,
+    checklistEntryEditorPanel,
+    addChecklistItemAfter,
+    addSectionAfter,
+    applyTextSectionCommand,
+    beginChecklistDrag,
+    beginTableColumnDrag,
+    beginTableRowDrag,
+    chooseNewSectionCommand,
+    commitChecklistDraft,
+    commitNewSection,
+    dragOverChecklistSlot,
+    dragOverTableColumn,
+    dragOverTableRow,
+    dropChecklistSlot,
+    dropTableColumn,
+    dropTableRow,
+    endChecklistDrag,
+    endTableColumnDrag,
+    endTableRowDrag,
+    focusAdjacentChecklistEntry,
+    focusAdjacentPageSection,
+    handleChecklistDraftEnter,
+    handleChecklistReorderKeydown,
+    handleNewSectionKeydown,
+    openEditChecklistEntryEditor,
+    pageSectionLabel,
+    removeChecklistItem,
+    saveChecklistLabel,
+    saveHeadingSection,
+    saveSection,
+    scheduleHeadingSave,
+    scheduleSectionSave,
+    setHeadingLevel,
+    toggleChecklist,
+    togglePageReorderMode,
+    openViewSourceEditor,
+    confirmRemoveSection,
+    dragOverPageSectionBody,
+    dropPageSectionBody,
+    updateRichTextReferences,
+  }: Props = $props()
+
+  function focusOnMount(node: HTMLElement): void {
+    node.focus()
+  }
+</script>
+
+
+{#snippet pageSectionArrangeChrome(key: PageSectionKey)}
+  {#if pageReorderMode && pageCanWrite}
+    {#if arrangeActiveSection === key}
+      <div class="page-block-arrange-frame" aria-hidden="true"></div>
+    {/if}
+    <div class="page-block-rail-right">
+      <button
+        type="button"
+        class="page-block-arrange-delete"
+        title="Delete section"
+        aria-label="Delete section"
+        onclick={() => confirmRemoveSection(key)}
+      >
+        <Icon name="trash" />
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
+{#if pageCanWrite && pageSections.length > 0}
+  {#if pageReorderMode}
+    <div
+      class="page-reorder-bar"
+      role="region"
+      aria-label="Section arrangement"
+    >
+      <span class="page-reorder-hint">
+        <span class="page-reorder-mark">
+          <Icon name="grip" />
+        </span>
+        <span>Drag a grip to reorder.</span>
+        <span class="muted page-reorder-keys">
+          ↑/↓ selects a section, Alt+↑/↓ moves it.
+        </span>
+      </span>
+      <div class="page-reorder-actions">
+        {#if arrangeActiveEntry?.type === 'view'}
+          <button
+            type="button"
+            class="page-reorder-action"
+            title="Change linked source"
+            aria-label="Change linked source"
+            onclick={() => {
+              if (!arrangeActiveSection) return
+              const id = trySectionId(arrangeActiveSection)
+              if (id) openViewSourceEditor(id)
+            }}
+          >
+            <Icon name="clip" />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="page-reorder-action page-reorder-delete"
+          title="Delete section"
+          aria-label="Delete section"
+          disabled={!arrangeActiveSection}
+          onclick={() => {
+            if (arrangeActiveSection) {
+              confirmRemoveSection(arrangeActiveSection)
+            }
+          }}
+        >
+          <Icon name="trash" />
+        </button>
+        <button
+          type="button"
+          class="secondary small page-reorder-done"
+          onclick={togglePageReorderMode}
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  {:else}
+    <div class="page-arrange-row">
+      <button
+        type="button"
+        class="page-reorder-toggle"
+        onclick={togglePageReorderMode}
+      >
+        <Icon name="grip" />
+        <span>Arrange sections</span>
+      </button>
+    </div>
+  {/if}
+{/if}
+{#each pageSections as section, index (section.id)}
+  {@render dropzone(index)}
+  {#if section.type === 'checklist' ||
+    (section.type === 'view' && !viewTableSourceId)}
+    <section
+      class="block checklist-block page-block"
+      class:view-block={section.type === 'view'}
+      class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      {@render rail(section.id)}
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
+        <ChecklistBlock
+          items={checklistItems}
+          draft={checklistDraft}
+          supported={checklistSupported}
+          labelName={checklistLabelName}
+          editor={checklistEntryEditor}
+          dragKey={checklistDragKey}
+          drop={checklistDrop}
+          dropActive={checklistDragSection === section.id}
+          canWriteSource={() =>
+            pageCanWrite && checklistSourceCanWrite()}
+          itemCanWrite={checklistItemCanWrite}
+          collaborationFor={collaborationFor}
+          remoteSelections={remoteSelections}
+          linkOptions={linkOptions}
+          currentUser={currentUserSummary}
+          users={userDirectory}
+          referenceValues={referenceValues}
+          resolveReferenceValue={resolveReferenceValue}
+          resolveReferencePropertyValue={resolveReferencePropertyValue}
+          openDocumentReference={openDocumentReference}
+          openUser={openUserProfile}
+          loadReferenceTarget={loadReferenceTarget}
+          onToggle={(item) => void toggleChecklist(item)}
+          onSaveLabel={(item, html) =>
+            void saveChecklistLabel(item, html)}
+          onEdit={openEditChecklistEntryEditor}
+          onRemove={(item) => void removeChecklistItem(item)}
+          onEnterItem={(item) => addChecklistItemAfter(item)}
+          onDraftEnter={(html) =>
+            handleChecklistDraftEnter(section.id, html)}
+          onDraftLabel={(html) => {
+            if (checklistDraft) checklistDraft.label = html
+          }}
+          onDraftBlur={(html) => void commitChecklistDraft(html)}
+          onReferencesChange={(item, ids) =>
+            updateRichTextReferences(
+              `checklist:${item.targetId}`,
+              ids,
+            )}
+          onFocusAdjacent={(item, direction) =>
+            focusAdjacentChecklistEntry(item, direction, section.id)}
+          onDragStart={(event, key) =>
+            beginChecklistDrag(event, key, section.id)}
+          onDragEnd={endChecklistDrag}
+          onSlotDragOver={(event, index) =>
+            dragOverChecklistSlot(event, section.id, index)}
+          onSlotDrop={(event, index) =>
+            dropChecklistSlot(event, section.id, index)}
+          onReorderKeydown={(event, key) =>
+            handleChecklistReorderKeydown(event, key)}
+          editorPanel={checklistEntryEditorPanel}
+        />
+    </div>
+    {@render pageSectionArrangeChrome(section.id)}
+    </section>
+  {:else if section.type === 'view'}
+    <section
+      class="block table-block page-block view-block"
+      class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      {@render rail(section.id)}
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
+        <ViewTableBlock
+          table={viewDataTable}
+          config={viewTableConfig}
+          status={viewTableStatus}
+          error={viewTableError}
+        />
+      </div>
+    {@render pageSectionArrangeChrome(section.id)}
+    </section>
+  {:else if section.type === 'table'}
+    <section
+      class="block table-block page-block"
+      class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      {@render rail(section.id)}
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
+        <TableBlock
+          table={dataTable}
+          pageCanWrite={pageCanWrite}
+          dragEnabled={pageCanWrite && tableCellEdit === null}
+          columnDrag={tableColumnDrag}
+          columnDrop={tableColumnDrop}
+          rowDrag={tableRowDrag}
+          rowDrop={tableRowDrop}
+          onColumnDragStart={(event, columnId) =>
+            beginTableColumnDrag(event, columnId as ColumnId)}
+          onColumnDragEnd={endTableColumnDrag}
+          onColumnDragOver={(event, columnId) =>
+            dragOverTableColumn(event, columnId)}
+          onColumnDrop={(event, columnId) =>
+            dropTableColumn(event, columnId)}
+          onRowDragStart={(event, rowRef) =>
+            beginTableRowDrag(event, rowRef)}
+          onRowDragEnd={endTableRowDrag}
+          onRowDragOver={(event, rowRef) =>
+            dragOverTableRow(event, rowRef)}
+          onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+        />
+      </div>
+      {@render tableColumnEditor()}
+      {@render tableCellSetup()}
+    {@render pageSectionArrangeChrome(section.id)}
+    </section>
+  {:else if section.type === 'heading'}
+    {@const headingLevel = section.level ?? 2}
+    {@const headingValue =
+      headingDrafts.value[section.id] ?? section.value ?? ''}
+    {@const headingSelections = remoteSelections[section.id] ?? []}
+    <section
+      class="block heading-block page-block"
+      class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      {@render rail(section.id)}
+      <div class="page-block-content" inert={pageReorderMode}>
+        <div class="heading-editor" data-focus-key={section.id}>
+          <div
+            class={`heading-field level-${headingLevel}`}
+            class:read-only={!pageCanWrite}
+          >
+            <RemoteTextSelection
+              text={headingValue}
+              selections={headingSelections}
+            />
+            {#if pageCanWrite}
+              <input
+                class="heading-input"
+                class:level-1={headingLevel === 1}
+                class:level-2={headingLevel === 2}
+                class:level-3={headingLevel === 3}
+                data-heading-level={headingLevel}
+                data-selection-key={section.id}
+                value={headingValue}
+                placeholder="Heading"
+                aria-label={`Heading ${headingLevel}`}
+                use:preserveTextSelection
+                oninput={(event) =>
+                  scheduleHeadingSave(
+                    section.id,
+                    event.currentTarget.value,
+                  )}
+                onblur={(event) =>
+                  saveHeadingSection(
+                    section.id,
+                    event.currentTarget.value,
+                  )}
+                onkeydown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.currentTarget.blur()
+                    return
+                  }
+                  if (
+                    (event.key === 'ArrowUp' ||
+                      event.key === 'ArrowDown') &&
+                    !event.shiftKey &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    !event.altKey &&
+                    event.currentTarget.selectionStart ===
+                      event.currentTarget.selectionEnd
+                  ) {
+                    const moved = focusAdjacentPageSection(
+                      section.id,
+                      event.key === 'ArrowUp' ? -1 : 1,
+                    )
+                    if (moved) {
+                      event.preventDefault()
+                      return
+                    }
+                  }
+                  if (
+                    event.key !== 'Enter' ||
+                    event.shiftKey ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.altKey ||
+                    !pageCanWrite
+                  ) {
+                    return
+                  }
+                  event.preventDefault()
+                  event.currentTarget.blur()
+                  void addSectionAfter(section.id)
+                }}
+              />
+            {:else}
+              <div
+                class="heading-input read-only"
+                class:level-1={headingLevel === 1}
+                class:level-2={headingLevel === 2}
+                class:level-3={headingLevel === 3}
+                data-heading-level={headingLevel}
+                data-selection-key={section.id}
+                aria-label={`Heading ${headingLevel}`}
+              >
+                {headingValue}
+              </div>
+            {/if}
+          </div>
+          {#if pageCanWrite}
+            <div class="heading-level-menu">
+              <button
+                type="button"
+                class="heading-level-trigger"
+                title="Heading level"
+                aria-label={`Heading level: H${headingLevel}`}
+                aria-haspopup="menu"
+              >
+                H{headingLevel}
+              </button>
+              <div
+                class="heading-level-options"
+                role="menu"
+                aria-label="Heading level"
+              >
+                {#each HEADING_LEVELS as level (level)}
+                  <button
+                    type="button"
+                    class:active={headingLevel === level}
+                    role="menuitemradio"
+                    aria-checked={headingLevel === level}
+                    title={`Heading ${level}`}
+                    aria-label={`Heading ${level}`}
+                    onmousedown={(event) =>
+                      event.preventDefault()}
+                    onclick={() =>
+                      void setHeadingLevel(section, level)}
+                  >
+                    H{level}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {@render pageSectionArrangeChrome(section.id)}
+    </section>
+  {:else}
+    <section
+      class="block text-block page-block"
+      class:dragging={pageSectionDrag === section.id}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      {@render rail(section.id)}
+      <div class="page-block-content" inert={pageReorderMode}>
+      <div
+        class="section-editor"
+        data-focus-key={section.id}
+        data-page-section={section.id}
+      >
+        {#await import('./RichTextEditor.svelte')}
+          <div class="rich-text-loading" aria-hidden="true"></div>
+        {:then { default: RichTextEditor }}
+          <RichTextEditor
+            value={sectionDrafts.value[section.id] ?? section.value ?? ''}
+            collaboration={collaborationFor(section.id)}
+            readOnly={!pageCanWrite}
+            placeholder="Type / for commands, or start writing…"
+            ariaLabel="Text section"
+            referenceOptions={linkOptions}
+          users={userDirectory}
+          currentUser={currentUserSummary}
+          referenceValueResolver={resolveReferenceValue}
+          referencePropertyValueResolver={resolveReferencePropertyValue}
+          onOpenReference={openDocumentReference}
+          onOpenUser={openUserProfile}
+          loadReferenceTarget={loadReferenceTarget}
+          referenceValues={referenceValues}
+            onreferenceschange={(ids: PageReference[]) =>
+              updateRichTextReferences(section.id, ids)}
+            onEnterAtEnd={() => void addSectionAfter(section.id)}
+            sectionCommands={editorSectionCommands}
+            onSectionCommand={(commandId: SectionCommandId, html: string) =>
+              applyTextSectionCommand(section.id, commandId, html)}
+            onNavigateSection={(direction: 'previous' | 'next') => {
+              focusAdjacentPageSection(
+                section.id,
+                direction === 'previous' ? -1 : 1,
+              )
+            }}
+            onchange={(html: string) => {
+              if (collabDoc) {
+                if (sectionDrafts.value[section.id] === html) return
+                sectionDrafts.value = {
+                  ...sectionDrafts.value,
+                  [section.id]: html,
+                }
+              } else {
+                scheduleSectionSave(section.id, html)
+              }
+            }}
+            onblur={(html: string) => saveSection(section.id, html)}
+          />
+        {/await}
+      </div>
+      </div>
+    {@render pageSectionArrangeChrome(section.id)}
+    </section>
+  {/if}
+  {#if newSectionAfterKey === section.id && !pageReorderMode}
+    <div class="block new-block-draft">
+      <input
+        class="new-block-input"
+        bind:value={newSectionDraft.value}
+        use:focusOnMount
+        placeholder="Type / for commands, or start writing…"
+        aria-label="New section"
+        oninput={() => (newSectionMenuIndex = 0)}
+        onblur={() => void commitNewSection()}
+        onkeydown={handleNewSectionKeydown}
+      />
+      {#if newSectionDraft.value.trim().startsWith('/')}
+        <div
+          class="new-block-menu"
+          role="listbox"
+          tabindex="-1"
+          aria-label="Section types"
+          onmousedown={(event) => event.preventDefault()}
+        >
+          {#each availableNewSectionCommands() as command, index (command.command)}
+            <button
+              type="button"
+              class:active={index === newSectionMenuIndex}
+              onmouseenter={() => (newSectionMenuIndex = index)}
+              onclick={() => chooseNewSectionCommand(command.command)}
+            >
+              <span class="new-block-menu-icon">{command.icon}</span>
+              <span>{command.label}</span>
+            </button>
+          {:else}
+            <div class="new-block-empty">No sections found</div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+{/each}
+{@render viewSourceEditor()}
+{@render dropzone(pageSections.length)}
