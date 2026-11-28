@@ -421,6 +421,45 @@ describe('RichTextEditor flow mode', () => {
     }
   })
 
+  it('places the caret instead of a gap cursor when clicking between sections', async () => {
+    const { editor } = renderFlow()
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+    )
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!first || !heading) throw new Error('sections missing')
+    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const firstRect = first.getBoundingClientRect()
+    const headingRect = heading.getBoundingClientRect()
+    const gap = headingRect.top - firstRect.bottom
+    expect(gap).toBeGreaterThan(4)
+
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: firstRect.left - editorRect.left + 40,
+          y: (firstRect.bottom + headingRect.top) / 2 - editorRect.top,
+        },
+        keys: '[MouseLeft]',
+      },
+    ])
+
+    await waitFor(() =>
+      expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull(),
+    )
+    const selection = window.getSelection()
+    expect(selection?.isCollapsed).toBe(true)
+    const node = selection?.anchorNode
+    const element =
+      node instanceof Element ? node : (node?.parentElement ?? null)
+    expect(element?.closest('[data-section-id]')).not.toBeNull()
+  })
+
   it('keeps section boundaries when deleting at a section edge', async () => {
     const { editor } = renderFlow()
     await waitFor(() => expect(editor.textContent).toContain('Last section'))

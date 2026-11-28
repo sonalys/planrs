@@ -133,7 +133,7 @@ function caretCandidates(target: HTMLElement): CaretCandidate[] {
   return candidates
 }
 
-function caretRangeAtPoint(x: number, y: number): Range | null {
+export function caretRangeAtPoint(x: number, y: number): Range | null {
   const doc = document as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null
     caretPositionFromPoint?: (

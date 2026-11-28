@@ -15,7 +15,12 @@
   import Placeholder from '@tiptap/extension-placeholder'
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
-  import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
+  import { GapCursor } from '@tiptap/pm/gapcursor'
+  import type {
+    Node as ProseMirrorNode,
+    ResolvedPos,
+    Slice,
+  } from '@tiptap/pm/model'
   import {
     type EditorState,
     Plugin,
@@ -76,6 +81,7 @@ import { isDocumentId, isUserId } from '../../models/ids'
     type SectionCommand,
     type SectionCommandId,
   } from '../../models/sectionCommands'
+  import { caretRangeAtPoint } from '../../navigation/caretColumn'
   import { iconMarkup } from '../common/icons'
   import ReferencePicker from '../page/ReferencePicker.svelte'
 
@@ -2287,6 +2293,40 @@ import { isDocumentId, isUserId } from '../../models/ids'
           ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
           : normalizeRichText(value),
       editorProps: {
+        handleClick: (view, position, event) => {
+          if (!flowMode || !view.editable) return false
+          const isValidGap = (
+            GapCursor as unknown as {
+              valid: (position: ResolvedPos) => boolean
+            }
+          ).valid(view.state.doc.resolve(position))
+          if (!isValidGap) return false
+          // A click in the gap between two isolated sections would otherwise
+          // leave ProseMirror's gap cursor (the black horizontal line). Use the
+          // browser's nearest caret instead, so clicking there behaves like
+          // clicking the adjacent line.
+          const range = caretRangeAtPoint(
+            event.clientX,
+            event.clientY,
+          )
+          if (!range || !view.dom.contains(range.startContainer)) {
+            return false
+          }
+          let caret: number
+          try {
+            caret = view.posAtDOM(range.startContainer, range.startOffset)
+          } catch {
+            return false
+          }
+          const resolved = view.state.doc.resolve(caret)
+          const selection =
+            resolved.depth > 0
+              ? TextSelection.create(view.state.doc, caret)
+              : Selection.near(resolved, 1)
+          view.focus()
+          view.dispatch(view.state.tr.setSelection(selection).scrollIntoView())
+          return true
+        },
         clipboardTextSerializer: (slice) =>
           clipboardTextFromSlice(
             slice,
