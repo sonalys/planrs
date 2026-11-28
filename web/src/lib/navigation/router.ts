@@ -107,7 +107,9 @@ export function parseRoute(hash: string): AppRoute | null {
     return { folderKey, pageId: page.pageId, focus: page.focus }
   }
   const folderKey = decodeFolderKey(rest)
-  return folderKey ? { folderKey, pageId: null, focus: null } : null
+  return folderKey
+    ? { folderKey, pageId: null, focus: null }
+    : null
 }
 
 function parsePageAndFocus(value: string): {
@@ -148,7 +150,8 @@ export function routeHash(
   pageId: DocumentId | null,
   focus: string | null = null,
 ): string {
-  const focusSuffix = pageId && focus ? `/s/${encodeURIComponent(focus)}` : ''
+  const focusSuffix =
+    pageId && focus ? `/s/${encodeURIComponent(focus)}` : ''
   if (folderKey && pageId) {
     return `#/w/${encodeFolderKey(folderKey)}/p/${encodeURIComponent(pageId)}${focusSuffix}`
   }

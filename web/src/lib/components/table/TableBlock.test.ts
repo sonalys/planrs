@@ -161,9 +161,12 @@ describe('TableBlock', () => {
   })
 
   it('does not forward drag events for read-only pages', async () => {
-    const { onColumnDragOver, onColumnDrop, onRowDragOver, onRowDrop } = setup({
-      pageCanWrite: false,
-    })
+    const {
+      onColumnDragOver,
+      onColumnDrop,
+      onRowDragOver,
+      onRowDrop,
+    } = setup({ pageCanWrite: false })
     const header = screen.getByRole('columnheader', { name: 'Priority' })
     const row = screen.getByText('Cell 1').closest('tr')
     if (!row) throw new Error('row not found')
@@ -234,6 +237,8 @@ describe('TableBlock', () => {
       rowDrop: { rowRef: localRow, after: true },
     })
 
-    expect(document.querySelectorAll('.table-drop-placeholder')).toHaveLength(1)
+    expect(document.querySelectorAll('.table-drop-placeholder')).toHaveLength(
+      1,
+    )
   })
 })

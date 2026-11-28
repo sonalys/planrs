@@ -196,7 +196,9 @@ describe('RichTextEditor', () => {
 
   it('keeps the bubble menu hidden until the mouse is released', async () => {
     const { editor } = await setup({ value: 'Hello world' })
-    const toolbar = document.querySelector<HTMLElement>('.rich-text-toolbar')
+    const toolbar = document.querySelector<HTMLElement>(
+      '.rich-text-toolbar',
+    )
     if (!toolbar) throw new Error('toolbar missing')
 
     const selectText = () => {
@@ -223,7 +225,9 @@ describe('RichTextEditor', () => {
     expect(toolbar.style.visibility).toBe('hidden')
 
     fireEvent.pointerUp(document, { button: 0 })
-    await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
+    await waitFor(() =>
+      expect(toolbar.style.visibility).toBe('visible'),
+    )
   })
 
   it('selects its own content when the page asks for a contained select all', async () => {

@@ -43,7 +43,9 @@ describe('withoutShortcutColon', () => {
 
 describe('titleAfterInput', () => {
   it('keeps the current icon while the text changes', () => {
-    expect(titleAfterInput('🎉 Old title', 'New title')).toBe('🎉 New title')
+    expect(titleAfterInput('🎉 Old title', 'New title')).toBe(
+      '🎉 New title',
+    )
   })
 
   it('preserves trailing spaces while typing', () => {

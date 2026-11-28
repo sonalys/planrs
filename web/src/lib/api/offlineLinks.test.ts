@@ -58,7 +58,15 @@ describe('linkedDocumentIds', () => {
     }
 
     expect(new Set(linkedDocumentIds(snapshot))).toEqual(
-      new Set([INLINE, SECTIONS, CHECKLIST, VIEW, ROW, CELL, PROPERTY]),
+      new Set([
+        INLINE,
+        SECTIONS,
+        CHECKLIST,
+        VIEW,
+        ROW,
+        CELL,
+        PROPERTY,
+      ]),
     )
   })
 

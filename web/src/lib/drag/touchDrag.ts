@@ -343,7 +343,10 @@ export function installTouchDrag(): () => void {
     suppressedClick = null
     if (Date.now() >= suppressed.until) return
     const target = event.target
-    if (target instanceof Node && suppressed.target.contains(target)) {
+    if (
+      target instanceof Node &&
+      suppressed.target.contains(target)
+    ) {
       event.preventDefault()
       event.stopPropagation()
     }

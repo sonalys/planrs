@@ -31,7 +31,12 @@ import {
   subjectId,
   userId,
 } from '../models/ids'
-import type { DocumentId, FolderKey, SubjectId, UserId } from '../models/ids'
+import type {
+  DocumentId,
+  FolderKey,
+  SubjectId,
+  UserId,
+} from '../models/ids'
 import type {
   AccessGrant,
   AccessRelation,
@@ -72,7 +77,9 @@ export interface WorkspaceSocket {
     trashed?: boolean,
   ): Promise<Page<DocumentSummary>>
   getDocument(id: DocumentId): Promise<DocumentSummary | null>
-  createDocument(properties: Record<string, unknown>): Promise<DocumentSummary>
+  createDocument(
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary>
   updateDocumentProperties(
     id: DocumentId,
     properties: Record<string, unknown>,
@@ -170,7 +177,9 @@ function cachedRelations(): AccessRelation[] {
   } | null>('offlineAccess', null)
   if (
     snapshot?.relations &&
-    (!session || snapshot.userId === session.user_id || snapshot.userId === '*')
+    (!session ||
+      snapshot.userId === session.user_id ||
+      snapshot.userId === '*')
   ) {
     return snapshot.relations
   }
@@ -249,12 +258,10 @@ function fromGraphqlRelation(relation: GraphqlRelation): AccessRelation {
   }
 }
 
-function parseActivityPerson(
-  value: {
-    id: string
-    username: string | null
-  } | null,
-): { id: UserId; username: string | null } | null {
+function parseActivityPerson(value: {
+  id: string
+  username: string | null
+} | null): { id: UserId; username: string | null } | null {
   return value ? { id: userId(value.id), username: value.username } : null
 }
 
@@ -641,7 +648,9 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     _before: string | null,
     _limit: number,
   ): Promise<Page<HistoryEvent>> {
-    throw new OfflineUnavailableError('Document history is not cached offline.')
+    throw new OfflineUnavailableError(
+      'Document history is not cached offline.',
+    )
   }
 
   async relations(): Promise<AccessRelation[]> {
@@ -667,7 +676,11 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
         ...cachedRelations(),
         ...cached,
       ])
-      const relations = await workspaceCoreRelations(null, objectType, objectId)
+      const relations = await workspaceCoreRelations(
+        null,
+        objectType,
+        objectId,
+      )
       return relations.length > 0 ? relations : cached
     } catch {
       return cached
@@ -768,7 +781,9 @@ export class WorkspaceClient implements WorkspaceSocket {
    * Authoritative relation snapshots are transport-level, but exposing them
    * here keeps feature code on the workspace abstraction.
    */
-  subscribeAccess(handler: (relations: AccessRelation[]) => void): () => void {
+  subscribeAccess(
+    handler: (relations: AccessRelation[]) => void,
+  ): () => void {
     return subscribeAccessTransport(handler)
   }
 
@@ -881,7 +896,8 @@ export class WorkspaceClient implements WorkspaceSocket {
           entry.mutation.object_id === objectId,
       )
       .reduce(
-        (current, entry) => applyRelationMutation(current, entry.mutation),
+        (current, entry) =>
+          applyRelationMutation(current, entry.mutation),
         relations,
       )
   }

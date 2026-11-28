@@ -44,7 +44,9 @@ describe('SearchPicker in a real browser', () => {
       onchange,
     })
 
-    await userEvent.click(screen.getByRole('button', { name: 'Search pages' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search pages' }),
+    )
 
     const menu = await screen.findByRole('listbox')
     const options = screen.getAllByRole('option')

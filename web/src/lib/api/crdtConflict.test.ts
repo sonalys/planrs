@@ -101,7 +101,11 @@ function tablePage(
   const document = new WasmCrdtDocument()
   document.setPageSections(
     JSON.stringify([
-      tableSection(tableRows(rows), tableColumns(columns), linkedCells(links)),
+      tableSection(
+        tableRows(rows),
+        tableColumns(columns),
+        linkedCells(links),
+      ),
     ]),
   )
   return document
@@ -127,8 +131,7 @@ function snapshotOf(document: WasmCrdtDocument): Snapshot {
 
 function checklistRefs(document: WasmCrdtDocument): string[] {
   const value = snapshotOf(document).sections.checklist
-  if (!Array.isArray(value))
-    throw new Error('checklist section is not an array')
+  if (!Array.isArray(value)) throw new Error('checklist section is not an array')
   return value.map((entry) => (entry as Json).$ref as string)
 }
 
@@ -363,9 +366,7 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     changingCell.setProperty('Status', JSON.stringify('In progress'))
     movingPage.setPageSection(
       TABLE_SECTION,
-      JSON.stringify(
-        tableSectionWithRows(movingPage, [ITEM_B, ITEM_A, ITEM_C]),
-      ),
+      JSON.stringify(tableSectionWithRows(movingPage, [ITEM_B, ITEM_A, ITEM_C])),
     )
 
     sync(changingPage, movingPage)
@@ -417,7 +418,10 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     sync(changingPage, movingPage)
     sync(changingCell, movingRow)
 
-    expect(tableColumnsOf(changingPage)).toEqual([OWNER_COLUMN, STATUS_COLUMN])
+    expect(tableColumnsOf(changingPage)).toEqual([
+      OWNER_COLUMN,
+      STATUS_COLUMN,
+    ])
     expect(tableColumnsOf(movingPage)).toEqual([OWNER_COLUMN, STATUS_COLUMN])
     expect(propertyOf(changingCell, 'Owner')).toBe('Grace')
     expect(propertyOf(changingCell, 'Status')).toBe('Todo')

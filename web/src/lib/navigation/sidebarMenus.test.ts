@@ -12,9 +12,9 @@ import { folderMenuAvailable, pageMenuAvailable } from './sidebarMenus'
 
 describe('sidebar menu availability', () => {
   it('hides the page menu when clicking the row is the only action', () => {
-    expect(pageMenuAvailable({ writable: false, canCreatePage: false })).toBe(
-      false,
-    )
+    expect(
+      pageMenuAvailable({ writable: false, canCreatePage: false }),
+    ).toBe(false)
   })
 
   it('shows the page menu when the page can be edited or a page can be added', () => {
@@ -30,11 +30,7 @@ describe('sidebar menu availability', () => {
     expect(folderMenuAvailable({ admin: false, canCreatePage: false })).toBe(
       false,
     )
-    expect(folderMenuAvailable({ admin: false, canCreatePage: true })).toBe(
-      true,
-    )
-    expect(folderMenuAvailable({ admin: true, canCreatePage: false })).toBe(
-      true,
-    )
+    expect(folderMenuAvailable({ admin: false, canCreatePage: true })).toBe(true)
+    expect(folderMenuAvailable({ admin: true, canCreatePage: false })).toBe(true)
   })
 })

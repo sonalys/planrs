@@ -1,7 +1,8 @@
 import { isDocumentId, type DocumentId } from '../models/ids'
 
 const REFERENCE_KEY = '$ref'
-const HTML_REFERENCE_PATTERN = /data-doc-ref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
+const HTML_REFERENCE_PATTERN =
+  /data-doc-ref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
 
 function addDocumentId(value: string, out: Set<DocumentId>): void {
   if (isDocumentId(value)) out.add(value)

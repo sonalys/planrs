@@ -58,7 +58,9 @@ describe('folder keys', () => {
       'Invalid folder key',
     )
     expect(folderKey(`/${WORKSPACE_FOLDER_KEY}/`)).toBe(WORKSPACE_FOLDER_KEY)
-    expect(tryFolderKey(`/${WORKSPACE_FOLDER_KEY}/`)).toBe(WORKSPACE_FOLDER_KEY)
+    expect(tryFolderKey(`/${WORKSPACE_FOLDER_KEY}/`)).toBe(
+      WORKSPACE_FOLDER_KEY,
+    )
   })
 
   it('passes system relation ids through without treating them as folders', () => {

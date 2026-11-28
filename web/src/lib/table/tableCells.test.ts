@@ -151,29 +151,28 @@ describe('table cell access', () => {
   it('turns fields from existing pages into page references only', () => {
     const { config, row, column, source } = linkedTable()
 
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
-      $ref: source,
-      path: 'title',
-    })
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toEqual({ $ref: source, path: 'title' })
 
     config.cells[tableCellKey(row, column.id)] = { $ref: source, path: 'owner' }
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
-      $ref: source,
-      path: 'owner',
-    })
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toEqual({ $ref: source, path: 'owner' })
 
     config.cells[tableCellKey(row, column.id)] = { $ref: source, path: '' }
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
-      $ref: source,
-      path: 'title',
-    })
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toEqual({ $ref: source, path: 'title' })
 
     expect(
       tableCellReferenceDisplay(config, row, column, new Set([source])),
     ).toBeNull()
 
     config.cells = {}
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toBeNull()
+    expect(
+      tableCellReferenceDisplay(config, row, column, new Set()),
+    ).toBeNull()
   })
 
   it('binds a new row page to every column property', () => {

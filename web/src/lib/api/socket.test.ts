@@ -79,9 +79,7 @@ class FakeWebSocket {
 
   binaryFrames(): Uint8Array[] {
     return this.sent
-      .filter(
-        (message): message is ArrayBuffer => message instanceof ArrayBuffer,
-      )
+      .filter((message): message is ArrayBuffer => message instanceof ArrayBuffer)
       .map((message) => new Uint8Array(message))
   }
 }
@@ -103,9 +101,7 @@ function binaryFrame(id: string, update: Uint8Array): ArrayBuffer {
 }
 
 async function openedSocket(): Promise<FakeWebSocket> {
-  await vi.waitFor(() =>
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
-  )
+  await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
   const socket = FakeWebSocket.instances.at(-1)
   if (!socket) throw new Error('WebSocket was not created')
   await vi.waitFor(() => expect(socket.readyState).toBe(FakeWebSocket.OPEN))
@@ -116,9 +112,9 @@ async function subscriptions(
   socket: FakeWebSocket,
 ): Promise<Array<Record<string, unknown>>> {
   await vi.waitFor(() => {
-    expect(
-      socket.jsonMessages().some((message) => message.type === 'subscribe'),
-    ).toBe(true)
+    expect(socket.jsonMessages().some((message) => message.type === 'subscribe')).toBe(
+      true,
+    )
   })
   return socket.jsonMessages().filter((message) => message.type === 'subscribe')
 }
@@ -199,6 +195,7 @@ describe('document sockets', () => {
         mode: { kind: 'sections', sections: ['overview'] },
       },
     ])
+
   })
 
   it('receives reference label values from the subscribed section', async () => {
@@ -290,9 +287,7 @@ describe('document sockets', () => {
     })
     transport.receiveBinary(binaryFrame(indexId, rename.initial))
     await vi.waitFor(() => expect(initialStates).toHaveLength(1))
-    expect(folderName(await snapshotFromState(initialStates[0]))).toBe(
-      'Projects',
-    )
+    expect(folderName(await snapshotFromState(initialStates[0]))).toBe('Projects')
 
     transport.receiveBinary(binaryFrame(indexId, rename.renamed))
     await vi.waitFor(() => expect(updates).toHaveLength(1))
@@ -321,13 +316,9 @@ describe('document sockets', () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000206')
     const rename = await indexStateWithFolder('Projects', 'Programs')
     const socket = open(
-      new DocumentSocket(
-        indexId,
-        { kind: 'stream' },
-        {
-          canWrite: () => true,
-        },
-      ),
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => true,
+      }),
     )
 
     const transport = await openedSocket()
@@ -415,13 +406,9 @@ describe('document sockets', () => {
     await cacheLocalUpdate(indexId, newUpdateKey(), rename.update)
 
     open(
-      new DocumentSocket(
-        indexId,
-        { kind: 'stream' },
-        {
-          canWrite: () => true,
-        },
-      ),
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => true,
+      }),
     )
 
     const transport = await openedSocket()
@@ -448,13 +435,9 @@ describe('document sockets', () => {
     // The client reconnects with a pending edit from when it had write
     // access, but the socket now reports the authoritative read-only grant.
     const socket = open(
-      new DocumentSocket(
-        indexId,
-        { kind: 'stream' },
-        {
-          canWrite: () => false,
-        },
-      ),
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => false,
+      }),
     )
 
     const transport = await openedSocket()
@@ -481,19 +464,15 @@ describe('document sockets', () => {
     const errors: string[] = []
     const statuses: string[] = []
     const socket = open(
-      new DocumentSocket(
-        indexId,
-        { kind: 'stream' },
-        {
-          canWrite: () => true,
-          onError(message) {
-            errors.push(message)
-          },
-          onStatus(status, detail) {
-            statuses.push(`${status}:${detail ?? ''}`)
-          },
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => true,
+        onError(message) {
+          errors.push(message)
         },
-      ),
+        onStatus(status, detail) {
+          statuses.push(`${status}:${detail ?? ''}`)
+        },
+      }),
     )
 
     const transport = await openedSocket()
@@ -520,7 +499,8 @@ describe('document sockets', () => {
       expect(errors).toContain('Forbidden')
       expect(
         statuses.some(
-          (status) => status === 'closed:The document is no longer available',
+          (status) =>
+            status === 'closed:The document is no longer available',
         ),
       ).toBe(true)
     })
@@ -530,13 +510,9 @@ describe('document sockets', () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000207')
     const rename = await indexStateWithFolder('Projects', 'Programs')
     const socket = open(
-      new DocumentSocket(
-        indexId,
-        { kind: 'stream' },
-        {
-          canWrite: () => false,
-        },
-      ),
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => false,
+      }),
     )
 
     const transport = await openedSocket()
@@ -556,9 +532,7 @@ describe('document sockets', () => {
   })
 })
 
-function folderName(
-  snapshot: Awaited<ReturnType<typeof snapshotFromState>>,
-): string {
+function folderName(snapshot: Awaited<ReturnType<typeof snapshotFromState>>): string {
   const raw = snapshot.sections.tree
   if (typeof raw !== 'string') return ''
   return indexTreeOf(JSON.parse(raw)).nodes[0]?.children?.[0]?.name ?? ''
@@ -572,10 +546,7 @@ function structureOf(
   return treeStructureKey(indexTreeOf(JSON.parse(raw)).nodes)
 }
 
-async function mergeStates(
-  left: Uint8Array,
-  right: Uint8Array,
-): Promise<Uint8Array> {
+async function mergeStates(left: Uint8Array, right: Uint8Array): Promise<Uint8Array> {
   const { WasmCrdtDocument } = await import('./wasm')
   const document = new WasmCrdtDocument()
   document.loadSnapshot(left)

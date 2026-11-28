@@ -44,7 +44,10 @@ export function positionFloatingPanel(
     if (top + height > window.innerHeight - MARGIN) {
       top = anchorRect.top - height - GAP
     }
-    top = Math.max(MARGIN, Math.min(top, window.innerHeight - height - MARGIN))
+    top = Math.max(
+      MARGIN,
+      Math.min(top, window.innerHeight - height - MARGIN),
+    )
     node.style.left = `${left}px`
     node.style.top = `${top}px`
     node.style.width = `${width}px`

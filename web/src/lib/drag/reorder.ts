@@ -4,7 +4,9 @@ export function isSameInsertion(
   insertIndex: number,
 ): boolean {
   if (sourceIndex < 0) return false
-  return insertIndex === sourceIndex || insertIndex === sourceIndex + 1
+  return (
+    insertIndex === sourceIndex || insertIndex === sourceIndex + 1
+  )
 }
 
 /** True when moving `sourceIndex` next to `targetIndex` leaves it in place. */

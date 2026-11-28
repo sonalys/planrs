@@ -22,10 +22,7 @@ const heading: PageSectionEntry = {
 
 const commands = SECTION_COMMANDS.slice(0, 3)
 
-function renderHarness(
-  initialIndex: number,
-  overrides: Record<string, unknown> = {},
-) {
+function renderHarness(initialIndex: number, overrides: Record<string, unknown> = {}) {
   render(PageSectionsHarness, {
     sections: [heading],
     newSectionAfterKey: heading.id,

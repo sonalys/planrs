@@ -62,9 +62,7 @@ describe('Page block rails', () => {
     )
     expect(getComputedStyle(dropzone).height).toBe('16px')
     expect(rect(frame).left).toBeLessThanOrEqual(rect(pageElement).left + 1)
-    expect(rect(frame).right).toBeGreaterThanOrEqual(
-      rect(pageElement).right - 1,
-    )
+    expect(rect(frame).right).toBeGreaterThanOrEqual(rect(pageElement).right - 1)
     expect(rect(remove).left).toBeGreaterThanOrEqual(rect(block).right)
     expect(rect(frame).top).toBeLessThanOrEqual(rect(remove).top)
     expect(rect(frame).bottom).toBeGreaterThanOrEqual(rect(remove).bottom)

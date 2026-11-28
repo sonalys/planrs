@@ -18,8 +18,7 @@
   --bad-bg: #fde8e7;
   --shadow: 0 10px 30px rgba(15, 15, 15, 0.12);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --sans:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
   --toc-edge: 0px;
   --section-gap: 0.3lh;
   color-scheme: light dark;
@@ -75,7 +74,7 @@ body {
 
 body {
   margin: 0;
-  font: 15px / 1.5 var(--sans);
+  font: 15px/1.5 var(--sans);
   color: var(--text);
   background: var(--bg);
 }
@@ -211,7 +210,7 @@ pre {
 }
 
 .sidebar-resizer::after {
-  content: "";
+  content: '';
   position: absolute;
   top: 0;
   bottom: 0;
@@ -1807,7 +1806,7 @@ button.folder-icon {
   transition: transform 150ms ease;
 }
 
-.reference-value-trigger[aria-expanded="true"] .reference-value-chevron {
+.reference-value-trigger[aria-expanded='true'] .reference-value-chevron {
   transform: rotate(180deg);
 }
 
@@ -1934,7 +1933,7 @@ tr.property-editing td {
   min-width: 0;
 }
 
-.property-date-editor > input[type="text"] {
+.property-date-editor > input[type='text'] {
   flex: 1;
   min-width: 0;
 }
@@ -1958,7 +1957,7 @@ tr.property-editing td {
   color: var(--text);
 }
 
-.property-date-picker input[type="date"] {
+.property-date-picker input[type='date'] {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2351,7 +2350,7 @@ tr.property-editing td {
 /* Bridge the gap between the trigger and the menu so moving the pointer down
    does not briefly leave the hover target and close the menu. */
 .heading-level-options::before {
-  content: "";
+  content: '';
   position: absolute;
   right: -4px;
   bottom: 100%;
@@ -2567,7 +2566,7 @@ tr.property-editing td {
 }
 
 .collaboration-caret::before {
-  content: "";
+  content: '';
   position: absolute;
   top: -1px;
   bottom: -1px;
@@ -2660,7 +2659,7 @@ tr.property-editing td {
 }
 
 .remote-selection-caret::before {
-  content: "";
+  content: '';
   position: absolute;
   top: 0;
   bottom: 0;
@@ -2756,7 +2755,7 @@ tr.property-editing td {
 }
 
 [data-focus-key].section-remote-focus::before {
-  content: "";
+  content: '';
   position: absolute;
   top: 0;
   bottom: 0;
@@ -3056,7 +3055,7 @@ tr.property-editing td {
 }
 
 .rich-text-content blockquote::before {
-  content: "";
+  content: '';
   position: absolute;
   top: 0.2em;
   bottom: 0.2em;
@@ -3243,7 +3242,7 @@ tr.property-editing td {
 }
 
 .rich-text-content .document-reference.reference-redacted::after {
-  content: "[Redacted]";
+  content: '[Redacted]';
   padding: 0 3px;
   border-radius: 3px;
   background: rgba(37, 99, 235, 0.1);
@@ -3848,7 +3847,7 @@ tr.property-editing td {
   outline-offset: 1px;
 }
 
-.check-row input[type="checkbox"] {
+.check-row input[type='checkbox'] {
   width: 14px;
   height: 14px;
   margin: 0;
@@ -3909,6 +3908,8 @@ tr.property-editing td {
   display: inline-grid;
   place-items: center;
 }
+
+
 
 .check-row .row-action.check-entry-props:hover {
   background: var(--hover);
@@ -4072,7 +4073,7 @@ tr.property-editing td {
 
 .data-table thead th.drop-before::after,
 .data-table thead th.drop-after::after {
-  content: "";
+  content: '';
   position: absolute;
   top: 0;
   bottom: 0;
@@ -5879,7 +5880,7 @@ button:disabled {
 }
 
 .audit-item:not(:last-child)::before {
-  content: "";
+  content: '';
   position: absolute;
   top: 32px;
   bottom: 0;
@@ -6086,7 +6087,7 @@ button:disabled {
 }
 
 .settings-page .settings-tabs button.active::after {
-  content: "";
+  content: '';
   position: absolute;
   right: 0;
   bottom: -1px;
@@ -6215,7 +6216,7 @@ button:disabled {
   min-width: 0;
 }
 
-.settings-content input:not([type="checkbox"]):not([type="radio"]),
+.settings-content input:not([type='checkbox']):not([type='radio']),
 .settings-content select {
   width: 100%;
   height: 35px;
@@ -6615,7 +6616,7 @@ button:disabled {
 }
 
 .invitation-group > summary::before {
-  content: "";
+  content: '';
   width: 6px;
   height: 6px;
   border-right: 1.5px solid currentColor;
@@ -7061,9 +7062,7 @@ th {
     box-shadow: var(--shadow);
     transform: translateX(-105%);
     visibility: hidden;
-    transition:
-      transform 180ms ease,
-      visibility 180ms ease;
+    transition: transform 180ms ease, visibility 180ms ease;
   }
 
   .sidebar.mobile-open {

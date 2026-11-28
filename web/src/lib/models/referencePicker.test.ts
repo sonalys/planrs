@@ -42,7 +42,11 @@ describe('referencePickerRows', () => {
       { id: 'doc-1', title: 'Roadmap' },
     )
 
-    expect(rows.map((row) => row.property)).toEqual(['title', 'Docs', 'Status'])
+    expect(rows.map((row) => row.property)).toEqual([
+      'title',
+      'Docs',
+      'Status',
+    ])
     expect(rows[0]?.value).toBe('Roadmap')
   })
 })

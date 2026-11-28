@@ -283,7 +283,12 @@ describe('offline dependencies', () => {
     const first = documentId('0190a000-0000-7000-8000-00000000022b')
     const second = documentId('0190a000-0000-7000-8000-00000000022c')
 
-    writeOfflineDependencyIds([first, 'not-a-document', second, first])
+    writeOfflineDependencyIds([
+      first,
+      'not-a-document',
+      second,
+      first,
+    ])
 
     expect(readOfflineDependencyIds()).toEqual([first, second])
   })

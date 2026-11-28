@@ -29,7 +29,11 @@ export interface PruneWorkspaceCachesOptions {
 
 function relationIsValid(
   relation: unknown,
-  { keepDocumentIds, folderKeys, deletedSubjects }: PruneWorkspaceCachesOptions,
+  {
+    keepDocumentIds,
+    folderKeys,
+    deletedSubjects,
+  }: PruneWorkspaceCachesOptions,
 ): boolean {
   if (!relation || typeof relation !== 'object') return false
   const record = relation as Record<string, unknown>
@@ -163,9 +167,13 @@ function pruneProfilePages(
 function pruneOfflineRotation(options: PruneWorkspaceCachesOptions): void {
   const policies = readOfflinePagePolicies()
   const keptPolicies = Object.fromEntries(
-    Object.entries(policies).filter(([id]) => options.keepDocumentIds.has(id)),
+    Object.entries(policies).filter(([id]) =>
+      options.keepDocumentIds.has(id),
+    ),
   )
-  if (Object.keys(keptPolicies).length !== Object.keys(policies).length) {
+  if (
+    Object.keys(keptPolicies).length !== Object.keys(policies).length
+  ) {
     writeOfflinePagePolicies(keptPolicies)
   }
   const pinned = Object.entries(keptPolicies)
@@ -234,7 +242,9 @@ function pruneRelationAndDocumentCaches(
   pruneList('offlineDependencies', (id) => {
     return typeof id === 'string' && keepDocumentIds.has(id)
   })
-  pruneList('accessRelations', (relation) => relationIsValid(relation, options))
+  pruneList('accessRelations', (relation) =>
+    relationIsValid(relation, options),
+  )
   pruneOfflineAccess(options)
 
   for (const key of listJsonKeys('profileActivity:')) {

@@ -33,9 +33,9 @@ describe('PageTitle', () => {
     expect(
       screen.getByRole('button', { name: 'Change page icon' }),
     ).toHaveTextContent('🎉')
-    expect(screen.getByRole('textbox', { name: 'Page title' })).toHaveValue(
-      'Launch',
-    )
+    expect(
+      screen.getByRole('textbox', { name: 'Page title' }),
+    ).toHaveValue('Launch')
   })
 
   it('opens the emoji picker when the icon is clicked', async () => {

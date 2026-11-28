@@ -24,9 +24,9 @@ export async function graphqlRequest<T>(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables, operationName }),
   })
-  const body = (await response
-    .json()
-    .catch(() => null)) as GraphqlResponse<T> | null
+  const body = (await response.json().catch(() => null)) as
+    | GraphqlResponse<T>
+    | null
   if (!response.ok || (body?.errors && body.errors.length > 0)) {
     throw new ApiError(
       response.status,

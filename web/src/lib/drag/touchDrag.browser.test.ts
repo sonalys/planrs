@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { installTouchDrag } from './touchDrag'
 
-function pointer(type: string, x: number, y: number): PointerEvent {
+function pointer(
+  type: string,
+  x: number,
+  y: number,
+): PointerEvent {
   return new PointerEvent(type, {
     bubbles: true,
     cancelable: true,

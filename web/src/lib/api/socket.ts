@@ -152,7 +152,9 @@ function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
   const chunkSize = 0x8000
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+    binary += String.fromCharCode(
+      ...bytes.subarray(offset, offset + chunkSize),
+    )
   }
   return btoa(binary)
 }
@@ -179,9 +181,9 @@ function documentIdBytes(id: string): Uint8Array {
 }
 
 function documentIdFromBytes(bytes: Uint8Array): string {
-  const hex = Array.from(bytes, (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('')
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  )
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(
     16,
     20,
@@ -221,10 +223,7 @@ function valueSummary(value: unknown): string {
 }
 
 function snapshotSection(
-  snapshot: {
-    sections: Record<string, unknown>
-    properties: Record<string, unknown>
-  },
+  snapshot: { sections: Record<string, unknown>; properties: Record<string, unknown> },
   section: string,
 ): { present: boolean; value: unknown } {
   if (section === 'properties') {
@@ -314,10 +313,9 @@ class DocumentHub {
   constructor() {
     if (this.localUpdates) {
       this.localUpdates.onmessage = (event) => {
-        const data = event.data as {
-          documentId?: unknown
-          update?: unknown
-        } | null
+        const data = event.data as
+          | { documentId?: unknown; update?: unknown }
+          | null
         if (!data || typeof data.documentId !== 'string') return
         const update =
           data.update instanceof Uint8Array
@@ -423,11 +421,7 @@ class DocumentHub {
     if (this.hasSubscribers()) this.reconnectNow()
   }
 
-  subscribe(
-    socket: DocumentSocket,
-    documentId: string,
-    mode: SubscriptionMode,
-  ): void {
+  subscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
     const key = groupKey(documentId, mode)
     let group = this.groups.get(key)
     if (!group) {
@@ -475,11 +469,7 @@ class DocumentHub {
     }
   }
 
-  unsubscribe(
-    socket: DocumentSocket,
-    documentId: string,
-    mode: SubscriptionMode,
-  ): void {
+  unsubscribe(socket: DocumentSocket, documentId: string, mode: SubscriptionMode): void {
     const key = groupKey(documentId, mode)
     const group = this.groups.get(key)
     if (!group) return
@@ -496,23 +486,16 @@ class DocumentHub {
       this.acks.delete(documentId)
     }
     if (this.ws?.readyState === WebSocket.OPEN && group.serverSubscribed) {
-      this.sendJson({
-        type: 'unsubscribe',
-        document_id: documentId,
-        mode: modePayload(mode),
-      })
+      this.sendJson({ type: 'unsubscribe', document_id: documentId, mode: modePayload(mode) })
     }
     const remaining = [...this.groups.values()].filter(
       (candidate) => candidate.documentId === documentId,
     )
     const hasBinarySubscription = remaining.some(
-      (candidate) =>
-        candidate.serverSubscribed && candidate.mode.kind !== 'sections',
+      (candidate) => candidate.serverSubscribed && candidate.mode.kind !== 'sections',
     )
     if (!hasBinarySubscription && this.ws?.readyState === WebSocket.OPEN) {
-      const candidate = remaining.find(
-        (entry) => entry.mode.kind !== 'sections',
-      )
+      const candidate = remaining.find((entry) => entry.mode.kind !== 'sections')
       if (candidate) this.sendSubscribe(candidate)
     }
     if (!this.hasSubscribers()) {
@@ -524,12 +507,7 @@ class DocumentHub {
     this.sendJson({ ...message, document_id: documentId })
   }
 
-  sendUpdate(
-    socket: DocumentSocket,
-    documentId: string,
-    update: Uint8Array,
-    key: string,
-  ): boolean {
+  sendUpdate(socket: DocumentSocket, documentId: string, update: Uint8Array, key: string): boolean {
     if (update.length === 0) return false
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.markOffline()
@@ -923,9 +901,7 @@ class DocumentHub {
     try {
       parsed = JSON.parse(text)
     } catch {
-      this.forEachSocket((socket) =>
-        socket.hubError('Server sent invalid JSON'),
-      )
+      this.forEachSocket((socket) => socket.hubError('Server sent invalid JSON'))
       return
     }
     if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
@@ -1010,7 +986,7 @@ class DocumentHub {
       case 'error': {
         const sockets = message.document_id
           ? this.socketsForDocument(message.document_id)
-          : [...this.sockets()]
+          : [...this.sockets()];
         const fatal = /forbidden|not found/i.test(message.message)
         for (const socket of sockets) socket.hubError(message.message)
         if (fatal && message.document_id) this.dropDocument(message.document_id)
@@ -1148,8 +1124,7 @@ export class DocumentSocket {
       // local subscribers (for example a reference label watching this
       // document) once the merged state is available.
       void cached.then((state) => {
-        if (state)
-          hub.broadcastLocalUpdate(this, this.documentId, update, state)
+        if (state) hub.broadcastLocalUpdate(this, this.documentId, update, state)
       })
     }
   }
@@ -1168,22 +1143,16 @@ export class DocumentSocket {
       const waiter: Waiter<Uint8Array> = {
         resolve: (bytes) => {
           clearTimeout(waiter.timer)
-          this.initialWaiters = this.initialWaiters.filter(
-            (item) => item !== waiter,
-          )
+          this.initialWaiters = this.initialWaiters.filter((item) => item !== waiter)
           resolve(bytes)
         },
         reject: (error) => {
           clearTimeout(waiter.timer)
-          this.initialWaiters = this.initialWaiters.filter(
-            (item) => item !== waiter,
-          )
+          this.initialWaiters = this.initialWaiters.filter((item) => item !== waiter)
           reject(error)
         },
         timer: setTimeout(() => {
-          this.initialWaiters = this.initialWaiters.filter(
-            (item) => item !== waiter,
-          )
+          this.initialWaiters = this.initialWaiters.filter((item) => item !== waiter)
           reject(new Error('Timed out waiting for the initial document state'))
         }, timeoutMs),
       }
@@ -1238,9 +1207,7 @@ export class DocumentSocket {
         clearTimeout(waiter.timer)
         this.sectionWaiters.set(
           section,
-          (this.sectionWaiters.get(section) ?? []).filter(
-            (item) => item !== waiter,
-          ),
+          (this.sectionWaiters.get(section) ?? []).filter((item) => item !== waiter),
         )
         reject(error instanceof Error ? error : new Error(String(error)))
       }

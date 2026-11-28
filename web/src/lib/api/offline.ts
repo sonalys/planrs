@@ -370,7 +370,9 @@ export function pendingDocumentUpdateCount(): Promise<number> {
         const request = transaction.objectStore(PENDING).count()
         request.onsuccess = () => resolve(request.result)
         request.onerror = () =>
-          reject(request.error ?? new Error('Offline pending count failed'))
+          reject(
+            request.error ?? new Error('Offline pending count failed'),
+          )
       }),
   )
 }
@@ -445,7 +447,9 @@ export function readOfflineDocumentLimit(): number {
   )
 }
 
-export function normalizeOfflinePagePolicy(value: unknown): OfflinePagePolicy {
+export function normalizeOfflinePagePolicy(
+  value: unknown,
+): OfflinePagePolicy {
   return value === 'pinned' || value === 'excluded' ? value : 'auto'
 }
 
@@ -454,7 +458,10 @@ export function normalizeOfflinePagePolicy(value: unknown): OfflinePagePolicy {
  * `auto` follows the rotation, `pinned` is always kept, and `excluded` is
  * never kept.
  */
-export function readOfflinePagePolicies(): Record<string, OfflinePagePolicy> {
+export function readOfflinePagePolicies(): Record<
+  string,
+  OfflinePagePolicy
+> {
   const stored = readJson<unknown>(OFFLINE_POLICIES_KEY, null)
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
     return {}
@@ -547,10 +554,15 @@ export function writeOfflineDependencyIds(ids: readonly string[]): void {
     seen.add(value)
     unique.push(value)
   }
-  cacheJson(OFFLINE_DEPENDENCIES_KEY, unique.slice(-OFFLINE_DEPENDENCY_LIMIT))
+  cacheJson(
+    OFFLINE_DEPENDENCIES_KEY,
+    unique.slice(-OFFLINE_DEPENDENCY_LIMIT),
+  )
 }
 
-function recentDocumentEntry(value: unknown): RecentOfflineDocument | null {
+function recentDocumentEntry(
+  value: unknown,
+): RecentOfflineDocument | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
   if (!isDocumentId(record.id)) return null
@@ -768,14 +780,22 @@ export function readPropertyPatches(): PropertyPatch[] {
 
 export function removePropertyPatch(patch: PropertyPatch): void {
   const patches = readPropertyPatches().filter(
-    (entry) => !(entry.id === patch.id && entry.queuedAt === patch.queuedAt),
+    (entry) =>
+      !(
+        entry.id === patch.id &&
+        entry.queuedAt === patch.queuedAt
+      ),
   )
   cacheJson(PROPERTY_PATCHES_KEY, patches)
 }
 
 export function isNetworkError(error: unknown): boolean {
   if (error instanceof TypeError) return true
-  if (error !== null && typeof error === 'object' && 'status' in error) {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'status' in error
+  ) {
     const status = (error as { status: unknown }).status
     // A dev proxy reports an unreachable backend as a gateway error.
     if (status === 502 || status === 503 || status === 504) return true

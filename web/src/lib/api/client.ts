@@ -18,10 +18,7 @@ export class ApiError extends Error {
   }
 }
 
-async function jsonRequest<T>(
-  path: string,
-  init: RequestInit = {},
-): Promise<T> {
+async function jsonRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
@@ -43,9 +40,7 @@ async function jsonRequest<T>(
  * Remaining REST surface: login and user administration. All workspace
  * data, document mutations, activity, history, and relations use `/api/graphql`.
  */
-function parseUserSummary(
-  value: Omit<UserSummary, 'id'> & { id: string },
-): UserSummary {
+function parseUserSummary(value: Omit<UserSummary, 'id'> & { id: string }): UserSummary {
   return { ...value, id: userId(value.id) }
 }
 
@@ -68,13 +63,11 @@ function parseCreatedInvitation(value: {
   }
 }
 
-function parseInvitation(
-  value: {
-    id: string
-    created_by: string
-    used_by: string | null
-  } & Omit<InvitationSummary, 'id' | 'created_by' | 'used_by'>,
-): InvitationSummary {
+function parseInvitation(value: {
+  id: string
+  created_by: string
+  used_by: string | null
+} & Omit<InvitationSummary, 'id' | 'created_by' | 'used_by'>): InvitationSummary {
   return {
     ...value,
     id: value.id,
@@ -89,10 +82,7 @@ export const api = {
   },
 
   /** Creates the first administrator; the server responds with a session. */
-  async completeSetup(
-    username: string,
-    password: string,
-  ): Promise<UserSummary> {
+  async completeSetup(username: string, password: string): Promise<UserSummary> {
     const user = await jsonRequest<Omit<UserSummary, 'id'> & { id: string }>(
       '/api/setup',
       {
@@ -118,10 +108,9 @@ export const api = {
   },
 
   async listUsers(): Promise<UserSummary[]> {
-    const users =
-      await jsonRequest<Array<Omit<UserSummary, 'id'> & { id: string }>>(
-        '/api/users',
-      )
+    const users = await jsonRequest<Array<Omit<UserSummary, 'id'> & { id: string }>>(
+      '/api/users',
+    )
     return users.map(parseUserSummary)
   },
 
@@ -170,15 +159,12 @@ export const api = {
   },
 
   async listInvitations(): Promise<InvitationSummary[]> {
-    const invitations =
-      await jsonRequest<
-        Array<
-          { id: string; created_by: string; used_by: string | null } & Omit<
-            InvitationSummary,
-            'id' | 'created_by' | 'used_by'
-          >
-        >
-      >('/api/invitations')
+    const invitations = await jsonRequest<
+      Array<{ id: string; created_by: string; used_by: string | null } & Omit<
+        InvitationSummary,
+        'id' | 'created_by' | 'used_by'
+      >>
+    >('/api/invitations')
     return invitations.map(parseInvitation)
   },
 
@@ -205,10 +191,13 @@ export const api = {
   },
 
   async revokeInvitation(id: string): Promise<void> {
-    const response = await fetch(`/api/invitations/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    })
+    const response = await fetch(
+      `/api/invitations/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+      },
+    )
     if (!response.ok) {
       const text = await response.text()
       throw new ApiError(response.status, text || response.statusText)

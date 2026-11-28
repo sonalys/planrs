@@ -53,7 +53,9 @@ function integerOrNull(value: unknown): number | null {
 }
 
 /** Validate and normalize an awareness selection payload. */
-export function normalizeTextSelection(value: unknown): {
+export function normalizeTextSelection(
+  value: unknown,
+): {
   anchor: number
   head: number
   text: string
@@ -142,7 +144,8 @@ export function resolveTextSelection(
     const exactEnd = hintStart + snippet.length
     const prefixMatches =
       prefix === '' ||
-      text.slice(Math.max(0, hintStart - prefix.length), hintStart) === prefix
+      text.slice(Math.max(0, hintStart - prefix.length), hintStart) ===
+        prefix
     const suffixMatches =
       suffix === '' || text.slice(exactEnd, exactEnd + suffix.length) === suffix
     if (
@@ -164,7 +167,11 @@ export function resolveTextSelection(
   // selection move the resolved range with the text.
   const prefixIndex =
     prefix !== ''
-      ? nearestOccurrence(text, prefix, Math.max(0, hintStart - prefix.length))
+      ? nearestOccurrence(
+          text,
+          prefix,
+          Math.max(0, hintStart - prefix.length),
+        )
       : -1
   const start = prefixIndex === -1 ? hintStart : prefixIndex + prefix.length
   const suffixIndex =

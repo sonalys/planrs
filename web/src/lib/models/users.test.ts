@@ -87,19 +87,9 @@ describe('replaceDirectoryUser', () => {
  * exposing roles or password data.
  */
 describe('member profiles and settings', () => {
-  it.todo(
-    'opens a profile from every username surface and routes to #/u/<user-id>',
-  )
-  it.todo(
-    'loads recent activity and created pages in parallel, 20 rows at a time',
-  )
-  it.todo(
-    'skips documents outside the workspace index and the viewer access set',
-  )
-  it.todo(
-    'updates the sidebar, session, and awareness identity after a self rename',
-  )
-  it.todo(
-    'hides the Users tab from members and blocks removing yourself or the last admin',
-  )
+  it.todo('opens a profile from every username surface and routes to #/u/<user-id>')
+  it.todo('loads recent activity and created pages in parallel, 20 rows at a time')
+  it.todo('skips documents outside the workspace index and the viewer access set')
+  it.todo('updates the sidebar, session, and awareness identity after a self rename')
+  it.todo('hides the Users tab from members and blocks removing yourself or the last admin')
 })

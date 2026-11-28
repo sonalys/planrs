@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { checklistValueMatches, type ChecklistItemState } from './checklist'
+import {
+  checklistValueMatches,
+  type ChecklistItemState,
+} from './checklist'
 import { newDocumentId } from './ids'
 
 /*
@@ -28,11 +31,7 @@ function item(values?: Record<string, unknown>): ChecklistItemState {
 describe('checklistValueMatches', () => {
   it('matches unchanged section values', () => {
     expect(
-      checklistValueMatches(
-        item({ label: 'Write tests' }),
-        'label',
-        'Write tests',
-      ),
+      checklistValueMatches(item({ label: 'Write tests' }), 'label', 'Write tests'),
     ).toBe(true)
     expect(
       checklistValueMatches(item({ label: 'Write tests' }), 'label', 'Other'),

@@ -1,4 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import InlineForm from './InlineForm.svelte'
@@ -68,7 +73,9 @@ describe('InlineForm', () => {
   it('cancels from the cancel button', async () => {
     const { oncancel } = setup()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel name' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Cancel name' }),
+    )
 
     expect(oncancel).toHaveBeenCalledOnce()
   })

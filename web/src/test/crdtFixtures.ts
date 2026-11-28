@@ -1,8 +1,4 @@
-import {
-  parseIndexTree,
-  type IndexTree,
-  PROJECTS_FOLDER_KEY,
-} from '../lib/models/indexTree'
+import { parseIndexTree, type IndexTree, PROJECTS_FOLDER_KEY } from '../lib/models/indexTree'
 import { WORKSPACE_FOLDER_KEY } from '../lib/models/ids'
 import { initWasm, WasmCrdtDocument } from '../lib/api/wasm'
 

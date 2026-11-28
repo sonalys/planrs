@@ -102,9 +102,7 @@ describe('ShareOptions', () => {
       relations: {},
     })
 
-    expect(
-      screen.getByText('No roles have direct access yet. Add one below.'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('No roles have direct access yet. Add one below.')).toBeInTheDocument()
     expect(
       screen.queryByRole('combobox', { name: 'Access for guest' }),
     ).toBeNull()
@@ -128,13 +126,15 @@ describe('ShareOptions', () => {
       relations: { [bob]: 'editor', [carol]: 'viewer' },
     })
 
-    expect(screen.getByText('People with direct access')).toBeInTheDocument()
+    expect(
+      screen.getByText('People with direct access'),
+    ).toBeInTheDocument()
     expect(screen.getByText('bob')).toBeInTheDocument()
     expect(screen.getByText('carol')).toBeInTheDocument()
     expect(screen.queryByText('alice')).toBeNull()
-    expect(screen.getByRole('combobox', { name: 'Role for bob' })).toHaveValue(
-      'editor',
-    )
+    expect(
+      screen.getByRole('combobox', { name: 'Role for bob' }),
+    ).toHaveValue('editor')
     expect(
       screen.getByRole('combobox', { name: 'Role for carol' }),
     ).toHaveValue('viewer')
@@ -168,7 +168,9 @@ describe('ShareOptions', () => {
       screen.getByRole('combobox', { name: 'Role for new people' }),
       'editor',
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'car',
@@ -184,7 +186,9 @@ describe('ShareOptions', () => {
   it('explains when a search has no matches', async () => {
     setup({ relations: { [bob]: 'viewer' } })
 
-    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'zed',

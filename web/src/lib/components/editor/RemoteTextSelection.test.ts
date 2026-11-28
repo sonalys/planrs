@@ -25,21 +25,25 @@ describe('RemoteTextSelection', () => {
   it('highlights the selected range and labels it', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello world',
-      selections: [selection({ anchor: 6, head: 11, text: 'world' })],
+      selections: [
+        selection({ anchor: 6, head: 11, text: 'world' }),
+      ],
     })
 
     const highlight = container.querySelector('.remote-selection-highlight')
     expect(highlight).toHaveTextContent('world')
-    expect(
-      highlight?.querySelector('.remote-selection-label'),
-    ).toHaveTextContent('Alice')
+    expect(highlight?.querySelector('.remote-selection-label')).toHaveTextContent(
+      'Alice',
+    )
     expect(container.querySelector('.remote-selection-caret')).toBeNull()
   })
 
   it('does not add template whitespace around the mirrored text', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Tracked releases',
-      selections: [selection({ anchor: 8, head: 16, text: 'releases' })],
+      selections: [
+        selection({ anchor: 8, head: 16, text: 'releases' }),
+      ],
     })
 
     const highlight = container.querySelector('.remote-selection-highlight')
@@ -61,9 +65,7 @@ describe('RemoteTextSelection', () => {
     })
 
     expect(container.querySelector('.remote-selection-highlight')).toBeNull()
-    expect(
-      container.querySelector('.remote-selection-caret'),
-    ).toBeInTheDocument()
+    expect(container.querySelector('.remote-selection-caret')).toBeInTheDocument()
   })
 
   it('follows text that shifted and shows a chip when it cannot map', () => {

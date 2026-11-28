@@ -44,12 +44,12 @@ describe('PropertyValueEditor dates', () => {
     expect(first).toHaveAttribute('type', 'text')
     expect(first).toHaveAttribute('placeholder', 'YYYY-MM-DD')
     expect(first).toHaveValue('2026-11-26')
-    expect(screen.getByLabelText('Pick a date for list item 1')).toHaveValue(
-      '2026-11-26',
-    )
-    expect(screen.getByLabelText('Pick a date for list item 2')).toHaveValue(
-      '2026-12-01',
-    )
+    expect(
+      screen.getByLabelText('Pick a date for list item 1'),
+    ).toHaveValue('2026-11-26')
+    expect(
+      screen.getByLabelText('Pick a date for list item 2'),
+    ).toHaveValue('2026-12-01')
   })
 
   it('uses the rich text reference picker for page and property references', async () => {
@@ -87,7 +87,9 @@ describe('PropertyValueEditor dates', () => {
     ).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
-    await fireEvent.click(await screen.findByRole('button', { name: /Status/ }))
+    await fireEvent.click(
+      await screen.findByRole('button', { name: /Status/ }),
+    )
 
     expect(onchange).toHaveBeenCalledWith({
       type: 'reference',
@@ -107,7 +109,9 @@ describe('PropertyValueEditor dates', () => {
       screen.getByRole('button', { name: 'Reference target' }),
     )
     await fireEvent.click(screen.getByRole('button', { name: /Roadmap/ }))
-    await fireEvent.click(await screen.findByRole('button', { name: /title/ }))
+    await fireEvent.click(
+      await screen.findByRole('button', { name: /title/ }),
+    )
 
     expect(onchange).toHaveBeenCalledWith({
       type: 'reference',
@@ -193,30 +197,32 @@ describe('PropertyValueEditor dates', () => {
 
   it('editing one date cell does not clear the other cell', async () => {
     const { container } = render(PropertyValueEditorPairHarness)
-    const first = within(
-      container.querySelector('[data-cell="1"]') as HTMLElement,
-    )
+    const first = within(container.querySelector('[data-cell="1"]') as HTMLElement)
     const second = within(
       container.querySelector('[data-cell="2"]') as HTMLElement,
     )
 
-    expect(second.getByRole('textbox', { name: 'Property value' })).toHaveValue(
-      '2026-12-01',
-    )
+    expect(
+      second.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveValue('2026-12-01')
 
     await fireEvent.change(
       first.getByRole('textbox', { name: 'Property value' }),
       { target: { value: '2026-12-03' } },
     )
-    await fireEvent.blur(first.getByRole('textbox', { name: 'Property value' }))
+    await fireEvent.blur(
+      first.getByRole('textbox', { name: 'Property value' }),
+    )
 
-    expect(first.getByRole('textbox', { name: 'Property value' })).toHaveValue(
-      '2026-12-03',
-    )
-    expect(first.getByLabelText('Pick a date')).toHaveValue('2026-12-03')
-    expect(second.getByRole('textbox', { name: 'Property value' })).toHaveValue(
-      '2026-12-01',
-    )
+    expect(
+      first.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveValue('2026-12-03')
+    expect(
+      first.getByLabelText('Pick a date'),
+    ).toHaveValue('2026-12-03')
+    expect(
+      second.getByRole('textbox', { name: 'Property value' }),
+    ).toHaveValue('2026-12-01')
     expect(second.getByLabelText('Pick a date')).toHaveValue('2026-12-01')
   })
 })

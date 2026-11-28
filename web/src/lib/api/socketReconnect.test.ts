@@ -1,12 +1,4 @@
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, newSectionId } from '../models/ids'
 import { cacheDocumentInitial, snapshotFromState } from './offline'
 import { DocumentSocket } from './socket'
@@ -82,9 +74,7 @@ async function pageState(title: string): Promise<Uint8Array> {
   document.setSection('title', JSON.stringify(title))
   document.setSection('done', JSON.stringify(false))
   document.setPageSections(
-    JSON.stringify([
-      { id: newSectionId(), type: 'text', value: '<p>Body</p>' },
-    ]),
+    JSON.stringify([{ id: newSectionId(), type: 'text', value: '<p>Body</p>' }]),
   )
   return document.encodeState()
 }
@@ -122,30 +112,22 @@ describe('document socket reconnect', () => {
     const id = documentId('0190a000-0000-7000-8000-000000000b21')
     await cacheDocumentInitial(id, await pageState('Cached title'))
 
-    const first = new DocumentSocket(
-      id,
-      { kind: 'stream' },
-      {
-        canWrite: () => false,
-      },
-    )
+    const first = new DocumentSocket(id, { kind: 'stream' }, {
+      canWrite: () => false,
+    })
     first.connect()
     await openedSocket()
     first.close()
 
     const initialTitles: string[] = []
-    const second = new DocumentSocket(
-      id,
-      { kind: 'document' },
-      {
-        canWrite: () => false,
-        onInitial(state) {
-          void snapshotFromState(state).then((snapshot) => {
-            initialTitles.push(String(snapshot.sections.title))
-          })
-        },
+    const second = new DocumentSocket(id, { kind: 'document' }, {
+      canWrite: () => false,
+      onInitial(state) {
+        void snapshotFromState(state).then((snapshot) => {
+          initialTitles.push(String(snapshot.sections.title))
+        })
       },
-    )
+    })
     second.connect()
     const transport = await openedSocket()
 
@@ -163,7 +145,9 @@ describe('document socket reconnect', () => {
     })
     transport.receiveBinary(binaryFrame(id, serverState))
 
-    await vi.waitFor(() => expect(initialTitles).toContain('Server title'))
+    await vi.waitFor(() =>
+      expect(initialTitles).toContain('Server title'),
+    )
     second.close()
   })
 })

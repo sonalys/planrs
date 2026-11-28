@@ -4,7 +4,12 @@ import {
   readWorkspaceCoreSnapshot,
   writeWorkspaceCoreSnapshot,
 } from './offline'
-import { accessObjectId, documentId, subjectId, tryUserId } from '../models/ids'
+import {
+  accessObjectId,
+  documentId,
+  subjectId,
+  tryUserId,
+} from '../models/ids'
 import type { DocumentId, FolderKey, SubjectId } from '../models/ids'
 import type { AccessRelation, DocumentSummary, Page } from '../models/types'
 import { WorkspaceCore, initWasm } from './wasm'

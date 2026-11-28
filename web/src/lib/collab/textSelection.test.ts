@@ -87,9 +87,7 @@ describe('selection text offsets', () => {
 
   it('removes remote overlays from the measured content', () => {
     const { cell } = tableCell()
-    expect(withoutRemoteOverlays(cell).textContent).not.toContain(
-      'stale overlay',
-    )
+    expect(withoutRemoteOverlays(cell).textContent).not.toContain('stale overlay')
     expect(withoutRemoteOverlays(cell).textContent).toContain('In progress')
     cell.remove()
   })

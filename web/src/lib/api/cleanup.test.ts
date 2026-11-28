@@ -1,12 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { indexStateWithFolder } from '../../test/crdtFixtures'
 import { forgetUserLocalData, pruneWorkspaceCaches } from './cleanup'
-import {
-  documentId,
-  folderKey,
-  userId,
-  WORKSPACE_FOLDER_KEY,
-} from '../models/ids'
+import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '../models/ids'
 import {
   cacheJson,
   cacheLocalUpdate,
@@ -36,7 +31,9 @@ import type { AccessRelation } from '../models/types'
  */
 
 const WORKSPACE = WORKSPACE_FOLDER_KEY
-const PROJECTS = folderKey(`${WORKSPACE}/0190a000-0000-7000-8000-000000000002`)
+const PROJECTS = folderKey(
+  `${WORKSPACE}/0190a000-0000-7000-8000-000000000002`,
+)
 
 function waitForStateFlush(): Promise<void> {
   // publishState coalesces IndexedDB writes behind a 600ms timer.
@@ -272,10 +269,7 @@ describe('forgetUserLocalData', () => {
     const keepId = documentId('0190a000-0000-7000-8000-000000000451')
     const removedUser = userId('0190a000-0000-7000-8000-000000000452')
     const activeUser = userId('0190a000-0000-7000-8000-000000000453')
-    cacheJson(`profileActivity:${removedUser}`, {
-      items: [],
-      next_cursor: null,
-    })
+    cacheJson(`profileActivity:${removedUser}`, { items: [], next_cursor: null })
     cacheJson(`profileDocuments:${removedUser}`, {
       items: [],
       next_cursor: null,

@@ -156,7 +156,9 @@ function relationIsStale(
  * that no longer exist. `shareRelations:*` caches and the pending mutation
  * outbox are pruned together so a replay cannot recreate dangling grants.
  */
-export function pruneRelationCaches(options: PruneRelationCachesOptions): void {
+export function pruneRelationCaches(
+  options: PruneRelationCachesOptions,
+): void {
   for (const key of listJsonKeys(SHARE_RELATIONS_PREFIX)) {
     const relations = readJson<unknown>(key, [])
     if (!Array.isArray(relations)) {
@@ -215,7 +217,9 @@ export function forgetObjectRelationsCache(
   removeJson(objectRelationsKey(objectType, objectId))
 }
 
-export function updateObjectRelationsCache(mutation: RelationMutation): void {
+export function updateObjectRelationsCache(
+  mutation: RelationMutation,
+): void {
   const current = readObjectRelationsCache(
     mutation.object_type,
     mutation.object_id,

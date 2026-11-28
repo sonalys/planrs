@@ -210,9 +210,9 @@ describe('PageToc', () => {
     const tab = await screen.findByRole('button', { name: 'Open contents' })
     await waitFor(() => {
       expect(
-        document
-          .querySelector<HTMLElement>('.page-toc')
-          ?.style.getPropertyValue('--toc-scrollbar'),
+        document.querySelector<HTMLElement>('.page-toc')?.style.getPropertyValue(
+          '--toc-scrollbar',
+        ),
       ).toBe('15px')
     })
 

@@ -4,11 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import PageMeta from './PageMeta.svelte'
 import PageProperties from './PageProperties.svelte'
 import { documentId, userId } from '../../models/ids'
-import type {
-  ActivityPerson,
-  DocumentActivity,
-  WhoAmI,
-} from '../../models/types'
+import type { ActivityPerson, DocumentActivity, WhoAmI } from '../../models/types'
 
 /*
  * Requirements: the page meta line shows who created/updated the page, marks
@@ -24,15 +20,9 @@ const session: WhoAmI = {
 }
 
 const activity: DocumentActivity = {
-  author: {
-    id: userId('0190a000-0000-7000-8000-000000000001'),
-    username: 'ana',
-  },
+  author: { id: userId('0190a000-0000-7000-8000-000000000001'), username: 'ana' },
   author_at: '2026-11-26T09:00:00Z',
-  last_editor: {
-    id: userId('0190a000-0000-7000-8000-000000000002'),
-    username: 'bo',
-  },
+  last_editor: { id: userId('0190a000-0000-7000-8000-000000000002'), username: 'bo' },
   last_editor_at: '2026-11-27T10:00:00Z',
   deleted_by: null,
   deleted_at: null,

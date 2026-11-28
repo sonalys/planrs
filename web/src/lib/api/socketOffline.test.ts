@@ -1,12 +1,4 @@
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, newSectionId } from '../models/ids'
 import { cacheDocumentInitial } from './offline'
 import { DocumentSocket, markTransportOffline } from './socket'
@@ -46,9 +38,7 @@ async function cachedTitle(id: ReturnType<typeof documentId>, title: string) {
   document.setSection('title', JSON.stringify(title))
   document.setSection('done', JSON.stringify(false))
   document.setPageSections(
-    JSON.stringify([
-      { id: newSectionId(), type: 'text', value: '<p>Body</p>' },
-    ]),
+    JSON.stringify([{ id: newSectionId(), type: 'text', value: '<p>Body</p>' }]),
   )
   await cacheDocumentInitial(id, document.encodeState())
 }
@@ -94,9 +84,8 @@ describe('offline section subscriptions', () => {
     })
     // The fallback is a short grace period, not a network timeout.
     expect(HangingWebSocket.instances.length).toBeGreaterThan(0)
-    expect(
-      HangingWebSocket.instances.every((instance) => instance.readyState === 0),
-    ).toBe(true)
+    expect(HangingWebSocket.instances.every((instance) => instance.readyState === 0))
+      .toBe(true)
   })
 
   it('uses the cache immediately once the transport is known offline', async () => {

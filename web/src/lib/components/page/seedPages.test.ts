@@ -87,9 +87,9 @@ describe('seed page rendering', () => {
     expect(
       screen.getByRole('button', { name: 'Change page icon' }),
     ).toBeDisabled()
-    expect(
-      screen.getByRole('button', { name: 'Change page icon' }),
-    ).toHaveTextContent('👋')
+    expect(screen.getByRole('button', { name: 'Change page icon' })).toHaveTextContent(
+      '👋',
+    )
     const input = screen.getByRole('textbox', { name: 'Page title' })
     expect(input).toHaveValue('Welcome to planrs')
     expect(input).toHaveAttribute('readonly')
@@ -165,7 +165,9 @@ describe('seed page rendering', () => {
       onOpenDocument,
       onOpenUser,
     })
-    await userEvent.click(screen.getByRole('link', { name: '📚 Project hub' }))
+    await userEvent.click(
+      screen.getByRole('link', { name: '📚 Project hub' }),
+    )
     expect(onOpenDocument).toHaveBeenCalledWith(PROJECT)
 
     render(PropertyValueDisplay, {

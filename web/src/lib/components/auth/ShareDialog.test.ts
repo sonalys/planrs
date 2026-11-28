@@ -107,13 +107,11 @@ describe('ShareDialog', () => {
   it('finds members with no direct grant through search', async () => {
     const { onUserChange } = setup({ relations: {} })
 
-    expect(
-      screen.getByText(
-        'No one has direct access yet. Search below to add someone.',
-      ),
-    ).toBeInTheDocument()
+    expect(screen.getByText('No one has direct access yet. Search below to add someone.')).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'ali',
@@ -128,7 +126,9 @@ describe('ShareDialog', () => {
     setup({ loading: true })
 
     expect(screen.getByText('Loading members…')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Search people' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
     await userEvent.type(
       screen.getByRole('combobox', { name: 'Search people' }),
       'bob',
@@ -210,7 +210,9 @@ describe('ShareDialog', () => {
       ],
     })
 
-    expect(screen.queryByText('Inherited from folders')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Inherited from folders'),
+    ).not.toBeInTheDocument()
     expect(screen.queryByText(`From ${WORKSPACE}`)).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Role for bob' })).toHaveValue(
       'viewer',

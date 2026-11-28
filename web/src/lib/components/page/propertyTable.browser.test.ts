@@ -42,7 +42,9 @@ describe('Property table', () => {
     const idleSelectBorder = getComputedStyle(typeSelect).borderTopColor
     typeSelect.focus()
     expect(getComputedStyle(typeSelect).outlineStyle).toBe('none')
-    expect(getComputedStyle(typeSelect).borderTopColor).toBe(idleSelectBorder)
+    expect(getComputedStyle(typeSelect).borderTopColor).toBe(
+      idleSelectBorder,
+    )
 
     section.remove()
   })
@@ -249,9 +251,7 @@ describe('Property table', () => {
     ).toBeLessThanOrEqual(1)
     expect(
       getComputedStyle(editName.querySelector('input') as Element).fontSize,
-    ).toBe(
-      getComputedStyle(displayName.querySelector('code') as Element).fontSize,
-    )
+    ).toBe(getComputedStyle(displayName.querySelector('code') as Element).fontSize)
     expect(
       getComputedStyle(editName.querySelector('input') as Element).paddingLeft,
     ).toBe('0px')

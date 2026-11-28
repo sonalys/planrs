@@ -392,7 +392,9 @@ export function remoteSelectionRects(
     characterData: true,
   })
   const resize =
-    typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(schedule)
+      : null
   resize?.observe(node)
 
   draw()

@@ -25,7 +25,9 @@ import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
  * reorder back to the source section, using each entry's own mapping.
  */
 
-function item(overrides: Partial<ChecklistItemState> = {}): ChecklistItemState {
+function item(
+  overrides: Partial<ChecklistItemState> = {},
+): ChecklistItemState {
   const targetId = newDocumentId()
   return {
     key: `checklist:${targetId}`,

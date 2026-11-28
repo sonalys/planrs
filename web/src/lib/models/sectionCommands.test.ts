@@ -20,6 +20,7 @@ import { SECTION_COMMANDS, filterSectionCommands } from './sectionCommands'
  * at the start of a text section opens the same section-type menu in the block.
  */
 
+
 describe('section commands', () => {
   it('lists every command when the query is empty', () => {
     expect(filterSectionCommands(SECTION_COMMANDS, '')).toHaveLength(
