@@ -1,4 +1,4 @@
-import { cacheJson, listJsonKeys, readJson, removeJson } from './offline'
+import { cacheJson, listJsonKeys, readJson, readJsonArray, removeJson } from './offline'
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
 import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 
@@ -44,7 +44,7 @@ function relationKey(
 }
 
 export function readMutations(): QueuedMutation[] {
-  return readJson<QueuedMutation[]>(QUEUE_KEY, [])
+  return readJsonArray<QueuedMutation>(QUEUE_KEY)
 }
 
 export function pendingMutationCount(): number {
@@ -194,9 +194,8 @@ export function readObjectRelationsCache(
   objectType: string,
   objectId: DocumentId | FolderKey,
 ): AccessRelation[] {
-  return readJson<AccessRelation[]>(
+  return readJsonArray<AccessRelation>(
     objectRelationsKey(objectType, objectId),
-    [],
   )
 }
 

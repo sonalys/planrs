@@ -102,6 +102,9 @@ the share orchestration in `App.svelte`. Server enforcement lives in
   error without closing the dialog.
 - **FR-SHARE-046** When the GraphQL directory fails for an administrator, the
   system shall fall back to the admin REST user list.
+- **FR-SHARE-047** When cached directory data is missing or not an array, the
+  system shall treat it as an empty directory and continue rendering the
+  dialog instead of failing while reading the cache.
 
 ### Ownership
 

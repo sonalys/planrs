@@ -22,6 +22,7 @@
     queuePropertyPatch,
     readCachedState,
     readJson,
+    readJsonArray,
     readOfflineDependencyIds,
     readOfflineDocumentLimit,
     readOfflineDocumentUsage,
@@ -442,7 +443,7 @@
     readJson<LocalAuth | null>('localAuth', null),
   )
   let accessRelations = $state<AccessRelation[]>(
-    readJson<AccessRelation[]>('accessRelations', []),
+    readJsonArray<AccessRelation>('accessRelations'),
   )
   let accessControl = $state.raw<WasmAccessControl | null>(null)
   let accessRelationsFetchedAt = 0
@@ -490,7 +491,7 @@
   let pageActivity = $state<DocumentActivity | null>(null)
 
   let documents = $state<DocumentSummary[]>(
-    readJson<DocumentSummary[]>('documents', []),
+    readJsonArray<DocumentSummary>('documents'),
   )
   // True only while `documents` mirrors a full online list. The offline view
   // is deliberately filtered and must not replace the cached full list.
@@ -658,12 +659,15 @@
     quota: number
   } | null>(null)
   let offlineStorageBusy = $state<string | null>(null)
+  // Cached local storage may come from an older build or another browser
+  // profile. Treat a non-array value as empty rather than letting a component
+  // crash while rendering the share dialog.
   // Keep the last member list so the share dialog still lists people offline.
   let managedUsers = $state<UserSummary[]>(
-    readJson<UserSummary[]>('userSummaries', []),
+    readJsonArray<UserSummary>('userSummaries'),
   )
   let userDirectory = $state<UserDirectoryEntry[]>(
-    readJson<UserDirectoryEntry[]>('users', []),
+    readJsonArray<UserDirectoryEntry>('users'),
   )
   let usersLoading = $state(false)
   let usersError = $state('')
@@ -8706,7 +8710,7 @@
       return all
     } catch (error) {
       if (!isNetworkError(error)) throw error
-      const cached = readJson<DocumentSummary[]>('documents', [])
+      const cached = readJsonArray<DocumentSummary>('documents')
       if (cached.length === 0) {
         throw new Error('The workspace has not been cached for offline use yet.')
       }
@@ -8759,7 +8763,7 @@
       return {
         id: cached,
         created: false,
-        pageCount: readJson<DocumentSummary[]>('documents', []).length,
+        pageCount: readJsonArray<DocumentSummary>('documents').length,
       }
     }
   }
@@ -8790,7 +8794,7 @@
       return {
         id: cachedIndex,
         created: false,
-        pageCount: readJson<DocumentSummary[]>('documents', []).length,
+        pageCount: readJsonArray<DocumentSummary>('documents').length,
       }
     }
 

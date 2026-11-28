@@ -399,6 +399,11 @@ export function cacheJson(key: string, value: unknown): void {
   }
 }
 
+/**
+ * Reads and parses a JSON cache. The generic return value is an unchecked cast:
+ * use `readJsonArray` for array-shaped caches or validate the shape before
+ * trusting it.
+ */
 export function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(`${JSON_PREFIX}${key}`)
@@ -406,6 +411,16 @@ export function readJson<T>(key: string, fallback: T): T {
   } catch {
     return fallback
   }
+}
+
+/**
+ * Reads an array-shaped cache. Versioned/local caches can hold data from an
+ * older build or a different browser profile, so the generic `readJson` cast
+ * must not be trusted until the value is confirmed to be an array.
+ */
+export function readJsonArray<T>(key: string, fallback: T[] = []): T[] {
+  const value = readJson<unknown>(key, fallback)
+  return Array.isArray(value) ? (value as T[]) : fallback
 }
 
 export function removeJson(key: string): void {
@@ -769,13 +784,13 @@ export function queuePropertyPatch(
   id: DocumentId,
   properties: Record<string, unknown>,
 ): void {
-  const patches = readJson<PropertyPatch[]>(PROPERTY_PATCHES_KEY, [])
+  const patches = readJsonArray<PropertyPatch>(PROPERTY_PATCHES_KEY)
   patches.push({ id, properties, queuedAt: Date.now() })
   cacheJson(PROPERTY_PATCHES_KEY, patches)
 }
 
 export function readPropertyPatches(): PropertyPatch[] {
-  return readJson<PropertyPatch[]>(PROPERTY_PATCHES_KEY, [])
+  return readJsonArray<PropertyPatch>(PROPERTY_PATCHES_KEY)
 }
 
 export function removePropertyPatch(patch: PropertyPatch): void {

@@ -61,15 +61,17 @@
     onSave,
   }: Props = $props()
 
+  const safeUsers = $derived(Array.isArray(users) ? users : [])
+
   const owner = $derived(
-    users.find((user) => user.id === ownerId) ?? null,
+    safeUsers.find((user) => user.id === ownerId) ?? null,
   )
   const ownerName = $derived(
     owner?.username ??
       (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : 'Unassigned'),
   )
   const ownerOptions = $derived(
-    users
+    safeUsers
       .filter((user) => user.id !== ownerId)
       .map((user) => ({
         id: user.id,
@@ -87,7 +89,7 @@
   function subjectLabel(subject: string): string {
     if (subject === '*') return 'Anyone with the link'
     if (isRoleSubject(subject)) return roleName(subject.slice('role:'.length))
-    const user = users.find((entry) => entry.id === subject)
+    const user = safeUsers.find((entry) => entry.id === subject)
     return user?.username ?? `Unknown user ${subject.slice(0, 8)}`
   }
 
@@ -172,7 +174,7 @@
               searchPlaceholder="Search by name"
               ariaLabel="Transfer owner"
               emptyLabel="No matching people."
-              disabled={saving || users.length === 0}
+              disabled={saving || safeUsers.length === 0}
               onchange={(id) => onOwnerChange(id as UserId)}
             />
           </div>
@@ -196,7 +198,7 @@
       </section>
     {/if}
     <ShareOptions
-      {users}
+      users={safeUsers}
       {relations}
       targetKind={shareTarget.kind}
       {roles}
@@ -210,7 +212,7 @@
       {onUserChange}
       {onOpenUser}
     />
-    {#if !loading && users.length === 0}
+    {#if !loading && safeUsers.length === 0}
       <div class="share-empty">
         <span class="muted small">No members loaded.</span>
         <button

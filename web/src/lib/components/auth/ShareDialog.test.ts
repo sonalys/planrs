@@ -148,6 +148,13 @@ describe('ShareDialog', () => {
     expect(onReloadUsers).toHaveBeenCalled()
   })
 
+  it('renders safely when cached directory data is malformed', () => {
+    setup({ users: null })
+
+    expect(screen.getByText('No members loaded.')).toBeInTheDocument()
+    expect(screen.getByText('Owner')).toBeInTheDocument()
+  })
+
   it('shows share and member errors separately', () => {
     setup({
       error: 'Could not save sharing changes.',
