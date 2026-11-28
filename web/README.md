@@ -34,9 +34,11 @@ map. Structural metadata (`content_type`, `folder`, `parent`) stays outside the
 CRDT and is server-authoritative.
 
 The remote workspace client posts GraphQL to `/api/graphql`. The local adapter
-runs the same schema inside the WASM `WorkspaceCore`, so UI code does not branch
-on connectivity. Share relation edits use a last-writer-wins outbox and are
-replayed when the socket reconnects.
+runs the same schema inside the WASM `WorkspaceCore` for supported reads and
+relation edits, so feature code does not choose a transport. Operations that
+need the server, such as page creation, trash, and history, surface an offline
+error. Share relation edits use a last-writer-wins outbox and are replayed when
+the socket reconnects.
 
 ## Run it
 
@@ -47,8 +49,8 @@ the workspace and the `/api` routes share one origin:
 make up-build
 ```
 
-Open <http://localhost:3000> and log in with the bootstrap user printed in the
-server log.
+Open <http://localhost:3000> and create the first administrator from the setup
+screen; that account seeds the demo workspace.
 
 For frontend development, start the backend with `docker compose up --build` and
 then start Vite:
@@ -64,11 +66,13 @@ Open <http://localhost:5173>. The Vite proxy forwards `/api` to
 one origin and no CORS configuration is needed. The backend sets a `Secure`
 cookie, which browsers accept on `localhost`.
 
-`public/sw.js` is registered on load. Online requests stay network-first so
-development is never stale; after assets have been fetched once they are
-available from the cache when the network or local servers are down. A
-production build also emits `sw-assets.json` so lazy chunks (including the
-rich-text editor) are precached on install.
+In production, `public/sw.js` is registered on load and serves navigation
+network-first, `/assets/` cache-first, and other same-origin GETs
+network-first; `/api/` always goes to the network. After assets have been
+fetched once they remain available when the network or local servers are down.
+A production build also emits `sw-assets.json` so lazy chunks (including the
+rich-text editor) are precached on install. Development unregisters service
+workers and clears the shell caches so hot reload is never stale.
 
 ### Storybook and browser tests
 
@@ -119,10 +123,18 @@ bun run build:storybook
 `make verify` runs the full check set, the production web build, the browser
 interaction tests, and the Storybook build.
 
-## Behavior is specified by tests
+## Specifications, design, and tests
 
-Functional requirements are encoded in the web test suite instead of this
-README:
+Behavior is specified by requirement IDs in co-located `*.spec.md` files; the
+web test suite is the acceptance evidence. Start at
+[`../docs/specs/README.md`](../docs/specs/README.md) for the requirement
+registry and [the share dialog](src/lib/components/auth/ShareDialog.spec.md),
+[sidebar](src/lib/components/navigation/Sidebar.spec.md),
+[relation transport](src/lib/api/workspaceSocket.spec.md), and
+[workspace index ordering](src/lib/models/indexTree.spec.md) specs. The
+repository-wide workflow is in [`../AGENTS.md`](../AGENTS.md).
+
+The test suites cover:
 
 - [Folders and the index tree](src/lib/models/folders.test.ts),
   [tree parsing](src/lib/models/indexTree.test.ts), and
@@ -163,9 +175,6 @@ README:
 - [CRDT conflicts](src/lib/api/crdtConflict.test.ts) — concurrent edits through the
   WASM document API.
 
-Co-located specifications carry the functional requirements in requirement-ID
-form: [share dialog](src/lib/components/auth/ShareDialog.spec.md),
-[sidebar](src/lib/components/navigation/Sidebar.spec.md),
-[relation transport](src/lib/api/workspaceSocket.spec.md), and
-[workspace index ordering](src/lib/models/indexTree.spec.md). The server
-contract is in [GraphQL relations](../src/controller/relations.spec.md).
+The server-side relation contract is in
+[GraphQL relations](../src/controller/relations.spec.md); product-wide rules
+are in [the product spec](../docs/specs/product.spec.md).

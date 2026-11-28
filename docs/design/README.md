@@ -1,0 +1,40 @@
+# Design records
+
+Status: maintained (2026-11-28)
+
+Design records explain **why** planrs works the way it does and what a change
+would cost. They are not requirement lists; behavior lives in the specs. Read
+only the record that matches the component or tradeoff in question.
+
+```sh
+# Find a decision by component, invariant, or code path.
+rg -n '^# DR-|workspace_core|outbox|compaction' docs/design/*.md
+
+# Read one record.
+rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
+```
+
+| Record | Decision | Depends on specs |
+| --- | --- | --- |
+| [DR-0001](0001-local-first-workspace.md) | Shared Rust core compiled natively and to WASM; browser persists a local snapshot | `FR-SYNC`, `NFR-COMPAT` |
+| [DR-0002](0002-crdt-document-model.md) | Yrs CRDT for content; JSONB structural metadata outside the CRDT | `FR-DOC`, `FR-SYNC`, `FR-COLLAB` |
+| [DR-0003](0003-authorization-model.md) | Grant-only ReBAC engine shared by server and browser | `FR-ACCESS`, `FR-AUTH`, `FR-SHARE` |
+| [DR-0004](0004-collaboration-transport.md) | One multiplexed WebSocket with reference-counted subscriptions | `FR-COLLAB`, `FR-DOC` |
+| [DR-0005](0005-offline-consistency.md) | IndexedDB cache, LWW relation outbox, write-gated replay | `FR-SYNC`, `FR-REL`, `FR-COLLAB` |
+| [DR-0006](0006-storage-and-retention.md) | Snapshot plus append-only update log; 30-day trash and log retention | `FR-DOC`, `FR-TRASH`, `NFR-RELIABILITY` |
+| [DR-0007](0007-specification-model.md) | Product spec, co-located feature specs, design records, tests as evidence | all |
+
+## Conventions
+
+- Number records monotonically. Never reuse a number.
+- Status: `proposed`, `accepted`, `superseded by DR-NNNN`.
+- A record states context, decision, consequences (positive, negative,
+  invariants, follow-up), alternatives, and code anchors.
+- Supersede rather than rewrite. If implementation and record drift, fix one in
+  the same change; do not leave both claims standing.
+- Keep the date in the status line and update it whenever the status changes.
+- Add a record when a change introduces a dependency, persistence format,
+  protocol, authorization rule, offline strategy, or another choice that would
+  be expensive to reverse. Small local choices belong in code comments.
+
+Copy [`template.md`](template.md) to start a record, then add it to the table.

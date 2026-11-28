@@ -2,6 +2,8 @@
 
 Status: implemented (2026-11-28)
 
+Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
+
 This specification covers the server-side relation API used by the share dialog
 and the authenticated member directory. It is implemented in
 `src/controller/router.rs`, `src/ports/repository.rs`, and the Postgres/In-memory

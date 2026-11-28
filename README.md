@@ -30,8 +30,9 @@ directory at runtime, and `PLANRS_ADDR` overrides the listen address
 trusted network. When no built frontend is present the process only serves the
 `/api` routes.
 
-The app runs database migrations at startup. The migration history is a single
-baseline schema for the current pre-release data model; recreate the Postgres
+The app runs database migrations at startup. The migration history is the
+ordered SQL set under `migrations/`; the initial file is a clean baseline for
+the pre-release data model, and later files extend it. Recreate the Postgres
 volume (`docker compose down -v`) instead of carrying forward an older
 development database. `DATABASE_URL` is required when running the binary
 directly.
@@ -61,8 +62,8 @@ logging but does not try to reach a collector.
 ## Architecture
 
 - **Server** — Axum serves the frontend, `POST /api/graphql`, the REST
-  `/api/setup`, `/api/login`, `/api/users`, and `/api/invitations` routes, and
-  the `/api/ws` WebSocket. GraphQL
+  `/api/setup`, `/api/login`, `/api/users`, `/api/roles`, and `/api/invitations`
+  routes (including invitation archive), and the `/api/ws` WebSocket. GraphQL
   covers workspace reads, document mutations, access relations, member
   activity, `me`, and the user directory.
 - **Storage** — PostgreSQL stores users, hashed login sessions, each document's
@@ -79,7 +80,8 @@ logging but does not try to reach a collector.
   state) in IndexedDB.
 - **Web client** — `web/` is a Vite + Svelte 5 + TypeScript workspace. It opens
   one multiplexed WebSocket, caches documents in IndexedDB, and keeps editing
-  offline through the WASM core. A service worker precaches the app shell.
+  offline through the WASM core. In production a service worker precaches the
+  app shell; development deliberately unregisters it so hot reload stays fresh.
 - **Observability** — OpenTelemetry traces HTTP requests, GraphQL, repositories,
   CRDT work, ReBAC checks, and WebSocket operations. Domain mutations emit
   structured audit events on the `audit` target; auth sessions and WebSocket
@@ -89,8 +91,11 @@ logging but does not try to reach a collector.
 
 ## Development
 
-`make check` runs the full local gate, including the dead-code checks:
+`make check` runs the full local gate, including the dead-code and
+specification checks:
 
+- Docs: `make spec-check` validates requirement ID format and uniqueness,
+  spec/design index coverage, and relative documentation links.
 - Rust: `cargo clippy --workspace --all-targets -- -D warnings` catches
   unreachable and unused code, and `cargo machete` (install with
   `cargo install cargo-machete --locked`) reports dependencies that are no
@@ -107,11 +112,11 @@ Storybook build.
 
 `.gitea/workflows/ci.yml` checks Rust formatting, runs clippy, scans for unused
 dependencies, and runs the test suite; it type-checks the web app, lints it
-with Biome, scans for dead files/exports/dependencies, and builds both the web
-app and the container through the same `make image` recipe. Pushes to `main`
-and `v*` tags publish the image to the Gitea container registry as
-`<server>/<owner>/planrs`; set the repository variable `REGISTRY` to override
-the registry host.
+with Biome, scans for dead files/exports/dependencies, validates the
+specification index, and builds both the web app and the container through the
+same `make image` recipe. Pushes to `main` and `v*` tags publish the image to
+the Gitea container registry as `<server>/<owner>/planrs`; set the repository
+variable `REGISTRY` to override the registry host.
 
 For frontend development with hot reload, run Vite alongside the backend:
 
@@ -136,9 +141,15 @@ From `web/`, `bun run build:wasm` performs both steps. `WasmCrdtDocument`
 exposes `defineShape`, `setSection`, `applyUpdate`, `loadSnapshot`,
 `getSection`, and `snapshot`; schema and section values are JSON strings.
 
-## Behavior is specified by tests
+## Specifications, design, and tests
 
-Functional requirements are encoded in the test suites instead of this README:
+Behavior is specified by requirement IDs in co-located `*.spec.md` files;
+tests are the acceptance evidence. Start at [`AGENTS.md`](AGENTS.md) for the
+agent workflow, [`docs/specs/README.md`](docs/specs/README.md) for the
+requirement registry and gap register, and
+[`docs/design/README.md`](docs/design/README.md) for design decisions.
+
+The test suites remain the executable record of current behavior:
 
 - [Rust server tests](src/controller/router.rs) — login, users, GraphQL,
   ReBAC enforcement, trash, document mutations, and the WebSocket protocol.
@@ -154,9 +165,11 @@ Functional requirements are encoded in the test suites instead of this README:
   properties, rich text, sharing, routing, and offline sync. Browser-only
   interaction tests live beside them as `*.browser.test.ts`.
 
-Co-located specifications carry the functional requirements in requirement-ID
-form: [GraphQL relations](src/controller/relations.spec.md),
+Specifications carry the functional requirements in requirement-ID form.
+Product-wide rules are in [product requirements](docs/specs/product.spec.md);
+feature specs are co-located: [GraphQL relations](src/controller/relations.spec.md),
 [share dialog](web/src/lib/components/auth/ShareDialog.spec.md),
 [sidebar](web/src/lib/components/navigation/Sidebar.spec.md),
 [relation transport](web/src/lib/api/workspaceSocket.spec.md), and
-[workspace index ordering](web/src/lib/models/indexTree.spec.md).
+[workspace index ordering](web/src/lib/models/indexTree.spec.md). Run
+`make spec-check` to validate requirement IDs, index coverage, and links.
