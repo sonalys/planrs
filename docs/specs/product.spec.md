@@ -130,6 +130,9 @@ members or public links.
   latest state.
 - **FR-DOC-008** Domain mutations shall emit audit events on the `audit`
   target, separate from session lifecycle events.
+- **FR-DOC-009** The page-creation action shall be absent from the sidebar and
+  the folder landing when the principal lacks create access to the target
+  folder, rather than rendered disabled.
 
 ## Trash and retention
 
@@ -234,6 +237,7 @@ evidence is concentrated in these suites:
 | --- | --- |
 | Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests |
 | Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/repository.rs`](../../src/adapters/repository.rs) tests |
+| Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Collaboration and sync | Router WebSocket tests; [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
 | Sharing | Specs linked in the capability map |
