@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Self from '@/lib/components/page/PropertyValueEditor.svelte'
-  import ReferenceValuePicker from '@/lib/components/page/ReferenceValuePicker.svelte'
+  import Self from './PropertyValueEditor.svelte'
+  import ReferenceValuePicker from './ReferenceValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {

@@ -6,9 +6,9 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
-  import { ApiError, api } from '@/lib/api/client'
-  import { graphqlMe, graphqlUsers } from '@/lib/api/graphql'
-  import { CHUNK_SIZE } from '@/lib/api/chunks'
+  import { ApiError, api } from './lib/api/client'
+  import { graphqlMe, graphqlUsers } from './lib/api/graphql'
+  import { CHUNK_SIZE } from './lib/api/chunks'
   import {
     cacheJson,
     clampOfflineDocumentLimit,
@@ -38,11 +38,11 @@
     type OfflineDocumentUsage,
     type OfflinePagePolicy,
     type RecentOfflineDocument,
-  } from '@/lib/api/offline'
+  } from './lib/api/offline'
   import {
     forgetUserLocalData,
     pruneWorkspaceCaches,
-  } from '@/lib/api/cleanup'
+  } from './lib/api/cleanup'
   import {
     cacheRoute,
     invitationLink,
@@ -53,58 +53,58 @@
     settingsRouteHash,
     type AppRoute,
     type SettingsTab,
-  } from '@/lib/navigation/router'
-  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
-  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
-  import PageTitle from '@/lib/components/page/PageTitle.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
-  import ShareDialog from '@/lib/components/auth/ShareDialog.svelte'
-  import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
-  import { folderMenuAvailable, pageMenuAvailable } from '@/lib/navigation/sidebarMenus'
-  import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
-  import PageToc from '@/lib/components/page/PageToc.svelte'
-  import UserProfile from '@/lib/components/auth/UserProfile.svelte'
-  import Banners from '@/lib/components/common/Banners.svelte'
-  import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
-  import EmojiPickerHost from '@/lib/components/common/EmojiPickerHost.svelte'
-  import FolderView from '@/lib/components/page/FolderView.svelte'
-  import InvitationScreen from '@/lib/components/auth/InvitationScreen.svelte'
-  import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
-  import SetupScreen from '@/lib/components/auth/SetupScreen.svelte'
-  import SignInScreen from '@/lib/components/auth/SignInScreen.svelte'
-  import Topbar from '@/lib/components/navigation/Topbar.svelte'
-  import Sidebar from '@/lib/components/navigation/Sidebar.svelte'
-  import PageMeta from '@/lib/components/page/PageMeta.svelte'
-  import PageProperties from '@/lib/components/page/PageProperties.svelte'
-  import PageSections from '@/lib/components/page/PageSections.svelte'
-  import ChecklistEntryEditorPanel from '@/lib/components/page/ChecklistEntryEditorPanel.svelte'
-  import TableColumnEditorPanel from '@/lib/components/table/TableColumnEditorPanel.svelte'
-  import TableCellSetupPanel from '@/lib/components/table/TableCellSetupPanel.svelte'
-  import ViewSourceEditorPanel from '@/lib/components/table/ViewSourceEditorPanel.svelte'
-  import SettingsPage from '@/lib/components/auth/SettingsPage.svelte'
-  import DevToolsDrawer from '@/lib/components/common/DevToolsDrawer.svelte'
-  import AppContextMenu from '@/lib/components/common/AppContextMenu.svelte'
-  import { contextMenuTitle, type ContextTarget } from '@/lib/navigation/contextTarget'
-  import type { ConfirmOptions } from '@/lib/utils/confirm'
+  } from './lib/navigation/router'
+  import PropertyValueEditor from './lib/components/page/PropertyValueEditor.svelte'
+  import PropertyValueDisplay from './lib/components/page/PropertyValueDisplay.svelte'
+  import PageTitle from './lib/components/page/PageTitle.svelte'
+  import Icon from './lib/components/common/Icon.svelte'
+  import ShareDialog from './lib/components/auth/ShareDialog.svelte'
+  import RemoteTextSelection from './lib/components/editor/RemoteTextSelection.svelte'
+  import { folderMenuAvailable, pageMenuAvailable } from './lib/navigation/sidebarMenus'
+  import { createDraft, sameRecord } from './lib/forms/draft.svelte'
+  import PageToc from './lib/components/page/PageToc.svelte'
+  import UserProfile from './lib/components/auth/UserProfile.svelte'
+  import Banners from './lib/components/common/Banners.svelte'
+  import ConfirmDialog from './lib/components/common/ConfirmDialog.svelte'
+  import EmojiPickerHost from './lib/components/common/EmojiPickerHost.svelte'
+  import FolderView from './lib/components/page/FolderView.svelte'
+  import InvitationScreen from './lib/components/auth/InvitationScreen.svelte'
+  import SelectionToolbar from './lib/components/editor/SelectionToolbar.svelte'
+  import SetupScreen from './lib/components/auth/SetupScreen.svelte'
+  import SignInScreen from './lib/components/auth/SignInScreen.svelte'
+  import Topbar from './lib/components/navigation/Topbar.svelte'
+  import Sidebar from './lib/components/navigation/Sidebar.svelte'
+  import PageMeta from './lib/components/page/PageMeta.svelte'
+  import PageProperties from './lib/components/page/PageProperties.svelte'
+  import PageSections from './lib/components/page/PageSections.svelte'
+  import ChecklistEntryEditorPanel from './lib/components/page/ChecklistEntryEditorPanel.svelte'
+  import TableColumnEditorPanel from './lib/components/table/TableColumnEditorPanel.svelte'
+  import TableCellSetupPanel from './lib/components/table/TableCellSetupPanel.svelte'
+  import ViewSourceEditorPanel from './lib/components/table/ViewSourceEditorPanel.svelte'
+  import SettingsPage from './lib/components/auth/SettingsPage.svelte'
+  import DevToolsDrawer from './lib/components/common/DevToolsDrawer.svelte'
+  import AppContextMenu from './lib/components/common/AppContextMenu.svelte'
+  import { contextMenuTitle, type ContextTarget } from './lib/navigation/contextTarget'
+  import type { ConfirmOptions } from './lib/utils/confirm'
   import {
     tableFeatures,
     type CellContext,
     type HeaderContext,
   } from '@tanstack/svelte-table'
-  import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
-  import { handleFolderDocumentKeydown } from '@/lib/navigation/folderNavigation'
+  import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
+  import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
     filterSectionCommands,
     type SectionCommandId,
-  } from '@/lib/models/sectionCommands'
-  import { fuzzyScore } from '@/lib/navigation/search'
+  } from './lib/models/sectionCommands'
+  import { fuzzyScore } from './lib/navigation/search'
   import {
     replaceDirectoryUser,
     replaceManagedUser,
     validUsername,
     type UserEditState,
-  } from '@/lib/models/users'
+  } from './lib/models/users'
   import {
     documentId,
     isDocumentId,
@@ -120,7 +120,7 @@
     tryTableRowKey,
     tryUserId,
     uuidv7,
-  } from '@/lib/models/ids'
+  } from './lib/models/ids'
   import type {
     ColumnId,
     DocumentId,
@@ -129,37 +129,37 @@
     SectionId,
     TableRowKey,
     UserId,
-  } from '@/lib/models/ids'
+  } from './lib/models/ids'
   import type {
     TableCellSetupState,
     TableColumnEditorState,
     ViewSourceEditorState,
-  } from '@/lib/table/tableEditors'
+  } from './lib/table/tableEditors'
   import {
     pageNameWithIcon,
     PAGE_SECTION_LABELS,
-  } from '@/lib/models/pageModel'
-  import { committedTitle } from '@/lib/models/pageTitle'
-  import { sameValue } from '@/lib/utils/equality'
+  } from './lib/models/pageModel'
+  import { committedTitle } from './lib/models/pageTitle'
+  import { sameValue } from './lib/utils/equality'
   import {
     selectAllScope,
     selectAllSelectionScope,
     selectStartScope,
-  } from '@/lib/collab/textSelection'
-  import { installTouchDrag } from '@/lib/drag/touchDrag'
+  } from './lib/collab/textSelection'
+  import { installTouchDrag } from './lib/drag/touchDrag'
   import {
     CELL_FOCUS_FIELD,
     collectAwarenessPresence,
     selectionField,
     type AwarenessPresence,
     type AwarenessSelection,
-  } from '@/lib/collab/awareness'
+  } from './lib/collab/awareness'
   import {
     createDocumentAccessControl,
     documentMeta,
     filterReadableDocuments as filterReadableSourceDocuments,
     type DocumentMetaJson,
-  } from '@/lib/models/documentAccess'
+  } from './lib/models/documentAccess'
   import {
     buildSidebarRows,
     copyFolderFilter,
@@ -175,7 +175,7 @@
     sortPathsDescending,
     topLevelFolderIds,
     type ResolvedFolder,
-  } from '@/lib/models/folders'
+  } from './lib/models/folders'
   import {
     cloneTree,
     collectFolderKeys,
@@ -190,7 +190,7 @@
     treeStructureKey,
     type IndexNode,
     type IndexTree,
-  } from '@/lib/models/indexTree'
+  } from './lib/models/indexTree'
   import {
     applyPropertyPatch,
     defaultTablePropertyValue,
@@ -205,7 +205,7 @@
     INTERNAL_PROPERTY_KEYS,
     STRUCTURAL_PROPERTY_KEYS,
     type PropertyType,
-  } from '@/lib/models/properties'
+  } from './lib/models/properties'
   import {
     nestedPropertyReferences,
     nestedReferences,
@@ -219,15 +219,15 @@
     REDACTED_REASON,
     REDACTED_REFERENCE,
     type PageReference,
-  } from '@/lib/models/references'
-  import { linkedDocumentIds } from '@/lib/api/offlineLinks'
-  import type { ReferenceState } from '@/lib/models/referenceState'
-  import { caretColumnX } from '@/lib/navigation/caretColumn'
+  } from './lib/models/references'
+  import { linkedDocumentIds } from './lib/api/offlineLinks'
+  import type { ReferenceState } from './lib/models/referenceState'
+  import { caretColumnX } from './lib/navigation/caretColumn'
   import {
     checklistLabelEditor,
     focusAdjacentChecklistEntry as focusAdjacentChecklist,
     focusAdjacentPageSection as focusAdjacentSection,
-  } from '@/lib/navigation/pageSectionFocus'
+  } from './lib/navigation/pageSectionFocus'
   import {
     cellFocusKeyFromTarget,
     flashTarget,
@@ -244,7 +244,7 @@
     keepsSectionFocus,
     scrollToTarget,
     tableCellPositionFromTarget,
-  } from '@/lib/navigation/focusNavigation'
+  } from './lib/navigation/focusNavigation'
   import {
     adjacentTableCell,
     parseTableCellClipboard,
@@ -270,34 +270,34 @@
     tableRowBinding,
     serializeTableCellClipboard,
     type TableCellDirection,
-  } from '@/lib/table/tableCells'
-  import { avatarColor } from '@/lib/utils/avatar'
+  } from './lib/table/tableCells'
+  import { avatarColor } from './lib/utils/avatar'
   import {
     applySelectAllScope,
     handleTextSelectAll,
-  } from '@/lib/navigation/selectAll'
+  } from './lib/navigation/selectAll'
   import {
     activeTextSelection,
     type CollabTextSelection,
-  } from '@/lib/collab/textSelectionState'
+  } from './lib/collab/textSelectionState'
   import {
     readPageState,
     withDocumentSocket,
     withPageSocket,
     writeTemplatePageSections,
     writeTemplateProperties,
-  } from '@/lib/api/documentSockets'
+  } from './lib/api/documentSockets'
   import {
     copyTextFallback,
     readClipboardContents,
     writeClipboardContents,
-  } from '@/lib/utils/clipboard'
-  import { createEmojiDrawer } from '@/lib/components/common/emojiDrawer.svelte'
+  } from './lib/utils/clipboard'
+  import { createEmojiDrawer } from './lib/components/common/emojiDrawer.svelte'
   import {
     activityName,
     displayValue,
     formatTime,
-  } from '@/lib/utils/format'
+  } from './lib/utils/format'
   import {
     arrangeMoveOffset,
     arrangeSelectionOffset,
@@ -305,18 +305,18 @@
     pageSectionDropIndexAt,
     planSectionGroupMove,
     rowDropTargetAtY,
-  } from '@/lib/drag/arrange'
+  } from './lib/drag/arrange'
   import {
     beginInternalDrag,
     endInternalDrag,
     suppressInternalDrag,
-  } from '@/lib/drag/internalDrag'
+  } from './lib/drag/internalDrag'
   import {
     isSameInsertion,
     moveItemByOffset,
     moveItemToIndex,
     reorderItems,
-  } from '@/lib/drag/reorder'
+  } from './lib/drag/reorder'
   import {
     checklistEntryMapping,
     checklistEntryPathIsProperty,
@@ -328,7 +328,7 @@
     type ChecklistDraft,
     type ChecklistEntryEditor,
     type ChecklistItemState,
-  } from '@/lib/models/checklist'
+  } from './lib/models/checklist'
   import {
     DocumentSocket,
     markTransportOffline,
@@ -341,12 +341,12 @@
     type LogEntry,
     type SocketStatus,
     type SubscriptionMode,
-  } from '@/lib/api/socket'
-  import { WorkspaceClient } from '@/lib/api/workspaceSocket'
+  } from './lib/api/socket'
+  import { WorkspaceClient } from './lib/api/workspaceSocket'
   import {
     forgetObjectRelationsCache,
     mergeQueuedMutations,
-  } from '@/lib/api/workspaceQueue'
+  } from './lib/api/workspaceQueue'
   import {
     isChecklistView,
     isReferenceAnnotation,
@@ -373,7 +373,7 @@
     type TableRowConfig,
     type TableCellConfig,
     type TableSectionConfig,
-  } from '@/lib/models/types'
+  } from './lib/models/types'
   import {
     WasmAccessControl,
     WasmCrdtDocument,
@@ -382,7 +382,7 @@
     localCredentialVerifier,
     parseSnapshot,
     verifyLocalCredential,
-  } from '@/lib/api/wasm'
+  } from './lib/api/wasm'
   import {
     Awareness,
     applyAwarenessUpdate,
@@ -3724,7 +3724,7 @@
     // The emoji picker is a lazy chunk. Warm it while idle so the first open
     // is instant and the service worker has it cached for offline use.
     const prefetchEmojiPicker = () => {
-      void import('@/lib/components/common/EmojiPicker.svelte').catch(() => {})
+      void import('./lib/components/common/EmojiPicker.svelte').catch(() => {})
     }
     const idleWindow = window as Window & {
       requestIdleCallback?: (

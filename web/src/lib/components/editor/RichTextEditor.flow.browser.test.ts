@@ -1,7 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import RichTextEditor from './RichTextEditor.svelte'
 
 /*
  * Requirements: a flow run renders one contenteditable for neighboring text and

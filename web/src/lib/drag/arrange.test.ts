@@ -5,7 +5,7 @@ import {
   nearestDropCenter,
   planSectionGroupMove,
   rowDropTargetAtY,
-} from '@/lib/drag/arrange'
+} from './arrange'
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
 }

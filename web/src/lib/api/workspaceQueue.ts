@@ -1,4 +1,4 @@
-import { cacheJson, listJsonKeys, readJson, removeJson } from '@/lib/api/offline'
+import { cacheJson, listJsonKeys, readJson, removeJson } from './offline'
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
 import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 

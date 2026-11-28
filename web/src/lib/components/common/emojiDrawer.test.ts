@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DocumentId } from '@/lib/models/ids'
-import { createEmojiDrawer } from '@/lib/components/common/emojiDrawer.svelte'
+import { createEmojiDrawer } from './emojiDrawer.svelte'
 
 afterEach(() => {
   vi.restoreAllMocks()

@@ -5,7 +5,7 @@ import type { AwarenessSelection } from '@/lib/collab/awareness'
 import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
-import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
+import ChecklistBlock from './ChecklistBlock.svelte'
 
 /*
  * Requirements: a checklist entry is a page reference with its own label and

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ICONS, iconMarkup, type IconName } from '@/lib/components/common/icons'
+import { ICONS, iconMarkup, type IconName } from './icons'
 
 function svelteFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {

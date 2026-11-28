@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
-import { forgetUserLocalData, pruneWorkspaceCaches } from '@/lib/api/cleanup'
+import { forgetUserLocalData, pruneWorkspaceCaches } from './cleanup'
 import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import {
   cacheJson,
@@ -12,13 +12,13 @@ import {
   readJson,
   readOfflineDocumentIds,
   readPropertyPatches,
-} from '@/lib/api/offline'
+} from './offline'
 import {
   cacheObjectRelations,
   enqueueMutation,
   readMutations,
   readObjectRelationsCache,
-} from '@/lib/api/workspaceQueue'
+} from './workspaceQueue'
 import type { AccessRelation } from '@/lib/models/types'
 
 /*

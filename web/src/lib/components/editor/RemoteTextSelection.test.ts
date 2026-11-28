@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
+import RemoteTextSelection from './RemoteTextSelection.svelte'
 import type { AwarenessSelection } from '@/lib/collab/awareness'
 import { userId } from '@/lib/models/ids'
 

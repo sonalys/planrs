@@ -6,9 +6,9 @@ import { documentId, userId } from '@/lib/models/ids'
 import { splitPageName } from '@/lib/models/pageModel'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
-import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
-import PageTitle from '@/lib/components/page/PageTitle.svelte'
-import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+import ChecklistBlock from './ChecklistBlock.svelte'
+import PageTitle from './PageTitle.svelte'
+import PropertyValueDisplay from './PropertyValueDisplay.svelte'
 
 /*
  * Requirements: server onboarding seeds the demo workspace: **Welcome to

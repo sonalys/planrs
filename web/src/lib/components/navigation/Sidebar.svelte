@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import InlineForm from '@/lib/forms/InlineForm.svelte'
-  import SidebarMenuButton from '@/lib/components/navigation/SidebarMenuButton.svelte'
+  import SidebarMenuButton from './SidebarMenuButton.svelte'
   import type { ContextTarget } from '@/lib/navigation/contextTarget'
   import { formatTime } from '@/lib/utils/format'
   import type { ResolvedFolder, SidebarRow } from '@/lib/models/folders'

@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, newSectionId } from '@/lib/models/ids'
-import { cacheDocumentInitial, snapshotFromState } from '@/lib/api/offline'
-import { DocumentSocket } from '@/lib/api/socket'
-import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { cacheDocumentInitial, snapshotFromState } from './offline'
+import { DocumentSocket } from './socket'
+import { initWasm, WasmCrdtDocument } from './wasm'
 
 class OpenWebSocket {
   static readonly CONNECTING = 0

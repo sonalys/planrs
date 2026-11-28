@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
+import FieldDropdown from './FieldDropdown.svelte'
 
 describe('FieldDropdown', () => {
   it('shows every option with its type and note', () => {

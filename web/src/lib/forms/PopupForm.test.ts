@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { createRawSnippet } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import PopupForm from '@/lib/forms/PopupForm.svelte'
+import PopupForm from './PopupForm.svelte'
 
 function setup(options: { keepFocus?: string[] } = {}) {
   const onclose = vi.fn()

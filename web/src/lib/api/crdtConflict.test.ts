@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Snapshot } from '@/lib/models/types'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
 
 /*
  * Requirements: concurrent, offline edits through the WASM document API merge

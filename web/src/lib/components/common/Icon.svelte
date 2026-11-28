@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ICONS, type IconDefinition, type IconName } from '@/lib/components/common/icons'
+  import { ICONS, type IconDefinition, type IconName } from './icons'
 
   interface Props {
     name: IconName

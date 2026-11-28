@@ -4,7 +4,7 @@ import {
   createVirtualSectionEditor,
   sectionIdAt,
   serializeVirtualSections,
-} from '@/poc/virtualSections'
+} from './virtualSections'
 
 /*
  * POC A: one editor, virtual sections. Proves that a single ProseMirror

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { createBridgePage } from '@/poc/selectionBridge'
+import { createBridgePage } from './selectionBridge'
 
 let page: HTMLElement | null = null
 

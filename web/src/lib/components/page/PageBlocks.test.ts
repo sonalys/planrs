@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import PageMeta from '@/lib/components/page/PageMeta.svelte'
-import PageProperties from '@/lib/components/page/PageProperties.svelte'
+import PageMeta from './PageMeta.svelte'
+import PageProperties from './PageProperties.svelte'
 import { documentId, userId } from '@/lib/models/ids'
 import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
 

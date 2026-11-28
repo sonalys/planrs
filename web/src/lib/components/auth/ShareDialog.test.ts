@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import ShareDialog from '@/lib/components/auth/ShareDialog.svelte'
+import ShareDialog from './ShareDialog.svelte'
 import { folderKey, userId } from '@/lib/models/ids'
 
 /*

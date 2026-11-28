@@ -1,4 +1,4 @@
-import { positionFloatingPanel } from '@/lib/utils/floatingPanel'
+import { positionFloatingPanel } from './floatingPanel'
 
 /** Focus an input as soon as Svelte inserts it. */
 export function focusOnMount(node: HTMLElement): void {

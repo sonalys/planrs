@@ -1,8 +1,8 @@
 <script lang="ts">
-  import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import ContextMenu from './ContextMenu.svelte'
+  import Icon from './Icon.svelte'
   import type { ContextTarget } from '@/lib/navigation/contextTarget'
-  import type { EmojiTarget } from '@/lib/components/common/emojiDrawer.svelte'
+  import type { EmojiTarget } from './emojiDrawer.svelte'
   import { findFolderById, type ResolvedFolder } from '@/lib/models/folders'
   import type { DocumentId } from '@/lib/models/ids'
   import type { IndexTree } from '@/lib/models/indexTree'

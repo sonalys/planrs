@@ -29,7 +29,7 @@ import {
   writeOfflineDependencyIds,
   writeOfflineDocumentIds,
   writeOfflinePagePolicies,
-} from '@/lib/api/offline'
+} from './offline'
 
 /*
  * Requirements: the app keeps an offline cache of recently opened documents.

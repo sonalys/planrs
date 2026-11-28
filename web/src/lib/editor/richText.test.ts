@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPlainEnter } from '@/lib/editor/richText'
+import { isPlainEnter } from './richText'
 
 /*
  * Requirements: plain Enter commits or creates the next section; Shift+Enter

@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import InvitationRow from '@/lib/components/auth/InvitationRow.svelte'
+import InvitationRow from './InvitationRow.svelte'
 import { userId } from '@/lib/models/ids'
 import type { InvitationSummary } from '@/lib/models/types'
 

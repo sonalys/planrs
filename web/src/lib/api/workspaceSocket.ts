@@ -3,15 +3,15 @@ import {
   workspaceCoreDocument,
   workspaceCoreDocuments,
   workspaceCoreRelations,
-} from '@/lib/api/workspaceCore'
-import { graphqlRequest } from '@/lib/api/graphql'
+} from './workspaceCore'
+import { graphqlRequest } from './graphql'
 import {
   cacheJson,
   isNetworkError,
   readJson,
   readOfflineDocumentIds,
-} from '@/lib/api/offline'
-import { subscribeAccess as subscribeAccessTransport } from '@/lib/api/socket'
+} from './offline'
+import { subscribeAccess as subscribeAccessTransport } from './socket'
 import {
   applyRelationMutation,
   cacheObjectRelations,
@@ -23,7 +23,7 @@ import {
   removeMutation,
   updateObjectRelationsCache,
   type RelationMutation,
-} from '@/lib/api/workspaceQueue'
+} from './workspaceQueue'
 import {
   accessObjectId,
   documentId,

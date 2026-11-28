@@ -3,10 +3,10 @@ import {
   tryFolderKey,
   type DocumentId,
   type FolderKey,
-} from '@/lib/models/ids'
-import type { IndexNode } from '@/lib/models/indexTree'
-import { normalizeFolderIcon } from '@/lib/models/pageModel'
-import type { DocumentSummary } from '@/lib/models/types'
+} from './ids'
+import type { IndexNode } from './indexTree'
+import { normalizeFolderIcon } from './pageModel'
+import type { DocumentSummary } from './types'
 
 export interface ResolvedFolder {
   id: string

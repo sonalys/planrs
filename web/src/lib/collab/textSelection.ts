@@ -2,7 +2,7 @@ import {
   type AwarenessSelection,
   MAX_SELECTION_CONTEXT,
   resolveTextSelection,
-} from '@/lib/collab/awareness'
+} from './awareness'
 
 /**
  * Keep the caret and selection in a plain text field when the value changes

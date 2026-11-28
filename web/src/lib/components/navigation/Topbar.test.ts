@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import Topbar from '@/lib/components/navigation/Topbar.svelte'
+import Topbar from './Topbar.svelte'
 import type { ResolvedFolder } from '@/lib/models/folders'
 import { documentId } from '@/lib/models/ids'
 

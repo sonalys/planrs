@@ -1,4 +1,4 @@
-import type { DocumentId } from '@/lib/models/ids'
+import type { DocumentId } from './ids'
 
 export interface ReferenceState {
   key: string

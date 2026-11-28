@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import PageTitle from '@/lib/components/page/PageTitle.svelte'
+import PageTitle from './PageTitle.svelte'
 
 /*
  * Requirements: a page name is the `title` property, including its leading
