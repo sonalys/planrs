@@ -49,11 +49,11 @@
         </p>
       </div>
       <div class="folder-view-toolbar">
-        {#if showNewPage}
+        {#if showNewPage && canCreatePage}
           <button
             class="folder-view-new"
             onclick={onnewpage}
-            disabled={creatingPage || !canCreatePage}
+            disabled={creatingPage}
           >
             + New page
           </button>

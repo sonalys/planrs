@@ -6,9 +6,9 @@ import { documentId, type DocumentId } from '@/lib/models/ids'
 
 /*
  * Requirements: the folder landing view shows the folder's subfolders and
- * documents, disables "New page" when the folder key is not writable, and
- * falls back to the empty-workspace message when no folder resolved. The dev
- * tools entry only appears with `?devtools`.
+ * documents, hides "New page" when the folder key is not writable, and falls
+ * back to the empty-workspace message when no folder resolved. The dev tools
+ * entry only appears with `?devtools`.
  */
 
 function summary(id: string) {
@@ -100,9 +100,10 @@ describe('FolderView', () => {
     expect(onopenpage).toHaveBeenCalledWith(firstPage.id)
   })
 
-  it('keeps the new-page action available but disabled for read-only folders', async () => {
+  // FR-DOC-009
+  it('hides the new-page action for read-only folders', () => {
     setup(folder(), { canCreatePage: false })
-    expect(screen.getByRole('button', { name: '+ New page' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
   })
 
   it('shows the empty workspace when no folder resolved', () => {

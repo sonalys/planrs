@@ -272,16 +272,16 @@
 
   {#if session || publicMode}
     {#if session}
-      <button
-        class="new-page-button"
-        onclick={() => void newPage()}
-        disabled={creatingPage ||
-          !selectedFolder ||
-          !canCreateFolderKey(selectedFolder.filter.folder)}
-      >
-        <span class="plus"><Icon name="plus" size={12} /></span>
-        <span>{creatingPage ? 'Creating page…' : 'New page'}</span>
-      </button>
+      {#if selectedFolder && canCreateFolderKey(selectedFolder.filter.folder)}
+        <button
+          class="new-page-button"
+          onclick={() => void newPage()}
+          disabled={creatingPage}
+        >
+          <span class="plus"><Icon name="plus" size={12} /></span>
+          <span>{creatingPage ? 'Creating page…' : 'New page'}</span>
+        </button>
+      {/if}
       <div class="sidebar-search">
         <Icon name="search" class="sidebar-search-icon" />
         <input
