@@ -1,0 +1,301 @@
+import { render, waitFor } from '@testing-library/svelte'
+import { describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import RichTextEditor from './RichTextEditor.svelte'
+
+/*
+ * Requirements: a flow run renders one contenteditable for neighboring text and
+ * heading sections. Selection, references, and focus move across the virtual
+ * section boundaries, and edits are reported back per section.
+ */
+
+const referenceId = '0190a000-0000-7000-8000-000000000099'
+
+function renderFlow(
+  readOnly = false,
+  onEnterAtEnd?: (sectionId?: string) => void,
+) {
+  const onFlowSectionsChange = vi.fn()
+  const onFlowBlur = vi.fn()
+  const onreferenceschange = vi.fn()
+  const result = render(RichTextEditor, {
+    value: '',
+    readOnly,
+    flowSections: [
+      {
+        id: '0190a000-0000-7000-8000-000000000101',
+        type: 'text',
+        value: `<p>Before <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Reference Label</span> after</p>`,
+      },
+      {
+        id: '0190a000-0000-7000-8000-000000000102',
+        type: 'heading',
+        value: 'Neighbor heading text',
+        level: 2,
+      },
+      {
+        id: '0190a000-0000-7000-8000-000000000103',
+        type: 'text',
+        value: '<p>Last section</p>',
+      },
+    ],
+    referenceOptions: [{ id: referenceId, title: 'Reference Label' }],
+    onFlowSectionsChange,
+    onFlowBlur,
+    onreferenceschange,
+    onEnterAtEnd,
+    onOpenReference: () => {},
+    onchange: () => {},
+  })
+  const editor = result.container.querySelector<HTMLElement>(
+    '[role="textbox"][aria-label="Rich text"]',
+  )
+  if (!editor) throw new Error('editor missing')
+  return { ...result, editor, onFlowSectionsChange, onreferenceschange }
+}
+
+describe('RichTextEditor flow mode', () => {
+  it('renders one contenteditable with virtual section nodes', async () => {
+    const { editor } = renderFlow()
+    await waitFor(() =>
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(3),
+    )
+    expect(editor).toHaveAttribute('data-flow-editor')
+    expect(editor.classList.contains('ProseMirror')).toBe(true)
+    expect(document.querySelectorAll('.rich-text-content')).toHaveLength(1)
+    expect(editor.querySelector('h2')).toHaveTextContent(
+      'Neighbor heading text',
+    )
+    expect(
+      editor.querySelector<HTMLElement>('.heading-input')?.dataset.headingLevel,
+    ).toBe('2')
+  })
+
+  it('selects across text, reference, heading, and the next text section', async () => {
+    const { editor } = renderFlow()
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+    )
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!first || !heading) throw new Error('sections missing')
+    await waitFor(() => expect(first.textContent).toContain('Reference Label'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const firstRect = first.getBoundingClientRect()
+    const headingRect = heading.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: firstRect.left - editorRect.left + 8,
+          y: firstRect.top - editorRect.top + 16,
+        },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: editor,
+        coords: {
+          x: headingRect.left - editorRect.left + 320,
+          y: headingRect.top - editorRect.top + 16,
+        },
+      },
+      { keys: '[/MouseLeft]' },
+    ])
+
+    const selected = window.getSelection()?.toString() ?? ''
+    expect(selected).toContain('Reference Label')
+    expect(selected).toContain('Neighbor heading text')
+  })
+
+  it('reports each section value separately after editing', async () => {
+    const { editor, onFlowSectionsChange } = renderFlow()
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!heading) throw new Error('heading missing')
+    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
+
+    await userEvent.click(heading)
+    await userEvent.keyboard('!')
+
+    await waitFor(() => {
+      const latest = onFlowSectionsChange.mock.calls.at(-1)?.[0] as Array<{
+        id: string
+        type: string
+        value: string
+      }>
+      expect(latest).toHaveLength(3)
+      const updated = latest.find(
+        (section) => section.id === '0190a000-0000-7000-8000-000000000102',
+      )
+      expect(updated).toMatchObject({ type: 'heading' })
+      expect(updated?.value).toContain('!')
+      expect(updated?.value).toContain('Neighbor heading t')
+      expect(latest[0]?.value).toContain('Reference Label')
+      expect(latest[2]?.value).toContain('Last section')
+    })
+  })
+
+  it('focuses a virtual section from a page focus event', async () => {
+    const { editor } = renderFlow()
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!heading) throw new Error('heading missing')
+    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
+
+    await userEvent.click(editor)
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: {
+          id: '0190a000-0000-7000-8000-000000000102',
+          atEnd: true,
+        },
+      }),
+    )
+
+    await waitFor(() => {
+      const selection = window.getSelection()
+      expect(selection?.isCollapsed).toBe(true)
+      expect(selection?.anchorNode?.textContent).toContain(
+        'Neighbor heading text',
+      )
+    })
+  })
+
+  it('changes a virtual heading level through its menu', async () => {
+    const { editor, onFlowSectionsChange } = renderFlow()
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!heading) throw new Error('heading missing')
+    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
+    const h3 = heading.querySelector<HTMLButtonElement>(
+      '.heading-level-options button[data-level="3"]',
+    )
+    if (!h3) throw new Error('level menu missing')
+
+    const menu = heading.querySelector<HTMLElement>('.heading-level-menu')
+    if (!menu) throw new Error('level menu container missing')
+    await userEvent.hover(menu)
+    await userEvent.click(h3)
+
+    await waitFor(() => {
+      expect(editor.querySelector('h3')).toHaveTextContent(
+        'Neighbor heading text',
+      )
+      const latest = onFlowSectionsChange.mock.calls.at(-1)?.[0] as Array<{
+        id: string
+        level?: number
+      }>
+      expect(
+        latest.find(
+          (section) => section.id === '0190a000-0000-7000-8000-000000000102',
+        )?.level,
+      ).toBe(3)
+    })
+  })
+
+  it('does not delete virtual section nodes from a cross-section selection', async () => {
+    const { editor } = renderFlow()
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+    )
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!first || !heading) throw new Error('sections missing')
+    await waitFor(() => expect(first.textContent).toContain('Reference Label'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const firstRect = first.getBoundingClientRect()
+    const headingRect = heading.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: firstRect.left - editorRect.left + 8,
+          y: firstRect.top - editorRect.top + 16,
+        },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: editor,
+        coords: {
+          x: headingRect.left - editorRect.left + 320,
+          y: headingRect.top - editorRect.top + 16,
+        },
+      },
+      { keys: '[/MouseLeft]' },
+    ])
+    await userEvent.keyboard('{Backspace}')
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(3)
+    expect(first.textContent).toContain('Reference Label')
+    expect(heading.textContent).toContain('Neighbor heading text')
+  })
+
+  it('creates a new section when Enter is pressed at the end of a text section', async () => {
+    const onEnterAtEnd = vi.fn()
+    const { editor } = renderFlow(false, onEnterAtEnd)
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+    )
+    if (!first) throw new Error('text section missing')
+    await waitFor(() => expect(first.textContent).toContain('after'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const firstRect = first.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: firstRect.left - editorRect.left + 300,
+          y: firstRect.top - editorRect.top + 16,
+        },
+        keys: '[MouseLeft]',
+      },
+    ])
+    await userEvent.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(onEnterAtEnd).toHaveBeenCalledWith(
+        '0190a000-0000-7000-8000-000000000101',
+      ),
+    )
+  })
+
+  it('creates a new section for Enter anywhere inside a heading', async () => {
+    const onEnterAtEnd = vi.fn()
+    const { editor } = renderFlow(false, onEnterAtEnd)
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!heading) throw new Error('heading missing')
+    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const headingRect = heading.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: headingRect.left - editorRect.left + 40,
+          y: headingRect.top - editorRect.top + 16,
+        },
+        keys: '[MouseLeft]',
+      },
+    ])
+    await userEvent.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(onEnterAtEnd).toHaveBeenCalledWith(
+        '0190a000-0000-7000-8000-000000000102',
+      ),
+    )
+  })
+})

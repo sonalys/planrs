@@ -1,7 +1,7 @@
 import {
+  type AwarenessSelection,
   MAX_SELECTION_CONTEXT,
   resolveTextSelection,
-  type AwarenessSelection,
 } from './awareness'
 
 /**
@@ -206,7 +206,9 @@ export function selectAllScope(
   if (!element) return null
   const container = element.closest<HTMLElement>(SELECT_ALL_CONTAINER_SELECTOR)
   if (!container) return null
-  const editor = container.querySelector<HTMLElement>('.rich-text-content')
+  const editor =
+    container.querySelector<HTMLElement>('.rich-text-content') ??
+    container.closest<HTMLElement>('[data-flow-editor]')
   if (editor) return { container, editor, rangeRoot: editor }
   const content =
     container.querySelector<HTMLElement>(
@@ -392,9 +394,7 @@ export function remoteSelectionRects(
     characterData: true,
   })
   const resize =
-    typeof ResizeObserver === 'function'
-      ? new ResizeObserver(schedule)
-      : null
+    typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
   resize?.observe(node)
 
   draw()

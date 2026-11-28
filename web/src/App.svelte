@@ -231,6 +231,7 @@
     focusChecklistDraftLabel,
     focusChecklistLabel,
     focusElementForKey,
+    focusKeyFromSelection,
     focusKeyFromTarget,
     focusSectionTarget,
     focusTableCell,
@@ -2734,6 +2735,17 @@
       `[data-page-section="${CSS.escape(next.id)}"]`,
     )
     if (!wrapper) return false
+    const flowEditor = wrapper.closest<HTMLElement>('[data-flow-editor]')
+    if (flowEditor) {
+      scrollToTarget(wrapper)
+      flowEditor.dispatchEvent(
+        new CustomEvent('planrs-focus-section', {
+          bubbles: true,
+          detail: { id: next.id, atEnd: direction < 0 },
+        }),
+      )
+      return true
+    }
     const content =
       wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
     const candidates = [
@@ -3107,6 +3119,25 @@
     focusEditor = true,
   ): void {
     if (!key || focusedSectionKey !== key) return
+    const flowSection = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(key)}"]`,
+    )
+    const flowEditor = flowSection?.closest<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    if (flowSection && flowEditor) {
+      scrollToTarget(flowSection)
+      flashTarget(flowSection)
+      if (focusEditor) {
+        flowEditor.dispatchEvent(
+          new CustomEvent('planrs-focus-section', {
+            bubbles: true,
+            detail: { id: key },
+          }),
+        )
+      }
+      return
+    }
     if (key.startsWith('toc:')) {
       const [, sectionId = '', indexValue = '0'] = key.split(':')
       const section = document.querySelector<HTMLElement>(
@@ -3214,7 +3245,14 @@
   }
 
   function handleSectionFocusIn(event: FocusEvent): void {
-    const key = focusKeyFromTarget(event.target)
+    let key = focusKeyFromTarget(event.target)
+    if (
+      key === null &&
+      event.target instanceof Element &&
+      event.target.closest('[data-flow-editor]')
+    ) {
+      key = focusKeyFromSelection()
+    }
     const cellPosition = tableCellPositionFromTarget(event.target, true)
     if (cellPosition) {
       focusedSectionKey = tableCellFocusKey(
@@ -3227,6 +3265,20 @@
     if (key !== null) publishCollabFocus(key)
     publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
     refreshCollabSelection()
+  }
+
+  function syncFlowSectionFocus(): void {
+    const active = document.activeElement
+    if (
+      !(active instanceof Element) ||
+      !active.closest('[data-flow-editor]')
+    ) {
+      return
+    }
+    const key = focusKeyFromSelection()
+    if (!key || key === focusedSectionKey) return
+    focusedSectionKey = key
+    publishCollabFocus(key)
   }
 
   function handleSectionFocusOut(_event: FocusEvent): void {
@@ -11752,6 +11804,7 @@
     const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
     const focusOutListener = (event: FocusEvent) => handleSectionFocusOut(event)
     const selectionChangeListener = () => {
+      syncFlowSectionFocus()
       refreshCollabSelection()
       containEscapedSelectAll()
     }

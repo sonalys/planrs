@@ -7,7 +7,7 @@ import StarterKit from '@tiptap/starter-kit'
  * mousedown. The browser then owns one native selection across the nested
  * editables, while each editor still syncs its own state from selectionchange.
  */
-export function createBridgeEditor(
+function createBridgeEditor(
   element: HTMLElement,
   content: string,
   nativeSelection: boolean,

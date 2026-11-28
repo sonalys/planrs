@@ -14,6 +14,11 @@
   import type { SectionCommand, SectionCommandId } from '../../models/sectionCommands'
   import { preserveTextSelection } from '../../collab/textSelection'
   import type { PageSectionEntry, Snapshot } from '../../models/types'
+  import type {
+    FlowSectionInput,
+    SerializedFlowSection,
+  } from '../../editor/virtualSections'
+  import { pageFlowRuns, type PageFlowRun } from '../../models/pageFlow'
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
@@ -260,6 +265,141 @@
       beginPageSectionDrag(event, key)
     }
   }
+
+  let headingLevelDrafts = $state<Record<string, number>>({})
+
+  const flowRuns = $derived(pageFlowRuns(pageSections))
+  const flowRunByStart = $derived(
+    new Map(
+      flowRuns
+        .filter(
+          (run): run is Extract<PageFlowRun, { kind: 'flow' }> =>
+            run.kind === 'flow',
+        )
+        .map((run) => [run.sections[0]?.id ?? '', run]),
+    ),
+  )
+  const flowSectionIds = $derived(
+    new Set(
+      flowRuns.flatMap((run) =>
+        run.kind === 'flow'
+          ? run.sections.map((section) => section.id)
+          : [],
+      ),
+    ),
+  )
+
+  function flowRunStartingAt(id: SectionId) {
+    return flowRunByStart.get(id) ?? null
+  }
+
+  function flowRunOwns(id: SectionId): boolean {
+    return flowSectionIds.has(id)
+  }
+
+  function flowInputs(
+    run: Extract<PageFlowRun, { kind: 'flow' }>,
+  ): FlowSectionInput[] {
+    return run.sections.map((section) =>
+      section.type === 'heading'
+        ? {
+            id: section.id,
+            type: 'heading',
+            value:
+              headingDrafts.value[section.id] ?? section.value ?? '',
+            level:
+              headingLevelDrafts[section.id] ?? section.level ?? 2,
+          }
+        : {
+            id: section.id,
+            type: 'text',
+            value:
+              sectionDrafts.value[section.id] ?? section.value ?? '',
+          },
+    )
+  }
+
+  function setFlowDraft(section: SerializedFlowSection): void {
+    if (section.type === 'heading') {
+      if (headingDrafts.value[section.id] === section.value) return
+      headingDrafts.value = {
+        ...headingDrafts.value,
+        [section.id]: section.value,
+      }
+      return
+    }
+    if (sectionDrafts.value[section.id] === section.value) return
+    sectionDrafts.value = {
+      ...sectionDrafts.value,
+      [section.id]: section.value,
+    }
+  }
+
+  function handleFlowChange(sections: SerializedFlowSection[]): void {
+    for (const section of sections) {
+      if (section.type === 'heading') {
+        const source = pageSections.find(
+          (entry) => entry.id === section.id,
+        )
+        const level = section.level ?? 2
+        if (
+          pageCanWrite &&
+          source?.type === 'heading' &&
+          (headingLevelDrafts[section.id] ?? source.level ?? 2) !== level
+        ) {
+          headingLevelDrafts = {
+            ...headingLevelDrafts,
+            [section.id]: level,
+          }
+          void setHeadingLevel(source, level as 1 | 2 | 3)
+        }
+        if (headingDrafts.value[section.id] === section.value) continue
+        if (collabDoc) setFlowDraft(section)
+        else scheduleHeadingSave(section.id, section.value)
+        continue
+      }
+      if (sectionDrafts.value[section.id] === section.value) continue
+      if (collabDoc) setFlowDraft(section)
+      else scheduleSectionSave(section.id, section.value)
+    }
+  }
+
+  function handleFlowBlur(sections: SerializedFlowSection[]): void {
+    for (const section of sections) {
+      if (section.type === 'heading') {
+        saveHeadingSection(section.id, section.value)
+      } else {
+        saveSection(section.id, section.value)
+      }
+    }
+  }
+
+  function handleFlowReferences(
+    references: PageReference[],
+    sectionId?: string,
+  ): void {
+    if (sectionId) updateRichTextReferences(sectionId, references)
+  }
+
+  function handleFlowCommand(
+    commandId: SectionCommandId,
+    html: string,
+    sectionId?: string,
+  ): void {
+    if (sectionId) applyTextSectionCommand(sectionId, commandId, html)
+  }
+
+  function handleFlowEnter(sectionId?: string): void {
+    if (sectionId) void addSectionAfter(sectionId)
+  }
+
+  function handleFlowNavigate(
+    direction: 'previous' | 'next',
+    sectionId?: string,
+  ): void {
+    if (!sectionId) return
+    focusAdjacentPageSection(sectionId, direction === 'previous' ? -1 : 1)
+  }
 </script>
 
 
@@ -337,9 +477,52 @@
   {/if}
 {/if}
 {#each pageSections as section, index (section.id)}
-  {@render dropzone(index)}
-  {#if section.type === 'checklist' ||
-    (section.type === 'view' && !viewTableSourceId)}
+  {@const flowRun = !pageReorderMode ? flowRunStartingAt(section.id) : null}
+  {#if !pageReorderMode && flowRunOwns(section.id) && !flowRun}
+    <!-- Rendered by the flow editor owned by the run's first section. -->
+  {:else}
+    {@render dropzone(index)}
+    {#if flowRun}
+      <section
+        class="block flow-run page-block"
+        data-flow-run={flowRun.key}
+        role="group"
+        aria-label="Text flow"
+      >
+        <div class="page-block-content">
+          {#await import('../editor/RichTextEditor.svelte')}
+            <div class="rich-text-loading" aria-hidden="true"></div>
+          {:then { default: RichTextEditor }}
+            <RichTextEditor
+              value=""
+              flowSections={flowInputs(flowRun)}
+              collaboration={collaborationFor(flowRun.key)}
+              readOnly={!pageCanWrite}
+              placeholder="Type / for commands, or start writing…"
+              ariaLabel="Text flow"
+              referenceOptions={linkOptions}
+              users={userDirectory}
+              currentUser={currentUserSummary}
+              referenceValueResolver={resolveReferenceValue}
+              referencePropertyValueResolver={resolveReferencePropertyValue}
+              onOpenReference={openDocumentReference}
+              onOpenUser={openUserProfile}
+              loadReferenceTarget={loadReferenceTarget}
+              referenceValues={referenceValues}
+              onFlowSectionsChange={handleFlowChange}
+              onFlowBlur={handleFlowBlur}
+              onreferenceschange={handleFlowReferences}
+              onEnterAtEnd={handleFlowEnter}
+              sectionCommands={editorSectionCommands}
+              onSectionCommand={handleFlowCommand}
+              onNavigateSection={handleFlowNavigate}
+              onchange={() => {}}
+            />
+          {/await}
+        </div>
+      </section>
+    {:else if section.type === 'checklist' ||
+      (section.type === 'view' && !viewTableSourceId)}
     <section
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}
@@ -677,7 +860,9 @@
         {:then { default: RichTextEditor }}
           <RichTextEditor
             value={sectionDrafts.value[section.id] ?? section.value ?? ''}
-            collaboration={collaborationFor(section.id)}
+            collaboration={pageReorderMode
+              ? null
+              : collaborationFor(section.id)}
             readOnly={!pageCanWrite}
             placeholder="Type / for commands, or start writing…"
             ariaLabel="Text section"
@@ -757,6 +942,7 @@
         </div>
       {/if}
     </div>
+  {/if}
   {/if}
 {/each}
 {@render viewSourceEditor()}

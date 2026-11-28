@@ -44,6 +44,16 @@
     PLANRS_CLIPBOARD_MIME,
     serializePlanrsClipboard,
   } from '../../editor/richTextClipboard'
+  import {
+    type FlowSectionInput,
+    FlowSectionNode,
+    flowDocumentJSON,
+    type SerializedFlowSection,
+    sectionAt,
+    sectionIdAt,
+    sectionRange,
+    serializeFlowSections,
+  } from '../../editor/virtualSections'
   import ReferencePicker from '../page/ReferencePicker.svelte'
   import {
     referencePickerRows,
@@ -476,13 +486,14 @@
     },
   })
 
-  function collaborationSchemaExtensions() {
+  function collaborationSchemaExtensions(flow = false) {
     return [
       StarterKit.configure({
-        heading: false,
+        ...(flow ? {} : { heading: false }),
         link: false,
         trailingNode: false,
       }),
+      ...(flow ? [FlowSectionNode] : []),
       DocumentReference,
       UserMention,
       LinkWithTitle.configure({
@@ -493,6 +504,11 @@
       TextStyle,
       Color,
     ]
+  }
+
+  /** Parse one section's stored HTML without wrapping it in a flowSection. */
+  function flowContentExtensions() {
+    return collaborationSchemaExtensions(false)
   }
 
   function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
@@ -554,19 +570,24 @@
 
   async function seedCollaborationFragment(
     config: CollaborationConfig,
-    html: string,
+    content: string | Record<string, unknown>,
+    flow = false,
   ): Promise<void> {
     const meta = config.doc.getMap('planrs-collab')
     const flag = `seeded:${config.section}`
     const fragment = config.doc.getXmlFragment(config.section)
+    const hasContent = () =>
+      flow ? fragment.length > 0 : fragmentHasText(fragment)
     if (meta.get(flag) === true) return
-    if (fragmentHasText(fragment)) {
+    if (hasContent()) {
       meta.set(flag, true)
       return
     }
     if (
-      isRichTextEmpty(html) &&
-      !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(html)
+      !flow &&
+      typeof content === 'string' &&
+      isRichTextEmpty(content) &&
+      !/<(?:h[1-6]|ul|ol|blockquote|pre|hr|img)[\s>]/i.test(content)
     ) {
       meta.set(flag, true)
       return
@@ -579,14 +600,17 @@
     if (meta.get(flag) !== token) return
     await new Promise((resolve) => setTimeout(resolve, 350))
     if (meta.get(flag) !== token) return
-    if (fragmentHasText(fragment)) {
+    if (hasContent()) {
       meta.set(flag, true)
       return
     }
 
     try {
-      const extensions = collaborationSchemaExtensions()
-      const json = generateJSON(normalizeRichText(html), extensions)
+      const extensions = collaborationSchemaExtensions(flow)
+      const json =
+        typeof content === 'string'
+          ? generateJSON(normalizeRichText(content), extensions)
+          : content
       const schema = getSchema(extensions)
       prosemirrorJSONToYXmlFragment(schema, json, fragment)
       meta.set(flag, true)
@@ -724,13 +748,30 @@
       id: DocumentId,
     ) => Promise<ReferenceTargetDetails>
     referenceValues?: Record<string, string>
-    onreferenceschange?: (references: ReferenceSelection[]) => void
-    onEnterAtEnd?: () => void
+    /**
+     * Render one editor for several text/heading sections. Section boundaries
+     * become virtual top-level nodes instead of separate contenteditables.
+     */
+    flowSections?: FlowSectionInput[] | null
+    onreferenceschange?: (
+      references: ReferenceSelection[],
+      sectionId?: string,
+    ) => void
+    onEnterAtEnd?: (sectionId?: string) => void
     onEnter?: (html: string) => void
-    onNavigateSection?: (direction: 'previous' | 'next') => void
+    onNavigateSection?: (
+      direction: 'previous' | 'next',
+      sectionId?: string,
+    ) => void
     sectionCommands?: readonly SectionCommand[]
-    onSectionCommand?: (commandId: SectionCommandId, html: string) => void
-    onchange: (html: string) => void
+    onSectionCommand?: (
+      commandId: SectionCommandId,
+      html: string,
+      sectionId?: string,
+    ) => void
+    onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
+    onFlowBlur?: (sections: SerializedFlowSection[]) => void
+    onchange?: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
   }
@@ -754,16 +795,24 @@
     referencePropertyValueResolver,
     loadReferenceTarget,
     referenceValues = {},
+    flowSections = null,
     onreferenceschange,
     onEnterAtEnd,
     onEnter,
     onNavigateSection,
     sectionCommands = SECTION_COMMANDS,
     onSectionCommand,
+    onFlowSectionsChange,
+    onFlowBlur,
     onchange,
     onfocus,
     onblur,
   }: Props = $props()
+
+  const flowMode = $derived(flowSections !== null)
+  let pendingFlowValue: FlowSectionInput[] | null = null
+  let lastFlowSignature = ''
+  let lastSectionReferenceKeys = new Map<string, string>()
 
   const TEXT_COLORS = [
     { name: 'Gray', value: '#787774' },
@@ -1138,8 +1187,117 @@
     )
   }
 
+  function currentFlowSections(): SerializedFlowSection[] {
+    return editor ? serializeFlowSections(editor.state.doc) : []
+  }
+
+  function sameFlowSections(
+    left: readonly FlowSectionInput[],
+    right: readonly SerializedFlowSection[],
+  ): boolean {
+    if (left.length !== right.length) return false
+    return left.every((section, index) => {
+      const other = right[index]
+      return (
+        other !== undefined &&
+        other.id === section.id &&
+        other.type === section.type &&
+        other.value === section.value &&
+        (other.level ?? 2) === (section.level ?? 2)
+      )
+    })
+  }
+
+  function sameFlowStructure(
+    left: readonly FlowSectionInput[],
+    right: readonly SerializedFlowSection[],
+  ): boolean {
+    if (left.length !== right.length) return false
+    return left.every(
+      (section, index) =>
+        right[index]?.id === section.id &&
+        right[index]?.type === section.type,
+    )
+  }
+
+  function emitFlowSections(): SerializedFlowSection[] {
+    const sections = currentFlowSections()
+    const signature = JSON.stringify(sections)
+    if (signature !== lastFlowSignature) {
+      lastFlowSignature = signature
+      onFlowSectionsChange?.(sections)
+    }
+    return sections
+  }
+
+  function setFlowContent(sections: readonly FlowSectionInput[]): void {
+    if (!editor) return
+    syncing = true
+    editor.commands.setContent(
+      flowDocumentJSON(sections, flowContentExtensions()),
+      { emitUpdate: false },
+    )
+    syncing = false
+    lastFlowSignature = JSON.stringify(serializeFlowSections(editor.state.doc))
+    reportReferences()
+  }
+
+  function sectionTextRange(
+    id: string,
+  ): { from: number; to: number } | null {
+    if (!editor) return null
+    const range = sectionRange(editor.state.doc, id)
+    if (!range) return null
+    try {
+      const start = Selection.findFrom(
+        editor.state.doc.resolve(range.from + 1),
+        1,
+        true,
+      )
+      const end = Selection.findFrom(
+        editor.state.doc.resolve(range.to - 1),
+        -1,
+        true,
+      )
+      if (!start || !end) return null
+      return { from: start.from, to: end.to }
+    } catch {
+      return null
+    }
+  }
+
+  /** Move the caret into a virtual section. */
+  export function focusSection(id: string, atEnd = false): boolean {
+    if (!editor) return false
+    const range = sectionTextRange(id)
+    if (!range) return false
+    editor
+      .chain()
+      .focus()
+      .setTextSelection(atEnd ? range.to : range.from)
+      .run()
+    return true
+  }
+
   function reportReferences(): void {
     if (!editor || !onreferenceschange) return
+    if (flowMode) {
+      const next = new Map<string, string>()
+      for (const section of currentFlowSections()) {
+        const references =
+          section.type === 'text' ? extractReferences(section.value) : []
+        const key = JSON.stringify(references)
+        next.set(section.id, key)
+        if (lastSectionReferenceKeys.get(section.id) !== key) {
+          onreferenceschange(references, section.id)
+        }
+      }
+      for (const id of lastSectionReferenceKeys.keys()) {
+        if (!next.has(id)) onreferenceschange([], id)
+      }
+      lastSectionReferenceKeys = next
+      return
+    }
     const references = extractReferences(editor.getHTML())
     const key = JSON.stringify(references)
     if (key === lastReferenceIds) return
@@ -1677,8 +1835,23 @@
       closeSlashPicker()
       return
     }
+    const sectionId = flowMode
+      ? sectionIdAt(editor.state.doc, start)
+      : undefined
     closeSlashPicker()
     editor.chain().focus().deleteRange({ from: start, to: end }).run()
+    if (flowMode) {
+      const source = currentFlowSections().find(
+        (section) => section.id === sectionId,
+      )
+      onSectionCommand?.(
+        command.command,
+        source?.value ?? '',
+        sectionId ?? undefined,
+      )
+      emitFlowSections()
+      return
+    }
     onSectionCommand?.(command.command, editor.getHTML())
   }
 
@@ -1786,11 +1959,12 @@
       editable: !readOnly,
       extensions: [
         StarterKit.configure({
-          heading: false,
+          ...(flowMode ? {} : { heading: false }),
           link: false,
           trailingNode: false,
           ...(collaboration ? { undoRedo: false } : {}),
         }),
+        ...(flowMode ? [FlowSectionNode] : []),
         HardBreakFill,
         DocumentReference,
         UserMention,
@@ -1801,7 +1975,12 @@
         }),
         TextStyle,
         Color,
-        Placeholder.configure({ placeholder }),
+        Placeholder.configure({
+          placeholder: ({ node }) =>
+            flowMode && node.type.name === 'heading'
+              ? 'Heading'
+              : placeholder,
+        }),
         BubbleMenu.configure({
           element: toolbarElement,
           pluginKey: BUBBLE_MENU_KEY,
@@ -1823,7 +2002,11 @@
             ]
           : []),
       ],
-      content: collaboration ? '' : normalizeRichText(value),
+      content: collaboration
+        ? ''
+        : flowMode
+          ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+          : normalizeRichText(value),
       editorProps: {
         clipboardTextSerializer: (slice) =>
           clipboardTextFromSlice(
@@ -2061,7 +2244,15 @@
                 Math.abs(current.top - first.top) <= tolerance
               ) {
                 event.preventDefault()
-                onNavigateSection('previous')
+                onNavigateSection(
+                  'previous',
+                  flowMode
+                    ? (sectionIdAt(
+                        view.state.doc,
+                        view.state.selection.from,
+                      ) ?? undefined)
+                    : undefined,
+                )
                 return true
               }
               if (
@@ -2069,7 +2260,15 @@
                 Math.abs(current.top - last.top) <= tolerance
               ) {
                 event.preventDefault()
-                onNavigateSection('next')
+                onNavigateSection(
+                  'next',
+                  flowMode
+                    ? (sectionIdAt(
+                        view.state.doc,
+                        view.state.selection.from,
+                      ) ?? undefined)
+                    : undefined,
+                )
                 return true
               }
             } catch {
@@ -2083,12 +2282,29 @@
             view.state.selection.empty
           ) {
             const selection = view.state.selection
-            const atEndOfDocument =
-              selection.from === view.state.doc.content.size - 1
-            if (atEndOfDocument) {
-              event.preventDefault()
-              onEnterAtEnd()
-              return true
+            if (flowMode) {
+              const section = sectionAt(view.state.doc, selection.from)
+              const range = section
+                ? sectionRange(view.state.doc, section.id)
+                : null
+              const atSectionEnd =
+                range !== null && selection.from >= range.contentTo - 1
+              if (
+                section &&
+                (section.kind === 'heading' || atSectionEnd)
+              ) {
+                event.preventDefault()
+                onEnterAtEnd(section.id)
+                return true
+              }
+            } else {
+              const atEndOfDocument =
+                selection.from === view.state.doc.content.size - 1
+              if (atEndOfDocument) {
+                event.preventDefault()
+                onEnterAtEnd()
+                return true
+              }
             }
           }
           if (singleLine && event.key === 'Enter' && !event.shiftKey) {
@@ -2102,6 +2318,7 @@
         },
         attributes: {
           class: 'rich-text-content',
+          ...(flowMode ? { 'data-flow-editor': '' } : {}),
           role: 'textbox',
           'aria-label': ariaLabel,
           'aria-multiline': singleLine ? 'false' : 'true',
@@ -2109,7 +2326,10 @@
         },
       },
       onUpdate: ({ editor: current }) => {
-        if (!syncing) onchange(current.getHTML())
+        if (!syncing) {
+          if (flowMode) emitFlowSections()
+          else onchange?.(current.getHTML())
+        }
         detectReferenceTrigger(current)
         detectMentionTrigger(current)
         detectSlashTrigger(current)
@@ -2179,6 +2399,10 @@
         onfocus?.()
       },
       onBlur: ({ editor: current }) => {
+        if (flowMode && pendingFlowValue !== null) {
+          setFlowContent(pendingFlowValue)
+          pendingFlowValue = null
+        }
         if (
           pendingExternalValue !== null &&
           pendingExternalValue !== current.getHTML()
@@ -2191,6 +2415,10 @@
           reportReferences()
         }
         pendingExternalValue = null
+        if (flowMode) {
+          const sections = emitFlowSections()
+          onFlowBlur?.(sections)
+        }
         onblur?.(current.getHTML())
         // Tiptap reports a blur even when focus moves into the floating
         // reference picker. Close only once focus has actually left the
@@ -2319,7 +2547,30 @@
     }
     const selectAllContent = () => {
       if (!editor) return
+      if (flowMode) {
+        const id = sectionIdAt(
+          editor.state.doc,
+          editor.state.selection.from,
+        )
+        const range = id ? sectionTextRange(id) : null
+        if (range) {
+          editor
+            .chain()
+            .focus()
+            .setTextSelection(range)
+            .run()
+          return
+        }
+      }
       editor.chain().focus().selectAll().run()
+    }
+    const focusSectionListener = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ id?: string; atEnd?: boolean }>
+      ).detail
+      if (!detail?.id) return
+      event.preventDefault()
+      focusSection(detail.id, detail.atEnd ?? false)
     }
     const handleBubblePointerDown = (event: PointerEvent): void => {
       if (event.button > 0 || !editor) return
@@ -2352,10 +2603,20 @@
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
+    editorElement.addEventListener(
+      'planrs-focus-section',
+      focusSectionListener,
+    )
     ready = true
     reportReferences()
     if (collaboration) {
-      void seedCollaborationFragment(collaboration, value)
+      void seedCollaborationFragment(
+        collaboration,
+        flowMode
+          ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
+          : value,
+        flowMode,
+      )
     }
     return () => {
       ready = false
@@ -2372,6 +2633,13 @@
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
+      editorElement?.removeEventListener(
+        'planrs-focus-section',
+        focusSectionListener,
+      )
+      if (flowMode && editor) {
+        onFlowBlur?.(serializeFlowSections(editor.state.doc))
+      }
       editor?.destroy()
       editor = null
     }
@@ -2388,6 +2656,37 @@
   })
 
   $effect(() => {
+    if (flowMode) {
+      const next = flowSections ?? []
+      if (!ready || !editor) return
+      const current = currentFlowSections()
+      if (sameFlowSections(next, current)) {
+        pendingFlowValue = null
+        return
+      }
+      if (collaboration) {
+        // Values arrive through the Yjs fragment. Only App-driven structural
+        // additions/reorders are written back into the fragment. Before the
+        // fragment loads the editor doc is empty; seeding owns that path so
+        // two clients do not both insert the legacy sections. Never delete a
+        // section node that the map has not seen yet: it may be a remote
+        // insertion whose page_sections update is still in flight.
+        if (editor.state.doc.childCount === 0) return
+        const incomingIds = new Set(next.map((section) => section.id))
+        if (current.some((section) => !incomingIds.has(section.id))) return
+        if (!sameFlowStructure(next, current)) setFlowContent(next)
+        return
+      }
+      // Hold external value updates while focused for the same keyboard-resize
+      // reason as the single-section path.
+      if (editor.isFocused) {
+        pendingFlowValue = next
+        return
+      }
+      pendingFlowValue = null
+      setFlowContent(next)
+      return
+    }
     if (collaboration) return
     const next = normalizeRichText(value)
     if (!ready || !editor) return

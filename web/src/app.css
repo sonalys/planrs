@@ -2248,6 +2248,41 @@ tr.property-editing td {
   padding-bottom: 0;
 }
 
+/* Virtual text/heading sections share one ProseMirror contenteditable. */
+.flow-run {
+  position: relative;
+}
+
+.flow-run > .page-block-content {
+  width: 100%;
+  min-width: 0;
+}
+
+.flow-text .rich-text-section {
+  position: relative;
+  top: -3px;
+  padding-bottom: 0;
+}
+
+.flow-heading[data-heading-level='1'] .heading-input {
+  font-size: 30px;
+}
+
+.flow-heading[data-heading-level='2'] .heading-input {
+  font-size: 23px;
+}
+
+.flow-heading[data-heading-level='3'] .heading-input {
+  font-size: 18px;
+}
+
+.flow-heading .heading-input > * {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+}
+
 .heading-input {
   flex: 1;
   width: 100%;

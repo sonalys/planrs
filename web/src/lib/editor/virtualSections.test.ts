@@ -1,0 +1,145 @@
+import { getSchema, Node } from '@tiptap/core'
+import { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import StarterKit from '@tiptap/starter-kit'
+import { describe, expect, it } from 'vitest'
+import {
+  type FlowSectionInput,
+  FlowSectionNode,
+  flowDocumentJSON,
+  sectionIdAt,
+  sectionRange,
+  serializeFlowSections,
+} from './virtualSections'
+
+/*
+ * Requirements: a flow run is one editor document whose top-level nodes are
+ * virtual sections. Text sections round-trip HTML, heading sections round-trip
+ * plain text and level, and ProseMirror positions map back to section ids.
+ */
+
+const DocumentReference = Node.create({
+  name: 'documentReference',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  addAttributes() {
+    return {
+      docId: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-doc-ref'),
+        renderHTML: (attributes) => ({ 'data-doc-ref': attributes.docId }),
+      },
+      label: {
+        default: '',
+        parseHTML: (element) => element.textContent ?? '',
+        renderHTML: () => ({}),
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: '[data-doc-ref]' }]
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    return ['span', HTMLAttributes, node.attrs.label]
+  },
+})
+
+const contentExtensions = [
+  StarterKit.configure({ link: false }),
+  DocumentReference,
+]
+const schema = getSchema([...contentExtensions, FlowSectionNode])
+
+function documentFrom(sections: FlowSectionInput[]): ProseMirrorNode {
+  return ProseMirrorNode.fromJSON(
+    schema,
+    flowDocumentJSON(sections, contentExtensions),
+  )
+}
+
+describe('flowDocumentJSON', () => {
+  it('builds one top-level section node per page section', () => {
+    const doc = documentFrom([
+      { id: 's1', type: 'text', value: '<p>First</p>' },
+      { id: 's2', type: 'heading', value: 'Second', level: 2 },
+      { id: 's3', type: 'text', value: '<p>Third</p>' },
+    ])
+    const kinds: string[] = []
+    doc.forEach((section) => {
+      kinds.push(String(section.attrs.id))
+    })
+    expect(kinds).toEqual(['s1', 's2', 's3'])
+    expect(doc.childCount).toBe(3)
+  })
+
+  it('keeps an empty text section editable with one paragraph', () => {
+    const doc = documentFrom([{ id: 's1', type: 'text', value: '' }])
+    const section = doc.firstChild
+    expect(section?.firstChild?.type.name).toBe('paragraph')
+  })
+
+  it('normalizes an empty heading to an empty heading node', () => {
+    const doc = documentFrom([
+      { id: 's1', type: 'heading', value: '', level: 3 },
+    ])
+    const heading = doc.firstChild?.firstChild
+    expect(heading?.type.name).toBe('heading')
+    expect(heading?.attrs.level).toBe(3)
+    expect(heading?.textContent).toBe('')
+  })
+})
+
+describe('serializeFlowSections', () => {
+  it('round-trips text HTML, heading text, and heading level', () => {
+    const doc = documentFrom([
+      {
+        id: 's1',
+        type: 'text',
+        value:
+          '<p>Before <span data-doc-ref="doc-1">Reference Label</span> after</p>',
+      },
+      { id: 's2', type: 'heading', value: 'Neighbor heading', level: 1 },
+    ])
+    const sections = serializeFlowSections(doc)
+    expect(sections).toHaveLength(2)
+    expect(sections[0]?.type).toBe('text')
+    expect(sections[0]?.value).toContain('data-doc-ref="doc-1"')
+    expect(sections[0]?.value).toContain('Reference Label')
+    expect(sections[1]).toEqual({
+      id: 's2',
+      type: 'heading',
+      value: 'Neighbor heading',
+      level: 1,
+    })
+  })
+})
+
+describe('section lookup', () => {
+  const doc = documentFrom([
+    { id: 's1', type: 'text', value: '<p>First</p>' },
+    { id: 's2', type: 'heading', value: 'Second', level: 2 },
+    { id: 's3', type: 'text', value: '<p>Third</p>' },
+  ])
+
+  it('maps positions to the owning section', () => {
+    expect(sectionIdAt(doc, 1)).toBe('s1')
+    const firstSize = doc.firstChild?.nodeSize ?? 0
+    expect(sectionIdAt(doc, firstSize + 1)).toBe('s2')
+    expect(sectionIdAt(doc, doc.content.size - 1)).toBe('s3')
+  })
+
+  it('returns the node and content ranges for a section', () => {
+    const first = sectionRange(doc, 's1')
+    expect(first).not.toBeNull()
+    expect(first?.from).toBe(0)
+    expect(first?.to).toBe(doc.firstChild?.nodeSize)
+    const second = sectionRange(doc, 's2')
+    expect(second?.from).toBe(first?.to)
+    expect(second?.contentFrom).toBe((second?.from ?? 0) + 1)
+    expect(second?.contentTo).toBe((second?.to ?? 0) - 1)
+  })
+
+  it('returns null for an unknown section', () => {
+    expect(sectionRange(doc, 'missing')).toBeNull()
+  })
+})

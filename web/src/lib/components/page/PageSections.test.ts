@@ -14,7 +14,9 @@ import type { PageSectionEntry } from '../../models/types'
  */
 
 const heading: PageSectionEntry = {
-  id: trySectionId('section-1') as PageSectionEntry['id'],
+  id: trySectionId(
+    '0190a000-0000-7000-8000-000000000501',
+  ) as PageSectionEntry['id'],
   type: 'heading',
   level: 2,
   value: 'Hello',
@@ -22,7 +24,10 @@ const heading: PageSectionEntry = {
 
 const commands = SECTION_COMMANDS.slice(0, 3)
 
-function renderHarness(initialIndex: number, overrides: Record<string, unknown> = {}) {
+function renderHarness(
+  initialIndex: number,
+  overrides: Record<string, unknown> = {},
+) {
   render(PageSectionsHarness, {
     sections: [heading],
     newSectionAfterKey: heading.id,

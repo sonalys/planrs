@@ -9,7 +9,7 @@ import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
  * therefore cross sections, headings, and inline references.
  */
 
-export const DocumentReferencePoc = Node.create({
+const DocumentReferencePoc = Node.create({
   name: 'documentReference',
   group: 'inline',
   inline: true,
@@ -37,7 +37,7 @@ export const DocumentReferencePoc = Node.create({
   },
 })
 
-export const SectionPoc = Node.create({
+const SectionPoc = Node.create({
   name: 'section',
   group: 'block',
   content:

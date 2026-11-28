@@ -11,6 +11,8 @@
     commands?: SectionCommand[]
     initialIndex?: number
     onToggleArrange?: () => void
+    pageCanWrite?: boolean
+    pageReorderMode?: boolean
   }
 
   let {
@@ -19,6 +21,8 @@
     commands = [],
     initialIndex = 0,
     onToggleArrange,
+    pageCanWrite = true,
+    pageReorderMode = false,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -44,8 +48,10 @@
     // svelte-ignore state_referenced_locally
     pageSections: sections,
     viewTableSourceId: null,
-    pageCanWrite: true,
-    pageReorderMode: false,
+    // svelte-ignore state_referenced_locally
+    pageCanWrite,
+    // svelte-ignore state_referenced_locally
+    pageReorderMode,
     arrangeActiveSection: null,
     arrangeActiveEntry: null,
     arrangeSelection: [],

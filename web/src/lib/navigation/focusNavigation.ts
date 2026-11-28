@@ -34,6 +34,16 @@ export function focusKeyFromTarget(target: EventTarget | null): string | null {
   return element?.dataset.focusKey ?? null
 }
 
+/** Section key behind the caret, used when one editor owns several sections. */
+export function focusKeyFromSelection(): string | null {
+  const node = window.getSelection()?.anchorNode
+  if (!node) return null
+  const element = node instanceof Element ? node : node.parentElement
+  return (
+    element?.closest<HTMLElement>('[data-focus-key]')?.dataset.focusKey ?? null
+  )
+}
+
 /**
  * Resolve the table cell behind a focus target. The identity is built from
  * the row and column UUIDs, never their current order, so deep links and
@@ -69,7 +79,7 @@ export function keepsSectionFocus(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   return Boolean(
     target.closest(
-      '[data-focus-key], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
+      '[data-focus-key], [data-flow-editor], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
     ),
   )
 }
@@ -195,9 +205,20 @@ export function focusTableCell(
 
 export async function focusTextSection(id: string, attempt = 0): Promise<void> {
   await tick()
-  const element = document.querySelector<HTMLElement>(
-    `[data-page-section="${CSS.escape(id)}"] .rich-text-content`,
+  const section = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(id)}"]`,
   )
+  const flowEditor = section?.closest<HTMLElement>('[data-flow-editor]')
+  if (flowEditor) {
+    flowEditor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id },
+      }),
+    )
+    return
+  }
+  const element = section?.querySelector<HTMLElement>('.rich-text-content')
   if (element) {
     element.focus()
     return
