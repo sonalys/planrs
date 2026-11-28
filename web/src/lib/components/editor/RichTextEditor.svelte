@@ -1302,23 +1302,31 @@ import { isDocumentId, isUserId } from '../../models/ids'
   /**
    * Delete virtual sections the app removed, keeping the caret where it is.
    * The whole document is not rebuilt, so an undo or a discarded empty draft
-   * does not move the caret back to the start.
+   * does not move the caret back to the start. Pruning is housekeeping: it must
+   * not enter the undo stack, or Ctrl+Z after a paste brings removed sections
+   * back as empty blocks.
    */
-  function pruneFlowSections(keep: Set<string>): boolean {
-    if (!editor) return false
+  function pruneFlowSections(prune: ReadonlySet<string>): boolean {
+    if (!editor || prune.size === 0) return false
     const ranges: Array<{ from: number; to: number }> = []
     editor.state.doc.forEach((section, offset) => {
       if (section.type.name !== 'flowSection') return
-      if (keep.has(String(section.attrs.id ?? ''))) return
+      if (!prune.has(String(section.attrs.id ?? ''))) return
       ranges.push({ from: offset, to: offset + section.nodeSize })
     })
     if (ranges.length === 0) return false
-    const transaction = editor.state.tr
+    const transaction = editor.state.tr.setMeta('addToHistory', false)
     for (const range of ranges.reverse()) {
       transaction.delete(range.from, range.to)
     }
     editor.view.dispatch(transaction)
     return true
+  }
+
+  function flowSectionValueEmpty(section: SerializedFlowSection): boolean {
+    return section.type === 'heading'
+      ? section.value.trim() === ''
+      : isRichTextEmpty(section.value)
   }
 
   function sectionTextRange(
@@ -1345,16 +1353,85 @@ import { isDocumentId, isUserId } from '../../models/ids'
     }
   }
 
-  /** Move the caret into a virtual section. */
-  export function focusSection(id: string, atEnd = false): boolean {
+  /**
+   * Move the caret into the neighboring virtual section when the arrow key is
+   * pressed on the last (or first) line of the current one. Isolated section
+   * nodes make ProseMirror fall back to its gap cursor at this boundary, which
+   * showed up as a stray black line instead of a text caret.
+   */
+  function moveAcrossFlowSection(
+    view: EditorView,
+    direction: -1 | 1,
+  ): boolean {
+    if (!editor || !flowMode || !view.state.selection.empty) return false
+    const currentId = sectionIdAt(view.state.doc, view.state.selection.from)
+    if (!currentId) return false
+    const current = sectionTextRange(currentId)
+    if (!current) return false
+    const cursor = view.coordsAtPos(view.state.selection.from)
+    const first = view.coordsAtPos(current.from)
+    const last = view.coordsAtPos(current.to)
+    const tolerance = 3
+    if (direction > 0) {
+      if (Math.abs(cursor.top - last.top) > tolerance) return false
+    } else if (Math.abs(cursor.top - first.top) > tolerance) {
+      return false
+    }
+    const ids: string[] = []
+    view.state.doc.forEach((node) => {
+      if (node.type.name === 'flowSection') ids.push(String(node.attrs.id))
+    })
+    const index = ids.indexOf(currentId)
+    const siblingId = ids[index + direction]
+    if (!siblingId) return false
+    const sibling = sectionTextRange(siblingId)
+    if (!sibling) return false
+    const anchor = view.coordsAtPos(
+      direction > 0 ? sibling.from : sibling.to,
+    )
+    const hit = view.posAtCoords({
+      left: cursor.left,
+      top: anchor.bottom - 1,
+    })
+    const position = hit
+      ? Math.min(Math.max(hit.pos, sibling.from), sibling.to)
+      : direction > 0
+        ? sibling.from
+        : sibling.to
+    view.dispatch(
+      view.state.tr
+        .setSelection(TextSelection.create(view.state.doc, position))
+        .scrollIntoView(),
+    )
+    return true
+  }
+
+  /** Move the caret into a virtual section, keeping the visual column. */
+  export function focusSection(
+    id: string,
+    atEnd = false,
+    columnX: number | null = null,
+  ): boolean {
     if (!editor) return false
     const range = sectionTextRange(id)
     if (!range) return false
-    editor
-      .chain()
-      .focus()
-      .setTextSelection(atEnd ? range.to : range.from)
-      .run()
+    let position = atEnd ? range.to : range.from
+    if (columnX !== null) {
+      try {
+        const boundary = editor.view.coordsAtPos(position)
+        const hit = editor.view.posAtCoords({
+          left: columnX,
+          // Aim inside the first (or last) line rather than at its baseline.
+          top: boundary.bottom - 1,
+        })
+        if (hit && hit.pos >= range.from && hit.pos <= range.to) {
+          position = hit.pos
+        }
+      } catch {
+        // Keep the section boundary when coordinates are unavailable.
+      }
+    }
+    editor.chain().focus().setTextSelection(position).run()
     return true
   }
 
@@ -1502,6 +1579,8 @@ import { isDocumentId, isUserId } from '../../models/ids'
   function shouldShowBubbleMenu(
     state: EditorState,
     editable: boolean,
+    view?: EditorView,
+    element?: HTMLElement,
   ): boolean {
     return (
       editable &&
@@ -1510,7 +1589,15 @@ import { isDocumentId, isUserId } from '../../models/ids'
       !mentionOpen &&
       !slashOpen &&
       !state.selection.empty &&
-      !selectionTouchesReference(state)
+      !selectionTouchesReference(state) &&
+      // The menu is appended to the body, so the extension's own
+      // "related target is a child of the menu parent" check is always true
+      // and it never hides on blur. Require focus here, or an interaction
+      // with the toolbar itself, so a stale menu from another checklist entry
+      // cannot stay on screen.
+      (view === undefined ||
+        view.hasFocus() ||
+        Boolean(element?.contains(document.activeElement)))
     )
   }
 
@@ -2156,8 +2243,13 @@ import { isDocumentId, isUserId } from '../../models/ids'
           // debounce leaves a re-shown menu at its previous coordinates.
           updateDelay: 0,
           appendTo: () => document.body,
-          shouldShow: ({ editor: current, state }) =>
-            shouldShowBubbleMenu(state, current.isEditable),
+          shouldShow: ({ editor: current, state, view, element }) =>
+            shouldShowBubbleMenu(
+              state,
+              current.isEditable,
+              view,
+              element as HTMLElement | undefined,
+            ),
           options: {
             placement: 'top',
             offset: 8,
@@ -2430,6 +2522,22 @@ import { isDocumentId, isUserId } from '../../models/ids'
               }
               return true
             }
+          }
+          if (
+            flowMode &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+            view.state.selection.empty &&
+            moveAcrossFlowSection(
+              view,
+              event.key === 'ArrowDown' ? 1 : -1,
+            )
+          ) {
+            event.preventDefault()
+            return true
           }
           if (
             onNavigateSection &&
@@ -2777,11 +2885,15 @@ import { isDocumentId, isUserId } from '../../models/ids'
     }
     const focusSectionListener = (event: Event) => {
       const detail = (
-        event as CustomEvent<{ id?: string; atEnd?: boolean }>
+        event as CustomEvent<{
+          id?: string
+          atEnd?: boolean
+          columnX?: number | null
+        }>
       ).detail
       if (!detail?.id) return
       event.preventDefault()
-      focusSection(detail.id, detail.atEnd ?? false)
+      focusSection(detail.id, detail.atEnd ?? false, detail.columnX ?? null)
     }
     const handleBubblePointerDown = (event: PointerEvent): void => {
       if (event.button > 0 || !editor) return
@@ -2894,10 +3006,26 @@ import { isDocumentId, isUserId } from '../../models/ids'
         // insertion whose page_sections update is still in flight.
         if (editor.state.doc.childCount === 0) return
         const incomingIds = new Set(next.map((section) => section.id))
-        if (current.some((section) => !incomingIds.has(section.id))) {
-          if (!allowFlowPrune) return
+        const extra = current.filter(
+          (section) => !incomingIds.has(section.id),
+        )
+        if (extra.length > 0) {
+          // A remote insertion may reach the fragment before its page_sections
+          // entry. Keep unknown non-empty nodes until the app says the list is
+          // authoritative, but always drop unknown empty nodes: an undo can
+          // leave them behind as blank space, and the next sync recreates any
+          // legitimate remote section that is still in the page list.
+          const pruneIds = new Set(
+            extra
+              .filter(
+                (section) =>
+                  allowFlowPrune || flowSectionValueEmpty(section),
+              )
+              .map((section) => section.id),
+          )
+          if (pruneIds.size === 0) return
           allowFlowPrune = false
-          if (pruneFlowSections(incomingIds)) {
+          if (pruneFlowSections(pruneIds)) {
             lastFlowSignature = JSON.stringify(
               serializeFlowSections(editor.state.doc),
             )
@@ -2999,6 +3127,17 @@ import { isDocumentId, isUserId } from '../../models/ids'
   function handleRootFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget
     if (next instanceof Element && rootElement?.contains(next)) return
+    if (next instanceof Element && toolbarElement?.contains(next)) return
+    // The floating toolbar lives on document.body, which defeats the bubble
+    // menu extension's own blur handling. Hide it explicitly when focus leaves
+    // the editor, otherwise the previous checklist entry keeps its toolbar.
+    if (editor) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'),
+      )
+    }
+    colorOpen = false
+    linkOpen = false
     if (referenceOpen) closeReferencePicker()
     if (mentionOpen) closeMentionPicker()
     if (slashOpen) closeSlashPicker()

@@ -5,20 +5,40 @@ import {
   type TableCellPosition,
   tableCellKey,
 } from '../table/tableCells'
+import {
+  fieldOffsetForColumn,
+  setContentEditableCaretAtColumn,
+} from './caretColumn'
 
-/** Move the caret to the start or end of a focusable section target. */
+/**
+ * Move the caret into a focusable section target. When `columnX` is known the
+ * caret keeps its horizontal position, matching how a normal line move inside
+ * one editor behaves.
+ */
 export function focusSectionTarget(
   target: HTMLElement,
   direction: -1 | 1,
+  columnX: number | null = null,
 ): void {
   target.focus()
   if (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement
   ) {
-    const position = direction < 0 ? target.value.length : 0
+    const position =
+      columnX !== null
+        ? fieldOffsetForColumn(target, columnX)
+        : direction < 0
+          ? target.value.length
+          : 0
     target.setSelectionRange(position, position)
   } else if (target.isContentEditable) {
+    if (
+      columnX !== null &&
+      setContentEditableCaretAtColumn(target, columnX, direction)
+    ) {
+      return
+    }
     const range = document.createRange()
     range.selectNodeContents(target)
     range.collapse(direction > 0)

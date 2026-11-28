@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
@@ -169,5 +170,170 @@ describe('RichTextEditor flow collaboration', () => {
         'Keep me',
       )
     })
+  })
+
+  it('drops an empty virtual section without waiting for a revision', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000501'
+    const keep = {
+      id: '0190a000-0000-7000-8000-000000000501',
+      type: 'text' as const,
+      value: '<p>Keep me</p>',
+    }
+    const empty = {
+      id: '0190a000-0000-7000-8000-000000000502',
+      type: 'text' as const,
+      value: '',
+    }
+    const tail = {
+      id: '0190a000-0000-7000-8000-000000000503',
+      type: 'text' as const,
+      value: '<p>Tail section</p>',
+    }
+    const collaboration = {
+      doc,
+      section,
+      awareness,
+      user: { name: 'Alice', color: '#ff0000' },
+    }
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: [keep, empty, tail],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => expect(editor).toHaveTextContent('Tail section'), {
+      timeout: 2000,
+    })
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(3)
+
+    await rendered.rerender({
+      value: '',
+      flowSections: [keep, tail],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+
+    await waitFor(() => {
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
+      expect(doc.getXmlFragment(section).toString()).not.toContain(empty.id)
+      expect(doc.getXmlFragment(section).toString()).toContain(tail.id)
+    })
+  })
+
+  it('keeps an unknown non-empty section until the app is authoritative', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000601'
+    const keep = {
+      id: '0190a000-0000-7000-8000-000000000601',
+      type: 'text' as const,
+      value: '<p>Keep me</p>',
+    }
+    const remote = {
+      id: '0190a000-0000-7000-8000-000000000602',
+      type: 'text' as const,
+      value: '<p>Remote insertion</p>',
+    }
+    const tail = {
+      id: '0190a000-0000-7000-8000-000000000603',
+      type: 'text' as const,
+      value: '<p>Tail section</p>',
+    }
+    const collaboration = {
+      doc,
+      section,
+      awareness,
+      user: { name: 'Alice', color: '#ff0000' },
+    }
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: [keep, remote, tail],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => expect(editor).toHaveTextContent('Remote insertion'), {
+      timeout: 2000,
+    })
+
+    await rendered.rerender({
+      value: '',
+      flowSections: [keep, tail],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(editor).toHaveTextContent('Remote insertion')
+    expect(doc.getXmlFragment(section).toString()).toContain(remote.id)
+  })
+
+  it('does not resurrect a pruned empty section on undo', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000611'
+    const keep = {
+      id: '0190a000-0000-7000-8000-000000000611',
+      type: 'text' as const,
+      value: '<p>Keep me</p>',
+    }
+    const empty = {
+      id: '0190a000-0000-7000-8000-000000000612',
+      type: 'text' as const,
+      value: '',
+    }
+    const tail = {
+      id: '0190a000-0000-7000-8000-000000000613',
+      type: 'text' as const,
+      value: '<p>Tail section</p>',
+    }
+    const collaboration = {
+      doc,
+      section,
+      awareness,
+      user: { name: 'Alice', color: '#ff0000' },
+    }
+    const rendered = render(RichTextEditor, {
+      value: '',
+      flowSections: [keep, empty, tail],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => expect(editor).toHaveTextContent('Tail section'), {
+      timeout: 2000,
+    })
+
+    // Keep the seed outside the typing undo item: Yjs groups changes made
+    // within its capture timeout into one stack entry.
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await userEvent.click(editor)
+    await userEvent.keyboard('x')
+    await waitFor(() => expect(editor.textContent).toContain('xKeep me'))
+
+    await rendered.rerender({
+      value: '',
+      flowSections: [keep, tail],
+      collaboration,
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    await waitFor(() =>
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2),
+    )
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(editor.textContent).not.toContain('xKeep me'))
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
+    expect(editor).toHaveTextContent('Keep me')
+    expect(doc.getXmlFragment(section).toString()).not.toContain(empty.id)
   })
 })

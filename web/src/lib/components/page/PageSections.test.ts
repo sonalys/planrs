@@ -75,6 +75,7 @@ describe('PageSections command menu binding', () => {
             '0190a000-0000-7000-8000-000000000601',
           ) as PageSectionEntry['id'],
           type: 'view',
+          draft: true,
         },
       ],
       newSectionAfterKey: null,
@@ -86,6 +87,28 @@ describe('PageSections command menu binding', () => {
     expect(document.querySelector('.checklist')).toBeNull()
   })
 
+  it('renders a linked view without a kind as a checklist view', () => {
+    renderHarness(0, {
+      sections: [
+        {
+          id: trySectionId(
+            '0190a000-0000-7000-8000-000000000605',
+          ) as PageSectionEntry['id'],
+          type: 'view',
+          view: { $ref: documentId('0190a000-0000-7000-8000-000000000606') },
+        },
+      ],
+      newSectionAfterKey: null,
+    })
+
+    expect(
+      screen.queryByRole('button', { name: 'Link a view source' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/uses an older checklist format/),
+    ).toBeInTheDocument()
+  })
+
   it('discards an unlinked view draft on backspace', async () => {
     const onDiscardViewDraft = vi.fn()
     renderHarness(0, {
@@ -95,6 +118,7 @@ describe('PageSections command menu binding', () => {
             '0190a000-0000-7000-8000-000000000604',
           ) as PageSectionEntry['id'],
           type: 'view',
+          draft: true,
         },
       ],
       newSectionAfterKey: null,

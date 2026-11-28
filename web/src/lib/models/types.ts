@@ -198,6 +198,8 @@ export interface PageSectionEntry {
   value?: string
   table?: TableSectionConfig
   view?: ViewSectionConfig
+  /** A view inserted from the slash menu until its source is linked. */
+  draft?: boolean
 }
 
 export interface Snapshot {

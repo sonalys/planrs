@@ -2,8 +2,13 @@
   import type { ComponentProps } from 'svelte'
   import PageSections from '../lib/components/page/PageSections.svelte'
   import { createDraft } from '../lib/forms/draft.svelte'
+  import type { ChecklistItemState } from '../lib/models/checklist'
   import type { SectionCommand } from '../lib/models/sectionCommands'
   import type { PageSectionEntry } from '../lib/models/types'
+  import {
+    focusAdjacentChecklistEntry as focusAdjacentChecklist,
+    focusAdjacentPageSection,
+  } from '../lib/navigation/pageSectionFocus'
 
   interface Props {
     sections: PageSectionEntry[]
@@ -15,6 +20,8 @@
     pageReorderMode?: boolean
     onDiscardViewDraft?: (sectionId: string) => void
     onActivateTable?: (sectionId: string) => void
+    checklistItems?: ChecklistItemState[]
+    checklistSupported?: boolean
   }
 
   let {
@@ -27,6 +34,8 @@
     pageReorderMode = false,
     onDiscardViewDraft,
     onActivateTable,
+    checklistItems = [],
+    checklistSupported = false,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -65,15 +74,17 @@
     arrangeActiveSection: null,
     arrangeActiveEntry: null,
     arrangeSelection: [],
-    checklistItems: [],
+    // svelte-ignore state_referenced_locally
+    checklistItems,
     checklistDraft: null,
-    checklistSupported: false,
+    // svelte-ignore state_referenced_locally
+    checklistSupported,
     checklistLabelName: 'Label',
     checklistDragKey: null,
     checklistDrop: null,
     checklistDragSection: null,
-    checklistItemCanWrite: () => false,
-    checklistSourceCanWrite: () => false,
+    checklistItemCanWrite: () => true,
+    checklistSourceCanWrite: () => true,
     collaborationFor: () => undefined as never,
     remoteSelections: {},
     linkOptions: [],
@@ -128,8 +139,17 @@
     endChecklistDrag: () => {},
     endTableColumnDrag: () => {},
     endTableRowDrag: () => {},
-    focusAdjacentChecklistEntry: () => {},
-    focusAdjacentPageSection: () => false,
+    focusAdjacentChecklistEntry: (item, direction, sectionId) =>
+      focusAdjacentChecklist({
+        sections,
+        sectionId,
+        items: checklistItems,
+        itemKey: item.key,
+        direction,
+        onAddSection: () => {},
+      }),
+    focusAdjacentPageSection: (id, direction) =>
+      focusAdjacentPageSection(sections, id, direction),
     handleChecklistDraftEnter: () => {},
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},

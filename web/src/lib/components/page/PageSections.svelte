@@ -557,7 +557,9 @@
         </div>
       </section>
     {:else if section.type === 'checklist' ||
-      (section.type === 'view' && section.view?.section === 'checklist')}
+      (section.type === 'view' &&
+        !section.draft &&
+        section.view?.section !== 'table')}
     <section
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}

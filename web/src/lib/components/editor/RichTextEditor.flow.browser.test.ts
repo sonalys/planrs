@@ -340,6 +340,158 @@ describe('RichTextEditor flow mode', () => {
     expect(heading.textContent).toContain('Neighbor heading text')
   })
 
+  it('keeps the caret column moving between neighboring flow sections', async () => {
+    const result = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000611',
+          type: 'text',
+          value: '<p>alpha beta gamma delta</p>',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000612',
+          type: 'heading',
+          level: 2,
+          value: 'Neighbor heading text',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000613',
+          type: 'text',
+          value: '<p>Last section text</p>',
+        },
+      ],
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor =
+      result.container.querySelector<HTMLElement>('[data-flow-editor]')
+    if (!editor) throw new Error('editor missing')
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000611"]',
+    )
+    const paragraph = first?.querySelector('p')
+    if (!paragraph) throw new Error('paragraph missing')
+    await waitFor(() => expect(editor.textContent).toContain('Last section'))
+
+    const editorRect = editor.getBoundingClientRect()
+    const paragraphRect = paragraph.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: paragraphRect.left - editorRect.left + 80,
+          y: paragraphRect.top - editorRect.top + 8,
+        },
+        keys: '[MouseLeft]',
+      },
+    ])
+    const before =
+      window.getSelection()?.getRangeAt(0).getBoundingClientRect().left ?? 0
+    expect(window.getSelection()?.anchorOffset).toBeGreaterThan(0)
+    expect(before).toBeGreaterThan(paragraphRect.left + 40)
+
+    const where = () => {
+      const selection = window.getSelection()
+      const node = selection?.anchorNode
+      const element =
+        node instanceof Element ? node : (node?.parentElement ?? null)
+      return {
+        sectionId:
+          element?.closest<HTMLElement>('[data-page-section]')?.dataset
+            .pageSection ?? null,
+        x: selection?.getRangeAt(0).getBoundingClientRect().left ?? 0,
+      }
+    }
+
+    for (const [press, sectionId] of [
+      ['{ArrowDown}', '0190a000-0000-7000-8000-000000000612'],
+      ['{ArrowDown}', '0190a000-0000-7000-8000-000000000613'],
+      ['{ArrowUp}', '0190a000-0000-7000-8000-000000000612'],
+      ['{ArrowUp}', '0190a000-0000-7000-8000-000000000611'],
+    ] as const) {
+      await userEvent.keyboard(press)
+      await waitFor(() => expect(where().sectionId).toBe(sectionId))
+      expect(
+        Math.abs(where().x - before),
+        `${sectionId}: column ${before} -> ${where().x}`,
+      ).toBeLessThan(12)
+      expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
+      expect(editor.querySelector('.ProseMirror-selectednode')).toBeNull()
+    }
+  })
+
+  it('keeps section boundaries when deleting at a section edge', async () => {
+    const { editor } = renderFlow()
+    await waitFor(() => expect(editor.textContent).toContain('Last section'))
+
+    const focusSection = (id: string, atEnd = false) => {
+      editor.dispatchEvent(
+        new CustomEvent('planrs-focus-section', {
+          bubbles: true,
+          detail: { id, atEnd },
+        }),
+      )
+    }
+
+    focusSection('0190a000-0000-7000-8000-000000000103')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Backspace}')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(3)
+
+    focusSection('0190a000-0000-7000-8000-000000000101', true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Delete}')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(3)
+    expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
+  })
+
+  it('keeps the caret column when focus moves into a heading section', async () => {
+    const { editor } = renderFlow()
+    const first = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
+    )
+    const heading = editor.querySelector<HTMLElement>(
+      '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
+    )
+    if (!first || !heading) throw new Error('sections missing')
+    await waitFor(() => expect(first.textContent).toContain('Reference Label'))
+
+    const paragraph = first.querySelector('p')
+    const text = paragraph?.firstChild
+    if (!text) throw new Error('text node missing')
+    const range = document.createRange()
+    range.setStart(text, 4)
+    range.collapse(true)
+    const selection = window.getSelection()
+    if (!selection) throw new Error('selection missing')
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const before = range.getBoundingClientRect().left
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: {
+          id: '0190a000-0000-7000-8000-000000000102',
+          columnX: before,
+        },
+      }),
+    )
+
+    await waitFor(() =>
+      expect(
+        window.getSelection()?.anchorNode &&
+          heading.contains(window.getSelection()?.anchorNode ?? null),
+      ).toBe(true),
+    )
+    const after =
+      window.getSelection()?.getRangeAt(0).getBoundingClientRect().left ?? 0
+    expect(Math.abs(after - before)).toBeLessThan(8)
+  })
+
   it('creates a new section when Enter is pressed at the end of a text section', async () => {
     const onEnterAtEnd = vi.fn()
     const { editor } = renderFlow(false, onEnterAtEnd)

@@ -62,6 +62,86 @@ describe('RichTextEditor selection', () => {
   })
 })
 
+function renderChecklistLabel(value: string) {
+  const result = render(RichTextEditor, {
+    value,
+    singleLine: true,
+    inlineOnly: true,
+    onchange: () => {},
+  })
+  const editor =
+    result.container.querySelector<HTMLElement>('.rich-text-content')
+  if (!editor) throw new Error('label editor missing')
+  return editor
+}
+
+function selectLabelText(
+  editor: HTMLElement,
+  start: number,
+  end: number,
+): void {
+  editor.focus()
+  const node = editor.querySelector('p')?.firstChild
+  if (!node) throw new Error('label text missing')
+  const range = document.createRange()
+  range.setStart(node, start)
+  range.setEnd(node, end)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  document.dispatchEvent(new Event('selectionchange'))
+}
+
+function attachedToolbars(): HTMLElement[] {
+  return [
+    ...document.querySelectorAll<HTMLElement>('.rich-text-toolbar'),
+  ].filter((toolbar) => toolbar.parentElement === document.body)
+}
+
+describe('RichTextEditor checklist label toolbar', () => {
+  it('keeps only the toolbar for the selected label', async () => {
+    const first = renderChecklistLabel('alpha beta gamma delta')
+    const second = renderChecklistLabel('second entry text')
+
+    selectLabelText(first, 0, 5)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+
+    selectLabelText(second, 0, 5)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+    expect(document.activeElement).toBe(second)
+  })
+
+  it('does not keep a label toolbar after using a formatting button', async () => {
+    const first = renderChecklistLabel('alpha beta gamma delta')
+    const second = renderChecklistLabel('second entry text')
+
+    selectLabelText(first, 0, 5)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+    const bold = attachedToolbars()[0]?.querySelector<HTMLButtonElement>(
+      '[aria-label="Bold"]',
+    )
+    if (!bold) throw new Error('bold button missing')
+    await userEvent.click(bold)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+
+    selectLabelText(second, 0, 5)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+    expect(document.activeElement).toBe(second)
+  })
+
+  it('hides the label toolbar when focus leaves the editor', async () => {
+    const label = renderChecklistLabel('alpha beta gamma delta')
+    const input = document.createElement('input')
+    document.body.append(input)
+
+    selectLabelText(label, 0, 5)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+
+    input.focus()
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
+  })
+})
+
 describe('RichTextEditor bubble menu', () => {
   it('positions the toolbar for the current selection after a paused drag', async () => {
     const paragraphs = Array.from(

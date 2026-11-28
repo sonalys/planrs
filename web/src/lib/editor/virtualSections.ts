@@ -32,6 +32,10 @@ export const FlowSectionNode = Node.create({
   content:
     '(paragraph | heading | bulletList | orderedList | blockquote | codeBlock | horizontalRule)+',
   defining: true,
+  // Sections stay isolated so Backspace/Delete cannot merge across a boundary.
+  // Vertical caret movement across sections is handled explicitly instead;
+  // otherwise ProseMirror would place its gap cursor (the black line) between
+  // the two isolated nodes.
   isolating: true,
   addAttributes() {
     return {

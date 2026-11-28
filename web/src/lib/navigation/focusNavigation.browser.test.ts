@@ -1,0 +1,137 @@
+import { render, waitFor } from '@testing-library/svelte'
+import { afterEach, describe, expect, it } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import RichTextEditor from '../components/editor/RichTextEditor.svelte'
+import { fieldCaretX } from './caretColumn'
+import { focusSectionTarget } from './focusNavigation'
+
+/*
+ * Requirements: arrow navigation across separate editing surfaces keeps the
+ * caret's horizontal position, matching how a normal line move behaves inside
+ * one editor. Checklist labels and headings are separate editors on the page,
+ * so moving between them must not snap to index 0.
+ */
+
+function editorWith(text: string): HTMLElement {
+  const element = document.createElement('div')
+  element.contentEditable = 'true'
+  element.textContent = text
+  element.style.cssText =
+    'font:16px monospace;line-height:24px;white-space:pre;width:400px;'
+  document.body.append(element)
+  return element
+}
+
+function caretAt(node: Node, offset: number): void {
+  const range = document.createRange()
+  range.setStart(node, offset)
+  range.collapse(true)
+  const selection = window.getSelection()
+  if (!selection) throw new Error('selection missing')
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+function caretX(): number {
+  const range = window.getSelection()?.getRangeAt(0)
+  if (!range) throw new Error('caret missing')
+  return range.getBoundingClientRect().left
+}
+
+afterEach(() => {
+  document.body.replaceChildren()
+})
+
+function renderLabel(value: string) {
+  const result = render(RichTextEditor, {
+    value,
+    singleLine: true,
+    inlineOnly: true,
+    onchange: () => {},
+  })
+  const editor =
+    result.container.querySelector<HTMLElement>('.rich-text-content')
+  if (!editor) throw new Error('label editor missing')
+  return editor
+}
+
+describe('caret column navigation', () => {
+  it('keeps the caret column between checklist-like editors', () => {
+    const first = editorWith('alpha beta gamma delta')
+    const second = editorWith('second entry text')
+
+    first.focus()
+    caretAt(first.firstChild as Text, 10)
+    const before = caretX()
+    expect(before).toBeGreaterThan(first.getBoundingClientRect().left + 20)
+
+    focusSectionTarget(second, 1, before)
+
+    expect(document.activeElement).toBe(second)
+    expect(Math.abs(caretX() - before)).toBeLessThan(5)
+    expect(window.getSelection()?.anchorOffset).toBeGreaterThan(0)
+  })
+
+  it('keeps the caret column between real single-line editors', async () => {
+    const first = renderLabel('alpha beta gamma delta')
+    const second = renderLabel('second entry text')
+    await waitFor(() => expect(first.textContent).toContain('alpha'))
+
+    first.focus()
+    const text = first.querySelector('p')?.firstChild
+    if (!text) throw new Error('text node missing')
+    caretAt(text, 10)
+    const before = caretX()
+
+    focusSectionTarget(second, 1, before)
+
+    await waitFor(() => expect(document.activeElement).toBe(second))
+    await waitFor(() => expect(Math.abs(caretX() - before)).toBeLessThan(6))
+    expect(window.getSelection()?.anchorOffset).toBeGreaterThan(0)
+
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await userEvent.keyboard('X')
+    await waitFor(() => expect(second.textContent).toContain('X'))
+    expect(second.textContent?.startsWith('X')).toBe(false)
+  })
+
+  it('keeps the caret column when moving into a heading field', () => {
+    const source = editorWith('a fairly wide line of text')
+    const heading = document.createElement('input')
+    heading.value = 'A heading with words'
+    heading.style.cssText = 'font:16px monospace;width:400px;'
+    document.body.append(heading)
+
+    source.focus()
+    caretAt(source.firstChild as Text, 8)
+    const before = caretX()
+
+    focusSectionTarget(heading, 1, before)
+
+    expect(document.activeElement).toBe(heading)
+    const offset = heading.selectionStart
+    expect(offset).not.toBeNull()
+    expect(offset).toBeGreaterThan(2)
+    expect(
+      Math.abs((fieldCaretX(heading, offset ?? 0) ?? 0) - before),
+    ).toBeLessThan(7)
+  })
+
+  it('keeps the caret column when moving from a heading field', () => {
+    const heading = document.createElement('input')
+    heading.value = 'A heading with words'
+    heading.style.cssText = 'font:16px monospace;width:400px;'
+    document.body.append(heading)
+    const target = editorWith('target line of text here')
+
+    heading.focus()
+    heading.setSelectionRange(12, 12)
+    const before = fieldCaretX(heading, 12)
+    expect(before).not.toBeNull()
+
+    focusSectionTarget(target, -1, before)
+
+    expect(document.activeElement).toBe(target)
+    expect(Math.abs(caretX() - (before ?? 0))).toBeLessThan(7)
+  })
+})

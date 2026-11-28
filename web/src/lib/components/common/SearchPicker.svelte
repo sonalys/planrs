@@ -40,8 +40,11 @@
   let dropUp = $state(false)
   let menuMaxHeight = $state(240)
   let input = $state<HTMLInputElement | null>(null)
+  let trigger = $state<HTMLButtonElement | null>(null)
   let root = $state<HTMLDivElement | null>(null)
   let focusTimer: ReturnType<typeof setTimeout> | null = null
+  let focusFrame = 0
+  let focusAttempts = 0
 
   let selected = $derived(options.find((option) => option.id === value) ?? null)
   let filtered = $derived.by(() => {
@@ -100,12 +103,44 @@
     menuMaxHeight = Math.min(240, Math.max(0, available))
   }
 
+  function cancelFocusRetry(): void {
+    if (focusFrame !== 0) cancelAnimationFrame(focusFrame)
+    focusFrame = 0
+    focusAttempts = 0
+  }
+
+  /**
+   * A floating panel starts hidden until it is positioned, and a hidden input
+   * cannot take focus. Retry on the next frame instead of leaving the keyboard
+   * on the page behind the picker.
+   */
+  function focusInput(): void {
+    if (!open || !input) return
+    input.focus()
+    if (document.activeElement === input) {
+      cancelFocusRetry()
+      return
+    }
+    const active = document.activeElement
+    if (active && active !== document.body) {
+      cancelFocusRetry()
+      return
+    }
+    if (focusAttempts >= 20) {
+      cancelFocusRetry()
+      return
+    }
+    focusAttempts += 1
+    focusFrame = requestAnimationFrame(focusInput)
+  }
+
   async function openPicker(): Promise<void> {
     if (disabled || open) return
     open = true
     query = ''
+    focusAttempts = 0
     await tick()
-    input?.focus()
+    focusInput()
     updateDirection()
   }
 
@@ -113,6 +148,7 @@
     open = false
     query = ''
     dropUp = false
+    cancelFocusRetry()
     if (focusTimer !== null) {
       clearTimeout(focusTimer)
       focusTimer = null
@@ -149,12 +185,17 @@
   }
 
   onDestroy(() => {
+    cancelFocusRetry()
     if (focusTimer !== null) clearTimeout(focusTimer)
   })
 
-  function choose(id: string): void {
+  async function choose(id: string): Promise<void> {
     onchange(id)
     closePicker()
+    // Keep focus inside the owning popup: the input disappears, so hand focus
+    // to the trigger instead of dropping it on the document.
+    await tick()
+    trigger?.focus()
   }
 
   let autoOpened = false
@@ -230,7 +271,7 @@
             role="option"
             aria-selected={value === option.id}
             onmousedown={(event) => event.preventDefault()}
-            onclick={() => choose(option.id)}
+            onclick={() => void choose(option.id)}
           >
             <span class="search-picker-option-title">{option.title}</span>
             {#if option.description}
@@ -244,6 +285,7 @@
     </div>
   {:else}
     <button
+      bind:this={trigger}
       type="button"
       class="search-picker-trigger"
       {disabled}

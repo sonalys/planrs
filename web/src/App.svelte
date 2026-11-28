@@ -222,6 +222,12 @@
   } from './lib/models/references'
   import { linkedDocumentIds } from './lib/api/offlineLinks'
   import type { ReferenceState } from './lib/models/referenceState'
+  import { caretColumnX } from './lib/navigation/caretColumn'
+  import {
+    checklistLabelEditor,
+    focusAdjacentChecklistEntry as focusAdjacentChecklist,
+    focusAdjacentPageSection as focusAdjacentSection,
+  } from './lib/navigation/pageSectionFocus'
   import {
     cellFocusKeyFromTarget,
     flashTarget,
@@ -2675,41 +2681,7 @@
   }
 
   function focusAdjacentPageSection(id: string, direction: -1 | 1): boolean {
-    const index = pageSectionIndex(id)
-    const next = pageSections[index + direction]
-    if (!next) return false
-    const wrapper = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(next.id)}"]`,
-    )
-    if (!wrapper) return false
-    const flowEditor = wrapper.closest<HTMLElement>('[data-flow-editor]')
-    if (flowEditor) {
-      scrollToTarget(wrapper)
-      flowEditor.dispatchEvent(
-        new CustomEvent('planrs-focus-section', {
-          bubbles: true,
-          detail: { id: next.id, atEnd: direction < 0 },
-        }),
-      )
-      return true
-    }
-    const content =
-      wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
-    const candidates = [
-      ...content.querySelectorAll<HTMLElement>(
-        '.rich-text-content, .heading-input, .table-cell',
-      ),
-    ]
-    const target =
-      direction < 0 ? candidates[candidates.length - 1] : candidates[0]
-    if (!target) return false
-    scrollToTarget(wrapper)
-    // A heading is a single-line field. Arriving from either direction should
-    // put the caret after its text rather than at index 0.
-    const caretAtEnd =
-      direction < 0 || target.classList.contains('heading-input')
-    focusSectionTarget(target, caretAtEnd ? -1 : 1)
-    return true
+    return focusAdjacentSection(pageSections, id, direction)
   }
 
   function focusAdjacentChecklistEntry(
@@ -2717,37 +2689,14 @@
     direction: -1 | 1,
     sectionId: string,
   ): void {
-    const index = checklistItems.findIndex((entry) => entry.key === item.key)
-    const target = checklistItems[index + direction]
-    if (!target) {
-      if (focusAdjacentPageSection(sectionId, direction)) return
-      if (
-        direction > 0 &&
-        !pageSections[pageSectionIndex(sectionId) + direction]
-      ) {
-        void addSectionAfter(sectionId)
-      }
-      return
-    }
-    const editor = checklistLabelEditor(sectionId, target.targetId)
-    if (!editor) return
-    scrollToTarget(editor)
-    focusSectionTarget(editor, direction)
-  }
-
-  /** Checklist labels repeat across sections; always target this one. */
-  function checklistLabelEditor(
-    sectionId: string,
-    targetId: string,
-  ): HTMLElement | null {
-    const scope = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"]`,
-    )
-    return (
-      scope?.querySelector<HTMLElement>(
-        `[data-focus-key="checklist:${CSS.escape(targetId)}"] .rich-text-content`,
-      ) ?? null
-    )
+    focusAdjacentChecklist({
+      sections: pageSections,
+      sectionId,
+      items: checklistItems,
+      itemKey: item.key,
+      direction,
+      onAddSection: (id) => void addSectionAfter(id),
+    })
   }
 
   /** Arrow out of the checklist draft; discard it when it is still empty. */
@@ -2770,7 +2719,7 @@
     if (item) {
       const editor = checklistLabelEditor(sectionId, item.targetId)
       if (editor) {
-        focusSectionTarget(editor, direction)
+        focusSectionTarget(editor, direction, caretColumnX())
         return
       }
     }
@@ -7232,16 +7181,13 @@
       const sectionId = newSectionId()
       const saved = await insertPageSection(
         index >= 0 ? index + 1 : pageSections.length,
-        { id: sectionId, type: 'view' },
+        { id: sectionId, type: 'view', draft: true },
       )
       if (!saved) return
       viewDraftSection = sectionId
       await tick()
-      document
-        .querySelector<HTMLElement>(
-          `[data-view-draft="${CSS.escape(sectionId)}"]`,
-        )
-        ?.focus()
+      // Skip the extra click: open the source picker straight away.
+      openViewSourceEditor(sectionId)
       return
     }
     const index = pageSectionIndex(afterKey)
@@ -7920,7 +7866,11 @@
       })
       if (!inserted) return
     }
-    await removePageSection(section.id)
+    if (await removePageSection(section.id)) {
+      // Let flow editors drop the virtual section node instead of leaving its
+      // blank block behind.
+      flowRevision += 1
+    }
   }
 
   function confirmRemoveSection(id: PageSectionKey): void {
