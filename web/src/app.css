@@ -194,6 +194,17 @@ pre {
   padding: 12px 10px;
   background: var(--sidebar);
   border-right: 1px solid var(--border);
+  /* Clicking or dragging page and folder rows must never select their text;
+     the search and rename controls opt back in below. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sidebar input,
+.sidebar textarea,
+.sidebar [contenteditable='true'] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .sidebar-resizer {

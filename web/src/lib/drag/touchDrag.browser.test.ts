@@ -25,6 +25,7 @@ describe('touch drag', () => {
     document.body.replaceChildren()
   })
 
+  // FR-DRAG-008
   it('replays touch pointers as real drag events', () => {
     const handle = document.createElement('button')
     handle.draggable = true
