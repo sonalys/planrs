@@ -243,16 +243,18 @@ describe('PageSections arrow navigation', () => {
 
     const x = lastRect.left + 40
     // Blank space below the last heading but still inside the flow editor.
+    // The gap cursor used to appear on mousedown, before the mouse came up.
     await userEvent.pointer([
       {
         target: document.body,
         coords: { x, y: flowRect.bottom - 1 },
-        keys: '[MouseLeft]',
+        keys: '[MouseLeft>]',
       },
     ])
     await waitFor(() =>
       expect(document.querySelector('.ProseMirror-gapcursor')).toBeNull(),
     )
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
     expect(caretPosition().sectionId).toBe(headingB)
 
     // The visible gap between the flow run and the checklist.

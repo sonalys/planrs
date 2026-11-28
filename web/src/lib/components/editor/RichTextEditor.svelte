@@ -2224,6 +2224,7 @@ import { isDocumentId, isUserId } from '../../models/ids'
       extensions: [
         StarterKit.configure({
           ...(flowMode ? {} : { heading: false }),
+          gapcursor: false,
           link: false,
           trailingNode: false,
           ...(collaboration ? { undoRedo: false } : {}),
