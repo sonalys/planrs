@@ -11,7 +11,7 @@ scope, as are section content editing, flow grouping, and slash commands
 
 Implemented by: `PageSections.svelte`, the page section drag handlers in
 `App.svelte`, the preview helper in `web/src/lib/drag/dragImage.ts`, and the
-touch overlay in `web/src/lib/drag/touchPreview.ts`.
+shared overlay in `web/src/lib/drag/dragPreview.ts`.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path and
@@ -42,8 +42,8 @@ for the shared touch path and
 
 ## Acceptance criteria
 
-- `FR-SECTION-001` — `dragImage.test.ts` covers the native preview helper with
-  a section element and the pointer anchor; `beginPageSectionDrag` in
+- `FR-SECTION-001` — `dragImage.test.ts` covers the preview helper with a
+  section element and the pointer anchor; `beginPageSectionDrag` in
   `App.svelte` resolves the dragged section by `data-page-section` and passes
-  it to the helper; `touchPreview.test.ts` and `touchDrag.test.ts` cover the
-  floating preview that replaces the native image on touch.
+  it to the helper; `dragPreview.test.ts` and `touchDrag.test.ts` cover the
+  floating preview, its anchor, and its clipping for tall sections.

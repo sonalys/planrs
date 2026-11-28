@@ -6524,6 +6524,10 @@
     sectionId: PageSectionKey,
   ): void {
     if (!checklistSourceCanWrite()) return
+    // Preview the entry row, not the grip that started the drag.
+    if (event.currentTarget instanceof HTMLElement) {
+      setDragPreview(event, event.currentTarget)
+    }
     checklistDragKey = key
     checklistDragSection = sectionId
     checklistDrop = null

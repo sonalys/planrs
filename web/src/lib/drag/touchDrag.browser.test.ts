@@ -56,10 +56,10 @@ describe('touch drag', () => {
 
     handle.dispatchEvent(pointer('pointerdown', 10, 10))
     document.dispatchEvent(pointer('pointermove', 10, 20))
-    expect(document.querySelector('.touch-drag-preview')).not.toBeNull()
+    expect(document.querySelector('.drag-preview')).not.toBeNull()
     document.dispatchEvent(pointer('pointerup', 10, 20))
 
     expect(events).toEqual(['start:true', 'over', 'drop', 'end'])
-    expect(document.querySelector('.touch-drag-preview')).toBeNull()
+    expect(document.querySelector('.drag-preview')).toBeNull()
   })
 })

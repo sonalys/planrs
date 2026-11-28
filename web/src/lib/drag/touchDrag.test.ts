@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installTouchDrag } from './touchDrag'
-import { hideTouchPreview } from './touchPreview'
+import { hideDragPreview } from './dragPreview'
 
 function pointerEvent(
   type: string,
@@ -27,7 +27,7 @@ describe('installTouchDrag', () => {
 
   afterEach(() => {
     for (const cleanup of cleanups.splice(0)) cleanup()
-    hideTouchPreview()
+    hideDragPreview()
     document.body.replaceChildren()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -82,13 +82,13 @@ describe('installTouchDrag', () => {
     handle.dispatchEvent(pointerEvent('pointerdown', 10, 10))
     document.dispatchEvent(pointerEvent('pointermove', 24, 36))
 
-    const preview = document.querySelector<HTMLElement>('.touch-drag-preview')
+    const preview = document.querySelector<HTMLElement>('.drag-preview')
     expect(preview).not.toBeNull()
     expect(preview?.style.left).toBe('24px')
     expect(preview?.style.top).toBe('36px')
 
     document.dispatchEvent(pointerEvent('pointerup', 24, 36))
-    expect(document.querySelector('.touch-drag-preview')).toBeNull()
+    expect(document.querySelector('.drag-preview')).toBeNull()
   })
 
   // FR-DRAG-002

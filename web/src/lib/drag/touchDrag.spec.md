@@ -4,13 +4,14 @@ Status: implemented (2026-11-28)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
-Scope: the shared pointer layer that translates touch and pen input into the
-native HTML5 drag handlers used by page sections, checklist rows, table rows,
-and table headers.
+Scope: the shared drag layer that translates touch and pen input into the
+native HTML5 drag handlers used by page sections, checklist entries, table rows,
+and table headers, and the floating preview shown for every drag that opts in.
 
 Implemented by: `touchDrag.ts`, installed once by `App.svelte`. Drag sources opt
 in with `data-touch-drag="immediate"` or `data-touch-drag="hold"`; drop targets
-opt in with `data-drop-proxy`.
+opt in with `data-drop-proxy`. The preview is rendered by `dragPreview.ts` and
+chosen by `dragImage.ts`.
 
 Related specs: [`TableBlock.spec.md`](../components/table/TableBlock.spec.md)
 (`FR-TABLE`) and [`Sidebar.spec.md`](../components/navigation/Sidebar.spec.md)
@@ -42,6 +43,10 @@ the browser's native drag and must never receive a synthetic one.
 - **Immediate drag source** — an element with `data-touch-drag="immediate"`.
 - **Ignored control** — an element inside a hold drag source matching `a` or
   `[data-touch-drag-ignore]`.
+- **Drag preview** — the cloned surface rendered in a fixed overlay under the
+  pointer for the duration of a drag.
+- **Grab point** — the point of the dragged surface that was under the pointer
+  when the drag started.
 
 ## Functional requirements
 
@@ -76,12 +81,21 @@ the browser's native drag and must never receive a synthetic one.
 - **FR-DRAG-011** A synthetic drag shall not drop onto the drag source itself.
 - **FR-DRAG-012** While a synthetic drag is active, the system shall render a
   preview of the dragged surface that follows the pointer.
+- **FR-DRAG-013** While a native mouse drag of a surface that opts in is
+  active, the system shall render the same preview and shall replace the
+  browser's own drag image.
+- **FR-DRAG-014** The preview shall keep the grab point under the pointer, also
+  when the grab point lies outside the dragged surface's box.
+- **FR-DRAG-015** When the dragged surface is taller than the preview limit,
+  the system shall clip it around the grab point and keep that point visible.
 
 ## Out of scope
 
 - Which elements are draggable and which members may drag them; those rules are
   owned by `FR-TABLE`, `FR-SIDEBAR`, and the editor gap.
-- Keyboard reordering and native mouse dragging.
+- Which surface each drag previews; page sections and table rows choose their
+  own surface (`FR-SECTION`, `FR-TABLE`).
+- Keyboard reordering.
 
 ## Acceptance criteria
 
@@ -90,6 +104,13 @@ the browser's native drag and must never receive a synthetic one.
   `FR-DRAG-011` — `touchDrag.test.ts`.
 - `FR-DRAG-008` — `touchDrag.test.ts` and `touchDrag.browser.test.ts`; the
   browser suite replays pointer events as real drag events.
-- `FR-DRAG-012` — `touchPreview.test.ts` covers the floating clone, its pointer
-  anchor, movement, removal, and table-row wrapper; `touchDrag.test.ts` and
-  `touchDrag.browser.test.ts` cover the preview lifecycle during a drag.
+- `FR-DRAG-012` — `dragPreview.test.ts` covers the floating clone, its pointer
+  anchor, movement, removal, and table-row wrapper; `beginChecklistDrag` in
+  `App.svelte` passes the dragged `.check-row` as the surface; `touchDrag.test.ts`
+  and `touchDrag.browser.test.ts` cover the preview lifecycle during a drag.
+- `FR-DRAG-013` — `dragImage.test.ts` proves a native drag renders the overlay
+  and replaces the browser image with a transparent node.
+- `FR-DRAG-014` — `dragPreview.test.ts` covers a grab point outside the source
+  box.
+- `FR-DRAG-015` — `dragPreview.test.ts` covers a surface taller than the
+  preview limit.
