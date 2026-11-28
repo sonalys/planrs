@@ -555,6 +555,33 @@ describe('RichTextEditor', () => {
     await waitFor(() => expect(tooltip).not.toHaveClass('visible'))
   })
 
+  it('keeps a text selection when a click ends on a reference', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000089')
+    const onOpenReference = vi.fn()
+    render(RichTextEditor, {
+      value: `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Target page</span></p>`,
+      onOpenReference,
+      onchange: vi.fn(),
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    const atom = editor.querySelector<HTMLElement>(
+      `[data-doc-ref="${referenceId}"]`,
+    )
+    if (!atom) throw new Error('reference not rendered')
+
+    const range = document.createRange()
+    range.selectNodeContents(atom)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    await fireEvent.click(atom)
+    expect(onOpenReference).not.toHaveBeenCalled()
+
+    selection?.removeAllRanges()
+    await fireEvent.click(atom)
+    expect(onOpenReference).toHaveBeenCalledWith(referenceId, null, 'title')
+  })
+
   it('shows reference actions on a touch tap instead of navigating', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000092')
     const onOpenReference = vi.fn()

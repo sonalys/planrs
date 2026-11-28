@@ -346,6 +346,14 @@
           lastPointerType = event.pointerType
         })
         dom.addEventListener('click', (event) => {
+          // References are selectable text. A click that finishes a drag across
+          // one must keep the selection instead of navigating away from it.
+          const selection = window.getSelection()
+          if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+          }
           event.preventDefault()
           event.stopPropagation()
           const coarsePointer =
@@ -981,6 +989,19 @@
     cut: boolean,
   ): boolean {
     if (cut && !view.editable) return false
+    // A native selection that reaches outside this editor (readers can select
+    // across neighboring sections) is not represented in ProseMirror state.
+    // Leave it to the browser so copy keeps the whole selected range.
+    const domSelection = window.getSelection()
+    if (domSelection && domSelection.rangeCount > 0) {
+      const range = domSelection.getRangeAt(0)
+      if (
+        !view.dom.contains(range.startContainer) ||
+        !view.dom.contains(range.endContainer)
+      ) {
+        return false
+      }
+    }
     const { selection } = view.state
     if (selection.empty) return false
     const data = event.clipboardData
@@ -1811,6 +1832,15 @@
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
+          mousedown: () => {
+            // Read-only sections share one native selection with the rest of
+            // the page. ProseMirror's mousedown handler prevents the browser's
+            // selection and clamps drags to this editor, which stopped readers
+            // from selecting text across references, headings, and neighboring
+            // sections. Let the browser own selection there; ProseMirror still
+            // syncs it back from selectionchange for awareness.
+            return readOnly
+          },
           // Reorder drags from checklists and tables move their source item;
           // they must never insert their payload as text here.
           dragover: (_view, event) =>
@@ -2179,6 +2209,17 @@
       },
     })
     const openLink = (event: MouseEvent) => {
+      // A click that ends a text-selection drag is not a navigation request.
+      const currentSelection = window.getSelection()
+      if (
+        currentSelection &&
+        currentSelection.rangeCount > 0 &&
+        !currentSelection.isCollapsed
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       const target = event.target as HTMLElement | null
       const mention = target?.closest('[data-user-id]')
       if (
