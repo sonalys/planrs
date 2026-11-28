@@ -16,6 +16,7 @@ import {
   pruneSyncedOfflineDocuments,
   readCachedState,
   readJson,
+  readJsonArray,
   readOfflineDependencyIds,
   readOfflineDocumentIds,
   readOfflineDocumentUsage,
@@ -142,6 +143,21 @@ describe('offline rotation', () => {
     expect(clampOfflineDocumentLimit(25.9)).toBe(25)
     expect(clampOfflineDocumentLimit('not a number')).toBe(30)
     expect(clampOfflineDocumentLimit(10_000)).toBe(500)
+  })
+
+  it('treats non-array cached values as empty arrays', () => {
+    localStorage.clear()
+    cacheJson('userSummaries', { stale: true })
+    cacheJson('users', null)
+    cacheJson('accessRelations', 'not-an-array')
+
+    expect(readJsonArray('userSummaries')).toEqual([])
+    expect(readJsonArray('users')).toEqual([])
+    expect(readJsonArray('accessRelations')).toEqual([])
+    cacheJson('userSummaries', [{ id: 'user-1' }])
+    expect(readJsonArray<{ id: string }>('userSummaries')).toEqual([
+      { id: 'user-1' },
+    ])
   })
 
   it('reports state and pending update sizes per document', async () => {

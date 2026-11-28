@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "check": "svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
     "lint": "biome lint .",
+    "lint:cache": "node scripts/check-unsafe-json.mjs",
     "lint:fix": "biome lint --write .",
     "format": "biome format --write .",
     "lint:dead": "knip --no-progress",

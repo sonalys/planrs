@@ -109,6 +109,7 @@ version in `Cargo.lock` (currently 0.2.130).
 ```sh
 bun run check        # svelte-check + tsc, including unused locals/parameters
 bun run lint         # Biome lint
+bun run lint:cache   # reject unchecked array reads from local storage
 bun run lint:dead    # Knip: unused files, exports, types, and dependencies
 bun run test         # jsdom unit and component tests
 bun run test:browser # Chromium menu open/select and z-index tests

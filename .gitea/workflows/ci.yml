@@ -91,6 +91,10 @@ jobs:
         working-directory: web
         run: bun run lint
 
+      - name: Check cache guards
+        working-directory: web
+        run: bun run lint:cache
+
       - name: Check dead code
         working-directory: web
         run: bun run lint:dead

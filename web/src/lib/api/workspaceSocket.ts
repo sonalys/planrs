@@ -10,6 +10,7 @@ import {
   cacheJson,
   isNetworkError,
   readJson,
+  readJsonArray,
   readOfflineDocumentIds,
 } from './offline'
 import { subscribeAccess as subscribeAccessTransport } from './socket'
@@ -143,7 +144,7 @@ function matchesFilter(
 }
 
 function cachedDocuments(): DocumentSummary[] {
-  return readJson<DocumentSummary[]>('documents', [])
+  return readJsonArray<DocumentSummary>('documents')
 }
 
 /**
@@ -180,14 +181,14 @@ function cachedRelations(): AccessRelation[] {
     relations?: AccessRelation[]
   } | null>('offlineAccess', null)
   if (
-    snapshot?.relations &&
+    Array.isArray(snapshot?.relations) &&
     (!session ||
       snapshot.userId === session.user_id ||
       snapshot.userId === '*')
   ) {
     return snapshot.relations
   }
-  return readJson<AccessRelation[]>('accessRelations', [])
+  return readJsonArray<AccessRelation>('accessRelations')
 }
 
 interface GraphqlDocument {
