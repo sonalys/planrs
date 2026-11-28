@@ -6,6 +6,7 @@
     TableRowKey,
   } from './ids'
   import type { TableRowConfig } from './types'
+  import { isNoopReorder } from './reorder'
 
   // biome-ignore lint/complexity/noBannedTypes: `{}` is the empty feature map for the table core.
   type WorkspaceTable = Table_Core<{}, TableRowConfig>
@@ -45,6 +46,26 @@
     onRowDragOver,
     onRowDrop,
   }: Props = $props()
+
+  function columnDropSide(columnId: string): 'before' | 'after' | null {
+    if (!columnDrop || columnDrop.columnId !== columnId || !columnDrag) {
+      return null
+    }
+    const columns = table.getAllLeafColumns()
+    const sourceIndex = columns.findIndex((column) => column.id === columnDrag)
+    const targetIndex = columns.findIndex((column) => column.id === columnId)
+    if (isNoopReorder(sourceIndex, targetIndex, columnDrop.after)) return null
+    return columnDrop.after ? 'after' : 'before'
+  }
+
+  function rowDropSide(rowRef: TableRowKey): 'before' | 'after' | null {
+    if (!rowDrop || rowDrop.rowRef !== rowRef || !rowDrag) return null
+    const rows = table.getRowModel().rows
+    const sourceIndex = rows.findIndex((row) => row.original.$ref === rowDrag)
+    const targetIndex = rows.findIndex((row) => row.original.$ref === rowRef)
+    if (isNoopReorder(sourceIndex, targetIndex, rowDrop.after)) return null
+    return rowDrop.after ? 'after' : 'before'
+  }
 </script>
 
 <div class="data-table-wrap">
@@ -54,13 +75,12 @@
         <tr>
           {#each group.headers as header (header.id)}
             {#if !header.isPlaceholder}
+              {@const dropSide = columnDropSide(header.column.id)}
               <th
                 class:table-tools-head={header.column.id === '__tools'}
                 class:dragging={columnDrag === header.column.id}
-                class:drop-before={columnDrop?.columnId === header.column.id &&
-                  !columnDrop.after}
-                class:drop-after={columnDrop?.columnId === header.column.id &&
-                  columnDrop.after}
+                class:drop-before={dropSide === 'before'}
+                class:drop-after={dropSide === 'after'}
                 draggable={dragEnabled && header.column.id !== '__tools'}
                 data-touch-drag={dragEnabled && header.column.id !== '__tools'
                   ? 'hold'
@@ -85,12 +105,14 @@
     </thead>
     <tbody>
       {#each table.getRowModel().rows as row (row.id)}
+        {@const dropSide = rowDropSide(row.original.$ref)}
+        {#if dropSide === 'before'}
+          <tr class="table-drop-placeholder" aria-hidden="true">
+            <td colspan={row.getAllCells().length}></td>
+          </tr>
+        {/if}
         <tr
           class:dragging={rowDrag === row.original.$ref}
-          class:drop-before={rowDrop?.rowRef === row.original.$ref &&
-            !rowDrop.after}
-          class:drop-after={rowDrop?.rowRef === row.original.$ref &&
-            rowDrop.after}
           draggable={dragEnabled}
           data-touch-drag={dragEnabled ? 'hold' : undefined}
           data-table-row-ref={row.original.$ref}
@@ -114,6 +136,11 @@
             <td class="table-empty-row-cell"></td>
           {/if}
         </tr>
+        {#if dropSide === 'after'}
+          <tr class="table-drop-placeholder" aria-hidden="true">
+            <td colspan={row.getAllCells().length}></td>
+          </tr>
+        {/if}
       {/each}
     </tbody>
   </table>

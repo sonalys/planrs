@@ -35,13 +35,3 @@ export function nearestDropCenter(
   })
   return nearest
 }
-
-/** True when inserting at `dropIndex` would leave the section where it is. */
-export function isSameSectionDrop(
-  sourceIndex: number,
-  dropIndex: number,
-): boolean {
-  if (sourceIndex < 0) return false
-  const targetIndex = sourceIndex < dropIndex ? dropIndex - 1 : dropIndex
-  return targetIndex === sourceIndex
-}

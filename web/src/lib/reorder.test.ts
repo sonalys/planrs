@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { moveItemToIndex } from './reorder'
+import { isNoopReorder, isSameInsertion, moveItemToIndex } from './reorder'
+
+describe('isSameInsertion', () => {
+  it('treats both slots around the source as no-ops', () => {
+    expect(isSameInsertion(2, 2)).toBe(true)
+    expect(isSameInsertion(2, 3)).toBe(true)
+  })
+
+  it('treats other slots as real moves', () => {
+    expect(isSameInsertion(2, 0)).toBe(false)
+    expect(isSameInsertion(2, 1)).toBe(false)
+    expect(isSameInsertion(2, 4)).toBe(false)
+  })
+
+  it('handles unknown sources', () => {
+    expect(isSameInsertion(-1, 0)).toBe(false)
+  })
+})
+
+describe('isNoopReorder', () => {
+  it('treats the source item and its neighbouring edges as no-ops', () => {
+    expect(isNoopReorder(2, 2, false)).toBe(true)
+    expect(isNoopReorder(2, 2, true)).toBe(true)
+    expect(isNoopReorder(2, 1, true)).toBe(true)
+    expect(isNoopReorder(2, 3, false)).toBe(true)
+  })
+
+  it('treats other targets as real moves', () => {
+    expect(isNoopReorder(2, 0, false)).toBe(false)
+    expect(isNoopReorder(2, 1, false)).toBe(false)
+    expect(isNoopReorder(2, 3, true)).toBe(false)
+    expect(isNoopReorder(0, 3, false)).toBe(false)
+  })
+
+  it('rejects unknown positions', () => {
+    expect(isNoopReorder(-1, 0, false)).toBe(false)
+    expect(isNoopReorder(0, -1, false)).toBe(false)
+  })
+})
 
 describe('moveItemToIndex', () => {
   it('moves an item into a later slot', () => {

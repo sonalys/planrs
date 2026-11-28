@@ -1323,15 +1323,6 @@ button.folder-icon {
   outline-offset: 1px;
 }
 
-.page-reorder-action:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.page-reorder-delete:hover {
-  color: var(--bad);
-}
-
 .page-reorder-done {
   flex: none;
   min-height: 32px;
@@ -2333,21 +2324,10 @@ tr.property-editing td {
   pointer-events: auto;
 }
 
-.page-section-dropzone.active {
-  height: 16px;
-}
-
-.page-section-dropzone.active::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: 0;
-  left: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-  transform: translateY(-50%);
+.page.reordering .page-section-dropzone.active {
+  height: 1lh;
+  border-radius: 6px;
+  background: var(--sidebar);
 }
 
 .page-block-drag,
@@ -2407,6 +2387,11 @@ tr.property-editing td {
   /* No separate box around the grip: only the dots react. */
   background: transparent;
   color: var(--text);
+}
+
+/* Section drag lanes only exist in edit (arrange) mode. */
+.page:not(.reordering) .page-block-drag {
+  display: none;
 }
 
 .page.reordering .page-block-add {
@@ -3675,20 +3660,9 @@ tr.property-editing td {
 }
 
 .check-slot.active {
-  height: 12px;
-}
-
-.check-slot.active::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: 0;
-  left: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-  transform: translateY(-50%);
+  height: 1lh;
+  border-radius: 6px;
+  background: var(--sidebar);
 }
 
 .check-row {
@@ -4218,12 +4192,19 @@ tr.property-editing td {
   opacity: 0.45;
 }
 
-.data-table tbody tr.drop-before td {
-  box-shadow: inset 0 2px 0 var(--accent);
+.data-table tbody .table-drop-placeholder td {
+  height: 1lh;
+  padding: 0;
+  border: 0;
+  background: var(--sidebar);
 }
 
-.data-table tbody tr.drop-after td {
-  box-shadow: inset 0 -2px 0 var(--accent);
+.data-table tbody .table-drop-placeholder td:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.data-table tbody .table-drop-placeholder td:last-child {
+  border-radius: 0 6px 6px 0;
 }
 
 .data-table .table-tools-cell {

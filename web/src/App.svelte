@@ -254,10 +254,10 @@
   import {
     arrangeMoveOffset,
     arrangeSelectionOffset,
-    isSameSectionDrop,
     nearestDropCenter,
   } from './lib/arrange'
   import {
+    isSameInsertion,
     moveItemByOffset,
     moveItemToIndex,
     reorderItems,
@@ -6979,6 +6979,14 @@
     checklistDrop = null
   }
 
+  function checklistDropAt(index: number): { index: number } | null {
+    if (!checklistDragKey) return null
+    const sourceIndex = checklistItems.findIndex(
+      (item) => item.key === checklistDragKey,
+    )
+    return isSameInsertion(sourceIndex, index) ? null : { index }
+  }
+
   function dragOverChecklistSlot(
     event: DragEvent,
     sectionId: PageSectionKey,
@@ -6987,7 +6995,7 @@
     if (!checklistDragKey || checklistDragSection !== sectionId) return
     event.preventDefault()
     event.stopPropagation()
-    checklistDrop = { index }
+    checklistDrop = checklistDropAt(index)
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 
@@ -8412,7 +8420,7 @@
 
   function pageSectionDropAt(index: number): { index: number } | null {
     if (!pageSectionDrag) return null
-    return isSameSectionDrop(pageSectionIndex(pageSectionDrag), index)
+    return isSameInsertion(pageSectionIndex(pageSectionDrag), index)
       ? null
       : { index }
   }
@@ -8500,7 +8508,7 @@
       return
     }
     const index = checklistDropIndexAtY(event.clientY)
-    if (index !== null) checklistDrop = { index }
+    if (index !== null) checklistDrop = checklistDropAt(index)
   }
 
   function handlePageDrop(event: DragEvent): void {

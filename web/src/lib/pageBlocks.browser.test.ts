@@ -73,7 +73,7 @@ describe('Page block rails', () => {
     pageElement.remove()
   })
 
-  it('keeps drop slots the same size when they become active', async () => {
+  it('renders active drop slots as a full empty row', async () => {
     const pageElement = document.createElement('div')
     pageElement.className = 'page reordering'
     const idleZone = document.createElement('div')
@@ -86,16 +86,25 @@ describe('Page block rails', () => {
     const activeSlot = document.createElement('div')
     activeSlot.className = 'check-slot available active'
     pageElement.append(idleSlot, activeSlot)
-    document.body.append(pageElement)
+    const probe = document.createElement('div')
+    probe.style.background = 'var(--sidebar)'
+    document.body.append(pageElement, probe)
 
+    const sidebar = getComputedStyle(probe).backgroundColor
+    expect(getComputedStyle(activeZone).backgroundColor).toBe(sidebar)
+    expect(getComputedStyle(activeSlot).backgroundColor).toBe(sidebar)
     expect(getComputedStyle(activeZone).height).toBe(
-      getComputedStyle(idleZone).height,
+      getComputedStyle(activeZone).lineHeight,
     )
     expect(getComputedStyle(activeSlot).height).toBe(
-      getComputedStyle(idleSlot).height,
+      getComputedStyle(activeSlot).lineHeight,
+    )
+    expect(getComputedStyle(activeZone).height).not.toBe(
+      getComputedStyle(idleZone).height,
     )
 
     pageElement.remove()
+    probe.remove()
   })
 
   it('centers the arrange control and keeps bar actions compact', async () => {

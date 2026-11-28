@@ -30,6 +30,9 @@ function setup(
     pageCanWrite?: boolean
     columnId?: ColumnId
     documentRow?: TableRowKey
+    localRow?: TableRowKey
+    extraColumn?: boolean
+    extraColumnId?: ColumnId
     columnDrag?: ColumnId | null
     columnDrop?: { columnId: string; after: boolean } | null
     rowDrag?: TableRowKey | null
@@ -38,9 +41,17 @@ function setup(
 ) {
   const columnId = options.columnId ?? newColumnId()
   const documentRow = options.documentRow ?? newDocumentId()
-  const localRow = newLocalRowId()
+  const localRow = options.localRow ?? newLocalRowId()
+  const extraColumnId = options.extraColumn
+    ? (options.extraColumnId ?? newColumnId())
+    : null
   const config: TableSectionConfig = {
-    columns: [{ id: columnId, name: 'Priority', type: 'text' }],
+    columns: [
+      { id: columnId, name: 'Priority', type: 'text' },
+      ...(extraColumnId
+        ? [{ id: extraColumnId, name: 'Owner', type: 'text' as const }]
+        : []),
+    ],
     rows: [{ $ref: documentRow }, { $ref: localRow }],
     cells: {},
   }
@@ -76,6 +87,7 @@ function setup(
     columnId,
     documentRow,
     localRow,
+    extraColumnId,
     onColumnDragStart,
     onColumnDragEnd,
     onColumnDragOver,
@@ -173,7 +185,7 @@ describe('TableBlock', () => {
     expect(onRowDrop).not.toHaveBeenCalled()
   })
 
-  it('marks dragged and drop-target columns', () => {
+  it('marks the dragged column and hides a same-position drop', () => {
     const columnId = newColumnId()
     setup({
       columnId,
@@ -183,10 +195,25 @@ describe('TableBlock', () => {
     const header = screen.getByRole('columnheader', { name: 'Priority' })
 
     expect(header).toHaveClass('dragging')
-    expect(header).toHaveClass('drop-before')
+    expect(header).not.toHaveClass('drop-before')
   })
 
-  it('marks dragged and drop-target rows', () => {
+  it('marks a real column drop target', () => {
+    const columnId = newColumnId()
+    const extraColumnId = newColumnId()
+    setup({
+      columnId,
+      extraColumn: true,
+      extraColumnId,
+      columnDrag: columnId,
+      columnDrop: { columnId: extraColumnId, after: true },
+    })
+    const header = screen.getByRole('columnheader', { name: 'Owner' })
+
+    expect(header).toHaveClass('drop-after')
+  })
+
+  it('hides the drop row when the dragged row would not move', () => {
     const rowKey = newDocumentId()
     setup({
       documentRow: rowKey,
@@ -197,6 +224,21 @@ describe('TableBlock', () => {
     if (!row) throw new Error('row not found')
 
     expect(row).toHaveClass('dragging')
-    expect(row).toHaveClass('drop-after')
+    expect(document.querySelector('.table-drop-placeholder')).toBeNull()
+  })
+
+  it('renders an empty drop row for a real row move', () => {
+    const rowKey = newDocumentId()
+    const localRow = newLocalRowId()
+    setup({
+      documentRow: rowKey,
+      localRow,
+      rowDrag: rowKey,
+      rowDrop: { rowRef: localRow, after: true },
+    })
+
+    expect(document.querySelectorAll('.table-drop-placeholder')).toHaveLength(
+      1,
+    )
   })
 })

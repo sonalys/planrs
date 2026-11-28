@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   arrangeMoveOffset,
   arrangeSelectionOffset,
-  isSameSectionDrop,
   nearestDropCenter,
 } from './arrange'
 function keydown(init: KeyboardEventInit): KeyboardEvent {
@@ -74,27 +73,5 @@ describe('nearestDropCenter', () => {
 
   it('falls back to the first slot when there are none', () => {
     expect(nearestDropCenter([], 120)).toBe(0)
-  })
-})
-
-describe('isSameSectionDrop', () => {
-  it('treats both slots around the source as no-ops', () => {
-    expect(isSameSectionDrop(2, 2)).toBe(true)
-    expect(isSameSectionDrop(2, 3)).toBe(true)
-  })
-
-  it('treats other slots as real moves', () => {
-    expect(isSameSectionDrop(2, 0)).toBe(false)
-    expect(isSameSectionDrop(2, 1)).toBe(false)
-    expect(isSameSectionDrop(2, 4)).toBe(false)
-  })
-
-  it('handles the first and last sections', () => {
-    expect(isSameSectionDrop(0, 0)).toBe(true)
-    expect(isSameSectionDrop(0, 1)).toBe(true)
-    expect(isSameSectionDrop(0, 2)).toBe(false)
-    expect(isSameSectionDrop(4, 4)).toBe(true)
-    expect(isSameSectionDrop(4, 5)).toBe(true)
-    expect(isSameSectionDrop(-1, 0)).toBe(false)
   })
 })

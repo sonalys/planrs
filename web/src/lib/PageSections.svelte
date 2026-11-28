@@ -299,20 +299,6 @@
         {/if}
         <button
           type="button"
-          class="page-reorder-action page-reorder-delete"
-          title="Delete section"
-          aria-label="Delete section"
-          disabled={!arrangeActiveSection}
-          onclick={() => {
-            if (arrangeActiveSection) {
-              confirmRemoveSection(arrangeActiveSection)
-            }
-          }}
-        >
-          <Icon name="trash" />
-        </button>
-        <button
-          type="button"
           class="secondary small page-reorder-done"
           onclick={togglePageReorderMode}
         >
