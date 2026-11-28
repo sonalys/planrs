@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import Icon from '../common/Icon.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import type {
     ReferenceDocumentOption,
     ReferencePickerRow,
-  } from '../../models/referencePicker'
+  } from '@/lib/models/referencePicker'
 
   interface Anchor {
     left: number

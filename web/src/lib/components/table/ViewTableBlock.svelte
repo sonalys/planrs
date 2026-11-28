@@ -1,7 +1,7 @@
 <script lang="ts">
   import { FlexRender } from '@tanstack/svelte-table'
   import type { Table_Core } from '@tanstack/table-core'
-  import type { TableRowConfig, TableSectionConfig } from '../../models/types'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
 
   // biome-ignore lint/complexity/noBannedTypes: `{}` is the empty feature map for the table core.
   type WorkspaceTable = Table_Core<{}, TableRowConfig>

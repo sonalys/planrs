@@ -1,4 +1,4 @@
-import { isDocumentId, type DocumentId } from '../models/ids'
+import { isDocumentId, type DocumentId } from '@/lib/models/ids'
 
 const REFERENCE_KEY = '$ref'
 const HTML_REFERENCE_PATTERN =

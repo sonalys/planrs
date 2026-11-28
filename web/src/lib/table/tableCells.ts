@@ -1,4 +1,4 @@
-import { sameValue } from '../utils/equality'
+import { sameValue } from '@/lib/utils/equality'
 import {
   tryColumnId,
   tryDocumentId,
@@ -7,7 +7,7 @@ import {
   type ColumnId,
   type DocumentId,
   type TableRowKey,
-} from '../models/ids'
+} from '@/lib/models/ids'
 import {
   defaultTablePropertyValue,
   INTERNAL_PROPERTY_KEYS,
@@ -16,12 +16,12 @@ import {
   propertyInputValue,
   propertyValueHtml,
   tableColumnType,
-} from '../models/properties'
+} from '@/lib/models/properties'
 import type {
   TableCellConfig,
   TableColumnConfig,
   TableSectionConfig,
-} from '../models/types'
+} from '@/lib/models/types'
 
 /**
  * Stable identity of a table cell: the row key (a document UUID or a

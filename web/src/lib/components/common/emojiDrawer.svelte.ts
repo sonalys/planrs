@@ -1,4 +1,4 @@
-import type { DocumentId } from '../../models/ids'
+import type { DocumentId } from '@/lib/models/ids'
 
 const PICKER_WIDTH = 336
 const PICKER_HEIGHT = 420

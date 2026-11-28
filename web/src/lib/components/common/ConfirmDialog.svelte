@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ConfirmOptions } from '../../utils/confirm'
+  import type { ConfirmOptions } from '@/lib/utils/confirm'
 
   interface Props {
     dialog: ConfirmOptions

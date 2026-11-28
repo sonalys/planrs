@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { DocumentId, UserId } from '../../models/ids'
-import type { DocumentSummary, UserActivityEntry } from '../../models/types'
-  import type { WorkspaceSocket } from '../../api/workspaceSocket'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
+  import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
 
   interface Props {
     userId: UserId

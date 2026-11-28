@@ -1,12 +1,12 @@
-import { userId } from '../models/ids'
-import type { UserId } from '../models/ids'
+import { userId } from '@/lib/models/ids'
+import type { UserId } from '@/lib/models/ids'
 import type {
   CreatedInvitation,
   InvitationDetails,
   InvitationSummary,
   RoleSummary,
   UserSummary,
-} from '../models/types'
+} from '@/lib/models/types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -147,7 +147,7 @@ export const api = {
     return parseUserSummary(user)
   },
 
-  async deleteUser(id: import('../models/ids').UserId): Promise<void> {
+  async deleteUser(id: import('@/lib/models/ids').UserId): Promise<void> {
     const response = await fetch(`/api/users/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       credentials: 'include',

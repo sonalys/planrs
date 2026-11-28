@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { formatTime } from '../../utils/format'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import type { ActivityPerson, DocumentActivity, WhoAmI } from '../../models/types'
+  import { formatTime } from '@/lib/utils/format'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+  import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
 
   interface Props {
     pageActivity: DocumentActivity | null

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { indexStateWithFolder } from '../../test/crdtFixtures'
-import { forgetUserLocalData, pruneWorkspaceCaches } from './cleanup'
-import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '../models/ids'
+import { indexStateWithFolder } from '@/test/crdtFixtures'
+import { forgetUserLocalData, pruneWorkspaceCaches } from '@/lib/api/cleanup'
+import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import {
   cacheJson,
   cacheLocalUpdate,
@@ -12,14 +12,14 @@ import {
   readJson,
   readOfflineDocumentIds,
   readPropertyPatches,
-} from './offline'
+} from '@/lib/api/offline'
 import {
   cacheObjectRelations,
   enqueueMutation,
   readMutations,
   readObjectRelationsCache,
-} from './workspaceQueue'
-import type { AccessRelation } from '../models/types'
+} from '@/lib/api/workspaceQueue'
+import type { AccessRelation } from '@/lib/models/types'
 
 /*
  * Requirements: the web client prunes cached document state, relation caches,

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import Icon from '../common/Icon.svelte'
-  import { formatTime } from '../../utils/format'
-  import type { InvitationSummary } from '../../models/types'
-  import { roleLabel } from '../../models/users'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import { formatTime } from '@/lib/utils/format'
+  import type { InvitationSummary } from '@/lib/models/types'
+  import { roleLabel } from '@/lib/models/users'
 
   interface Props {
     invitation: InvitationSummary

@@ -1,8 +1,8 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import LocalTableViewHarness from '../../../test/LocalTableViewHarness.svelte'
-import { newColumnId, newDocumentId } from '../../models/ids'
-import type { TableSectionConfig } from '../../models/types'
+import LocalTableViewHarness from '@/test/LocalTableViewHarness.svelte'
+import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: every table section renders its own config, so a page can

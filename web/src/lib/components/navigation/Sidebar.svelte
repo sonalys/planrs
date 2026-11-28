@@ -1,13 +1,13 @@
 <script lang="ts">
-  import Icon from '../common/Icon.svelte'
-  import InlineForm from '../../forms/InlineForm.svelte'
-  import SidebarMenuButton from './SidebarMenuButton.svelte'
-  import type { ContextTarget } from '../../navigation/contextTarget'
-  import { formatTime } from '../../utils/format'
-  import type { ResolvedFolder, SidebarRow } from '../../models/folders'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import type { SettingsTab } from '../../navigation/router'
-  import type { DocumentSummary, WhoAmI } from '../../models/types'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import InlineForm from '@/lib/forms/InlineForm.svelte'
+  import SidebarMenuButton from '@/lib/components/navigation/SidebarMenuButton.svelte'
+  import type { ContextTarget } from '@/lib/navigation/contextTarget'
+  import { formatTime } from '@/lib/utils/format'
+  import type { ResolvedFolder, SidebarRow } from '@/lib/models/folders'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+  import type { SettingsTab } from '@/lib/navigation/router'
+  import type { DocumentSummary, WhoAmI } from '@/lib/models/types'
 
   const TRASH_RETENTION_DAYS = 30
 

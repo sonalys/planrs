@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import FieldDropdown from '../../forms/FieldDropdown.svelte'
-  import PopupForm from '../../forms/PopupForm.svelte'
-  import SearchPicker from '../common/SearchPicker.svelte'
-  import { focusOnMount } from '../../utils/actions'
-  import type { ChecklistEntryEditor } from '../../models/checklist'
-  import { positionFloatingPanel } from '../../utils/floatingPanel'
-  import type { DocumentId } from '../../models/ids'
+  import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
+  import PopupForm from '@/lib/forms/PopupForm.svelte'
+  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+  import { focusOnMount } from '@/lib/utils/actions'
+  import type { ChecklistEntryEditor } from '@/lib/models/checklist'
+  import { positionFloatingPanel } from '@/lib/utils/floatingPanel'
+  import type { DocumentId } from '@/lib/models/ids'
 
   interface Props {
     editor: ChecklistEntryEditor

@@ -1,13 +1,13 @@
 <script lang="ts">
-  import ReferencePicker from './ReferencePicker.svelte'
-  import Icon from '../common/Icon.svelte'
+  import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import {
     referencePickerRows,
     type ReferenceDocumentOption,
     type ReferenceTargetDetails,
     type ReferenceValue,
-  } from '../../models/referencePicker'
-  import { propertyLabel } from '../../models/properties'
+  } from '@/lib/models/referencePicker'
+  import { propertyLabel } from '@/lib/models/properties'
 
   interface Props {
     value: unknown

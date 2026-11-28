@@ -1,10 +1,10 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
-import RichTextEditor from '../components/editor/RichTextEditor.svelte'
-import { trySectionId } from '../models/ids'
-import type { PageSectionEntry } from '../models/types'
-import { fieldCaretX } from './caretColumn'
-import { focusAdjacentPageSection } from './pageSectionFocus'
+import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import { trySectionId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
+import { fieldCaretX } from '@/lib/navigation/caretColumn'
+import { focusAdjacentPageSection } from '@/lib/navigation/pageSectionFocus'
 
 /*
  * Requirements: arrow navigation between page sections keeps the caret's

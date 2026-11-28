@@ -5,7 +5,7 @@ import {
   parseRoute,
   SETTINGS_TABS,
   settingsRouteHash,
-} from './router'
+} from '@/lib/navigation/router'
 
 describe('invitation routes', () => {
   it('parses a URL-encoded invitation code from the join route', () => {

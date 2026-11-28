@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import FieldDropdown from '../../forms/FieldDropdown.svelte'
-  import PopupForm from '../../forms/PopupForm.svelte'
-  import type { DocumentId } from '../../models/ids'
-  import type { ViewSourceEditorState } from '../../table/tableEditors'
-  import { floatAnchoredPanel } from '../../utils/actions'
-  import SearchPicker from '../common/SearchPicker.svelte'
+  import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
+  import PopupForm from '@/lib/forms/PopupForm.svelte'
+  import type { DocumentId } from '@/lib/models/ids'
+  import type { ViewSourceEditorState } from '@/lib/table/tableEditors'
+  import { floatAnchoredPanel } from '@/lib/utils/actions'
+  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
 
   interface Props {
     editor: ViewSourceEditorState

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, screen, userEvent, within } from 'storybook/test'
-import Breadcrumb from '../lib/components/navigation/Breadcrumb.svelte'
-import { documentId } from '../lib/models/ids'
+import Breadcrumb from '@/lib/components/navigation/Breadcrumb.svelte'
+import { documentId } from '@/lib/models/ids'
 
 const documents = [
   {

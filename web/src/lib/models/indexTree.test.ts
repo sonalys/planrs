@@ -4,14 +4,14 @@ import {
   nextFolderKey,
   PROJECTS_FOLDER_KEY,
   RESOURCES_FOLDER_KEY,
-} from './indexTree'
+} from '@/lib/models/indexTree'
 import {
   accessObjectId,
   folderKey,
   isUuidFolderPath,
   tryFolderKey,
   WORKSPACE_FOLDER_KEY,
-} from './ids'
+} from '@/lib/models/ids'
 
 /*
  * Requirements: the index document holds a JSON tree of folders. Each folder

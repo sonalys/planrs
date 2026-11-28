@@ -9,7 +9,7 @@ import {
   sectionIdAt,
   sectionRange,
   serializeFlowSections,
-} from './virtualSections'
+} from '@/lib/editor/virtualSections'
 
 /*
  * Requirements: a flow run is one editor document whose top-level nodes are

@@ -1,6 +1,6 @@
-import { COLLAB_COLORS } from '../utils/avatar'
-import { tryUserId } from '../models/ids'
-import type { UserId } from '../models/ids'
+import { COLLAB_COLORS } from '@/lib/utils/avatar'
+import { tryUserId } from '@/lib/models/ids'
+import type { UserId } from '@/lib/models/ids'
 
 export interface AwarenessPresence {
   clientId: number

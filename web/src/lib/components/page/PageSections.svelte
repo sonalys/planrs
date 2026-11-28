@@ -1,29 +1,29 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
   import type * as Y from 'yjs'
-  import { preserveTextSelection } from '../../collab/textSelection'
+  import { preserveTextSelection } from '@/lib/collab/textSelection'
   import type {
     FlowSectionInput,
     SerializedFlowSection,
-  } from '../../editor/virtualSections'
-  import type { Draft } from '../../forms/draft.svelte'
-  import type { ChecklistItemState } from '../../models/checklist'
-  import type { ColumnId, SectionId, TableRowKey } from '../../models/ids'
-  import { trySectionId } from '../../models/ids'
-  import { type PageFlowRun, pageFlowRuns } from '../../models/pageFlow'
-  import type { PageReference } from '../../models/references'
-  import type { SectionCommand, SectionCommandId } from '../../models/sectionCommands'
+  } from '@/lib/editor/virtualSections'
+  import type { Draft } from '@/lib/forms/draft.svelte'
+  import type { ChecklistItemState } from '@/lib/models/checklist'
+  import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
+  import { trySectionId } from '@/lib/models/ids'
+  import { type PageFlowRun, pageFlowRuns } from '@/lib/models/pageFlow'
+  import type { PageReference } from '@/lib/models/references'
+  import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
   import type {
     PageSectionEntry,
     Snapshot,
     TableSectionConfig,
-  } from '../../models/types'
-  import Icon from '../common/Icon.svelte'
-  import RemoteTextSelection from '../editor/RemoteTextSelection.svelte'
-  import LinkedTableView from '../table/LinkedTableView.svelte'
-  import LocalTableView from '../table/LocalTableView.svelte'
-  import TableBlock from '../table/TableBlock.svelte'
-  import ChecklistBlock from './ChecklistBlock.svelte'
+  } from '@/lib/models/types'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
+  import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
+  import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
+  import TableBlock from '@/lib/components/table/TableBlock.svelte'
+  import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
@@ -523,7 +523,7 @@
         aria-label="Text flow"
       >
         <div class="page-block-content">
-          {#await import('../editor/RichTextEditor.svelte')}
+          {#await import('@/lib/components/editor/RichTextEditor.svelte')}
             <div class="rich-text-loading" aria-hidden="true"></div>
           {:then { default: RichTextEditor }}
             <RichTextEditor
@@ -935,7 +935,7 @@
         data-focus-key={section.id}
         data-page-section={section.id}
       >
-        {#await import('../editor/RichTextEditor.svelte')}
+        {#await import('@/lib/components/editor/RichTextEditor.svelte')}
           <div class="rich-text-loading" aria-hidden="true"></div>
         {:then { default: RichTextEditor }}
           <RichTextEditor

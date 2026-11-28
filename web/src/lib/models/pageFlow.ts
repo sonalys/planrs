@@ -1,4 +1,4 @@
-import type { PageSectionEntry } from './types'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 export type PageFlowRun =
   | {

@@ -7,8 +7,8 @@ import {
   normalizeTextSelection,
   resolveTextSelection,
   selectionField,
-} from './awareness'
-import { userId } from '../models/ids'
+} from '@/lib/collab/awareness'
+import { userId } from '@/lib/models/ids'
 
 /*
  * Requirements: cursors and selections use the Yjs awareness protocol. Each

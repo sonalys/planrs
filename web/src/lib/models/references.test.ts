@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { documentId } from './ids'
-import { nestedPropertyReferences } from './references'
+import { documentId } from '@/lib/models/ids'
+import { nestedPropertyReferences } from '@/lib/models/references'
 
 const PAGE = documentId('0190a000-0000-7000-8000-000000000201')
 const OTHER = documentId('0190a000-0000-7000-8000-000000000202')

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import Icon from '../common/Icon.svelte'
-  import { formatTime } from '../../utils/format'
-  import type { ResolvedFolder } from '../../models/folders'
-  import type { DocumentId } from '../../models/ids'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import { formatTime } from '@/lib/utils/format'
+  import type { ResolvedFolder } from '@/lib/models/folders'
+  import type { DocumentId } from '@/lib/models/ids'
 
   interface Props {
     folder: ResolvedFolder | null

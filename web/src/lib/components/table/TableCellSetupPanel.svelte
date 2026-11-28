@@ -1,15 +1,15 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import FieldDropdown from '../../forms/FieldDropdown.svelte'
-  import PopupForm from '../../forms/PopupForm.svelte'
-  import SearchPicker from '../common/SearchPicker.svelte'
-  import Select from '../../forms/Select.svelte'
-  import { floatAnchoredPanel, focusOnMount } from '../../utils/actions'
-  import { isLocalRowId } from '../../models/ids'
-  import { tableCellKey } from '../../table/tableCells'
-  import { PROPERTY_TYPE_OPTIONS, type PropertyType } from '../../models/properties'
-  import type { DocumentId } from '../../models/ids'
-  import type { TableCellSetupState } from '../../table/tableEditors'
+  import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
+  import PopupForm from '@/lib/forms/PopupForm.svelte'
+  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+  import Select from '@/lib/forms/Select.svelte'
+  import { floatAnchoredPanel, focusOnMount } from '@/lib/utils/actions'
+  import { isLocalRowId } from '@/lib/models/ids'
+  import { tableCellKey } from '@/lib/table/tableCells'
+  import { PROPERTY_TYPE_OPTIONS, type PropertyType } from '@/lib/models/properties'
+  import type { DocumentId } from '@/lib/models/ids'
+  import type { TableCellSetupState } from '@/lib/table/tableEditors'
 
   interface Props {
     editor: TableCellSetupState

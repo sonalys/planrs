@@ -1,13 +1,13 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import PropertyValueDisplay from './PropertyValueDisplay.svelte'
-import { documentId } from '../../models/ids'
+import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+import { documentId } from '@/lib/models/ids'
 import {
   REDACTED_REASON,
   REDACTED_REFERENCE,
   referenceValueKey,
-} from '../../models/references'
+} from '@/lib/models/references'
 
 const READABLE = documentId('0190a000-0000-7000-8000-000000000101')
 const UNREADABLE = documentId('0190a000-0000-7000-8000-000000000102')

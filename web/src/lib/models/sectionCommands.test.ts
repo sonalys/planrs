@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterSectionCommands, SECTION_COMMANDS } from './sectionCommands'
+import { filterSectionCommands, SECTION_COMMANDS } from '@/lib/models/sectionCommands'
 
 /*
  * Requirements: a page uses an immutable shape plus a generic section layout.

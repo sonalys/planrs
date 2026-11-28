@@ -4,8 +4,8 @@
     type HeaderContext,
     tableFeatures,
   } from '@tanstack/svelte-table'
-  import LocalTableView from '../lib/components/table/LocalTableView.svelte'
-  import type { TableRowConfig, TableSectionConfig } from '../lib/models/types'
+  import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
 
   interface Props {
     config: TableSectionConfig

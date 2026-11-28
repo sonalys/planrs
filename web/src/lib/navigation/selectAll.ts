@@ -1,5 +1,5 @@
-import { isTextEntryTarget } from './focusNavigation'
-import { selectAllScope, selectAllWithin } from '../collab/textSelection'
+import { isTextEntryTarget } from '@/lib/navigation/focusNavigation'
+import { selectAllScope, selectAllWithin } from '@/lib/collab/textSelection'
 
 export function applySelectAllScope(
   scope: ReturnType<typeof selectAllScope>,

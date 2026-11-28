@@ -4,8 +4,8 @@ import init, {
   WorkspaceCore,
   localCredentialVerifier,
   verifyLocalCredential,
-} from '../../wasm/planrs.js'
-import type { Snapshot } from '../models/types'
+} from '@/wasm/planrs.js'
+import type { Snapshot } from '@/lib/models/types'
 
 let ready: Promise<void> | null = null
 

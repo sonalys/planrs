@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '../common/Icon.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
 
   interface Props {
     label: string

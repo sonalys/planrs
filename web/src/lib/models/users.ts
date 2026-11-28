@@ -2,8 +2,8 @@ import type {
   InvitationSummary,
   UserDirectoryEntry,
   UserSummary,
-} from './types'
-import type { UserId } from './ids'
+} from '@/lib/models/types'
+import type { UserId } from '@/lib/models/ids'
 
 export interface UserEditState {
   id: UserId

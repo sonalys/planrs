@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import PropertyValueEditor from './PropertyValueEditor.svelte'
-import PropertyValueEditorPairHarness from '../../../test/PropertyValueEditorPairHarness.svelte'
+import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+import PropertyValueEditorPairHarness from '@/test/PropertyValueEditorPairHarness.svelte'
 
 /*
  * Requirements: dates are edited as selectable `YYYY-MM-DD` text with a native

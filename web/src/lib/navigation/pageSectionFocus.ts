@@ -1,6 +1,6 @@
-import type { PageSectionEntry } from '../models/types'
-import { caretColumnX } from './caretColumn'
-import { focusSectionTarget, scrollToTarget } from './focusNavigation'
+import type { PageSectionEntry } from '@/lib/models/types'
+import { caretColumnX } from '@/lib/navigation/caretColumn'
+import { focusSectionTarget, scrollToTarget } from '@/lib/navigation/focusNavigation'
 
 /**
  * Move focus from one page section into its neighbor.

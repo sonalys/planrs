@@ -22,15 +22,15 @@ import {
   tableDocValuesAfterSave,
   tableOwnedPageIds,
   tableRowBinding,
-} from './tableCells'
+} from '@/lib/table/tableCells'
 import {
   newColumnId,
   newDocumentId,
   newLocalRowId,
   tryColumnId,
   tryTableRowKey,
-} from '../models/ids'
-import type { TableColumnConfig, TableSectionConfig } from '../models/types'
+} from '@/lib/models/ids'
+import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: each cell independently links the attribute it displays, so

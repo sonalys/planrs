@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import PropertyValueEditor from '../lib/components/page/PropertyValueEditor.svelte'
+import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
 
 const meta = {
   title: 'Editors/Property value',

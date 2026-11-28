@@ -1,9 +1,9 @@
 <script lang="ts">
-  import PopupForm from '../../forms/PopupForm.svelte'
-  import Select from '../../forms/Select.svelte'
-  import { floatAnchoredPanel, focusOnMount } from '../../utils/actions'
-  import { PROPERTY_TYPE_OPTIONS, tableColumnType } from '../../models/properties'
-  import type { TableColumnEditorState } from '../../table/tableEditors'
+  import PopupForm from '@/lib/forms/PopupForm.svelte'
+  import Select from '@/lib/forms/Select.svelte'
+  import { floatAnchoredPanel, focusOnMount } from '@/lib/utils/actions'
+  import { PROPERTY_TYPE_OPTIONS, tableColumnType } from '@/lib/models/properties'
+  import type { TableColumnEditorState } from '@/lib/table/tableEditors'
 
   interface Props {
     editor: TableColumnEditorState

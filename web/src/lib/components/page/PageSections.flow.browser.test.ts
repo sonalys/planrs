@@ -1,9 +1,9 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import PageSectionsHarness from '../../../test/PageSectionsHarness.svelte'
-import { trySectionId } from '../../models/ids'
-import type { PageSectionEntry } from '../../models/types'
+import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { trySectionId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
  * Requirements: PageSections renders one flow editor for neighboring text and

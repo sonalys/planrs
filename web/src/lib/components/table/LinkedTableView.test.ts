@@ -1,8 +1,8 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import LinkedTableViewHarness from '../../../test/LinkedTableViewHarness.svelte'
-import { newColumnId, newDocumentId } from '../../models/ids'
-import type { TableSectionConfig } from '../../models/types'
+import LinkedTableViewHarness from '@/test/LinkedTableViewHarness.svelte'
+import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: each view section renders the table it links to, so a page can

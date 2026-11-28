@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import { userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import SidebarMenuDemo from '../../../stories/SidebarMenuDemo.svelte'
+import SidebarMenuDemo from '@/stories/SidebarMenuDemo.svelte'
 
 /*
  * Requirements: below 860 px the sidebar becomes an off-canvas drawer; the

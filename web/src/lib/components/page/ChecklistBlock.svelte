@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
-  import type { AwarenessSelection } from '../../collab/awareness'
-  import { remoteSelectionRects } from '../../collab/textSelection'
-  import { isRichTextEmpty, richTextToPlainText } from '../../editor/richText'
+  import type { AwarenessSelection } from '@/lib/collab/awareness'
+  import { remoteSelectionRects } from '@/lib/collab/textSelection'
+  import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
   import type {
     ChecklistDraft,
     ChecklistEntryEditor,
     ChecklistItemState,
-  } from '../../models/checklist'
-  import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
-  import Icon from '../common/Icon.svelte'
-  import type RichTextEditor from '../editor/RichTextEditor.svelte'
+  } from '@/lib/models/checklist'
+  import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
 
@@ -126,7 +126,7 @@
         >
           <input type="checkbox" disabled aria-label={labelName} />
           <div class="check-label-editor">
-            {#await import('../editor/RichTextEditor.svelte')}
+            {#await import('@/lib/components/editor/RichTextEditor.svelte')}
               <div class="rich-text-loading" aria-hidden="true"></div>
             {:then { default: RichTextEditor }}
               <RichTextEditor
@@ -230,7 +230,7 @@
               {REDACTED_REFERENCE}
             </div>
           {:else if item.loaded}
-            {#await import('../editor/RichTextEditor.svelte')}
+            {#await import('@/lib/components/editor/RichTextEditor.svelte')}
               <div class="rich-text-loading" aria-hidden="true"></div>
             {:then { default: RichTextEditor }}
               <RichTextEditor

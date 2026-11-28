@@ -4,8 +4,8 @@ import {
   pageFlowRunForSection,
   pageFlowRunIds,
   pageFlowRuns,
-} from './pageFlow'
-import type { PageSectionEntry } from './types'
+} from '@/lib/models/pageFlow'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
  * Requirements: neighboring text and heading sections share one rich-text

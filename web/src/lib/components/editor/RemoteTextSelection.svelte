@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { AwarenessSelection } from '../../collab/awareness'
-  import { resolveTextSelection } from '../../collab/awareness'
+  import type { AwarenessSelection } from '@/lib/collab/awareness'
+  import { resolveTextSelection } from '@/lib/collab/awareness'
 
   interface Props {
     text: string

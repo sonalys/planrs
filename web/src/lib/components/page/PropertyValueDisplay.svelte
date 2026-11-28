@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { tryDocumentId, tryUserId } from '../../models/ids'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import { propertyLabel } from '../../models/properties'
+  import { tryDocumentId, tryUserId } from '@/lib/models/ids'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+  import { propertyLabel } from '@/lib/models/properties'
   import {
     CIRCULAR_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
     referenceValueKey,
-  } from '../../models/references'
+  } from '@/lib/models/references'
 
   interface DocumentOption {
     id: DocumentId

@@ -1,11 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { AwarenessSelection } from '../../collab/awareness'
-import type { ChecklistDraft, ChecklistItemState } from '../../models/checklist'
-import { newDocumentId } from '../../models/ids'
-import { REDACTED_REASON, REDACTED_REFERENCE } from '../../models/references'
-import ChecklistBlock from './ChecklistBlock.svelte'
+import type { AwarenessSelection } from '@/lib/collab/awareness'
+import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
+import { newDocumentId } from '@/lib/models/ids'
+import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
 
 /*
  * Requirements: a checklist entry is a page reference with its own label and

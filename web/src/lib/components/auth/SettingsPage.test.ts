@@ -1,9 +1,9 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import SettingsPage from './SettingsPage.svelte'
-import { userId } from '../../models/ids'
-import type { UserSummary } from '../../models/types'
+import SettingsPage from '@/lib/components/auth/SettingsPage.svelte'
+import { userId } from '@/lib/models/ids'
+import type { UserSummary } from '@/lib/models/types'
 
 const alice = userId('0190a000-0000-7000-8000-000000000301')
 

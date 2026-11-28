@@ -39,19 +39,19 @@
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
   import type { Awareness } from 'y-protocols/awareness'
   import type { Doc } from 'yjs'
-  import { suppressInternalDrag } from '../../drag/internalDrag'
+  import { suppressInternalDrag } from '@/lib/drag/internalDrag'
   import {
     isPlainEnter,
     isRichTextEmpty,
     normalizeRichText,
-  } from '../../editor/richText'
+  } from '@/lib/editor/richText'
   import {
     clipboardTextFromSlice,
     mentionifySlice,
     PLANRS_CLIPBOARD_MIME,
     parsePlanrsClipboard,
     serializePlanrsClipboard,
-  } from '../../editor/richTextClipboard'
+  } from '@/lib/editor/richTextClipboard'
   import {
     type FlowSectionInput,
     FlowSectionNode,
@@ -61,29 +61,29 @@
     sectionIdAt,
     sectionRange,
     serializeFlowSections,
-  } from '../../editor/virtualSections'
-  import type { DocumentId, UserId } from '../../models/ids'
-import { isDocumentId, isUserId } from '../../models/ids'
+  } from '@/lib/editor/virtualSections'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+import { isDocumentId, isUserId } from '@/lib/models/ids'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
     type ReferenceTargetDetails,
     referencePickerRows,
-  } from '../../models/referencePicker'
+  } from '@/lib/models/referencePicker'
   import {
     CIRCULAR_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
-  } from '../../models/references'
+  } from '@/lib/models/references'
   import {
     filterSectionCommands,
     SECTION_COMMANDS,
     type SectionCommand,
     type SectionCommandId,
-  } from '../../models/sectionCommands'
-  import { caretRangeAtPoint } from '../../navigation/caretColumn'
-  import { iconMarkup } from '../common/icons'
-  import ReferencePicker from '../page/ReferencePicker.svelte'
+  } from '@/lib/models/sectionCommands'
+  import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
+  import { iconMarkup } from '@/lib/components/common/icons'
+  import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
 

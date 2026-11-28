@@ -1,9 +1,9 @@
 <script lang="ts">
-  import Select from '../../forms/Select.svelte'
-  import SearchPicker from '../common/SearchPicker.svelte'
-  import { isRoleSubject, roleSubject, tryUserId } from '../../models/ids'
-  import type { UserId } from '../../models/ids'
-  import type { UserSummary } from '../../models/types'
+  import Select from '@/lib/forms/Select.svelte'
+  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+  import { isRoleSubject, roleSubject, tryUserId } from '@/lib/models/ids'
+  import type { UserId } from '@/lib/models/ids'
+  import type { UserSummary } from '@/lib/models/types'
 
   const PUBLIC_OPTIONS = [
     { value: '', label: 'Restricted' },

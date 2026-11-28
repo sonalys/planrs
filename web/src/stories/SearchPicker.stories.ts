@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import SearchPicker from '../lib/components/common/SearchPicker.svelte'
-import { documentId } from '../lib/models/ids'
+import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+import { documentId } from '@/lib/models/ids'
 
 const pages = [
   { id: documentId('0190a000-0000-7000-8000-000000000101'), title: 'Roadmap' },

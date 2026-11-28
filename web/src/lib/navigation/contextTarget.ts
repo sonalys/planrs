@@ -1,4 +1,4 @@
-import type { DocumentId } from '../models/ids'
+import type { DocumentId } from '@/lib/models/ids'
 
 export type ContextTarget =
   | { kind: 'page'; pageId: DocumentId; folderId: string }

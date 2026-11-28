@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import Icon from '../common/Icon.svelte'
-  import PropertyValueDisplay from './PropertyValueDisplay.svelte'
-  import PropertyValueEditor from './PropertyValueEditor.svelte'
-  import Select from '../../forms/Select.svelte'
-  import type { DocumentId, UserId } from '../../models/ids'
-  import { PROPERTY_TYPE_OPTIONS, propertyEntry, type PropertyType } from '../../models/properties'
-  import type { ReferenceTargetDetails } from '../../models/referencePicker'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import Select from '@/lib/forms/Select.svelte'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
+  import { PROPERTY_TYPE_OPTIONS, propertyEntry, type PropertyType } from '@/lib/models/properties'
+  import type { ReferenceTargetDetails } from '@/lib/models/referencePicker'
 
   const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
     (widest, option) =>

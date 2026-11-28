@@ -1,11 +1,11 @@
 <script lang="ts">
-  import ShareOptions from './ShareOptions.svelte'
-  import SearchPicker from '../common/SearchPicker.svelte'
-  import Icon from '../common/Icon.svelte'
-  import { isRoleSubject } from '../../models/ids'
-  import type { UserId } from '../../models/ids'
-  import type { UserSummary } from '../../models/types'
-  import type { InheritedAccess } from '../../models/types'
+  import ShareOptions from '@/lib/components/auth/ShareOptions.svelte'
+  import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import { isRoleSubject } from '@/lib/models/ids'
+  import type { UserId } from '@/lib/models/ids'
+  import type { UserSummary } from '@/lib/models/types'
+  import type { InheritedAccess } from '@/lib/models/types'
 
   interface ShareTarget {
     kind: 'document' | 'folder'

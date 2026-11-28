@@ -4,9 +4,9 @@
     tableFeatures,
     type ColumnDef,
   } from '@tanstack/svelte-table'
-  import TableBlock from '../lib/components/table/TableBlock.svelte'
-  import type { ColumnId, TableRowKey } from '../lib/models/ids'
-  import type { TableRowConfig, TableSectionConfig } from '../lib/models/types'
+  import TableBlock from '@/lib/components/table/TableBlock.svelte'
+  import type { ColumnId, TableRowKey } from '@/lib/models/ids'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
 
   interface Props {
     config: TableSectionConfig

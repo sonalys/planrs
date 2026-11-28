@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
-  import { fuzzyScore } from '../../navigation/search'
-  import Icon from './Icon.svelte'
+  import { fuzzyScore } from '@/lib/navigation/search'
+  import Icon from '@/lib/components/common/Icon.svelte'
 
   export interface SearchOption {
     id: string

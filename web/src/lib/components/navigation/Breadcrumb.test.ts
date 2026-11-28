@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import Breadcrumb from './Breadcrumb.svelte'
-import { documentId } from '../../models/ids'
+import Breadcrumb from '@/lib/components/navigation/Breadcrumb.svelte'
+import { documentId } from '@/lib/models/ids'
 
 /*
  * Requirements: the topbar breadcrumb mirrors the resolved index path, for

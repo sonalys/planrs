@@ -3,15 +3,15 @@ import {
   workspaceCoreDocument,
   workspaceCoreDocuments,
   workspaceCoreRelations,
-} from './workspaceCore'
-import { graphqlRequest } from './graphql'
+} from '@/lib/api/workspaceCore'
+import { graphqlRequest } from '@/lib/api/graphql'
 import {
   cacheJson,
   isNetworkError,
   readJson,
   readOfflineDocumentIds,
-} from './offline'
-import { subscribeAccess as subscribeAccessTransport } from './socket'
+} from '@/lib/api/offline'
+import { subscribeAccess as subscribeAccessTransport } from '@/lib/api/socket'
 import {
   applyRelationMutation,
   cacheObjectRelations,
@@ -23,20 +23,20 @@ import {
   removeMutation,
   updateObjectRelationsCache,
   type RelationMutation,
-} from './workspaceQueue'
+} from '@/lib/api/workspaceQueue'
 import {
   accessObjectId,
   documentId,
   isDocumentId,
   subjectId,
   userId,
-} from '../models/ids'
+} from '@/lib/models/ids'
 import type {
   DocumentId,
   FolderKey,
   SubjectId,
   UserId,
-} from '../models/ids'
+} from '@/lib/models/ids'
 import type {
   AccessGrant,
   AccessRelation,
@@ -45,7 +45,7 @@ import type {
   HistoryEvent,
   Page,
   UserActivityEntry,
-} from '../models/types'
+} from '@/lib/models/types'
 
 /**
  * Transport-neutral workspace operations.

@@ -1,8 +1,8 @@
 import { render, screen, within } from '@testing-library/svelte'
 import { page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
-import Breadcrumb from './Breadcrumb.svelte'
-import { documentId } from '../../models/ids'
+import Breadcrumb from '@/lib/components/navigation/Breadcrumb.svelte'
+import { documentId } from '@/lib/models/ids'
 
 /*
  * Requirements: crumb menus render above the page and are reachable with real

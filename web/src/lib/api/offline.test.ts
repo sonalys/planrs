@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { indexStateWithFolder } from '../../test/crdtFixtures'
-import { documentId } from '../models/ids'
+import { indexStateWithFolder } from '@/test/crdtFixtures'
+import { documentId } from '@/lib/models/ids'
 import {
   cacheJson,
   cacheLocalUpdate,
@@ -29,7 +29,7 @@ import {
   writeOfflineDependencyIds,
   writeOfflineDocumentIds,
   writeOfflinePagePolicies,
-} from './offline'
+} from '@/lib/api/offline'
 
 /*
  * Requirements: the app keeps an offline cache of recently opened documents.

@@ -12,6 +12,17 @@ A Notion-like, one-page Vite + Svelte 5 + TypeScript front end for planrs.
 - Hash routes (`#/w/<folder>/p/<page-id>/s/<section-id>`) so deep links need no
   server rewrite. The last route is cached in `localStorage`.
 
+## Imports
+
+Use the `@/` alias, which maps to `src/`, instead of relative paths:
+
+```ts
+import { PageTitle } from '@/lib/components/page/PageTitle.svelte'
+```
+
+The alias is configured in `vite.config.ts`, `vitest.config.ts`,
+`vitest.browser.config.ts`, and `tsconfig.app.json`.
+
 Pages are ordinary planrs documents with `properties.content_type = "page"`.
 The sidebar tree lives in a separate `workspace-index` document; a page stores
 only a stable `folder` filter key, not a folder document. Page bodies keep
