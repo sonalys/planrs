@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon from './Icon.svelte'
+
   export interface SelectOption {
     value: string
     label: string
@@ -37,20 +39,7 @@
       </option>
     {/each}
   </select>
-  <svg
-    class="select-chevron"
-    viewBox="0 0 16 16"
-    width="12"
-    height="12"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.6"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M4 6l4 4 4-4" />
-  </svg>
+  <Icon name="chevron-down" class="select-chevron" />
 </div>
 
 <style>
@@ -80,11 +69,11 @@
     padding-left: 0;
   }
 
-  .select-control.disabled .select-chevron {
+  .select-control.disabled :global(.select-chevron) {
     opacity: 0.5;
   }
 
-  .select-chevron {
+  :global(.select-chevron) {
     position: absolute;
     top: 50%;
     right: 12px;
@@ -96,7 +85,7 @@
     transition: transform 150ms ease;
   }
 
-  .select-control select:open + .select-chevron {
+  .select-control select:open + :global(.select-chevron) {
     transform: translateY(-50%) rotate(180deg);
   }
 </style>

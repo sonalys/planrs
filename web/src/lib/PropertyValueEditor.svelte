@@ -1,6 +1,7 @@
 <script lang="ts">
   import Self from './PropertyValueEditor.svelte'
   import ReferenceValuePicker from './ReferenceValuePicker.svelte'
+  import Icon from './Icon.svelte'
   import Select from './Select.svelte'
   import {
     type ReferencePropertyOption,
@@ -386,17 +387,7 @@
         onchange={(event) => onselect(event.currentTarget.value)}
       />
       <span aria-hidden="true">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <rect x="3" y="5" width="18" height="16" rx="2" />
-          <path d="M16 3v4M8 3v4M3 11h18" />
-        </svg>
+        <Icon name="calendar" />
       </span>
     </label>
   {/snippet}
@@ -502,7 +493,7 @@
             title="Remove item"
             aria-label="Remove item"
             onclick={() => removeListItem(index)}
-          >×</button>
+          ><Icon name="close" size={12} /></button>
         {/if}
       </div>
     {/each}
@@ -527,7 +518,7 @@
             title="Remove entry"
             aria-label="Remove entry"
             onclick={() => removeDictEntry(key)}
-          >×</button>
+          ><Icon name="close" size={12} /></button>
         {/if}
       </div>
     {/each}

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Icon from './Icon.svelte'
+
   interface Props {
     bootError: string
     editorError: string
@@ -18,14 +20,16 @@
   {#if bootError}
     <div class="banner error-banner">
       {bootError}
-      <button class="banner-close" onclick={() => (bootError = '')}>×</button>
+      <button class="banner-close" onclick={() => (bootError = '')}>
+        <Icon name="close" size={12} />
+      </button>
     </div>
   {/if}
   {#if editorError}
     <div class="banner error-banner">
       {editorError}
       <button class="banner-close" onclick={() => (editorError = '')}>
-        ×
+        <Icon name="close" size={12} />
       </button>
     </div>
   {/if}

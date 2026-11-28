@@ -1,5 +1,6 @@
 <script lang="ts">
   import ReferencePicker from './ReferencePicker.svelte'
+  import Icon from './Icon.svelte'
   import {
     referencePickerRows,
     type ReferenceDocumentOption,
@@ -272,7 +273,7 @@
         onchange(null)
       }}
     >
-      ×
+      <Icon name="close" size={12} />
     </button>
   {/if}
   {#if open && anchor}

@@ -237,7 +237,9 @@ export const SECTION_TYPES: SectionType[] = [
   },
 ]
 
-export function isReferenceAnnotation(value: unknown): value is ReferenceAnnotation {
+export function isReferenceAnnotation(
+  value: unknown,
+): value is ReferenceAnnotation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
   if (typeof record.$ref !== 'string' || record.$ref.trim() === '') return false
@@ -267,14 +269,11 @@ export function isReferenceAnnotation(value: unknown): value is ReferenceAnnotat
     )
   }
   if (record.properties && typeof record.properties === 'object') {
-    const values = Object.values(
-      record.properties as Record<string, unknown>,
-    )
+    const values = Object.values(record.properties as Record<string, unknown>)
     return (
       values.length > 0 &&
       values.every(
-        (property) =>
-          typeof property === 'string' && property.trim() !== '',
+        (property) => typeof property === 'string' && property.trim() !== '',
       )
     )
   }
@@ -300,4 +299,12 @@ export interface PageTemplateOptions {
   includeChecklist?: boolean
   properties?: Record<string, string>
   userProperties?: Record<string, unknown>
+}
+
+export type ModeKind = 'stream' | 'document' | 'sections'
+
+export interface WatchedSection {
+  id: number
+  present: boolean
+  value?: unknown
 }

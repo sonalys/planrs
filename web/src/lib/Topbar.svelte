@@ -86,18 +86,7 @@
       aria-controls="primary-sidebar"
       onclick={onmobiletoggle}
     >
-      <svg
-        viewBox="0 0 24 24"
-        width="16"
-        height="16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        aria-hidden="true"
-      >
-        <path d="M4 7h16M4 12h16M4 17h16" />
-      </svg>
+      <Icon name="menu" />
     </button>
     <Breadcrumb
       items={breadcrumbItems}

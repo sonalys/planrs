@@ -5,13 +5,9 @@
   import PropertyValueEditor from './PropertyValueEditor.svelte'
   import Select from './Select.svelte'
   import type { DocumentId, UserId } from './ids'
-  import { PROPERTY_TYPES, propertyEntry, type PropertyType } from './properties'
+  import { PROPERTY_TYPE_OPTIONS, propertyEntry, type PropertyType } from './properties'
   import type { ReferenceTargetDetails } from './referencePicker'
 
-  const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
-    value: type,
-    label: type,
-  }))
   const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
     (widest, option) =>
       option.label.length > widest.length ? option.label : widest,
@@ -99,20 +95,7 @@
       aria-controls="page-properties-table"
       onclick={() => toggleProperties()}
     >
-      <svg
-        class="properties-chevron"
-        viewBox="0 0 16 16"
-        width="12"
-        height="12"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.7"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M6 4l4 4-4 4" />
-      </svg>
+      <Icon name="chevron-right" class="properties-chevron" />
       <span>Properties</span>
     </button>
   </h2>

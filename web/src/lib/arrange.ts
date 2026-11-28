@@ -66,3 +66,12 @@ export function planSectionGroupMove(
   if (next.every((id, index) => id === order[index])) return null
   return { keys, insertAt }
 }
+
+/** Choose the insertion index for a section drop at the pointer's height. */
+export function pageSectionDropIndexAt(
+  event: DragEvent,
+  index: number,
+): number {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  return event.clientY > rect.top + rect.height / 2 ? index + 1 : index
+}

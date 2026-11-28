@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import { createDraft } from './draft.svelte'
+  import Icon from './Icon.svelte'
 
   interface Props {
     initialValue: string
@@ -86,6 +87,6 @@
     aria-label={cancelLabel}
     onclick={oncancel}
   >
-    ×
+    <Icon name="close" size={12} />
   </button>
 </div>
