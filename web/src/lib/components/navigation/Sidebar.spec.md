@@ -33,15 +33,14 @@ for the folder dialog actions.
   previous anchor to the clicked entry.
 - **FR-SIDEBAR-004** Ctrl/Cmd+A inside the page list shall select every visible
   page and every visible folder.
-- **FR-SIDEBAR-005** Starting a drag on an unselected entry shall select that
-  entry first; starting a drag on a selected entry shall drag the whole
-  selection.
+- **FR-SIDEBAR-005** Starting a drag on an entry that is part of the current
+  multi-selection shall drag the whole selection.
 - **FR-SIDEBAR-006** The selection toolbar shall remain available while the
   toolbar itself has focus.
-- **FR-SIDEBAR-007** Clicking or dragging a pointer within the sidebar shall not
-  select page, folder, or header text.
-- **FR-SIDEBAR-008** The sidebar search and rename controls shall keep their
-  text selectable.
+- **FR-SIDEBAR-009** Starting a drag on an entry outside the current
+  multi-selection shall drag only that entry.
+- **FR-SIDEBAR-015** Starting a drag shall not change the sidebar
+  multi-selection.
 
 ### Exiting multi-selection
 
@@ -126,12 +125,13 @@ for the folder dialog actions.
   structural comparison.
 - `web/src/lib/models/folders.test.ts` covers manual page ordering before
   recency and appending unlisted pages.
-- Sidebar selection and drag requirements are exercised through the sidebar
-  orchestration in `App.svelte` and the folder tree tests; browser-only pointer
-  behavior remains covered by the existing browser test suite.
-- `FR-SIDEBAR-007` and `FR-SIDEBAR-008` — `Sidebar.browser.test.ts` checks the
-  computed `user-select` value of rows, the section header, and the search
-  control against the real application stylesheet.
+- `FR-SIDEBAR-005` and `FR-SIDEBAR-009` — `sidebarDrag.test.ts` covers the drag
+  ids for selected and unselected entries.
+- `FR-SIDEBAR-015` — the drag starters in `App.svelte` only assign the drag
+  payload and leave selection state untouched.
+- Other sidebar selection and drag requirements are exercised through the
+  sidebar orchestration in `App.svelte` and the folder tree tests; browser-only
+  pointer behavior remains covered by the existing browser test suite.
 
 ## Out of scope
 

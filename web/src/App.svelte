@@ -62,6 +62,7 @@
   import ShareDialog from './lib/components/auth/ShareDialog.svelte'
   import RemoteTextSelection from './lib/components/editor/RemoteTextSelection.svelte'
   import { folderMenuAvailable, pageMenuAvailable } from './lib/navigation/sidebarMenus'
+  import { sidebarDragIds } from './lib/navigation/sidebarDrag'
   import { createDraft, sameRecord } from './lib/forms/draft.svelte'
   import PageToc from './lib/components/page/PageToc.svelte'
   import UserProfile from './lib/components/auth/UserProfile.svelte'
@@ -9626,13 +9627,9 @@
 
   function beginPageDrag(event: DragEvent, pageId: DocumentId): void {
     if (isGuest) return
-    if (!selectedPageIds.includes(pageId)) {
-      selectedPageIds = [pageId]
-      selectionAnchorId = pageId
-    }
-    selectedFolderIds = []
-    folderSelectionAnchorId = null
-    const ids = [...selectedPageIds]
+    // Dragging must not select the row it starts from; it only reuses an
+    // existing selection when the pressed page is already part of it.
+    const ids = sidebarDragIds(selectedPageIds, pageId)
     dragging = { kind: 'pages', ids }
     dropTargetId = null
     if (event.dataTransfer) {
@@ -9646,13 +9643,9 @@
 
   function beginFolderDrag(event: DragEvent, folderId: string): void {
     if (isGuest) return
-    if (!selectedFolderIds.includes(folderId)) {
-      selectedFolderIds = [folderId]
-      folderSelectionAnchorId = folderId
-    }
-    selectedPageIds = []
-    selectionAnchorId = null
-    const ids = [...selectedFolderIds]
+    // Dragging must not select the row it starts from; it only reuses an
+    // existing selection when the pressed folder is already part of it.
+    const ids = sidebarDragIds(selectedFolderIds, folderId)
     dragging = { kind: 'folders', ids }
     dropTargetId = null
     if (event.dataTransfer) {
