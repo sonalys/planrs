@@ -299,7 +299,13 @@
     nearestDropCenter,
     pageSectionDropIndexAt,
     planSectionGroupMove,
+    rowDropTargetAtY,
   } from './lib/arrange'
+  import {
+    beginInternalDrag,
+    endInternalDrag,
+    suppressInternalDrag,
+  } from './lib/internalDrag'
   import {
     isSameInsertion,
     moveItemByOffset,
@@ -5920,15 +5926,13 @@
     if (!tableConfig.columns.some((column) => column.id === columnId)) return
     tableColumnDrag = columnId
     tableColumnDrop = null
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', columnId)
-    }
+    beginInternalDrag(event.dataTransfer)
   }
 
   function endTableColumnDrag(): void {
     tableColumnDrag = null
     tableColumnDrop = null
+    endInternalDrag()
   }
 
   function dragOverTableColumn(event: DragEvent, columnId: string): void {
@@ -6016,41 +6020,70 @@
     if (!tableConfig.rows.some((row) => row.$ref === rowRef)) return
     tableRowDrag = rowRef
     tableRowDrop = null
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', rowRef)
-    }
+    beginInternalDrag(event.dataTransfer)
   }
 
   function endTableRowDrag(): void {
     tableRowDrag = null
     tableRowDrop = null
+    endInternalDrag()
   }
 
-  function dragOverTableRow(event: DragEvent, rowRef: TableRowKey): void {
-    if (!pageCanWrite || !tableRowDrag || tableRowDrag === rowRef) return
-    event.preventDefault()
-    event.stopPropagation()
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    tableRowDrop = {
-      rowRef,
-      after: event.clientY > rect.top + rect.height / 2,
-    }
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  }
-
-  function dropTableRow(event: DragEvent, rowRef: TableRowKey): void {
+  function dragOverTableRow(
+    event: DragEvent,
+    _rowRef: TableRowKey,
+  ): void {
     if (!pageCanWrite || !tableRowDrag) return
     event.preventDefault()
     event.stopPropagation()
-    const sourceRef = tableRowDrag
-    const drop = tableRowDrop
-    endTableRowDrag()
-    reorderTableRow(
-      sourceRef,
-      rowRef,
-      drop?.rowRef === rowRef ? drop.after : false,
+    tableRowDrop = tableRowDropAtY(event.clientY)
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  }
+
+  /**
+   * The row under the pointer is decided by the pointer's height alone, so a
+   * drop works over any column, the row gutter, or empty space around the
+   * table. The placeholder never becomes a dead drop zone.
+   */
+  function tableRowDropAtY(clientY: number): {
+    rowRef: TableRowKey
+    after: boolean
+  } | null {
+    if (!tableRowDrag) return null
+    const source = document.querySelector<HTMLElement>(
+      `tr[data-table-row-ref="${CSS.escape(tableRowDrag)}"]`,
     )
+    const table = source?.closest('table')
+    const rows = Array.from(
+      table?.querySelectorAll<HTMLElement>(
+        'tbody tr[data-table-row-ref]',
+      ) ?? [],
+    ).flatMap((row) => {
+      const rowRef = tryTableRowKey(row.dataset.tableRowRef)
+      if (!rowRef) return []
+      const rect = row.getBoundingClientRect()
+      return [{ value: rowRef, top: rect.top, height: rect.height }]
+    })
+    const target = rowDropTargetAtY(rows, clientY)
+    return target
+      ? { rowRef: target.value, after: target.after }
+      : null
+  }
+
+  function dropTableRow(event: DragEvent, _rowRef: TableRowKey): void {
+    if (!pageCanWrite || !tableRowDrag) return
+    event.preventDefault()
+    event.stopPropagation()
+    dropTableRowAtY(event.clientY)
+  }
+
+  function dropTableRowAtY(clientY: number): void {
+    if (!pageCanWrite || !tableRowDrag) return
+    const sourceRef = tableRowDrag
+    const drop = tableRowDropAtY(clientY) ?? tableRowDrop
+    endTableRowDrag()
+    if (!drop) return
+    reorderTableRow(sourceRef, drop.rowRef, drop.after)
   }
 
   function reorderTableRow(
@@ -6417,16 +6450,14 @@
     checklistDragKey = key
     checklistDragSection = sectionId
     checklistDrop = null
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', key)
-    }
+    beginInternalDrag(event.dataTransfer)
   }
 
   function endChecklistDrag(): void {
     checklistDragKey = null
     checklistDragSection = null
     checklistDrop = null
+    endInternalDrag()
   }
 
   function checklistDropAt(index: number): { index: number } | null {
@@ -7964,16 +7995,14 @@
       ? arrangeSelection
       : [key]
     pageSectionDrop = null
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', key)
-    }
+    beginInternalDrag(event.dataTransfer)
   }
 
   function endPageSectionDrag(): void {
     pageSectionDrag = null
     pageSectionDragKeys = []
     pageSectionDrop = null
+    endInternalDrag()
   }
 
   function dragOverPageSection(event: DragEvent, index: number): void {
@@ -8097,7 +8126,7 @@
   }
 
   function handlePageDragOver(event: DragEvent): void {
-    if (!pageSectionDrag && !checklistDragKey) return
+    if (!pageSectionDrag && !checklistDragKey && !tableRowDrag) return
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
     if (pageSectionDrag) {
@@ -8106,8 +8135,14 @@
       )
       return
     }
-    const index = checklistDropIndexAtY(event.clientY)
-    if (index !== null) checklistDrop = checklistDropAt(index)
+    if (checklistDragKey) {
+      const index = checklistDropIndexAtY(event.clientY)
+      if (index !== null) checklistDrop = checklistDropAt(index)
+      return
+    }
+    if (tableRowDrag) {
+      tableRowDrop = tableRowDropAtY(event.clientY)
+    }
   }
 
   function handlePageDrop(event: DragEvent): void {
@@ -8119,11 +8154,21 @@
       )
       return
     }
-    if (!checklistDragKey || !checklistDragSection) return
-    event.preventDefault()
-    event.stopPropagation()
-    const index = checklistDrop?.index ?? checklistDropIndexAtY(event.clientY)
-    if (index !== null) dropChecklistSlot(event, checklistDragSection, index)
+    if (checklistDragKey && checklistDragSection) {
+      event.preventDefault()
+      event.stopPropagation()
+      const index =
+        checklistDrop?.index ?? checklistDropIndexAtY(event.clientY)
+      if (index !== null) {
+        dropChecklistSlot(event, checklistDragSection, index)
+      }
+      return
+    }
+    if (tableRowDrag) {
+      event.preventDefault()
+      event.stopPropagation()
+      dropTableRowAtY(event.clientY)
+    }
   }
 
   async function movePageSection(
@@ -9474,6 +9519,7 @@
   function endDrag(): void {
     dragging = null
     dropTargetId = null
+    endInternalDrag()
   }
 
   function dragOverFolder(event: DragEvent, folderId: string): void {
@@ -11715,6 +11761,8 @@
     }
     const selectStartListener = (event: Event) => handleSelectStart(event)
     const resizeListener = () => handleWindowResize()
+    const internalDragListener = (event: DragEvent) =>
+      suppressInternalDrag(event)
     const storageListener = (event: StorageEvent) => {
       if (event.key !== 'planrs:offline:session') return
       try {
@@ -11743,6 +11791,9 @@
     document.addEventListener('focusout', focusOutListener)
     document.addEventListener('selectionchange', selectionChangeListener)
     document.addEventListener('selectstart', selectStartListener, true)
+    // Reorder drags must never fall back to the browser's text drop.
+    document.addEventListener('dragover', internalDragListener, true)
+    document.addEventListener('drop', internalDragListener, true)
     // Keep the WASM authorization model subscribed to authoritative relation
     // snapshots even when no document is open.
     const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
@@ -11871,6 +11922,8 @@
       document.removeEventListener('focusout', focusOutListener)
       document.removeEventListener('selectionchange', selectionChangeListener)
       document.removeEventListener('selectstart', selectStartListener, true)
+      document.removeEventListener('dragover', internalDragListener, true)
+      document.removeEventListener('drop', internalDragListener, true)
       unsubscribeAccess()
       unsubscribeConnection()
       if (historyTimer) clearTimeout(historyTimer)

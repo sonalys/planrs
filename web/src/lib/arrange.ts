@@ -36,6 +36,36 @@ export function nearestDropCenter(
   return nearest
 }
 
+export interface RowDropBounds<T> {
+  value: T
+  top: number
+  height: number
+}
+
+/**
+ * Pick the row a vertical position points at, before or after its midpoint.
+ * Horizontal position never matters, so a drop works over any column, gutter,
+ * or surrounding empty space.
+ */
+export function rowDropTargetAtY<T>(
+  rows: readonly RowDropBounds<T>[],
+  y: number,
+): { value: T; after: boolean } | null {
+  const first = rows[0]
+  if (!first) return null
+  for (const row of rows) {
+    if (y < row.top) return { value: row.value, after: false }
+    if (y <= row.top + row.height) {
+      return {
+        value: row.value,
+        after: y > row.top + row.height / 2,
+      }
+    }
+  }
+  const last = rows[rows.length - 1]
+  return last ? { value: last.value, after: true } : null
+}
+
 export interface SectionGroupMove {
   keys: string[]
   insertAt: number

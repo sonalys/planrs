@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'svelte'
 import { documentId, userId } from './ids'
+import { beginInternalDrag, endInternalDrag } from './internalDrag'
 import { REDACTED_REASON, REDACTED_REFERENCE } from './references'
 import RichTextEditor from './RichTextEditor.svelte'
 
@@ -98,6 +99,29 @@ describe('RichTextEditor', () => {
     await waitFor(() => expect(onchange).toHaveBeenCalled())
     expect(onchange.mock.calls.at(-1)?.[0]).toContain('<br')
     expect(onEnterAtEnd).not.toHaveBeenCalled()
+  })
+
+  it('does not accept a checklist or table reorder drop as text', async () => {
+    const { editor, onchange } = await setup()
+    onchange.mockClear()
+
+    beginInternalDrag(null)
+    try {
+      const event = new Event('drop', {
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(event, 'dataTransfer', { value: null })
+
+      editor.dispatchEvent(event)
+
+      expect(event.defaultPrevented).toBe(true)
+    } finally {
+      endInternalDrag()
+    }
+
+    expect(onchange).not.toHaveBeenCalled()
+    expect(editor).toHaveTextContent('Hello')
   })
 
   it('defers value updates while focused so the caret survives keyboard resizes', async () => {
