@@ -12,6 +12,7 @@
   } from '@/lib/navigation/pageSectionFocus'
 
   interface Props {
+    singlePageRoot?: boolean
     sections: PageSectionEntry[]
     newSectionAfterKey: string | null
     commands?: SectionCommand[]
@@ -36,6 +37,7 @@
   }
 
   let {
+    singlePageRoot = true,
     sections,
     newSectionAfterKey,
     commands = [],
@@ -208,6 +210,10 @@
 
 <PageSections
   {...pageProps}
+  {singlePageRoot}
+  {pageReorderMode}
+  pageSections={sections}
+  {checklistItems}
   bind:newSectionMenuIndex
   {rail}
   {dropzone}

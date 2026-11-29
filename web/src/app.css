@@ -2729,6 +2729,21 @@ tr.property-editing td {
   position: relative;
 }
 
+.page-section-widget-frame .rich-text-section {
+  /* A selection bridge can temporarily make an opaque frame editable. In an
+     editable context the template's whitespace text nodes between the toolbar
+     and the editor would render as line boxes and inflate a checklist row; a
+     flex column drops whitespace-only anonymous items. */
+  display: flex;
+  flex-direction: column;
+}
+
+/* The menu moves to body when shown. While parked in an opaque widget it
+   must not contribute a fixed-position rect to a cross-section selection. */
+.page-section-widget-frame .rich-text-toolbar {
+  display: none;
+}
+
 .rich-text-section.read-only .rich-text-content {
   cursor: default;
 }

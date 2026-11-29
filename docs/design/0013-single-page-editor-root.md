@@ -2,6 +2,13 @@
 
 Status: proposed (2026-11-29)
 
+The opt-in prototype exercises the editor and widget boundaries without
+opening a new collaboration fragment. Live pages retain their existing flow
+fragments until there is a migration and mixed-client compatibility plan.
+The prototype retains the current section arrangement screen and commands.
+Moving a widget can recreate its editor in this prototype, so focus and local
+undo state are not guaranteed across section moves.
+
 ## Context
 
 Page text and headings already share one ProseMirror document per flow run.
@@ -97,8 +104,8 @@ Relevant behavior is specified by `FR-DOC`, `FR-SECTION`, `FR-CHECK`,
   selection handles, and bubble menu behavior.
 - `web/src/lib/editor/virtualSections.ts` — text/heading section serialization
   used by the page root.
-- `web/src/lib/models/pageFlow.ts` — flow-run grouping that the page root
-  replaces with document order.
+- `web/src/lib/models/pageFlow.ts` — existing flow-run grouping retained for
+  live pages during the prototype.
 - `web/src/App.svelte` — section commands and access checks the page root must
   reuse.
 - `web/src/lib/components/page/ChecklistBlock.svelte`,

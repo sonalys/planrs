@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import { documentId, newColumnId, trySectionId } from '@/lib/models/ids'
@@ -48,7 +54,7 @@ describe('PageSections command menu binding', () => {
     renderHarness(2)
     expect(screen.getByTestId('index')).toHaveTextContent('2')
 
-    const input = screen.getByLabelText('New section')
+    const input = await waitFor(() => screen.getByLabelText('New section'))
     await fireEvent.input(input, { target: { value: '/' } })
     expect(screen.getByTestId('index')).toHaveTextContent('0')
 
@@ -67,7 +73,7 @@ describe('PageSections command menu binding', () => {
     expect(onToggleArrange).toHaveBeenCalledOnce()
   })
 
-  it('renders an empty draft for a view without a source', () => {
+  it('renders an empty draft for a view without a source', async () => {
     renderHarness(0, {
       sections: [
         {
@@ -81,13 +87,15 @@ describe('PageSections command menu binding', () => {
       newSectionAfterKey: null,
     })
 
-    expect(
-      screen.getByRole('button', { name: 'Link a view source' }),
-    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Link a view source' }),
+      ).toBeInTheDocument(),
+    )
     expect(document.querySelector('.checklist')).toBeNull()
   })
 
-  it('renders a linked view without a kind as a checklist view', () => {
+  it('renders a linked view without a kind as a checklist view', async () => {
     renderHarness(0, {
       sections: [
         {
@@ -104,9 +112,11 @@ describe('PageSections command menu binding', () => {
     expect(
       screen.queryByRole('button', { name: 'Link a view source' }),
     ).not.toBeInTheDocument()
-    expect(
-      screen.getByText(/uses an older checklist format/),
-    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.getByText(/uses an older checklist format/),
+      ).toBeInTheDocument(),
+    )
   })
 
   it('discards an unlinked view draft on backspace', async () => {
@@ -126,7 +136,9 @@ describe('PageSections command menu binding', () => {
     })
 
     await fireEvent.keyDown(
-      screen.getByRole('button', { name: 'Link a view source' }),
+      await waitFor(() =>
+        screen.getByRole('button', { name: 'Link a view source' }),
+      ),
       { key: 'Backspace' },
     )
 
@@ -160,17 +172,20 @@ describe('PageSections command menu binding', () => {
       onActivateTable,
     })
 
-    const content = document.querySelector<HTMLElement>(
-      `[data-page-section="${second}"] .page-block-content`,
-    )
-    if (!content) throw new Error('table content missing')
+    const content = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>(
+        `[data-page-section="${second}"] .page-block-content`,
+      )
+      if (!element) throw new Error('table content missing')
+      return element
+    })
     await fireEvent.pointerDown(content)
 
     expect(onActivateTable).toHaveBeenCalledWith(second)
   })
 
   // FR-TABLE-002
-  it('shows row drag feedback only in the table that owns the drag', () => {
+  it('shows row drag feedback only in the table that owns the drag', async () => {
     const first = trySectionId(
       '0190a000-0000-7000-8000-000000000613',
     ) as PageSectionEntry['id']
@@ -195,17 +210,20 @@ describe('PageSections command menu binding', () => {
       tableRowDrop: { rowRef: target, after: true },
     })
 
-    const sections = document.querySelectorAll<HTMLElement>(
-      'section[data-page-section]',
-    )
-    expect(sections).toHaveLength(2)
+    const sections = await waitFor(() => {
+      const found = document.querySelectorAll<HTMLElement>(
+        'section[data-page-section]',
+      )
+      expect(found).toHaveLength(2)
+      return found
+    })
     expect(sections[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
     expect(sections[0]?.querySelector('tr.dragging')).not.toBeNull()
     expect(sections[1]?.querySelector('.table-drop-placeholder')).toBeNull()
     expect(sections[1]?.querySelector('tr.dragging')).toBeNull()
   })
 
-  it('renders a linked table view from its own source', () => {
+  it('renders a linked table view from its own source', async () => {
     renderHarness(0, {
       sections: [
         {
@@ -222,6 +240,8 @@ describe('PageSections command menu binding', () => {
       newSectionAfterKey: null,
     })
 
-    expect(screen.getByText('Loading linked table…')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByText('Loading linked table…')).toBeInTheDocument(),
+    )
   })
 })

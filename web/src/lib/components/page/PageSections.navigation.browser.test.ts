@@ -97,6 +97,7 @@ function caretPosition(): CaretPosition {
 }
 
 describe('PageSections arrow navigation', () => {
+  // FR-EDITOR-007, FR-EDITOR-009
   it('moves one section per arrow press and keeps the caret column', async () => {
     render(PageSectionsHarness, {
       sections,
@@ -105,11 +106,12 @@ describe('PageSections arrow navigation', () => {
       checklistSupported: true,
     })
 
+    // One page root holds every section; the checklist is an opaque widget.
     const flows = await waitFor(() => {
       const editors = [
         ...document.querySelectorAll<HTMLElement>('[data-flow-editor]'),
       ]
-      if (editors.length !== 2) throw new Error('flow editors missing')
+      if (editors.length !== 1) throw new Error('flow editors missing')
       return editors
     })
     await waitFor(() => {
@@ -219,7 +221,7 @@ describe('PageSections arrow navigation', () => {
       const editors = [
         ...document.querySelectorAll<HTMLElement>('[data-flow-editor]'),
       ]
-      if (editors.length !== 2) throw new Error('flow editors missing')
+      if (editors.length !== 1) throw new Error('flow editors missing')
       return editors
     })
     await waitFor(() =>
@@ -236,10 +238,9 @@ describe('PageSections arrow navigation', () => {
     if (!flow || !lastSection || !checklistBlock) {
       throw new Error('boundary missing')
     }
-    const flowRect = flow.getBoundingClientRect()
     const lastRect = lastSection.getBoundingClientRect()
     const checklistRect = checklistBlock.getBoundingClientRect()
-    expect(checklistRect.top).toBeGreaterThan(flowRect.bottom)
+    expect(checklistRect.top).toBeGreaterThan(lastRect.bottom)
 
     const x = lastRect.left + 40
     // Blank space below the last heading but still inside the flow editor.
@@ -247,7 +248,7 @@ describe('PageSections arrow navigation', () => {
     await userEvent.pointer([
       {
         target: document.body,
-        coords: { x, y: flowRect.bottom - 1 },
+        coords: { x, y: lastRect.bottom - 1 },
         keys: '[MouseLeft>]',
       },
     ])
@@ -261,7 +262,7 @@ describe('PageSections arrow navigation', () => {
     await userEvent.pointer([
       {
         target: document.body,
-        coords: { x, y: (flowRect.bottom + checklistRect.top) / 2 },
+        coords: { x, y: (lastRect.bottom + checklistRect.top) / 2 },
         keys: '[MouseLeft]',
       },
     ])

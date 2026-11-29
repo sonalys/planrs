@@ -16,10 +16,11 @@
   import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
   import { GapCursor } from '@tiptap/pm/gapcursor'
-  import type {
-    Node as ProseMirrorNode,
-    ResolvedPos,
-    Slice,
+  import {
+    Fragment,
+    type Node as ProseMirrorNode,
+    type ResolvedPos,
+    type Slice,
   } from '@tiptap/pm/model'
   import {
     type EditorState,
@@ -81,12 +82,15 @@
     type FlowSectionInput,
     FlowSectionNode,
     flowDocumentJSON,
+    flowStructureUpdate,
+    SectionWidgetNode,
     type SerializedFlowSection,
     sectionAt,
     sectionIdAt,
     sectionRange,
     serializeFlowSections,
   } from '@/lib/editor/virtualSections'
+  import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
 import { isDocumentId, isUserId } from '@/lib/models/ids'
   import {
@@ -925,6 +929,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     flowSections?: FlowSectionInput[] | null
     /** Bumped by the app when an undo made the section list authoritative. */
     flowRevision?: number
+    /**
+     * Page chrome for opaque sections. The page root mounts the page's own
+     * Svelte block, drop slot, and new-section draft inside the NodeViews, so
+     * one editable root keeps the existing controls without mirroring their
+     * content into the document.
+     */
+    sectionContext?: PageSectionHostContext | null
     onreferenceschange?: (
       references: ReferenceSelection[],
       sectionId?: string,
@@ -984,6 +995,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     referenceValues = {},
     flowSections = null,
     flowRevision = 0,
+    sectionContext = null,
     onreferenceschange,
     onEnterAtEnd,
     onEnter,
@@ -1266,6 +1278,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   }
 
   /** The ProseMirror positions covered by the part of a DOM range in this view. */
+  function ownsDOMPosition(node: globalThis.Node, viewDOM: HTMLElement): boolean {
+    const element = node instanceof Element ? node : node.parentElement
+    return element?.closest('.rich-text-content') === viewDOM
+  }
+
   function rangePositions(
     view: EditorView,
     range: Range,
@@ -1309,8 +1326,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (!selection || selection.rangeCount === 0) return
     const range = selection.getRangeAt(0)
     if (
-      !view.dom.contains(range.startContainer) ||
-      !view.dom.contains(range.endContainer)
+      !ownsDOMPosition(range.startContainer, view.dom) ||
+      !ownsDOMPosition(range.endContainer, view.dom)
     ) {
       return
     }
@@ -1325,7 +1342,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       }
       view.dispatch(
         view.state.tr.setSelection(
-          TextSelection.create(view.state.doc, from, to),
+          TextSelection.between(view.state.doc.resolve(from), view.state.doc.resolve(to)),
         ),
       )
     } catch {
@@ -1569,6 +1586,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       const other = right[index]
       if (other === undefined) return false
       if (other.id !== section.id || other.type !== section.type) return false
+      if (section.type === 'widget') {
+        // An opaque section carries no content in this document; only its
+        // identity and kind are part of the page.
+        return (other.widget ?? null) === (section.widget ?? null)
+      }
       if ((other.level ?? 2) !== (section.level ?? 2)) return false
       if (section.type === 'heading') {
         return (other.value ?? '').trim() === (section.value ?? '').trim()
@@ -1593,7 +1615,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     return left.every(
       (section, index) =>
         right[index]?.id === section.id &&
-        right[index]?.type === section.type,
+        right[index]?.type === section.type &&
+        right[index]?.widget === section.widget,
     )
   }
 
@@ -1619,6 +1642,48 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     reportReferences()
   }
 
+  function updatePageStructure(sections: FlowSectionInput[]): void {
+    if (!editor) return
+    const { state, view } = editor
+    const next = state.schema.nodeFromJSON(
+      flowDocumentJSON(sections, flowContentExtensions()),
+    )
+    const nodes: ProseMirrorNode[] = []
+    next.forEach((node) => {
+      nodes.push(node)
+    })
+    let from = 0
+    let first = 0
+    let last = nodes.length
+    let to = state.doc.content.size
+    let lastOld = state.doc.childCount
+    while (first < last && first < lastOld) {
+      const node = nodes[first]
+      if (!node || !state.doc.child(first).eq(node)) break
+      from += node.nodeSize
+      first += 1
+    }
+    while (first < last && first < lastOld) {
+      const node = nodes[last - 1]
+      if (!node || !state.doc.child(lastOld - 1).eq(node)) break
+      last -= 1
+      lastOld -= 1
+      to -= node.nodeSize
+    }
+    syncing = true
+    try {
+      view.dispatch(
+        state.tr.replaceWith(from, to, Fragment.from(nodes.slice(first, last)))
+          .setMeta(flowStructureUpdate, true)
+          .setMeta('addToHistory', false),
+      )
+    } finally {
+      syncing = false
+    }
+    lastFlowSignature = JSON.stringify(currentFlowSections())
+    reportReferences()
+  }
+
   /**
    * Delete virtual sections the app removed, keeping the caret where it is.
    * The whole document is not rebuilt, so an undo or a discarded empty draft
@@ -1630,12 +1695,20 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (!editor || prune.size === 0) return false
     const ranges: Array<{ from: number; to: number }> = []
     editor.state.doc.forEach((section, offset) => {
-      if (section.type.name !== 'flowSection') return
-      if (!prune.has(String(section.attrs.id ?? ''))) return
+      const id = String(section.attrs.id ?? '')
+      if (!prune.has(id)) return
+      if (
+        section.type.name !== 'flowSection' &&
+        section.type.name !== 'sectionWidget'
+      ) {
+        return
+      }
       ranges.push({ from: offset, to: offset + section.nodeSize })
     })
     if (ranges.length === 0) return false
-    const transaction = editor.state.tr.setMeta('addToHistory', false)
+    const transaction = editor.state.tr
+      .setMeta('addToHistory', false)
+      .setMeta(flowStructureUpdate, true)
     for (const range of ranges.reverse()) {
       transaction.delete(range.from, range.to)
     }
@@ -1654,7 +1727,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   ): { from: number; to: number } | null {
     if (!editor) return null
     const range = sectionRange(editor.state.doc, id)
-    if (!range) return null
+    if (!range || range.atom) return null
     try {
       const start = Selection.findFrom(
         editor.state.doc.resolve(range.from + 1),
@@ -1699,11 +1772,25 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
     const ids: string[] = []
     view.state.doc.forEach((node) => {
-      if (node.type.name === 'flowSection') ids.push(String(node.attrs.id))
+      if (
+        node.type.name === 'flowSection' ||
+        node.type.name === 'sectionWidget'
+      ) {
+        ids.push(String(node.attrs.id))
+      }
     })
     const index = ids.indexOf(currentId)
     const siblingId = ids[index + direction]
     if (!siblingId) return false
+    if (sectionRange(view.state.doc, siblingId)?.atom) {
+      // An opaque section owns its own editable widgets. Move the caret into
+      // the page block through the app instead of a ProseMirror selection.
+      onNavigateSection?.(
+        direction > 0 ? 'next' : 'previous',
+        currentId,
+      )
+      return true
+    }
     const sibling = sectionTextRange(siblingId)
     if (!sibling) return false
     const anchor = view.coordsAtPos(
@@ -1748,7 +1835,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           range.startContainer,
           range.startOffset,
         )
-        if (doc.resolve(caret).depth > 0) {
+        if (doc.resolve(caret).parent.inlineContent) {
           view.focus()
           view.dispatch(
             view.state.tr
@@ -2001,16 +2088,15 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
    * selections and keep ProseMirror's own rect for selections inside here.
    */
   function crossEditorSelectionRect(): DOMRect | null {
-    if (!editorElement) return null
+    const viewDOM = editor?.view.dom
+    if (!viewDOM) return null
     const selection = window.getSelection()
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
       return null
     }
     const range = selection.getRangeAt(0)
-    const inEditor = (node: Range['startContainer']): boolean =>
-      editorElement?.contains(node) ?? false
-    const startInside = inEditor(range.startContainer)
-    const endInside = inEditor(range.endContainer)
+    const startInside = ownsDOMPosition(range.startContainer, viewDOM)
+    const endInside = ownsDOMPosition(range.endContainer, viewDOM)
     if (startInside === endInside) return null
     const rect = range.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0) return null
@@ -2474,7 +2560,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   function trackFlowSectionFocus(current: Editor): void {
     if (!flowMode) return
     const id = current.state.selection.empty
-      ? sectionIdAt(current.state.doc, current.state.selection.from)
+      ? (() => {
+          const at = sectionAt(
+            current.state.doc,
+            current.state.selection.from,
+          )
+          // An opaque section cannot hold a caret in this document.
+          return at && at.kind !== 'widget' ? at.id : null
+        })()
       : null
     const previous = lastSelectionSection
     lastSelectionSection = id
@@ -2665,7 +2758,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           trailingNode: false,
           ...(collaboration ? { undoRedo: false } : {}),
         }),
-        ...(flowMode ? [FlowSectionNode] : []),
+        ...(flowMode ? [FlowSectionNode.configure({ context: sectionContext })] : []),
+        ...(sectionContext
+          ? [SectionWidgetNode.configure({ context: sectionContext })]
+          : []),
         HardBreakFill,
         DocumentReference,
         UserMention,
@@ -2749,6 +2845,40 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
           : normalizeRichText(value),
       editorProps: {
+        /**
+         * Opaque sections host their own editors. A caret inside one is not a
+         * position in this document, so keep this editor's selection instead of
+         * letting ProseMirror map it to the atom and overwrite the nested
+         * editor's caret (or its focus) with a node selection.
+         */
+        adjustSelectionFromDOM: (view, selection) => {
+          if (!sectionContext || selection.$from.doc !== view.state.doc) {
+            return selection
+          }
+          const domSelection = window.getSelection()
+          if (!domSelection || domSelection.rangeCount === 0) {
+            return selection
+          }
+          const range = domSelection.getRangeAt(0)
+          const insideOpaqueEditor = (
+            node: globalThis.Node | null,
+          ): boolean => {
+            const element =
+              node instanceof Element ? node : (node?.parentElement ?? null)
+            const editorElement = element?.closest('.rich-text-content')
+            if (!editorElement || editorElement === view.dom) return false
+            return (
+              editorElement.closest('[data-section-widget-frame]') !== null
+            )
+          }
+          if (
+            insideOpaqueEditor(range.startContainer) ||
+            insideOpaqueEditor(range.endContainer)
+          ) {
+            return view.state.selection
+          }
+          return selection
+        },
         handleClick: (view, position, event) => {
           if (!flowMode || !view.editable) return false
           const isValidGap = (
@@ -2888,6 +3018,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           return false
         },
         handleKeyDown: (view, event) => {
+          // A nested editor (checklist label, table cell) inside an opaque page
+          // section owns its keys. This outer view must not also interpret the
+          // event, or one ArrowDown would move twice.
+          const keyTarget = event.target
+          if (keyTarget instanceof Element) {
+            const owningEditor = keyTarget.closest('.rich-text-content')
+            if (owningEditor && owningEditor !== view.dom) return false
+          }
           if (commandUndo) {
             const undoShortcut =
               (event.metaKey || event.ctrlKey) &&
@@ -3149,6 +3287,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
                 range !== null && selection.from >= range.contentTo - 1
               if (
                 section &&
+                section.kind !== 'widget' &&
                 (section.kind === 'heading' || atSectionEnd)
               ) {
                 event.preventDefault()
@@ -3299,6 +3438,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       },
     })
     const openLink = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Element) || !editor || !ownsDOMPosition(target, editor.view.dom)) return
       // A click that ends a text-selection drag is not a navigation request.
       const currentSelection = window.getSelection()
       if (
@@ -3310,7 +3451,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         event.stopPropagation()
         return
       }
-      const target = event.target as HTMLElement | null
       const mention = target?.closest('[data-user-id]')
       if (
         mention &&
@@ -3380,6 +3520,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
     const editReference = (event: Event) => {
       if (!editor) return
+      if (!(event.target instanceof Element) || !ownsDOMPosition(event.target, editor.view.dom)) return
       const detail = (event as CustomEvent<{
         position: number
         clientX: number
@@ -3485,6 +3626,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       'selectionchange',
       repositionCrossEditorBubbleMenu,
     )
+    // The page bridge blocks ProseMirror's selection reader for a range that
+    // ends inside an opaque section. The floating toolbar still follows the
+    // whole DOM selection through this forwarded event.
+    document.addEventListener(
+      'planrs-bridge-selectionchange',
+      repositionCrossEditorBubbleMenu,
+    )
     window.addEventListener('blur', handleBubblePointerCancel)
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
@@ -3521,6 +3669,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       document.removeEventListener('selectionchange', syncNativeSelectionToView)
       document.removeEventListener(
         'selectionchange',
+        repositionCrossEditorBubbleMenu,
+      )
+      document.removeEventListener(
+        'planrs-bridge-selectionchange',
         repositionCrossEditorBubbleMenu,
       )
       window.removeEventListener('blur', handleBubblePointerCancel)
@@ -3568,6 +3720,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         pendingFlowValue = null
         return
       }
+      if (sectionContext && !sameFlowStructure(next, current)) {
+        pendingFlowValue = null
+        updatePageStructure(next)
+        return
+      }
       if (collaboration) {
         // Values arrive through the Yjs fragment. Only App-driven structural
         // additions/reorders are written back into the fragment. Before the
@@ -3590,7 +3747,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             extra
               .filter(
                 (section) =>
-                  allowFlowPrune || flowSectionValueEmpty(section),
+                  allowFlowPrune ||
+                  (section.type !== 'widget' &&
+                    flowSectionValueEmpty(section)),
               )
               .map((section) => section.id),
           )

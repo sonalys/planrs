@@ -3,22 +3,33 @@ import { mergeAttributes, Node } from '@tiptap/core'
 import { generateJSON } from '@tiptap/html'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { mount, unmount } from 'svelte'
+import PageSectionHost from '@/lib/components/page/PageSectionHost.svelte'
+import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
 
-type FlowSectionKind = 'text' | 'heading'
+type FlowSectionKind = 'text' | 'heading' | 'widget'
+
+/** Opaque page section kinds rendered as atom nodes in the page document. */
+type WidgetSectionKind = 'checklist' | 'table' | 'view'
+
+export const flowStructureUpdate = new PluginKey('flowStructureUpdate')
 
 export interface FlowSectionInput {
   id: string
   type: FlowSectionKind
-  value: string
+  value?: string
   level?: number
+  /** Present when `type` is `widget`; names the opaque Svelte block. */
+  widget?: WidgetSectionKind
 }
 
 export interface SerializedFlowSection {
   id: string
   type: FlowSectionKind
-  /** Text sections use HTML; heading sections use plain text. */
+  /** Text sections use HTML; heading sections use plain text; widgets use ''. */
   value: string
   level?: number
+  widget?: WidgetSectionKind
 }
 
 /**
@@ -26,7 +37,46 @@ export interface SerializedFlowSection {
  * root); the section node supplies the per-section DOM identity that focus,
  * TOC, drag, and persistence still expect.
  */
-export const FlowSectionNode = Node.create({
+export interface SectionChromeOptions {
+  context: PageSectionHostContext | null
+}
+
+interface SectionHostMount {
+  dom: HTMLDivElement
+  destroy: () => void
+}
+
+/**
+ * Mount one page-chrome host inside a NodeView. The mounted component renders a
+ * snippet owned by `PageSections`, so the DOM stays exactly what the page
+ * rendered before the single-root editor existed while the editor treats it as
+ * non-editable decoration.
+ */
+function mountSectionHost(
+  context: PageSectionHostContext | null,
+  sectionId: string,
+  role: 'widget' | 'dropzone' | 'draft',
+): SectionHostMount | null {
+  if (!context) return null
+  const dom = document.createElement('div')
+  dom.className = `page-section-${role}-host`
+  // The editor's widget frame is already non-editable; adding
+  // contenteditable=false here would block one browser selection from crossing
+  // into the nested checklist or table editor when the bridge opens.
+  dom.dataset.sectionHost = role
+  const instance = mount(PageSectionHost, {
+    target: dom,
+    props: { ctx: context, sectionId, role },
+  })
+  return {
+    dom,
+    destroy: () => {
+      void unmount(instance)
+    },
+  }
+}
+
+export const FlowSectionNode = Node.create<SectionChromeOptions>({
   name: 'flowSection',
   group: 'block',
   content:
@@ -84,7 +134,11 @@ export const FlowSectionNode = Node.create({
       ],
     ]
   },
+  addOptions() {
+    return { context: null }
+  },
   addNodeView() {
+    const context = this.options.context
     return ({ node, editor, getPos }) => {
       let current = node
       const dom = document.createElement('section')
@@ -92,6 +146,16 @@ export const FlowSectionNode = Node.create({
       contentWrapper.className = 'page-block-content'
       const editorWrapper = document.createElement('div')
       const contentDOM = document.createElement('div')
+      const dropzoneHost = mountSectionHost(
+        context,
+        String(node.attrs.id ?? ''),
+        'dropzone',
+      )
+      const draftHost = mountSectionHost(
+        context,
+        String(node.attrs.id ?? ''),
+        'draft',
+      )
       const menu = document.createElement('div')
       menu.className = 'heading-level-menu'
       menu.contentEditable = 'false'
@@ -124,7 +188,9 @@ export const FlowSectionNode = Node.create({
       menu.append(trigger, options)
       editorWrapper.append(contentDOM, menu)
       contentWrapper.append(editorWrapper)
+      if (dropzoneHost) dom.append(dropzoneHost.dom)
       dom.append(contentWrapper)
+      if (draftHost) dom.append(draftHost.dom)
 
       const setLevel = (level: number): void => {
         const position = getPos?.()
@@ -185,20 +251,39 @@ export const FlowSectionNode = Node.create({
       return {
         dom,
         contentDOM,
+        stopEvent: (event) =>
+          event.target instanceof globalThis.Node &&
+          (dropzoneHost?.dom.contains(event.target) === true ||
+            draftHost?.dom.contains(event.target) === true),
+        ignoreMutation: (mutation) =>
+          mutation.type !== 'selection' &&
+          (dropzoneHost?.dom.contains(mutation.target) === true ||
+            draftHost?.dom.contains(mutation.target) === true),
         update: (next) => {
           if (next.type !== current.type) return false
+          if (next.attrs.id !== current.attrs.id) return false
           render(next)
           return true
+        },
+        destroy: () => {
+          dropzoneHost?.destroy()
+          draftHost?.destroy()
         },
       }
     }
   },
   addProseMirrorPlugins() {
     const key = new PluginKey('flowSectionGuard')
+    // Any top-level page section node, text or opaque widget, must survive
+    // keyboard edits: each one is also a page_sections entry. Remote Yjs
+    // updates and programmatic content swaps bypass this guard.
     const ids = (doc: ProseMirrorNode): string[] => {
       const result: string[] = []
       doc.forEach((section) => {
-        if (section.type.name === 'flowSection') {
+        if (
+          section.type.name === 'flowSection' ||
+          section.type.name === 'sectionWidget'
+        ) {
           result.push(String(section.attrs.id ?? ''))
         }
       })
@@ -209,11 +294,10 @@ export const FlowSectionNode = Node.create({
         key,
         filterTransaction: (transaction) => {
           if (!transaction.docChanged) return true
-          // Keyboard edits and cut must not delete a virtual section node:
-          // every flow section is also a page_sections entry. Remote Yjs
-          // updates and programmatic content swaps bypass this guard.
           const uiEvent = transaction.getMeta('uiEvent')
-          if (typeof uiEvent !== 'string') return true
+          if (this.options.context) {
+            if (transaction.getMeta(flowStructureUpdate)) return true
+          } else if (typeof uiEvent !== 'string') return true
           const before = ids(transaction.before)
           const after = ids(transaction.doc)
           return (
@@ -223,6 +307,82 @@ export const FlowSectionNode = Node.create({
         },
       }),
     ]
+  },
+})
+
+/**
+ * Opaque page section: checklist, table, or view.
+ *
+ * The node stores only the page section identity and kind. Its NodeView mounts
+ * the page-owned block, which keeps its own content, CRDT documents, controls,
+ * and access checks. The page document never sees that content and never
+ * mirrors its updates.
+ */
+export const SectionWidgetNode = Node.create<SectionChromeOptions>({
+  name: 'sectionWidget',
+  group: 'block',
+  atom: true,
+  selectable: false,
+  draggable: false,
+  isolating: true,
+  addOptions() {
+    return { context: null }
+  },
+  addAttributes() {
+    return {
+      id: { default: null },
+      kind: { default: 'checklist' },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'section[data-section-widget]' }]
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const id = String(node.attrs.id ?? '')
+    const kind = String(node.attrs.kind ?? 'checklist')
+    return [
+      'section',
+      mergeAttributes(HTMLAttributes, {
+        class: 'block page-block page-section-widget',
+        'data-section-widget': kind,
+        'data-section-id': id,
+        'data-page-section': id,
+        'data-focus-key': id,
+      }),
+    ]
+  },
+  addNodeView() {
+    const context = this.options.context
+    return ({ node }) => {
+      let current = node
+      const sectionId = String(node.attrs.id ?? '')
+      const dom = document.createElement('div')
+      dom.className = 'page-section-widget-frame'
+      dom.dataset.sectionWidgetFrame = sectionId
+      dom.contentEditable = 'false'
+      const dropzoneHost = mountSectionHost(context, sectionId, 'dropzone')
+      const widgetHost = mountSectionHost(context, sectionId, 'widget')
+      const draftHost = mountSectionHost(context, sectionId, 'draft')
+      if (dropzoneHost) dom.append(dropzoneHost.dom)
+      if (widgetHost) dom.append(widgetHost.dom)
+      if (draftHost) dom.append(draftHost.dom)
+      return {
+        dom,
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+        update: (next) => {
+          if (next.type !== current.type) return false
+          if (String(next.attrs.id ?? '') !== sectionId) return false
+          current = next
+          return true
+        },
+        destroy: () => {
+          dropzoneHost?.destroy()
+          widgetHost?.destroy()
+          draftHost?.destroy()
+        },
+      }
+    }
   },
 })
 
@@ -248,6 +408,15 @@ export function flowDocumentJSON(
   return {
     type: 'doc',
     content: sections.map((section) => {
+      if (section.type === 'widget') {
+        return {
+          type: 'sectionWidget',
+          attrs: {
+            id: section.id,
+            kind: section.widget ?? 'checklist',
+          },
+        }
+      }
       if (section.type === 'heading') {
         return {
           type: 'flowSection',
@@ -260,7 +429,7 @@ export function flowDocumentJSON(
             {
               type: 'heading',
               attrs: { level: section.level ?? 2 },
-              ...(section.value.trim() === ''
+              ...((section.value ?? '').trim() === ''
                 ? {}
                 : {
                     content: [{ type: 'text', text: section.value }],
@@ -272,7 +441,7 @@ export function flowDocumentJSON(
       return {
         type: 'flowSection',
         attrs: { id: section.id, kind: 'text', level: null },
-        content: textSectionContent(section.value, extensions),
+        content: textSectionContent(section.value ?? '', extensions),
       }
     }),
   }
@@ -296,6 +465,19 @@ export function serializeFlowSections(
   const serializer = DOMSerializer.fromSchema(doc.type.schema)
   const sections: SerializedFlowSection[] = []
   doc.forEach((section) => {
+    if (section.type.name === 'sectionWidget') {
+      const id = String(section.attrs.id ?? '')
+      if (id === '') return
+      const kind = section.attrs.kind
+      sections.push({
+        id,
+        type: 'widget',
+        value: '',
+        widget:
+          kind === 'table' ? 'table' : kind === 'view' ? 'view' : 'checklist',
+      })
+      return
+    }
     if (section.type.name !== 'flowSection') return
     const id = String(section.attrs.id ?? '')
     if (id === '') return
@@ -336,6 +518,12 @@ export function sectionAt(
 ): FlowSectionAt | null {
   let found: FlowSectionAt | null = null
   doc.forEach((section, offset) => {
+    if (section.type.name === 'sectionWidget') {
+      if (offset <= position) {
+        found = { id: String(section.attrs.id ?? ''), kind: 'widget' }
+      }
+      return
+    }
     if (section.type.name !== 'flowSection') return
     if (offset <= position) {
       found = {
@@ -356,6 +544,8 @@ export interface SectionRange {
   contentFrom: number
   /** Last selectable position inside the section. */
   contentTo: number
+  /** Opaque atom section: it has no editable content of its own. */
+  atom: boolean
 }
 
 /** Locate a section node by id. */
@@ -366,13 +556,15 @@ export function sectionRange(
   let found: SectionRange | null = null
   doc.forEach((section, offset) => {
     if (found) return
-    if (section.type.name !== 'flowSection') return
+    const isWidget = section.type.name === 'sectionWidget'
+    if (!isWidget && section.type.name !== 'flowSection') return
     if (String(section.attrs.id ?? '') !== id) return
     found = {
       from: offset,
       to: offset + section.nodeSize,
-      contentFrom: offset + 1,
-      contentTo: offset + section.nodeSize - 1,
+      contentFrom: isWidget ? offset : offset + 1,
+      contentTo: isWidget ? offset + 1 : offset + section.nodeSize - 1,
+      atom: isWidget,
     }
   })
   return found

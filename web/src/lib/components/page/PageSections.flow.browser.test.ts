@@ -1,8 +1,10 @@
 import { render, waitFor } from '@testing-library/svelte'
+import type { Editor } from '@tiptap/core'
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
-import { trySectionId } from '@/lib/models/ids'
+import type { ChecklistItemState } from '@/lib/models/checklist'
+import { documentId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
@@ -152,6 +154,7 @@ describe('PageSections flow run', () => {
       return element
     })
     expect(editor).toHaveAttribute('contenteditable', 'false')
+    window.getSelection()?.removeAllRanges()
     const first = editor.querySelector<HTMLElement>(
       '[data-section-id="0190a000-0000-7000-8000-000000000201"]',
     )
@@ -201,12 +204,17 @@ describe('PageSections flow run', () => {
     expect(copied).toContain('Neighbor heading text')
   })
 
+  // FR-SECTION-005
   it('falls back to per-section editors while rearranging', async () => {
-    render(PageSectionsHarness, {
+    const props = {
       sections: [textA, heading, textB],
       newSectionAfterKey: null,
-      pageReorderMode: true,
-    })
+    }
+    const { rerender } = render(PageSectionsHarness, props)
+    await waitFor(() =>
+      expect(document.querySelector('[data-flow-editor]')).not.toBeNull(),
+    )
+    await rerender({ ...props, pageReorderMode: true })
 
     await waitFor(() =>
       expect(
@@ -216,27 +224,113 @@ describe('PageSections flow run', () => {
     expect(document.querySelector('[data-flow-editor]')).toBeNull()
   })
 
-  it('splits flow runs around a checklist section', async () => {
+  it('keeps separate text runs in the default renderer', async () => {
+    const checklistId = trySectionId('0190a000-0000-7000-8000-000000000204')
+    if (!checklistId) throw new Error('Invalid fixture ID')
+    const { container } = render(PageSectionsHarness, {
+      sections: [textA, { id: checklistId, type: 'checklist' }, textB],
+      newSectionAfterKey: null,
+      singlePageRoot: false,
+    })
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-flow-editor]')).toHaveLength(2)
+    })
+    const checklist = container.querySelector(
+      `[data-page-section="${checklistId}"]`,
+    )
+    expect(checklist).not.toBeNull()
+    expect(checklist?.closest('[data-flow-editor]')).toBeNull()
+  })
+
+  // FR-SECTION-002, FR-SECTION-003
+  it('renders a reactive checklist without putting its content in the page document', async () => {
     const checklist: PageSectionEntry = {
       id: trySectionId(
         '0190a000-0000-7000-8000-000000000204',
       ) as PageSectionEntry['id'],
       type: 'checklist',
     }
-    render(PageSectionsHarness, {
-      sections: [textA, checklist, textB],
+    const item: ChecklistItemState = {
+      key: 'checklist:0',
+      index: 0,
+      targetId: documentId(referenceId),
+      mapping: { label: 'title', done: 'done' },
+      values: {},
+      labelIsProperty: false,
+      label: '<p>Original checklist label</p>',
+      done: false,
+      loaded: true,
+      status: 'live',
+    }
+    const props = {
+      sections: [textA, checklist, heading, textB],
       newSectionAfterKey: null,
-    })
+      checklistSupported: true,
+      checklistItems: [item],
+    }
+    const { container, rerender } = render(PageSectionsHarness, props)
 
     await waitFor(() =>
-      expect(document.querySelectorAll('[data-flow-editor]')).toHaveLength(2),
+      expect(document.querySelectorAll('[data-flow-editor]')).toHaveLength(1),
     )
-    expect(document.querySelectorAll('.rich-text-content')).toHaveLength(2)
+    const root = container.querySelector<HTMLElement & { editor: Editor }>(
+      '[data-flow-editor]',
+    )
+    if (!root) throw new Error('Page editor missing')
+    const widget = root.querySelector(`[data-page-section="${checklist.id}"]`)
+    expect(widget?.closest('[data-section-widget-frame]')).toHaveAttribute(
+      'contenteditable',
+      'false',
+    )
     expect(
-      document.querySelector(
-        '[data-page-section="0190a000-0000-7000-8000-000000000204"]',
+      [...root.querySelectorAll('[data-page-section]')].map((section) =>
+        section.getAttribute('data-page-section'),
       ),
-    ).not.toBeNull()
+    ).toEqual(props.sections.map((section) => section.id))
+    await waitFor(() =>
+      expect(widget?.querySelector('.rich-text-content')).toHaveTextContent(
+        'Original checklist label',
+      ),
+    )
+    const before = root.editor.state.doc
+    expect(before.child(1).toJSON()).toEqual({
+      type: 'sectionWidget',
+      attrs: { id: checklist.id, kind: 'checklist' },
+    })
+
+    await rerender({
+      ...props,
+      checklistItems: [{ ...item, label: '<p>Updated checklist label</p>' }],
+    })
+    await waitFor(() =>
+      expect(widget?.querySelector('.rich-text-content')).toHaveTextContent(
+        'Updated checklist label',
+      ),
+    )
+    expect(root.editor.state.doc).toBe(before)
+
+    root.editor.view.focus()
+    await rerender({
+      ...props,
+      sections: [
+        textA,
+        checklist,
+        emptyText,
+        heading,
+        { ...textB, value: '<p>Updated tail</p>' },
+      ],
+    })
+    await waitFor(() =>
+      expect(
+        root.querySelector(`[data-page-section="${emptyText.id}"]`),
+      ).not.toBeNull(),
+    )
+    expect(root.querySelector(`[data-page-section="${checklist.id}"]`)).toBe(
+      widget,
+    )
+    expect(
+      root.querySelector(`[data-page-section="${textB.id}"]`),
+    ).toHaveTextContent('Updated tail')
   })
 
   // FR-EDITOR-001
