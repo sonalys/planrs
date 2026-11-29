@@ -2245,8 +2245,21 @@ tr.property-editing td {
 }
 
 .page-block.view-block {
-  box-shadow: inset 2px 0 0 var(--accent);
+  padding-left: 12px;
   border-radius: 2px;
+}
+
+/* Match the rich-text blockquote bar: rounded, inset from the block edges,
+   with padding between the bar and the view content. */
+.page-block.view-block::before {
+  content: "";
+  position: absolute;
+  top: 0.2em;
+  bottom: 0.2em;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 .view-source-draft {
