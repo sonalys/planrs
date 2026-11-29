@@ -169,6 +169,7 @@
     caretPublishingAllowed,
     installCaretActivationGuard,
   } from './lib/collab/caretActivation'
+  import { UpdateBatcher } from './lib/collab/updateBatcher'
   import {
     createDocumentAccessControl,
     documentMeta,
@@ -506,10 +507,7 @@
   let collabDoc = $state.raw<Y.Doc | null>(null)
   let collabAwareness = $state.raw<Awareness | null>(null)
   let collabUser = $state<{ id?: UserId; name: string; color: string } | null>(null)
-  let collabUpdateTarget: { socket: DocumentSocket; token: number } | null = null
-  let collabUpdateBuffer: Uint8Array[] = []
-  let collabUpdateTimer: ReturnType<typeof setTimeout> | null = null
-  const COLLAB_SEND_DELAY = 40
+  const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
   let awarenessUsers = $state<AwarenessPresence[]>([])
   let focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
   let remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
@@ -4209,21 +4207,7 @@
   }
 
   function flushCollabUpdates(): void {
-    if (collabUpdateTimer !== null) {
-      clearTimeout(collabUpdateTimer)
-      collabUpdateTimer = null
-    }
-    const target = collabUpdateTarget
-    const updates = collabUpdateBuffer
-    collabUpdateBuffer = []
-    if (!target || updates.length === 0) return
-    if (target.token !== connectToken || target.socket !== socket) return
-    try {
-      const merged = updates.length === 1 ? updates[0] : Y.mergeUpdates(updates)
-      target.socket.sendUpdate(merged)
-    } catch {
-      for (const update of updates) target.socket.sendUpdate(update)
-    }
+    for (const batcher of collabUpdateBatchers.values()) batcher.flush()
   }
 
   function queueCollabUpdate(
@@ -4231,17 +4215,25 @@
     pageSocket: DocumentSocket,
     token: number,
   ): void {
-    collabUpdateTarget = { socket: pageSocket, token }
-    collabUpdateBuffer.push(update)
-    if (collabUpdateTimer !== null) return
-    collabUpdateTimer = setTimeout(() => {
-      collabUpdateTimer = null
-      flushCollabUpdates()
-    }, COLLAB_SEND_DELAY)
+    let batcher = collabUpdateBatchers.get(pageSocket)
+    if (!batcher) {
+      batcher = new UpdateBatcher({
+        onFlush: (merged) => {
+          if (token !== connectToken || pageSocket !== socket) return
+          pageSocket.sendUpdate(merged)
+        },
+      })
+      collabUpdateBatchers.set(pageSocket, batcher)
+    }
+    batcher.push(update)
   }
 
   function destroyCollaboration(): void {
-    flushCollabUpdates()
+    for (const batcher of collabUpdateBatchers.values()) {
+      batcher.flush()
+      batcher.dispose()
+    }
+    collabUpdateBatchers.clear()
     const doc = collabDoc
     const awareness = collabAwareness
     if (doc) doc.destroy()
@@ -4263,6 +4255,9 @@
     const flush = () => flushCollabUpdates()
     window.addEventListener('pagehide', flush)
     window.addEventListener('beforeunload', flush)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flush()
+    })
 
     // The emoji picker is a lazy chunk. Warm it while idle so the first open
     // is instant and the service worker has it cached for offline use.
@@ -8827,6 +8822,10 @@
   }
 
   async function persistSection(id: string, html: string): Promise<void> {
+    // Live pages keep authored text in the page's Yjs fragments. Writing the
+    // whole block value here would turn each pause or blur into a
+    // last-writer-wins rewrite of the entire block.
+    if (collabDoc) return
     const value = isRichTextEmpty(html) ? '' : html
     const section = findPageSection(id)
     if (!section || section.value === value) return
@@ -8835,6 +8834,7 @@
 
   function scheduleSectionSave(id: string, html: string): void {
     sectionDrafts.value = { ...sectionDrafts.value, [id]: html }
+    if (collabDoc) return
     const timer = sectionSaveTimers.get(id)
     if (timer) clearTimeout(timer)
     sectionSaveTimers.set(
@@ -8880,6 +8880,10 @@
       sectionSaveTimers.delete(id)
     }
     if (isRichTextEmpty(html) && discardEmptyLastSection(id)) return
+    if (collabDoc) {
+      flushCollabUpdates()
+      return
+    }
     void persistSection(id, html)
   }
 
@@ -8887,6 +8891,7 @@
     id: string,
     value: string,
   ): Promise<void> {
+    if (collabDoc) return
     const section = findPageSection(id)
     if (!section || section.type !== 'heading') return
     if ((section.value ?? '') === value) return
@@ -8900,6 +8905,7 @@
 
   function scheduleHeadingSave(id: string, value: string): void {
     headingDrafts.value = { ...headingDrafts.value, [id]: value }
+    if (collabDoc) return
     const timer = sectionSaveTimers.get(id)
     if (timer) clearTimeout(timer)
     sectionSaveTimers.set(
@@ -8918,6 +8924,10 @@
       sectionSaveTimers.delete(id)
     }
     if (value.trim() === '' && discardEmptyLastSection(id)) return
+    if (collabDoc) {
+      flushCollabUpdates()
+      return
+    }
     persistHeadingSection(id, value)
   }
 
@@ -9010,7 +9020,11 @@
     const section = findPageSection(id)
     if (!section) return
     if (section.type === 'text' || section.type === 'heading') {
-      if ((section.value ?? '').trim() === '') {
+      const currentValue =
+        section.type === 'heading'
+          ? (headingDrafts.value[section.id] ?? section.value ?? '')
+          : (sectionDrafts.value[section.id] ?? section.value ?? '')
+      if (currentValue.trim() === '') {
         void removeSection(section)
         return
       }

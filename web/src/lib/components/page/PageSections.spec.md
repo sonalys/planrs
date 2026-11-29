@@ -33,9 +33,10 @@ the editor-side section nodes. Design: DR-0013.
 
 - **Page root** — the single ProseMirror document that renders the page's
   authored flow in the opt-in prototype.
-- **Block** — one opaque value in the page's ordered `page_blocks` array. Text,
-  heading, checklist, table, and view are all block values; the page layout
-  does not interpret a block's content.
+- **Block** — one entry in the page's ordered `page_blocks` summary. Text and
+  heading entries identify a fragment-backed section; checklist, table, and view
+  entries carry the opaque metadata for that widget. The page layout does not
+  interpret a block's authored content.
 - **Opaque widget** — a checklist, table, or view block. The page root stores
   only its identity and kind; the widget keeps its own content, editors,
   collaboration, and access checks.
@@ -82,6 +83,9 @@ the editor-side section nodes. Design: DR-0013.
   not unlink it.
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
+- **FR-SECTION-016** While a page is collaborative, a text or heading edit or
+  its editor losing focus shall update the page's CRDT content fragment and
+  shall not persist the edit by rewriting the block's whole value.
 
 ### Withdrawn requirements
 
@@ -132,3 +136,6 @@ the editor-side section nodes. Design: DR-0013.
   and grant copying.
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
+- `FR-SECTION-016` — `web/src/lib/collab/updateBatcher.test.ts` proves that a
+  keystroke burst becomes one merged fragment update; the live app types in a
+  collaborative text block and leaves it without a whole-block value rewrite.
