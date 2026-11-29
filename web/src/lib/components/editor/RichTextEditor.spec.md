@@ -57,6 +57,9 @@ arrangement spec for the surrounding page model.
   toolbar for a text selection, the system shall hide any other rich text
   editor's floating formatting toolbar on the same page, so at most one such
   toolbar is visible at a time.
+- **FR-EDITOR-005** When a user presses the pointer outside the editor that
+  owns the visible floating formatting toolbar and outside that toolbar, the
+  system shall hide the toolbar.
 
 ## Non-functional requirements
 
@@ -83,6 +86,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-004` — `ChecklistBlock.toolbar.browser.test.ts` selects text in two
   checklist labels while focus stays outside each editor and asserts at most one
   floating toolbar is attached to the page.
+- `FR-EDITOR-005` — `ChecklistBlock.toolbar.browser.test.ts` shows a label
+  toolbar, presses a control outside the checklist, and asserts no floating
+  toolbar remains attached to the page.
 
 ## Open questions
 

@@ -119,4 +119,26 @@ describe('ChecklistBlock rich text toolbar', () => {
     pointer('pointerup', document.body)
     await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
   })
+
+  // FR-EDITOR-005
+  it('closes the toolbar when the pointer presses outside it', async () => {
+    const { editors } = setup()
+    await waitFor(() => expect(editors()).toHaveLength(2))
+    const [first] = editors()
+    if (!first) throw new Error('missing editor')
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    outside.textContent = 'Elsewhere'
+    document.body.append(outside)
+
+    selectWithin(first)
+    pointer('pointerdown', first)
+    pointer('pointerup', document.body)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+
+    pointer('pointerdown', outside)
+    pointer('pointerup', outside)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
+    outside.remove()
+  })
 })
