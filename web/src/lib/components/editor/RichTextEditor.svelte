@@ -1029,9 +1029,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let rootElement = $state<HTMLDivElement | null>(null)
   let toolbarElement = $state<HTMLDivElement | null>(null)
   let editor: Editor | null = null
+  let bubbleMenuVisible = false
   const bubbleMenuController: RichTextBubbleMenuController = {
     hide: () => {
-      if (!editor) return
+      if (!editor || !bubbleMenuVisible) return
       editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'))
     },
   }
@@ -2676,6 +2677,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             // stale spot (or the CSS default 0,0). Keep it invisible until
             // the position has been measured for the current selection.
             onShow: () => {
+              bubbleMenuVisible = true
               // Each editor owns a toolbar on document.body. Showing this one
               // must remove any toolbar another editor left on screen.
               showExclusiveRichTextBubbleMenu(bubbleMenuController)
@@ -2688,6 +2690,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
                   editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
                 )
               })
+            },
+            onHide: () => {
+              bubbleMenuVisible = false
             },
           },
         }),
@@ -3392,11 +3397,16 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       if (event.button > 0 || !editor) return
       const target = event.target as HTMLElement | null
       if (!target || typeof target.nodeType !== 'number') return
-      if (!editor.view.dom.contains(target)) return
-      bubblePointerDown = true
-      if (!editor.state.selection.empty) {
-        editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'))
+      if (!editor.view.dom.contains(target)) {
+        // Pressing anywhere outside this editor hides its toolbar, unless the
+        // press is on the toolbar itself (formatting controls, link panel, or
+        // color menu). Without this, a checklist label editor that never had
+        // focus keeps its toolbar after the user clicks elsewhere.
+        if (!toolbarElement?.contains(target)) bubbleMenuController.hide()
+        return
       }
+      bubblePointerDown = true
+      if (!editor.state.selection.empty) bubbleMenuController.hide()
     }
     const handleBubblePointerUp = (): void => {
       if (!bubblePointerDown) return
