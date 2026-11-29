@@ -199,4 +199,8 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - Agent LSP tooling: `bash scripts/setup-agent-lsp.sh` installs it under
   `.opencode/tools/`; `make lsp-check` verifies Rust, TypeScript, and Svelte.
   See DR-0012.
+- Browser testing: see
+  [`docs/agents/frontend-browser-testing.md`](docs/agents/frontend-browser-testing.md)
+  for starting the app, Playwright login/selectors, real-gesture measurements,
+  Firefox runs, and the page-root opt-in trap.
 - Run commands from the repository root unless a spec says otherwise.
