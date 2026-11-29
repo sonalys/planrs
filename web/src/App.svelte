@@ -850,6 +850,38 @@
     pageHistory = [...pageHistory.slice(-99), entry]
     pageRedoHistory = []
   }
+
+  /**
+   * A cut removes several entries synchronously. Batch those inverse
+   * operations into one history step so a single Ctrl+Z restores the whole cut.
+   */
+  let pendingHistoryBatch: PageHistoryEntry[] = []
+  let historyBatchScheduled = false
+  function pushPageHistoryBatched(entry: PageHistoryEntry): void {
+    if (replayingPageHistory) return
+    pendingHistoryBatch = [...pendingHistoryBatch, entry]
+    if (historyBatchScheduled) return
+    historyBatchScheduled = true
+    queueMicrotask(() => {
+      historyBatchScheduled = false
+      const entries = pendingHistoryBatch
+      pendingHistoryBatch = []
+      if (entries.length === 0) return
+      if (entries.length === 1) {
+        const only = entries[0]
+        if (only) pushPageHistory(only)
+        return
+      }
+      pushPageHistory({
+        undo: async () => {
+          for (const item of [...entries].reverse()) await item.undo()
+        },
+        redo: async () => {
+          for (const item of entries) await item.redo()
+        },
+      })
+    })
+  }
   async function stepPageHistory(direction: 'undo' | 'redo'): Promise<void> {
     const stack = direction === 'undo' ? pageHistory : pageRedoHistory
     const entry = stack.at(-1)
@@ -1414,6 +1446,28 @@
     delete next[key]
     blockChecklists = next
     await loadBlockChecklist(sectionId, state.sourceId, state.section)
+  }
+
+  function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
+    const block = sectionId ? blockChecklistForSection(sectionId) : null
+    if (block) return block.annotations
+    if (checklistSourceId) return linkedChecklistAnnotations
+    return checklistRefs.map((entry) => entry.annotation)
+  }
+
+  async function setChecklistList(
+    sectionId: string | undefined,
+    next: ReferenceAnnotation[],
+  ): Promise<boolean> {
+    if (sectionId && blockChecklistForSection(sectionId)) {
+      return updateBlockChecklistArray(sectionId, () => next)
+    }
+    if (checklistSourceId) {
+      await updateLinkedChecklistArray(next)
+      return true
+    }
+    applySectionValues([['checklist', next]])
+    return true
   }
 
   async function updateBlockChecklistArray(
@@ -5569,6 +5623,16 @@
     sectionId?: string,
   ): Promise<void> {
     if (item.mapping.label === '' || item.label === value) return
+    // A cut removes the entry and then blurs its label editor. Do not save a
+    // label for an entry that is no longer in the list; that would push a late
+    // history entry and become the target of the next Ctrl+Z.
+    if (
+      !checklistListFor(sectionId).some(
+        (annotation) => annotation.$ref === item.targetId,
+      )
+    ) {
+      return
+    }
     const isProperty = checklistEntryPathIsProperty(
       item,
       item.mapping.label,
@@ -5577,8 +5641,24 @@
       isProperty && item.mapping.label !== 'checklist_label'
         ? richTextToPlainText(value)
         : value
+    const previous = item.values
+      ? checklistEntryValue(item.values, item.mapping.label)
+      : undefined
     if (!(await updateChecklistValue(item, item.mapping.label, next))) return
     if (sectionId) await refreshBlockChecklist(sectionId)
+    if (previous !== undefined) {
+      const path = item.mapping.label
+      pushPageHistory({
+        undo: async () => {
+          await updateChecklistValue(item, path, previous, true)
+          if (sectionId) await refreshBlockChecklist(sectionId)
+        },
+        redo: async () => {
+          await updateChecklistValue(item, path, next, true)
+          if (sectionId) await refreshBlockChecklist(sectionId)
+        },
+      })
+    }
     if (isProperty && item.mapping.label === 'title') {
       const title = typeof next === 'string' ? next : ''
       pageTitles = { ...pageTitles, [item.targetId]: title }
@@ -7212,53 +7292,49 @@
       return
     }
     if (!requireOnline('Removing a checklist item')) return
-    if (sectionId && blockChecklistForSection(sectionId)) {
-      await updateBlockChecklistArray(
-        sectionId,
-        (current) =>
-          current.filter((annotation) => annotation.$ref !== item.targetId),
-      )
-    } else if (checklistSourceId) {
-      await updateLinkedChecklistArray(
-        linkedChecklistAnnotations.filter(
-          (annotation) => annotation.$ref !== item.targetId,
-        ),
-      )
-    } else {
-      const items = checklistRefs
-        .filter((entry) => entry.key !== item.key)
-        .map((entry) => entry.annotation)
-      applySectionValues([['checklist', items]])
-    }
+    const current = checklistListFor(sectionId)
+    const removedAt = current.findIndex(
+      (annotation) => annotation.$ref === item.targetId,
+    )
+    if (removedAt < 0) return
+    const removed = current[removedAt]
+    if (!removed) return
+    const next = current.filter(
+      (annotation) => annotation.$ref !== item.targetId,
+    )
+    if (!await setChecklistList(sectionId, next)) return
     removeRichTextReferences(`checklist:${item.targetId}`)
+    if (!replayingPageHistory) {
+      pushPageHistoryBatched({
+        undo: async () => {
+          const list = checklistListFor(sectionId).filter(
+            (annotation) => annotation.$ref !== removed.$ref,
+          )
+          const at = Math.min(removedAt, list.length)
+          const restored = [
+            ...list.slice(0, at),
+            removed,
+            ...list.slice(at),
+          ]
+          await setChecklistList(sectionId, restored)
+        },
+        redo: async () => {
+          const list = checklistListFor(sectionId)
+          await setChecklistList(
+            sectionId,
+            list.filter((annotation) => annotation.$ref !== removed.$ref),
+          )
+        },
+      })
+    }
     if (
       checklistEntryEditor?.mode === 'edit' &&
       checklistEntryEditor.key === item.key
     ) {
       closeChecklistEntryEditor()
     }
-    const properties = item.values?.properties as
-      | Record<string, unknown>
-      | undefined
-    const ownsPage =
-      ownedChecklistPages.has(item.targetId) ||
-      properties?.checklist_created === true ||
-      properties?.content_type === 'checklist'
-    if (!ownsPage) return
-    try {
-      await workspace.deleteDocument(item.targetId)
-      ownedChecklistPages.delete(item.targetId)
-      documents = documents.filter(
-        (document) => document.id !== item.targetId,
-      )
-      const titles = { ...pageTitles }
-      delete titles[item.targetId]
-      pageTitles = titles
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404)) {
-        editorError = errorText(error)
-      }
-    }
+    // Keep the item document so undo can restore the reference without
+    // recreating its label and checked state.
   }
 
   function reorderChecklist(sourceKey: string, insertIndex: number): void {
@@ -7952,31 +8028,16 @@
   function movePageSectionTo(id: string, index: number): Promise<boolean> {
     const from = pageSectionIndex(id)
     if (from < 0) return Promise.resolve(false)
-    const before = pageSections.map((section) => ({ ...section }))
     const next = [...pageSections]
     const [moved] = next.splice(from, 1)
     if (!moved) return Promise.resolve(false)
     next.splice(Math.min(index, next.length), 0, moved)
-    const after = next.map((section) => ({ ...section }))
+    // Reordering is not in the page history: applying a whole-array snapshot
+    // would rebuild the editor document and move the caret. Drag remains a
+    // direct operation.
     return applyPageSectionUpdate((document) =>
       document.setPageBlocks(JSON.stringify(next)),
-    ).then((ok) => {
-      if (ok) {
-        pushPageHistory({
-          undo: async () => {
-            await applyPageSectionUpdate((document) =>
-              document.setPageBlocks(JSON.stringify(before)),
-            )
-          },
-          redo: async () => {
-            await applyPageSectionUpdate((document) =>
-              document.setPageBlocks(JSON.stringify(after)),
-            )
-          },
-        })
-      }
-      return ok
-    })
+    )
   }
 
   function cancelNewSection(): void {

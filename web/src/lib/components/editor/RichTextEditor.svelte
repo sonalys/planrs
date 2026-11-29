@@ -3524,7 +3524,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         })
       },
       onTransaction: () => {
-        if (!syncing) revision += 1
+        // A blur can dispatch a transaction while Svelte is rendering. Defer
+        // the revision bump so toolbar reactivity never mutates state inside a
+        // derived or template update.
+        if (!syncing) queueMicrotask(() => { revision += 1 })
       },
     })
     const openLink = (event: MouseEvent) => {
