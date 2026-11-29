@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
 import type { Editor } from '@tiptap/core'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
@@ -61,6 +61,53 @@ describe('PageSections flow run', () => {
         '[data-page-section="0190a000-0000-7000-8000-000000000202"] .heading-input',
       )?.dataset.headingLevel,
     ).toBe('2')
+  })
+
+  // FR-EDITOR-015
+  it('mirrors a heading change into the section save while collaborating', async () => {
+    const onScheduleSectionSave = vi.fn()
+    render(PageSectionsHarness, {
+      sections: [textA],
+      newSectionAfterKey: null,
+      collabDoc: {} as never,
+      onScheduleSectionSave,
+    })
+
+    const editor = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!element) throw new Error('flow editor missing')
+      return element
+    })
+    const paragraph = editor.querySelector<HTMLElement>('p')
+    if (!paragraph) throw new Error('paragraph missing')
+    await waitFor(() => expect(paragraph.textContent).toContain('Before'))
+
+    editor.focus()
+    const text = paragraph.firstChild
+    if (!text) throw new Error('text missing')
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, 6)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    const heading = await waitFor(() => {
+      const button = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar [aria-label="Heading 1"]',
+      )
+      if (!button) throw new Error('heading button missing')
+      return button
+    })
+    await userEvent.click(heading)
+    await waitFor(() =>
+      expect(editor.querySelector('h1')?.textContent).toContain('Before'),
+    )
+    await waitFor(() => expect(onScheduleSectionSave).toHaveBeenCalled())
+    const latest = onScheduleSectionSave.mock.calls.at(-1)
+    expect(latest?.[0]).toBe(textA.id)
+    expect(latest?.[1]).toContain('<h1>Before')
   })
 
   it('selects across the virtual sections', async () => {

@@ -736,12 +736,12 @@
         }
         if (headingDrafts.value[section.id] === section.value) continue
         if (collabDoc) setFlowDraft(section)
-        else scheduleHeadingSave(section.id, section.value)
+        scheduleHeadingSave(section.id, section.value)
         continue
       }
       if (sectionDrafts.value[section.id] === section.value) continue
       if (collabDoc) setFlowDraft(section)
-      else scheduleSectionSave(section.id, section.value)
+      scheduleSectionSave(section.id, section.value)
     }
   }
 

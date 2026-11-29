@@ -56,6 +56,39 @@ describe('RichTextEditor flow collaboration', () => {
     ).toBe(0)
   })
 
+  // FR-EDITOR-014 (heading persistence)
+  it('keeps a native heading stored in a text section', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000103'
+    render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000103',
+          type: 'text',
+          value: '<h1>Stored heading</h1>',
+        },
+      ],
+      collaboration: {
+        doc,
+        section,
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(
+      () => expect(editor.querySelector('h1')?.textContent).toBe('Stored heading'),
+      { timeout: 2000 },
+    )
+    expect(doc.getXmlFragment(section).toString()).toContain(
+      '<heading level="1">Stored heading</heading>',
+    )
+  })
+
   it('writes an App-driven section insertion back into the run fragment', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)

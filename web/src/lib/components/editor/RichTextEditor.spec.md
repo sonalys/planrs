@@ -81,6 +81,9 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
 - **FR-EDITOR-014** When a writer selects text in a page text block, the
   floating formatting toolbar shall offer Heading 1, Heading 2, and Heading 3,
   and applying one shall format that block as the chosen heading level.
+- **FR-EDITOR-015** When a writer applies or removes a heading in a page text
+  block and then refreshes the page, the system shall show the same heading
+  state after the refresh.
 
 ### Opaque sections in the page root
 
@@ -142,6 +145,10 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-014` — `RichTextEditor.browser.test.ts` selects text in a flow
   section, presses Heading 1 in the floating toolbar, and asserts the section
   becomes an `h1`.
+- `FR-EDITOR-015` — `PageSections.flow.browser.test.ts` applies a heading in a
+  collaborative page and asserts the section save receives the `<h1>` value;
+  `RichTextEditor.flow.collab.test.ts` loads a stored `<h1>` text section; a
+  manual Firefox run applies Heading 1, refreshes, and still sees the `h1`.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

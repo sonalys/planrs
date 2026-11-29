@@ -506,10 +506,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     },
   })
 
-  function collaborationSchemaExtensions(flow = false) {
+  function collaborationSchemaExtensions(flow = false, heading = flow) {
     return [
       StarterKit.configure({
-        ...(flow ? {} : { heading: false }),
+        ...(heading ? {} : { heading: false }),
         // Page sections have explicit focus/navigation. ProseMirror's gap
         // cursor only adds the black line at flow and checklist boundaries.
         gapcursor: false,
@@ -530,9 +530,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     ]
   }
 
-  /** Parse one section's stored HTML without wrapping it in a flowSection. */
+  /**
+   * Parse one section's stored HTML without wrapping it in a flowSection.
+   * Page text can hold native headings even though the section itself is a
+   * text block, so this parser must keep heading nodes.
+   */
   function flowContentExtensions() {
-    return collaborationSchemaExtensions(false)
+    return collaborationSchemaExtensions(false, true)
   }
 
   function hardBreakFillDecorations(doc: ProseMirrorNode): DecorationSet {
