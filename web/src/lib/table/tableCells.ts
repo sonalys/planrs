@@ -511,3 +511,27 @@ export function tableCellValueFromHtml(html: string): unknown | undefined {
   }
   return undefined
 }
+
+/**
+ * Value a copied checklist selection contributes to one table cell. A single
+ * label can carry a reference or user for a typed column; several labels have
+ * no single typed value, so their text is pasted as one multi-line value.
+ */
+export function tableCellChecklistSource(
+  entries: ReadonlyArray<{ html: string; text: string }>,
+  targetType: string,
+): unknown | undefined {
+  const values = entries.filter(
+    (entry) => entry.text.trim() !== '' || entry.html.trim() !== '',
+  )
+  if (values.length === 0) return undefined
+  if (values.length === 1 && targetType !== 'string') {
+    const typed = tableCellValueFromHtml(values[0]?.html ?? '')
+    if (typed !== undefined) return typed
+  }
+  const text = values
+    .map((entry) => entry.text)
+    .filter((value) => value.trim() !== '')
+    .join('\n')
+  return text === '' ? undefined : text
+}

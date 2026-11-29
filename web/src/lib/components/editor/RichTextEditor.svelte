@@ -60,12 +60,18 @@
     normalizeRichText,
   } from '@/lib/editor/richText'
   import {
+    CHECKLIST_CLIPBOARD_MIME,
+    type ChecklistClipboardEntry,
+    parseChecklistClipboard,
+  } from '@/lib/editor/checklistClipboard'
+  import {
     clipboardTextFromSlice,
     mentionifySlice,
     PLANRS_CLIPBOARD_MIME,
     parsePlanrsClipboard,
     serializePlanrsClipboard,
   } from '@/lib/editor/richTextClipboard'
+  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import {
     type FlowSectionInput,
     FlowSectionNode,
@@ -883,6 +889,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     inlineOnly?: boolean
     singleLine?: boolean
     readOnly?: boolean
+    nativeSelection?: boolean
     collaboration?: CollaborationConfig | null
     referenceOptions?: ReferenceDocumentOption[]
     users?: Array<{ id: UserId; username: string }>
@@ -941,6 +948,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onchange?: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
+    /** A copied checklist payload should recreate entries instead of text. */
+    onpastechecklist?: (entries: ChecklistClipboardEntry[]) => void
+    /** Exposes range serialization for a parent that owns several editors. */
+    onselectionhandle?: (handle: RichTextSelectionHandle | null) => void
   }
 
   let {
@@ -951,6 +962,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     inlineOnly = false,
     singleLine = false,
     readOnly = false,
+    nativeSelection = false,
     collaboration = null,
     referenceOptions = [],
     users = [],
@@ -977,6 +989,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onchange,
     onfocus,
     onblur,
+    onpastechecklist,
+    onselectionhandle,
   }: Props = $props()
 
   const flowMode = $derived(flowSections !== null)
@@ -1234,6 +1248,136 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       return `https://${text}`
     }
     return null
+  }
+
+  /** The ProseMirror positions covered by the part of a DOM range in this view. */
+  function rangePositions(
+    view: EditorView,
+    range: Range,
+  ): { from: number; to: number } | null {
+    const bounds = document.createRange()
+    bounds.selectNodeContents(view.dom)
+    let from = 0
+    let to = view.state.doc.content.size
+    if (range.compareBoundaryPoints(Range.START_TO_START, bounds) > 0) {
+      if (!view.dom.contains(range.startContainer)) return null
+      try {
+        from = view.posAtDOM(range.startContainer, range.startOffset)
+      } catch {
+        return null
+      }
+    }
+    if (range.compareBoundaryPoints(Range.END_TO_END, bounds) < 0) {
+      if (!view.dom.contains(range.endContainer)) return null
+      try {
+        to = view.posAtDOM(range.endContainer, range.endOffset)
+      } catch {
+        return null
+      }
+    }
+    const size = view.state.doc.content.size
+    from = Math.max(0, Math.min(size, from))
+    to = Math.max(0, Math.min(size, to))
+    return from < to ? { from, to } : null
+  }
+
+  /**
+   * With a native-selection bridge the browser can keep focus on an editable
+   * ancestor while the caret sits inside this nested editor. ProseMirror then
+   * ignores selection changes, so sync its state for keyboard navigation.
+   */
+  function syncNativeSelectionToView(): void {
+    if (!nativeSelection || !editor) return
+    const view = editor.view
+    if (view.hasFocus() || !view.dom.isConnected) return
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0) return
+    const range = selection.getRangeAt(0)
+    if (
+      !view.dom.contains(range.startContainer) ||
+      !view.dom.contains(range.endContainer)
+    ) {
+      return
+    }
+    try {
+      const from = view.posAtDOM(range.startContainer, range.startOffset)
+      const to = view.posAtDOM(range.endContainer, range.endOffset)
+      if (
+        view.state.selection.from === from &&
+        view.state.selection.to === to
+      ) {
+        return
+      }
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, to),
+        ),
+      )
+    } catch {
+      // The DOM range may point at a node view that has no text position.
+    }
+  }
+
+  function selectionHandle(view: EditorView): RichTextSelectionHandle {
+    return {
+      dom: view.dom,
+      copyRange(range) {
+        const positions = rangePositions(view, range)
+        if (!positions) return null
+        try {
+          const serialized = view.serializeForClipboard(
+            view.state.doc.slice(positions.from, positions.to),
+          )
+          return {
+            html: serialized.dom.innerHTML,
+            text: serialized.text,
+            planrs: serializePlanrsClipboard(serialized.slice),
+          }
+        } catch {
+          return null
+        }
+      },
+      deleteRange(range) {
+        const positions = rangePositions(view, range)
+        if (!positions) return false
+        const transaction = view.state.tr
+          .delete(positions.from, positions.to)
+          .scrollIntoView()
+          .setMeta('uiEvent', 'cut')
+        if (!transaction.docChanged) return false
+        view.dispatch(transaction)
+        return true
+      },
+      focusRange(range) {
+        if (!view.dom.contains(range.startContainer)) return false
+        view.focus()
+        try {
+          const size = view.state.doc.content.size
+          const from = Math.max(
+            0,
+            Math.min(
+              size,
+              view.posAtDOM(range.startContainer, range.startOffset),
+            ),
+          )
+          const rawTo = view.dom.contains(range.endContainer)
+            ? view.posAtDOM(range.endContainer, range.endOffset)
+            : from
+          const to = Math.max(from, Math.min(size, rawTo))
+          const selection =
+            to > from
+              ? TextSelection.create(view.state.doc, from, to)
+              : TextSelection.near(view.state.doc.resolve(from))
+          view.dispatch(view.state.tr.setSelection(selection))
+          return true
+        } catch {
+          return false
+        }
+      },
+      isEmpty() {
+        return isRichTextEmpty(view.dom.innerHTML)
+      },
+    }
   }
 
   /**
@@ -2574,7 +2718,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             // from selecting text across references, headings, and neighboring
             // sections. Let the browser own selection there; ProseMirror still
             // syncs it back from selectionchange for awareness.
-            return readOnly
+            return readOnly || nativeSelection
           },
           // Reorder drags from checklists and tables move their source item;
           // they must never insert their payload as text here. Refuse to mark
@@ -2629,6 +2773,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         handlePaste: (view, event, slice) => {
           const data = event.clipboardData
           if (!data) return false
+          const checklistEntries = parseChecklistClipboard(
+            data.getData(CHECKLIST_CLIPBOARD_MIME),
+          )
+          if (checklistEntries && onpastechecklist) {
+            event.preventDefault()
+            onpastechecklist(checklistEntries)
+            return true
+          }
           const planrsSlice = parsePlanrsClipboard(
             data.getData(PLANRS_CLIPBOARD_MIME),
             view.state.schema,
@@ -3246,6 +3398,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     document.addEventListener('pointerdown', handleBubblePointerDown, true)
     document.addEventListener('pointerup', handleBubblePointerUp, true)
     document.addEventListener('pointercancel', handleBubblePointerCancel, true)
+    document.addEventListener('selectionchange', syncNativeSelectionToView)
     window.addEventListener('blur', handleBubblePointerCancel)
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
@@ -3255,6 +3408,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       focusSectionListener,
     )
     ready = true
+    if (editor) onselectionhandle?.(selectionHandle(editor.view))
     reportReferences()
     if (collaboration) {
       void seedCollaborationFragment(
@@ -3277,6 +3431,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         handleBubblePointerCancel,
         true,
       )
+      document.removeEventListener('selectionchange', syncNativeSelectionToView)
       window.removeEventListener('blur', handleBubblePointerCancel)
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
@@ -3288,6 +3443,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       if (flowMode && editor) {
         onFlowBlur?.(serializeFlowSections(editor.state.doc))
       }
+      onselectionhandle?.(null)
       editor?.destroy()
       editor = null
     }

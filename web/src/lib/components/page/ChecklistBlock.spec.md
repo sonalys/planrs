@@ -1,0 +1,103 @@
+# Checklist Block Specification
+
+Status: implemented (2026-11-29)
+
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
+Scope: reading, selecting, copying, cutting, and pasting checklist entry labels.
+Adding, editing, removing, and reordering entries keep their existing behavior
+except where a clipboard action changes them.
+
+Implemented by: `ChecklistBlock.svelte`, the selection handle exposed by
+`RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, and the
+checklist paste handler in `App.svelte`.
+
+Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
+(`FR-DOC`, `FR-ACCESS`) and [DR-0002](../../../../../docs/design/README.md) for
+the CRDT document model.
+
+## Context
+
+A checklist entry is a reference to a page whose label and checked state come
+from that page's properties. Editing a label writes the referenced page, while
+the checklist section only stores the entry order. A checklist can also be a
+view of another page's checklist, so write access to the source and write access
+to each referenced page are separate gates.
+
+Readers need native text selection across checklist labels. Writers need the
+same gesture so they can select, copy, and cut a run of entries in one action.
+A cut removes membership only for entries whose entire label was cut; a partial
+cut edits the label text like any other rich text. A copied label is a value,
+not a reference to the checklist entry page. References nested inside the label
+remain references.
+
+## Actors
+
+- **Writer** — a member with write access to the checklist source and the entry
+  page; may select, copy, cut, and paste entries.
+- **Reader** — a member without one of those write grants; may read and copy
+  label text but cannot change entries.
+
+## Definitions
+
+- **Label value** — the rich text stored in the entry's label property. It is
+  copied as text and formatting, not as a reference to the entry page.
+- **Nested reference** — a document reference or user mention inside a label
+  value. It keeps its original target when copied or pasted.
+- **Whole-label cut** — a cut whose selection covers all visible label content
+  of an entry.
+
+## Functional requirements
+
+### Read-only behavior
+
+- **FR-CHECK-001** When the checklist source or an entry's referenced page is
+  not writable, the system shall disable that entry's checkbox and label
+  editing instead of accepting the change and reporting a read-only error.
+
+### Selection and clipboard
+
+- **FR-CHECK-002** In write mode, the system shall allow one native text
+  selection to start in one checklist label and continue through other
+  checklist labels, while a click still places the caret for editing.
+- **FR-CHECK-003** When a user copies selected checklist labels, whether the
+  selection covers whole entries or part of them, the system shall copy each
+  selected label as a label value and shall keep nested references as
+  references in that value.
+- **FR-CHECK-004** When a user cuts a selection that covers an entry's whole
+  label, the system shall remove that checklist entry; when the selection
+  covers only part of a label, the system shall remove only the selected text
+  and keep the entry.
+- **FR-CHECK-005** When a user pastes a copied checklist selection into an
+  entry, the system shall recreate one checklist entry per copied label after
+  that entry, using each copied label as the new entry's value.
+- **FR-CHECK-006** When a user pastes a copied checklist selection into a typed
+  table cell, the system shall paste a value: one label may contribute its
+  nested reference or user to a typed column, while several labels become one
+  multi-line text value.
+
+## Out of scope
+
+- Adding, editing, removing, and reordering entries from the row controls.
+- Checklist access rules, which belong to `FR-ACCESS`.
+- Cross-page section selection outside the checklist block.
+
+## Acceptance criteria
+
+- `FR-CHECK-001` — `ChecklistBlock.test.ts` proves a read-only entry and a
+  read-only checklist source both disable the checkbox and label editing.
+- `FR-CHECK-002` — `ChecklistBlock.clipboard.browser.test.ts` drags one
+  selection across two labels and proves a native click still types into the
+  label.
+- `FR-CHECK-003` — `ChecklistBlock.clipboard.browser.test.ts` copies a whole
+  label, a partial label, and a label with a nested reference, then inspects the
+  checklist clipboard payload.
+- `FR-CHECK-004` — `ChecklistBlock.clipboard.browser.test.ts` cuts across a
+  whole label and part of the next label, and separately cuts part of one
+  label.
+- `FR-CHECK-005` — `ChecklistBlock.clipboard.browser.test.ts` pastes a checklist
+  payload into a label and proves the paste handler receives one entry per
+  copied label. The `App.svelte` handler creates the new entries and inserts
+  them after the receiving row.
+- `FR-CHECK-006` — `tableCells.test.ts` covers one and several copied labels
+  pasted into string and typed table columns, including a nested reference.

@@ -47,6 +47,7 @@ members or public links.
 | Table row drag ordering | `FR-TABLE` | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
 | Loading placeholders | `FR-LOADING` | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | implemented |
+| Checklist read-only, selection, copy, cut, and paste | `FR-CHECK` | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) | implemented |
 | Editor, block content, properties | `FR-EDITOR` | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) (empty text section Backspace); remaining editor content is a gap | gap |
 | Search and mentions | — | no requirement-ID spec yet | gap |
 | API and deployment | `FR-API` | this spec; [`README.md`](../../README.md) | accepted |
@@ -254,6 +255,7 @@ evidence is concentrated in these suites:
 | Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests |
 | Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/repository.rs`](../../src/adapters/repository.rs) tests |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
+| Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |

@@ -61,6 +61,7 @@
     checklistDrop: { index: number } | null
     checklistDragSection: string | null
     checklistItemCanWrite: ChecklistProps['itemCanWrite']
+    checklistPasteEntries: ChecklistProps['onPasteEntries']
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
@@ -203,6 +204,7 @@
     checklistDrop,
     checklistDragSection,
     checklistItemCanWrite,
+    checklistPasteEntries,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -617,6 +619,7 @@
           canWriteSource={() =>
             pageCanWrite && checklistSourceCanWrite()}
           itemCanWrite={checklistItemCanWrite}
+          onPasteEntries={checklistPasteEntries}
           collaborationFor={collaborationFor}
           remoteSelections={remoteSelections}
           linkOptions={linkOptions}

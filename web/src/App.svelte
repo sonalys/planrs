@@ -93,6 +93,11 @@
     type CellContext,
     type HeaderContext,
   } from '@tanstack/svelte-table'
+  import {
+    type ChecklistClipboardEntry,
+    CHECKLIST_CLIPBOARD_MIME,
+    parseChecklistClipboard,
+  } from './lib/editor/checklistClipboard'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
@@ -265,6 +270,7 @@
     TABLE_CELL_CLIPBOARD_MIME,
     TABLE_CELL_FOCUS_PREFIX,
     tableCellCanWrite as linkedTableCellCanWrite,
+    tableCellChecklistSource,
     tableCellClipboardHtml,
     tableCellClipboardText,
     tableCellConfig as linkedTableCellConfig,
@@ -4430,19 +4436,29 @@
     label: string,
     done: boolean,
     parentId?: string,
+    richLabel?: string,
   ): Promise<ReferenceAnnotation> {
     const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
     })
+    const labelPath = richLabel ? 'checklist_label' : 'title'
+    const title = richLabel ? richTextToPlainText(label) : label
     await withDocumentSocket(
       document.id,
       (checklistDocument, checklistSocket) => {
         const titleUpdate = checklistDocument.setProperty(
           'title',
-          JSON.stringify(label),
+          JSON.stringify(title),
         )
         if (titleUpdate.length > 0) checklistSocket.sendUpdate(titleUpdate)
+        if (richLabel) {
+          const labelUpdate = checklistDocument.setProperty(
+            labelPath,
+            JSON.stringify(richLabel),
+          )
+          if (labelUpdate.length > 0) checklistSocket.sendUpdate(labelUpdate)
+        }
         const doneUpdate = checklistDocument.setProperty(
           'done',
           JSON.stringify(done),
@@ -4462,17 +4478,18 @@
         ...document,
         properties: {
           ...document.properties,
-          title: label,
+          title,
+          ...(richLabel ? { [labelPath]: richLabel } : {}),
           done,
           checklist_created: true,
         },
       },
       ...documents.filter((entry) => entry.id !== document.id),
     ]
-    pageTitles = { ...pageTitles, [document.id]: label }
+    pageTitles = { ...pageTitles, [document.id]: title }
     return {
       $ref: document.id,
-      properties: { label: 'title', done: 'done' },
+      properties: { label: labelPath, done: 'done' },
     }
   }
 
@@ -4756,6 +4773,58 @@
     sectionId: string,
   ): void {
     beginChecklistDraft(item.targetId, sectionId)
+  }
+
+  /**
+   * Recreate copied checklist entries after the row that received the paste.
+   * Each copied label is a value: the new entry owns its label, and references
+   * inside that label keep pointing at their original targets.
+   */
+  async function pasteChecklistEntries(
+    item: ChecklistItemState,
+    entries: ChecklistClipboardEntry[],
+  ): Promise<void> {
+    if (!requirePageWrite()) return
+    if (!checklistSourceCanWrite()) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
+    if (!requireOnline('Pasting checklist items')) return
+    if (!isTemplatePage) return
+    const parentId = checklistSourceId || selectedId || undefined
+    const created: ReferenceAnnotation[] = []
+    try {
+      for (const entry of entries) {
+        const rich = entry.html.trim() !== '' ? entry.html : entry.text
+        const plain = richTextToPlainText(rich)
+        if (plain.trim() === '') continue
+        created.push(
+          await createChecklistDocument(plain, false, parentId, rich),
+        )
+      }
+      if (created.length === 0) return
+      if (checklistSourceId) {
+        const annotations = [...linkedChecklistAnnotations]
+        const index = annotations.findIndex(
+          (annotation) => annotation.$ref === item.targetId,
+        )
+        annotations.splice(
+          index >= 0 ? index + 1 : annotations.length,
+          0,
+          ...created,
+        )
+        await updateLinkedChecklistArray(annotations)
+        return
+      }
+      const items = checklistRefs.map((entry) => entry.annotation)
+      const index = items.findIndex(
+        (annotation) => annotation.$ref === item.targetId,
+      )
+      items.splice(index >= 0 ? index + 1 : items.length, 0, ...created)
+      applySectionValues([['checklist', items]])
+    } catch (error) {
+      editorError = errorText(error)
+    }
   }
 
   function handleChecklistDraftEnter(
@@ -5056,7 +5125,10 @@
       item,
       item.mapping.label,
     )
-    const next = isProperty ? richTextToPlainText(value) : value
+    const next =
+      isProperty && item.mapping.label !== 'checklist_label'
+        ? richTextToPlainText(value)
+        : value
     if (!(await updateChecklistValue(item, item.mapping.label, next))) return
     if (isProperty && item.mapping.label === 'title') {
       const title = typeof next === 'string' ? next : ''
@@ -5491,6 +5563,7 @@
     const snapshot = tableCellClipboardSnapshot
     const freshSnapshot =
       snapshot && Date.now() - snapshot.at < 60_000 ? snapshot : null
+    const targetType = cell.path === 'title' ? 'string' : column.type
     let source: unknown | undefined
     if (clipboard) {
       if (
@@ -5506,6 +5579,14 @@
           source = parseTableCellClipboard(encoded)
         }
       }
+      if (source === undefined) {
+        const checklist = parseChecklistClipboard(
+          clipboard.custom[CHECKLIST_CLIPBOARD_MIME] ?? '',
+        )
+        if (checklist) {
+          source = tableCellChecklistSource(checklist, targetType)
+        }
+      }
       if (source === undefined) source = tableCellValueFromHtml(clipboard.html)
       if (source === undefined) {
         const text = clipboard.text.trim()
@@ -5516,7 +5597,6 @@
       source = freshSnapshot.value
     }
     if (source === undefined) return
-    const targetType = cell.path === 'title' ? 'string' : column.type
     const next = tableCellPastedValue(source, targetType, {
       documents: propertyDocumentOptions,
       users: propertyUserOptions,
@@ -13563,6 +13643,7 @@
               {checklistDrop}
               {checklistDragSection}
               {checklistItemCanWrite}
+              checklistPasteEntries={pasteChecklistEntries}
               {checklistSourceCanWrite}
               {collaborationFor}
               {remoteSelections}
