@@ -42,11 +42,12 @@ members or public links.
 | Sharing documents and folders | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md), [`relations.spec.md`](../../src/controller/relations.spec.md), [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
 | Sidebar navigation and ordering | `FR-SIDEBAR`, `FR-INDEX` | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md), [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | implemented |
 | Real-time collaboration | `FR-COLLAB` | this spec; protocol details pending | accepted |
+| Presence and text carets | `FR-PRESENCE` | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) | implemented |
 | Offline reads and queued writes | `FR-SYNC`, `FR-REL` | this spec; [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
 | Table row drag ordering | `FR-TABLE` | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
 | Editor, block content, properties | — | no requirement-ID spec yet | gap |
-| Search, presence, and mentions | — | no requirement-ID spec yet | gap |
+| Search and mentions | — | no requirement-ID spec yet | gap |
 | API and deployment | `FR-API` | this spec; [`README.md`](../../README.md) | accepted |
 
 ## Workspace lifecycle
@@ -267,7 +268,7 @@ regression test with the requirement ID when fixing.
 ## Open questions
 
 - Detailed requirement-ID specs for editor content, block content, properties,
-  search, presence, and the WebSocket protocol are still missing; see the gap
-  register in [`README.md`](README.md).
+  search, and the WebSocket protocol are still missing; see the gap register in
+  [`README.md`](README.md).
 - The pre-release database baseline is recreated rather than migrated across
   development data models; revisit before the first production release.

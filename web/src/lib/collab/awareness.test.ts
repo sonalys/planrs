@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   CELL_FOCUS_FIELD,
   awarenessFocusKey,
+  clearOtherTextAwarenessFields,
   collectAwarenessPresence,
   MAX_SELECTION_TEXT,
   normalizeTextSelection,
@@ -180,6 +181,30 @@ describe('collectAwarenessPresence', () => {
     expect(result.users).toHaveLength(3)
     expect(result.focused).toEqual({})
     expect(result.selections).toEqual({})
+  })
+})
+
+describe('clearOtherTextAwarenessFields', () => {
+  // FR-PRESENCE-006
+  it('keeps the active field and ignores presence or focus fields', () => {
+    const keep = selectionField('section-2')
+    expect(
+      clearOtherTextAwarenessFields(
+        {
+          user: { name: 'Alice' },
+          focus: { key: 'section-1' },
+          [CELL_FOCUS_FIELD]: { key: 'row|status' },
+          [selectionField('section-1')]: { anchor: 0, head: 1 },
+          [keep]: { anchor: 2, head: 3 },
+          'cursor:flow:run': { anchor: [], head: [] },
+        },
+        keep,
+      ),
+    ).toEqual([selectionField('section-1'), 'cursor:flow:run'])
+  })
+
+  it('returns nothing without local state', () => {
+    expect(clearOtherTextAwarenessFields(null, selectionField('a'))).toEqual([])
   })
 })
 

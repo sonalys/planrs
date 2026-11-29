@@ -151,11 +151,17 @@
   import { installTouchDrag } from './lib/drag/touchDrag'
   import {
     CELL_FOCUS_FIELD,
+    clearOtherTextAwarenessFields,
     collectAwarenessPresence,
     selectionField,
     type AwarenessPresence,
     type AwarenessSelection,
   } from './lib/collab/awareness'
+  import {
+    CARET_ACTIVATED_EVENT,
+    caretPublishingAllowed,
+    installCaretActivationGuard,
+  } from './lib/collab/caretActivation'
   import {
     createDocumentAccessControl,
     documentMeta,
@@ -3134,6 +3140,9 @@
   }
 
   function publishCollabFocus(key: string | null): void {
+    // A touch swipe may focus an editor without asking to edit it. Keep the
+    // existing marker until that gesture proves to be a deliberate tap.
+    if (key !== null && !caretPublishingAllowed()) return
     if (collabFocusKey === key) return
     collabFocusKey = key
     collabAwareness?.setLocalStateField(
@@ -3143,6 +3152,7 @@
   }
 
   function publishCollabCellFocus(key: string | null): void {
+    if (key !== null && !caretPublishingAllowed()) return
     if (collabCellFocusKey === key) return
     collabCellFocusKey = key
     collabAwareness?.setLocalStateField(
@@ -3153,29 +3163,28 @@
 
   function publishCollabSelection(next: CollabTextSelection | null): void {
     if (!collabAwareness) return
-    if (!next) {
-      if (!collabSelectionKey) return
-      collabAwareness.setLocalStateField(
-        selectionField(collabSelectionKey),
-        null,
-      )
-      collabSelectionKey = null
-      collabSelectionSignature = ''
-      return
-    }
+    // Presence keeps the last caret/selection while the writer stays on the
+    // page. Clearing it on blur or idle made remote selections flicker out
+    // even though the writer never left. A new activation replaces it below;
+    // leaving the page destroys the awareness state.
+    if (!next) return
+    if (!caretPublishingAllowed()) return
+    const field = selectionField(next.key)
     const signature = `${next.key}\u0000${next.anchor}\u0000${next.head}\u0000${next.text}\u0000${next.prefix}\u0000${next.suffix}`
-    if (collabSelectionKey === next.key && collabSelectionSignature === signature) {
+    const localState = collabAwareness.getLocalState()
+    if (
+      collabSelectionKey === next.key &&
+      collabSelectionSignature === signature &&
+      localState?.[field]
+    ) {
       return
     }
-    if (collabSelectionKey && collabSelectionKey !== next.key) {
-      collabAwareness.setLocalStateField(
-        selectionField(collabSelectionKey),
-        null,
-      )
+    for (const older of clearOtherTextAwarenessFields(localState, field)) {
+      collabAwareness.setLocalStateField(older, null)
     }
     collabSelectionKey = next.key
     collabSelectionSignature = signature
-    collabAwareness.setLocalStateField(selectionField(next.key), {
+    collabAwareness.setLocalStateField(field, {
       anchor: next.anchor,
       head: next.head,
       text: next.text,
@@ -3187,6 +3196,29 @@
   function refreshCollabSelection(): void {
     if (!collabAwareness) return
     publishCollabSelection(activeTextSelection())
+  }
+
+  /**
+   * Publish the focus and caret that a deliberate touch tap has just placed.
+   * While the finger was down the activation guard held these back, so this
+   * runs after the gesture is known to be a tap or a native text selection.
+   */
+  function publishActiveTextAwareness(): void {
+    const active = document.activeElement
+    let key = focusKeyFromTarget(active)
+    if (
+      key === null &&
+      active instanceof Element &&
+      active.closest('[data-flow-editor]')
+    ) {
+      key = focusKeyFromSelection()
+    }
+    if (key !== null) {
+      focusedSectionKey = key
+      publishCollabFocus(key)
+    }
+    publishCollabCellFocus(cellFocusKeyFromTarget(active))
+    refreshCollabSelection()
   }
 
   function handleSectionFocusIn(event: FocusEvent): void {
@@ -3770,12 +3802,12 @@
     const user = collaborationIdentity()
     awareness.setLocalStateField('user', user)
     const activeFocus = focusKeyFromTarget(document.activeElement)
-    if (activeFocus !== null) {
+    if (activeFocus !== null && caretPublishingAllowed()) {
       collabFocusKey = activeFocus
       awareness.setLocalStateField('focus', { key: activeFocus })
     }
     const activeCellFocus = cellFocusKeyFromTarget(document.activeElement)
-    if (activeCellFocus !== null) {
+    if (activeCellFocus !== null && caretPublishingAllowed()) {
       collabCellFocusKey = activeCellFocus
       awareness.setLocalStateField(CELL_FOCUS_FIELD, { key: activeCellFocus })
     }
@@ -12123,11 +12155,13 @@
       persistOfflineSet()
     }
     const uninstallTouchDrag = installTouchDrag()
+    const uninstallCaretActivation = installCaretActivationGuard()
     const onlineListener = () => handleBrowserOnline()
     const offlineListener = () => handleBrowserOffline()
     const hashListener = () => void handleHashChange()
     const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
     const focusOutListener = (event: FocusEvent) => handleSectionFocusOut(event)
+    const caretActivationListener = () => publishActiveTextAwareness()
     const selectionChangeListener = () => {
       syncFlowSectionFocus()
       refreshCollabSelection()
@@ -12169,6 +12203,7 @@
     document.addEventListener('focusin', focusInListener)
     document.addEventListener('focusout', focusOutListener)
     document.addEventListener('selectionchange', selectionChangeListener)
+    document.addEventListener(CARET_ACTIVATED_EVENT, caretActivationListener)
     document.addEventListener('selectstart', selectStartListener, true)
     // Reorder drags must never fall back to the browser's text drop.
     document.addEventListener('drop', internalDragListener, true)
@@ -12290,6 +12325,7 @@
     })()
     return () => {
       uninstallTouchDrag()
+      uninstallCaretActivation()
       window.removeEventListener('online', onlineListener)
       window.removeEventListener('offline', offlineListener)
       window.removeEventListener('hashchange', hashListener)
@@ -12299,6 +12335,10 @@
       document.removeEventListener('focusin', focusInListener)
       document.removeEventListener('focusout', focusOutListener)
       document.removeEventListener('selectionchange', selectionChangeListener)
+      document.removeEventListener(
+        CARET_ACTIVATED_EVENT,
+        caretActivationListener,
+      )
       document.removeEventListener('selectstart', selectStartListener, true)
       document.removeEventListener('drop', internalDragListener, true)
       unsubscribeAccess()
