@@ -258,6 +258,8 @@ enum WsServerMessage {
         id: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        created_at: Option<String>,
         resync: bool,
     },
     SectionEvent {
@@ -3689,6 +3691,7 @@ async fn deliver_hub_event(
                         document_id,
                         id: event.id,
                         actor_id: Some(event.actor_id.to_string()),
+                        created_at: Some(event.created_at.to_rfc3339()),
                         resync: false,
                     },
                 )
@@ -3739,6 +3742,7 @@ async fn deliver_hub_event(
                             document_id,
                             id: loaded.last_event_id,
                             actor_id: None,
+                            created_at: None,
                             resync: true,
                         },
                     )
@@ -6836,6 +6840,60 @@ mod tests {
             expect_error(&mut viewer).await["message"],
             json!("Forbidden")
         );
+    }
+
+    // Requirement: FR-COLLAB-007 — a `document` subscription event carries the
+    // actor and server timestamp of the persisted update it announces.
+    #[tokio::test]
+    async fn websocket_document_events_carry_actor_and_timestamp() {
+        let server = TestServer::start().await;
+        let (editor_id, editor_token) = server.session("editor", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": WORKSPACE_FOLDER,
+                "title": "Activity"
+            }))
+            .await;
+        let mut socket = server.connect(&editor_token).await;
+        consume_initial_access(&mut socket).await;
+        let subscribed = subscribe_outcome(&mut socket, page.id, json!({"kind": "document"})).await;
+        assert_eq!(subscribed["type"], json!("subscribed"));
+        let _initial = receive_binary(&mut socket).await;
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "define_shape",
+                "document_id": page.id,
+                "name": "page",
+                "sections": { "title": "string" }
+            }),
+        )
+        .await;
+        let _shape_event = next_text_of_type(&mut socket, "document_event").await;
+        let _shape_update = receive_binary(&mut socket).await;
+
+        send_json(
+            &mut socket,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": "Changed" }
+            }),
+        )
+        .await;
+
+        let event = next_text_of_type(&mut socket, "document_event").await;
+        assert_eq!(event["document_id"], json!(page.id));
+        assert_eq!(event["actor_id"], json!(editor_id.to_string()));
+        assert_eq!(event["resync"], json!(false));
+        let created_at = event["created_at"].as_str().expect("event timestamp");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(created_at).is_ok(),
+            "{created_at}"
+        );
+        assert!(!receive_binary(&mut socket).await.is_empty());
     }
 
     // Requirement: open one authenticated WebSocket at `/api/ws` and subscribe

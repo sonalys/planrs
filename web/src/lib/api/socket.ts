@@ -39,6 +39,8 @@ export interface DocumentEventMessage {
   document_id: string
   id: number
   actor_id?: string
+  /** Server timestamp of the persisted update; absent on a resync event. */
+  created_at?: string
   resync: boolean
 }
 

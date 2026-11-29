@@ -365,6 +365,7 @@
   import {
     isChecklistView,
     isReferenceAnnotation,
+    type ActivityPerson,
     type DocumentActivity,
     type DocumentSummary,
     type ModeKind,
@@ -855,6 +856,7 @@
   let historyError = $state('')
   let historyRequest = 0
   let historyTimer: ReturnType<typeof setTimeout> | null = null
+  let pageMetaRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
   let stressCount = $state(20)
   let stressSection = $state('')
@@ -2955,6 +2957,29 @@
     )
   }
 
+  function activityPerson(id: UserId): ActivityPerson {
+    const username = userDirectory.find((entry) => entry.id === id)?.username
+    return { id, username: username?.trim() || null }
+  }
+
+  /**
+   * Keep the visible page metadata current from the subscription instead of
+   * asking the server for the activity again after every persisted update.
+   */
+  function applySubscriptionActivity(event: DocumentEventMessage): void {
+    if (!event.actor_id) return
+    const actor = tryUserId(event.actor_id)
+    if (!actor) return
+    pageActivity = {
+      author: pageActivity?.author ?? null,
+      author_at: pageActivity?.author_at ?? null,
+      last_editor: activityPerson(actor),
+      last_editor_at: event.created_at ?? new Date().toISOString(),
+      deleted_by: pageActivity?.deleted_by ?? null,
+      deleted_at: pageActivity?.deleted_at ?? null,
+    }
+  }
+
   function referencePropertyOptions(
     properties: Record<string, unknown>,
   ): Array<{
@@ -3692,11 +3717,16 @@
       canWrite: () => token === connectToken && pageCanWrite,
       onStatus(status: SocketStatus, detail?: string) {
         if (token !== connectToken) return
+        const wasOffline =
+          connectionStatus === 'offline' ||
+          connectionStatus === 'closed' ||
+          connectionStatus === 'error'
         connectionStatus = status
         connectionDetail = detail ?? ''
         if (status === 'open') {
           networkOnline = true
           void flushQueuedProperties()
+          if (wasOffline) schedulePageMetaRefresh()
         }
       },
       onLog(entry: LogEntry) {
@@ -3711,7 +3741,14 @@
           deltaCount += 1
           if (event) {
             documentEventCount += 1
+            if (event.resync) {
+              schedulePageMetaRefresh()
+            } else {
+              applySubscriptionActivity(event)
+            }
             scheduleHistoryRefresh()
+          } else {
+            schedulePageMetaRefresh()
           }
           scheduleSnapshotRefresh()
           touchSelectedDocument()
@@ -4000,6 +4037,10 @@
       clearTimeout(historyTimer)
       historyTimer = null
     }
+    if (pageMetaRefreshTimer) {
+      clearTimeout(pageMetaRefreshTimer)
+      pageMetaRefreshTimer = null
+    }
     if (noticeTimer) {
       clearTimeout(noticeTimer)
       noticeTimer = null
@@ -4102,6 +4143,7 @@
       initialLoaded = true
       refreshSnapshot()
       recordOfflineAccess(id)
+      if (devToolsOpen) void loadHistory(null, false)
     } catch (error) {
       if (token !== connectToken) return
       editorError = errorText(error)
@@ -10125,6 +10167,8 @@
     trashOpen = false
     settingsOpen = false
     devToolsOpen = true
+    // History is only fetched while its view is open.
+    if (selectedId) void loadHistory(null, false)
   }
 
   async function toggleTrash(): Promise<void> {
@@ -11570,15 +11614,29 @@
     return metadataSocket
   }
 
-  function scheduleHistoryRefresh(): void {
+  /**
+   * Re-read page activity after a reconnect or resync. Normal edits update the
+   * last editor from the subscription event instead of asking the server.
+   */
+  function schedulePageMetaRefresh(): void {
     if (!selectedId) return
+    if (pageMetaRefreshTimer) clearTimeout(pageMetaRefreshTimer)
+    pageMetaRefreshTimer = setTimeout(() => {
+      pageMetaRefreshTimer = null
+      const id = selectedId
+      if (!id) return
+      void loadPageActivity(id)
+      if (devToolsOpen) void loadHistory(null, false)
+    }, 150)
+  }
+
+  function scheduleHistoryRefresh(): void {
+    if (!selectedId || !devToolsOpen) return
     if (historyTimer) clearTimeout(historyTimer)
     historyTimer = setTimeout(() => {
       historyTimer = null
-      if (!selectedId) return
-      const id = selectedId
+      if (!selectedId || !devToolsOpen) return
       void loadHistory(null, false)
-      void loadPageActivity(id)
     }, 250)
   }
 
@@ -11636,7 +11694,6 @@
     tableColumnEditor = null
     tableCellSetup = null
     await connectDocument(id)
-    await loadHistory(null, false)
   }
 
   async function openDocumentReference(
@@ -12549,6 +12606,7 @@
       unsubscribeAccess()
       unsubscribeConnection()
       if (historyTimer) clearTimeout(historyTimer)
+      if (pageMetaRefreshTimer) clearTimeout(pageMetaRefreshTimer)
       if (noticeTimer) clearTimeout(noticeTimer)
       if (titleSaveTimer) clearTimeout(titleSaveTimer)
       if (indexResolveTimer) clearTimeout(indexResolveTimer)
