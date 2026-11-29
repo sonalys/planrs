@@ -65,6 +65,8 @@
   let searchElement = $state<HTMLInputElement | null>(null)
   let position = $state<{ x: number; y: number } | null>(null)
 
+  const loadingRows = [0, 1, 2]
+
   $effect(() => {
     void stage
     void target
@@ -173,8 +175,21 @@
     {/if}
   {:else if target}
     {#if loading}
-      <div class="reference-picker-empty">
-        Loading sections and properties…
+      <div
+        class="reference-picker-loading"
+        role="status"
+        aria-label="Loading sections and properties"
+      >
+        {#each loadingRows as row (row)}
+          <div
+            class="reference-picker-row reference-picker-skeleton-row"
+            aria-hidden="true"
+          >
+            <span class="skeleton"></span>
+            <span class="skeleton"></span>
+            <span class="skeleton"></span>
+          </div>
+        {/each}
       </div>
     {:else}
       {#if error}
