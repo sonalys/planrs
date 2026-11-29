@@ -94,6 +94,7 @@
     checklistDrop: null,
     checklistDragSection: null,
     checklistItemCanWrite: () => true,
+    checklistPasteEntries: () => {},
     checklistSourceCanWrite: () => true,
     collaborationFor: () => undefined as never,
     remoteSelections: {},

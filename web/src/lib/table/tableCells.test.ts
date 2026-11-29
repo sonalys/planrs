@@ -7,6 +7,7 @@ import {
   TABLE_CELL_CLIPBOARD_MIME,
   TABLE_CELL_FOCUS_PREFIX,
   tableCellCanWrite,
+  tableCellChecklistSource,
   tableCellClipboardHtml,
   tableCellClipboardText,
   tableCellConfig,
@@ -523,6 +524,51 @@ describe('table cell clipboard text', () => {
         { users: [{ id: 'user-1', username: 'alice' }] },
       ),
     ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
+  })
+})
+
+describe('checklist clipboard paste into a cell', () => {
+  it('pastes copied labels as one multi-line string value', () => {
+    expect(
+      tableCellChecklistSource(
+        [
+          { html: '<p>Buy milk</p>', text: 'Buy milk' },
+          { html: '<p>Ship release</p>', text: 'Ship release' },
+        ],
+        'string',
+      ),
+    ).toBe('Buy milk\nShip release')
+  })
+
+  it('keeps a nested reference for one copied label in a typed column', () => {
+    const reference = newDocumentId()
+    expect(
+      tableCellChecklistSource(
+        [
+          {
+            html: `<p>Read <span data-doc-ref="${reference}">Roadmap</span></p>`,
+            text: 'Read Roadmap',
+          },
+        ],
+        'reference',
+      ),
+    ).toEqual({ type: 'reference', value: { $ref: reference } })
+  })
+
+  it('falls back to text when several labels have no single typed value', () => {
+    const reference = newDocumentId()
+    expect(
+      tableCellChecklistSource(
+        [
+          {
+            html: `<p>Read <span data-doc-ref="${reference}">Roadmap</span></p>`,
+            text: 'Read Roadmap',
+          },
+          { html: '<p>Ship release</p>', text: 'Ship release' },
+        ],
+        'reference',
+      ),
+    ).toBe('Read Roadmap\nShip release')
   })
 })
 

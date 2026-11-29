@@ -233,6 +233,7 @@ describe('seed page rendering', () => {
       onDraftBlur: vi.fn(),
       onDraftNavigate: vi.fn(),
       onReferencesChange: vi.fn(),
+      onPasteEntries: vi.fn(),
       onFocusAdjacent: vi.fn(),
       onDragStart: vi.fn(),
       onDragEnd: vi.fn(),

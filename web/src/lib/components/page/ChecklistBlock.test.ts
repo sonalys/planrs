@@ -98,6 +98,7 @@ function setup(
     onDraftBlur,
     onDraftNavigate,
     onReferencesChange: vi.fn(),
+    onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),
     onDragStart: vi.fn(),
     onDragEnd: vi.fn(),
@@ -358,6 +359,7 @@ describe('ChecklistBlock', () => {
     expect(onReorderKeydown).not.toHaveBeenCalled()
   })
 
+  // FR-CHECK-001
   it('disables row controls when an item is read-only', () => {
     setup({ itemCanWrite: false })
 
@@ -373,6 +375,22 @@ describe('ChecklistBlock', () => {
     expect(
       screen.queryByRole('button', { name: 'Reorder checklist item' }),
     ).not.toBeInTheDocument()
+  })
+
+  // FR-CHECK-001
+  it('disables checkboxes when the checklist source is read-only', async () => {
+    setup({
+      items: [item({ loaded: true })],
+      canWriteSource: false,
+    })
+
+    expect(
+      screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
+    ).toBeDisabled()
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+    expect(editor).toHaveAttribute('contenteditable', 'false')
   })
 
   it('keeps the label read-only when the target document cannot be written', async () => {

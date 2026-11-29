@@ -9,6 +9,13 @@
     ChecklistItemState,
   } from '@/lib/models/checklist'
   import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+  import {
+    CHECKLIST_CLIPBOARD_MIME,
+    type ChecklistClipboardEntry,
+    serializeChecklistClipboard,
+  } from '@/lib/editor/checklistClipboard'
+  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 
@@ -57,6 +64,10 @@
         NonNullable<RichTextEditorProps['onreferenceschange']>
       >[0],
     ) => void
+    onPasteEntries: (
+      item: ChecklistItemState,
+      entries: ChecklistClipboardEntry[],
+    ) => void
     onFocusAdjacent: (item: ChecklistItemState, direction: -1 | 1) => void
     onDragStart: (event: DragEvent, key: string) => void
     onDragEnd: () => void
@@ -98,6 +109,7 @@
     onDraftBlur,
     onDraftNavigate,
     onReferencesChange,
+    onPasteEntries,
     onFocusAdjacent,
     onDragStart,
     onDragEnd,
@@ -112,10 +124,234 @@
       ? items.some((entry) => entry.targetId === draft?.afterTargetId)
       : false,
   )
+
+  let checklistElement = $state<HTMLDivElement | null>(null)
+  let selectionBridgeActive = $state(false)
+  let selectionBridgeAvailable = $derived(
+    canWriteSource() && items.some((item) => itemCanWrite(item)),
+  )
+  let selectionBridge = $derived(
+    selectionBridgeActive && selectionBridgeAvailable,
+  )
+  const selectionHandles = new Map<string, RichTextSelectionHandle>()
+
+  interface SelectedLabelPart {
+    key: string
+    item: ChecklistItemState | null
+    handle: RichTextSelectionHandle
+    range: Range
+    full: boolean
+    writable: boolean
+  }
+
+  function registerSelectionHandle(
+    key: string,
+    handle: RichTextSelectionHandle | null,
+  ): void {
+    if (handle) selectionHandles.set(key, handle)
+    else selectionHandles.delete(key)
+  }
+
+  function normalizedLabelText(value: string): string {
+    return value.replace(/\s+/g, ' ').trim()
+  }
+
+  function intersectRange(range: Range, node: HTMLElement): Range | null {
+    if (!range.intersectsNode(node)) return null
+    const bounds = document.createRange()
+    bounds.selectNodeContents(node)
+    const intersection = range.cloneRange()
+    if (bounds.comparePoint(range.startContainer, range.startOffset) < 0) {
+      intersection.setStart(bounds.startContainer, bounds.startOffset)
+    }
+    if (bounds.comparePoint(range.endContainer, range.endOffset) > 0) {
+      intersection.setEnd(bounds.endContainer, bounds.endOffset)
+    }
+    return intersection.collapsed ? null : intersection
+  }
+
+  function selectedLabelParts(range: Range): SelectedLabelPart[] {
+    const parts: SelectedLabelPart[] = []
+    for (const [key, handle] of selectionHandles) {
+      const intersection = intersectRange(range, handle.dom)
+      if (!intersection) continue
+      const item = items.find((entry) => entry.key === key) ?? null
+      const selected = normalizedLabelText(intersection.toString())
+      const whole = normalizedLabelText(handle.dom.textContent ?? '')
+      parts.push({
+        key,
+        item,
+        handle,
+        range: intersection,
+        full: selected !== '' && selected === whole,
+        writable: item
+          ? itemCanWrite(item) && canWriteSource()
+          : canWriteSource(),
+      })
+    }
+    return parts.sort((left, right) =>
+      left.handle.dom.compareDocumentPosition(right.handle.dom) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+        ? -1
+        : 1,
+    )
+  }
+
+  function checklistClipboardParts(): SelectedLabelPart[] | null {
+    if (!checklistElement) return null
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return null
+    }
+    const range = selection.getRangeAt(0)
+    if (
+      !checklistElement.contains(range.startContainer) ||
+      !checklistElement.contains(range.endContainer)
+    ) {
+      return null
+    }
+    const parts = selectedLabelParts(range)
+    return parts.length > 0 ? parts : null
+  }
+
+  function writeChecklistClipboard(
+    event: ClipboardEvent,
+    parts: SelectedLabelPart[],
+  ): boolean {
+    const data = event.clipboardData
+    if (!data) return false
+    const values = parts.flatMap((part) => {
+      const value = part.handle.copyRange(part.range)
+      return value ? [{ part, value }] : []
+    })
+    if (values.length === 0) return false
+    data.clearData()
+    data.setData(
+      'text/html',
+      values.map(({ value }) => value.html).join(''),
+    )
+    data.setData(
+      'text/plain',
+      values.map(({ value }) => value.text).join('\n'),
+    )
+    data.setData(
+      CHECKLIST_CLIPBOARD_MIME,
+      serializeChecklistClipboard(
+        values.map(({ value }) => ({ html: value.html, text: value.text })),
+      ),
+    )
+    // One label keeps the lossless rich-text flavour. A multi-entry copy uses
+    // the HTML value so each entry stays a separate labelled value.
+    if (values.length === 1) {
+      const value = values[0]?.value
+      if (value) data.setData(PLANRS_CLIPBOARD_MIME, value.planrs)
+    }
+    return true
+  }
+
+  function handleChecklistCopy(event: ClipboardEvent): void {
+    const parts = checklistClipboardParts()
+    if (!parts || !writeChecklistClipboard(event, parts)) return
+    event.preventDefault()
+    event.stopPropagation()
+    deactivateSelectionBridge(true)
+  }
+
+  function handleChecklistCut(event: ClipboardEvent): void {
+    const parts = checklistClipboardParts()
+    if (!parts) return
+    const writable = parts.filter((part) => part.writable)
+    if (writable.length === 0) return
+    if (!writeChecklistClipboard(event, parts)) return
+    event.preventDefault()
+    event.stopPropagation()
+    for (const part of writable) {
+      if (part.item && part.full) onRemove(part.item)
+      else part.handle.deleteRange(part.range)
+    }
+    deactivateSelectionBridge(true)
+  }
+
+  function eventElement(event: Event): Element | null {
+    const target = event.target
+    if (target instanceof Element) return target
+    return target instanceof Node ? target.parentElement : null
+  }
+
+  function caretInsideLabel(): boolean {
+    const selection = window.getSelection()
+    const anchor =
+      selection?.anchorNode instanceof Element
+        ? selection.anchorNode
+        : selection?.anchorNode?.parentElement
+    return Boolean(anchor?.closest('.rich-text-editor'))
+  }
+
+  function preventUnlabelledInput(event: InputEvent): void {
+    // The editable ancestor exists only to bridge one selection across the
+    // label editors. Its own gaps are not editable content.
+    if (caretInsideLabel()) return
+    event.preventDefault()
+  }
+
+  function preventUnlabelledPaste(event: ClipboardEvent): void {
+    if (eventElement(event)?.closest('.rich-text-editor')) return
+    event.preventDefault()
+  }
+
+  function activateSelectionBridge(event: PointerEvent | MouseEvent): void {
+    if (event.button > 0 || !selectionBridgeAvailable) return
+    if (!eventElement(event)?.closest('.rich-text-editor')) return
+    // The editable ancestor is only needed for the gesture that selects across
+    // labels. Keeping it off otherwise preserves ProseMirror keyboard focus.
+    checklistElement?.setAttribute('contenteditable', 'true')
+    selectionBridgeActive = true
+  }
+
+  function deactivateSelectionBridge(force: boolean | Event = false): void {
+    if (!selectionBridgeActive) return
+    const forced = force === true
+    const selection = window.getSelection()
+    // Keep the bridge while a cross-label selection exists; removing the
+    // editable ancestor would clamp it back into one label before copy/cut.
+    if (!forced && selection && !selection.isCollapsed) return
+    selectionBridgeActive = false
+    checklistElement?.removeAttribute('contenteditable')
+    if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+      return
+    }
+    const anchor =
+      selection.anchorNode instanceof Element
+        ? selection.anchorNode
+        : selection.anchorNode?.parentElement
+    const editor = anchor?.closest<HTMLElement>('.rich-text-content')
+    if (!editor) return
+    const handle = [...selectionHandles.values()].find(
+      (entry) => entry.dom === editor,
+    )
+    if (handle?.focusRange(selection.getRangeAt(0).cloneRange())) return
+    if (document.activeElement !== editor) editor.focus({ preventScroll: true })
+  }
 </script>
 
+<svelte:window
+  onpointerup={deactivateSelectionBridge}
+  onpointercancel={deactivateSelectionBridge}
+/>
+
 {#if supported}
-  <div class="checklist" role="list">
+  <div
+    class="checklist"
+    role="list"
+    bind:this={checklistElement}
+    contenteditable={selectionBridge ? 'true' : undefined}
+    onpointerdowncapture={activateSelectionBridge}
+    onmousedowncapture={activateSelectionBridge}
+    oncopycapture={handleChecklistCopy}
+    oncutcapture={handleChecklistCut}
+    onpastecapture={preventUnlabelledPaste}
+    onbeforeinput={preventUnlabelledInput}
+  >
     {#snippet draftRow()}
       {#if draft && canWriteSource()}
         <div
@@ -214,7 +450,7 @@
         <input
           type="checkbox"
           checked={item.done}
-          disabled={!itemCanWrite(item)}
+          disabled={!itemCanWrite(item) || !canWriteSource()}
           aria-label={`Mark ${itemLabel || labelName} complete`}
           onchange={() => onToggle(item)}
         />
@@ -238,7 +474,8 @@
                 collaboration={item.labelIsProperty
                   ? null
                   : collaborationFor(`checklist:${item.targetId}`)}
-                readOnly={!itemCanWrite(item)}
+                readOnly={!itemCanWrite(item) || !canWriteSource()}
+                nativeSelection
                 compact
                 inlineOnly
                 singleLine
@@ -255,6 +492,9 @@
                 referenceValues={referenceValues}
                 onreferenceschange={(ids) =>
                   onReferencesChange(item, ids)}
+                onpastechecklist={(entries) => onPasteEntries(item, entries)}
+                onselectionhandle={(handle) =>
+                  registerSelectionHandle(item.key, handle)}
                 onNavigateSection={(direction) =>
                   onFocusAdjacent(
                     item,

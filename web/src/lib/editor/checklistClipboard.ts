@@ -1,0 +1,53 @@
+/**
+ * Clipboard flavour for copied checklist labels. It keeps the entry boundary
+ * of a selection so a paste can recreate one checklist item per copied entry,
+ * while each label stays a rich-text value (its inner references are kept).
+ */
+export const CHECKLIST_CLIPBOARD_MIME =
+  'application/x-planrs-checklist+json'
+
+const CHECKLIST_CLIPBOARD_VERSION = 1
+
+export interface ChecklistClipboardEntry {
+  html: string
+  text: string
+}
+
+interface ChecklistClipboardPayload {
+  version: typeof CHECKLIST_CLIPBOARD_VERSION
+  entries: ChecklistClipboardEntry[]
+}
+
+export function serializeChecklistClipboard(
+  entries: readonly ChecklistClipboardEntry[],
+): string {
+  const payload: ChecklistClipboardPayload = {
+    version: CHECKLIST_CLIPBOARD_VERSION,
+    entries: [...entries],
+  }
+  return JSON.stringify(payload)
+}
+
+export function parseChecklistClipboard(
+  raw: string,
+): ChecklistClipboardEntry[] | null {
+  if (raw === '') return null
+  try {
+    const payload = JSON.parse(raw) as Partial<ChecklistClipboardPayload> | null
+    if (!payload || payload.version !== CHECKLIST_CLIPBOARD_VERSION) return null
+    if (!Array.isArray(payload.entries) || payload.entries.length === 0) {
+      return null
+    }
+    const entries: ChecklistClipboardEntry[] = []
+    for (const entry of payload.entries) {
+      if (!entry || typeof entry !== 'object') return null
+      const html = typeof entry.html === 'string' ? entry.html : ''
+      const text = typeof entry.text === 'string' ? entry.text : ''
+      if (html === '' && text === '') continue
+      entries.push({ html, text })
+    }
+    return entries.length > 0 ? entries : null
+  } catch {
+    return null
+  }
+}
