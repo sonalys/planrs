@@ -2,6 +2,8 @@ import { render, waitFor } from '@testing-library/svelte'
 import type { Editor } from '@tiptap/core'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import * as Y from 'yjs'
+import { Awareness } from 'y-protocols/awareness'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
@@ -448,5 +450,76 @@ describe('PageSections flow run', () => {
 
     expect(removed).toEqual([])
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
+  })
+
+  // FR-SECTION-002, FR-DOC-010, FR-SYNC-008
+  it('binds the live page body to one page-body fragment', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const user = { name: 'Alice', color: '#123456' }
+    awareness.setLocalStateField('user', user)
+
+    const { rerender } = render(PageSectionsHarness, {
+      sections: [textA, heading, textB],
+      newSectionAfterKey: null,
+      collabDoc: doc,
+      collaborationFor: (section: string) => ({
+        doc,
+        section,
+        awareness,
+        user,
+      }),
+    })
+
+    const editor = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!element) throw new Error('flow editor missing')
+      return element
+    })
+    expect(document.querySelectorAll('[data-flow-editor]')).toHaveLength(1)
+    await waitFor(() => expect(editor.textContent).toContain('Before'))
+    await waitFor(
+      () =>
+        expect(doc.getXmlFragment('page-body').toString()).toContain('Before'),
+      { timeout: 2_000 },
+    )
+    expect([...doc.share.keys()]).toContain('page-body')
+    expect([...doc.share.keys()]).not.toContain(textA.id)
+    expect([...doc.share.keys()]).not.toContain(heading.id)
+
+    const paragraph = editor.querySelector('p')
+    if (!paragraph) throw new Error('paragraph missing')
+    await userEvent.click(paragraph)
+    await userEvent.keyboard('X')
+    await waitFor(() =>
+      expect(doc.getXmlFragment('page-body').toString()).toContain('X'),
+    )
+
+    await rerender({
+      sections: [textA, emptyText, heading, textB],
+      newSectionAfterKey: null,
+      collabDoc: doc,
+      collaborationFor: (section: string) => ({
+        doc,
+        section,
+        awareness,
+        user,
+      }),
+    })
+    await waitFor(() =>
+      expect(
+        editor.querySelector(`[data-section-id="${emptyText.id}"]`),
+      ).not.toBeNull(),
+    )
+    expect(editor.textContent).toContain('X')
+    expect(doc.getXmlFragment('page-body').toString()).toContain('X')
+
+    const replica = new Y.Doc()
+    Y.applyUpdate(replica, Y.encodeStateAsUpdate(doc))
+    expect(replica.getXmlFragment('page-body').toString()).toContain('X')
+
+    awareness.destroy()
+    replica.destroy()
+    doc.destroy()
   })
 })
