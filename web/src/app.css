@@ -2206,6 +2206,33 @@ tr.property-editing td {
   min-height: 1lh;
 }
 
+/* Break a referenced checklist into an owned clone. */
+.checklist-unlink {
+  position: absolute;
+  top: 2px;
+  right: calc(var(--rail-size) + var(--rail-gap));
+  z-index: 3;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.checklist-block:hover .checklist-unlink,
+.checklist-unlink:focus-visible {
+  opacity: 1;
+}
+
+.checklist-unlink:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
 /* A caret placed after the last block: focus it and press Backspace to remove
    the block without entering its editor. */
 .block-end-caret {

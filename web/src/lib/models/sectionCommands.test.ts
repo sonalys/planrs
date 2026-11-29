@@ -32,10 +32,10 @@ describe('section commands', () => {
 
   it('matches labels and aliases case-insensitively', () => {
     expect(
-      filterSectionCommands(SECTION_COMMANDS, 'H1').map(
+      filterSectionCommands(SECTION_COMMANDS, 'paragraph').map(
         (command) => command.command,
       ),
-    ).toEqual(['heading1'])
+    ).toEqual(['text'])
     expect(
       filterSectionCommands(SECTION_COMMANDS, 'todo').map(
         (command) => command.command,

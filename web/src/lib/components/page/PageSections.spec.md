@@ -73,8 +73,14 @@ the editor-side section nodes. Design: DR-0013.
   or removes a block, the system shall undo and redo that operation from the
   page history with the editor's usual keyboard shortcuts.
 - **FR-SECTION-012** When a writer pastes copied or cut checklist entries into
-  a page, the system shall create a new checklist block backed by a new
-  checklist document that contains only the pasted entries.
+  a page, the system shall create a new checklist block that references the
+  same item documents as the copied or cut entries.
+- **FR-SECTION-013** A heading shall be a native rich-text heading inside a
+  text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
+  from the page document.
+- **FR-SECTION-014** When a writer unlinks a reference-backed checklist block,
+  the system shall clone the referenced checklist and item documents and point
+  only that block at the clone.
 
 ### Withdrawn requirements
 
@@ -115,5 +121,10 @@ the editor-side section nodes. Design: DR-0013.
   block and focuses the previous handle.
 - `FR-SECTION-011` — the live app toggles a checklist entry and uses
   `Ctrl+Z`/`Ctrl+Shift+Z`; the same history covers block moves and deletes.
-- `FR-SECTION-012` — the live app pastes copied checklist entries into a text
-  block and asserts a new checklist block appears with only those entries.
+- `FR-SECTION-012` — the checklist clipboard test and the live app paste
+  entries carrying item references; toggling one block updates the shared item
+  document seen by the other block.
+- `FR-SECTION-013` — `PageToc.test.ts` covers heading levels and section focus
+  keys; seeded pages store headings as `<h1>`–`<h3>` inside text blocks.
+- `FR-SECTION-014` — the live app unlinks a copied checklist block, toggles the
+  clone, and the original block keeps its previous checked value.

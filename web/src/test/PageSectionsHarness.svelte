@@ -98,6 +98,7 @@
     checklistItems,
     checklistItemsFor: () => checklistItems,
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
+    onUnlinkChecklist: () => {},
     checklistDraft: null,
     // svelte-ignore state_referenced_locally
     checklistSupported,

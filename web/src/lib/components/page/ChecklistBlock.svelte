@@ -293,7 +293,19 @@
     data.setData(
       CHECKLIST_CLIPBOARD_MIME,
       serializeChecklistClipboard(
-        values.map(({ value }) => ({ html: value.html, text: value.text })),
+        values.map(({ part, value }) => ({
+          html: value.html,
+          text: value.text,
+          ...(part.item
+            ? {
+                reference: {
+                  $ref: part.item.targetId,
+                  label: part.item.mapping.label,
+                  done: part.item.mapping.done,
+                },
+              }
+            : {}),
+        })),
       ),
     )
     // One label keeps the lossless rich-text flavour. A multi-entry copy uses

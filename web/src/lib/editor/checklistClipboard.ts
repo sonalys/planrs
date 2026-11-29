@@ -10,6 +10,12 @@ const CHECKLIST_CLIPBOARD_VERSION = 1
 export interface ChecklistClipboardEntry {
   html: string
   text: string
+  /** Existing item document copied or cut from a checklist block. */
+  reference?: {
+    $ref: string
+    label: string
+    done: string
+  }
 }
 
 /**
@@ -68,7 +74,24 @@ export function parseChecklistClipboard(
       const html = typeof entry.html === 'string' ? entry.html : ''
       const text = typeof entry.text === 'string' ? entry.text : ''
       if (html === '' && text === '') continue
-      entries.push({ html, text })
+      const reference = entry.reference
+      const parsedReference =
+        reference &&
+        typeof reference.$ref === 'string' &&
+        reference.$ref !== '' &&
+        typeof reference.label === 'string' &&
+        typeof reference.done === 'string'
+          ? {
+              $ref: reference.$ref,
+              label: reference.label,
+              done: reference.done,
+            }
+          : undefined
+      entries.push({
+        html,
+        text,
+        ...(parsedReference ? { reference: parsedReference } : {}),
+      })
     }
     return entries.length > 0 ? entries : null
   } catch {

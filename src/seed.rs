@@ -314,7 +314,7 @@ impl Seeder<'_> {
                     text(&welcome_intro),
                     heading(2, "Try these features"),
                     text(&format!(
-                        "<ul><li>Type <code>/</code> in a new block to add a heading, a checklist, or a table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>",
+                        "<ul><li>Type <code>#</code> at the start of a line for a heading, or <code>/</code> for a checklist or table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>",
                         reference(tracker.id, "📊 Release tracker", None),
                         reference(shared.id, "🌐 Shared resources", None),
                     )),
@@ -583,11 +583,11 @@ fn new_id() -> String {
 }
 
 fn heading(level: u8, value: &str) -> Value {
+    // Headings are authored rich text now; there is no separate block kind.
     json!({
         "id": new_id(),
-        "type": "heading",
-        "level": level,
-        "value": value,
+        "type": "text",
+        "value": format!("<h{level}>{value}</h{level}>"),
     })
 }
 

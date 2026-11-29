@@ -172,6 +172,7 @@
       sectionId?: string,
     ) => Promise<void>
     onRemoveBlockEnd: (id: PageSectionKey) => void
+    onUnlinkChecklist: (id: PageSectionKey) => void
     saveChecklistLabel: (
       item: ChecklistItemState,
       value: string,
@@ -294,6 +295,7 @@
     pageSectionLabel,
     removeChecklistItem,
     onRemoveBlockEnd,
+    onUnlinkChecklist,
     saveChecklistLabel,
     saveHeadingSection,
     saveSection,
@@ -951,6 +953,16 @@
           editorPanel={checklistEntryEditorPanel}
         />
       </div>
+      {#if pageCanWrite && section.type === 'view' && section.view?.section === 'checklist'}
+        <button
+          type="button"
+          class="checklist-unlink"
+          title="Unlink this checklist and clone its entries"
+          onclick={() => onUnlinkChecklist(section.id)}
+        >
+          Unlink
+        </button>
+      {/if}
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
     </section>

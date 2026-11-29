@@ -30,6 +30,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0012](0012-agent-code-navigation.md) | Agent code navigation uses a project-local MCP-to-LSP bridge | — |
 | [DR-0013](0013-single-page-editor-root.md) | One ProseMirror root per page, with opaque section widgets (superseded by DR-0014) | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-EDITOR`, `FR-COLLAB` |
 | [DR-0014](0014-sectionless-page-blocks.md) | Page bodies are one ordered `page_blocks` array of opaque values; no section order or arrangement mode | `FR-DOC`, `FR-SECTION`, `FR-SYNC`, `FR-COLLAB` |
+| [DR-0015](0015-tiptap-native-page-content.md) | One authoritative Tiptap page document; native headings and reference-backed checklist rows with explicit unlinking | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-EDITOR`, `FR-COLLAB` |
 
 ## Conventions
 

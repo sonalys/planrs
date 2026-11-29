@@ -121,7 +121,7 @@ describe('PageToc', () => {
     const headingFocus = vi.spyOn(headingInput, 'focus')
 
     await userEvent.click(items[1])
-    expect(onopen).toHaveBeenCalledWith('section-details')
+    expect(onopen).toHaveBeenCalledWith('toc:section-details:0')
     // Jumping from the contents must not put the heading into edit focus.
     expect(headingFocus).not.toHaveBeenCalled()
   })
@@ -155,7 +155,7 @@ describe('PageToc', () => {
       name: 'Read only heading',
     })
     await userEvent.click(item)
-    expect(onopen).toHaveBeenCalledWith('section-readonly')
+    expect(onopen).toHaveBeenCalledWith('toc:section-readonly:0')
   })
 
   it('rescans when a heading is renamed', async () => {

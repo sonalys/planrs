@@ -5091,6 +5091,19 @@
       const rich = entry.html.trim() !== '' ? entry.html : entry.text
       const plain = richTextToPlainText(rich)
       if (plain.trim() === '') continue
+      const referenceId = entry.reference
+        ? tryDocumentId(entry.reference.$ref)
+        : null
+      if (entry.reference && referenceId && canReadReference(referenceId)) {
+        created.push({
+          $ref: referenceId,
+          properties: {
+            label: entry.reference.label,
+            done: entry.reference.done,
+          },
+        })
+        continue
+      }
       created.push(await createChecklistDocument(plain, false, parentId, rich))
     }
     return created
@@ -5209,6 +5222,116 @@
     }).catch((error) => {
       editorError = errorText(error)
     })
+  }
+
+  /**
+   * Break a checklist block's source reference by cloning the referenced list
+   * and its item documents. The original source and every other block that
+   * references it stay untouched.
+   */
+  async function unlinkChecklistBlock(sectionId: PageSectionKey): Promise<void> {
+    const section = findPageSection(sectionId)
+    if (section?.type !== 'view' || !section.view) return
+    if (section.view.section !== 'checklist') return
+    if (!requirePageWrite()) return
+    if (!requireOnline('Unlinking a checklist')) return
+    const sourceId = section.view.$ref
+    const oldView = section.view
+    try {
+      const initial = await readPageState(sourceId)
+      const sourceDocument = new WasmCrdtDocument()
+      sourceDocument.loadSnapshot(initial)
+      const sourceSnapshot = parseSnapshot(sourceDocument)
+      const raw = sourceSnapshot.sections[oldView.section]
+      const annotations = Array.isArray(raw)
+        ? raw.filter(isReferenceAnnotation)
+        : []
+      const clone = await workspace.createDocument({
+        content_type: PAGE_CONTENT_TYPE,
+        ...(selectedId ? { parent: selectedId } : {}),
+      })
+      const cloned: ReferenceAnnotation[] = []
+      for (const annotation of annotations) {
+        const mapping = checklistEntryMapping(annotation)
+        let values: Record<string, unknown> | undefined
+        try {
+          const itemInitial = await readPageState(annotation.$ref)
+          const itemDocument = new WasmCrdtDocument()
+          itemDocument.loadSnapshot(itemInitial)
+          const itemSnapshot = parseSnapshot(itemDocument)
+          values = {
+            ...itemSnapshot.sections,
+            properties: itemSnapshot.properties,
+          }
+        } catch {
+          values = undefined
+        }
+        const labelValue = checklistEntryValue(values, mapping.label)
+        const rich =
+          typeof labelValue === 'string' && /<[a-z][\s>]/i.test(labelValue)
+            ? labelValue
+            : undefined
+        const plain =
+          typeof labelValue === 'string'
+            ? richTextToPlainText(labelValue).trim()
+            : ''
+        const done = checklistEntryValue(values, mapping.done) === true
+        cloned.push(
+          await createChecklistDocument(
+            plain === '' ? 'Untitled' : plain,
+            done,
+            clone.id,
+            rich,
+          ),
+        )
+      }
+      await withPageSocket(
+        clone.id,
+        (checklistDocument, checklistSocket) => {
+          definePageTemplate(checklistDocument, checklistSocket)
+          writeTemplateProperties(checklistDocument, checklistSocket, {
+            title: '📋 Cloned checklist',
+          })
+          writeTemplateSection(
+            checklistDocument,
+            checklistSocket,
+            oldView.section,
+            cloned,
+          )
+        },
+        oldView.section,
+      )
+      pageTitles = { ...pageTitles, [clone.id]: '📋 Cloned checklist' }
+      documents = [
+        {
+          ...clone,
+          properties: {
+            ...clone.properties,
+            title: '📋 Cloned checklist',
+          },
+        },
+        ...documents.filter((entry) => entry.id !== clone.id),
+      ]
+      const newView = { $ref: clone.id, section: oldView.section }
+      const saved = await savePageSection({ ...section, view: newView })
+      if (!saved) return
+      pushPageHistory({
+        undo: async () => {
+          const current = findPageSection(sectionId)
+          if (current) {
+            await savePageSection({ ...current, view: oldView })
+          }
+        },
+        redo: async () => {
+          const current = findPageSection(sectionId)
+          if (current) {
+            await savePageSection({ ...current, view: newView })
+          }
+        },
+      })
+    } catch (error) {
+      editorError = errorText(error)
+    }
   }
 
   function pasteChecklist(
@@ -8063,27 +8186,6 @@
     if (!command) return
     if (command.type === 'text') {
       await addSectionAfter(afterKey)
-      return
-    }
-    if (command.type === 'heading') {
-      const index = pageSectionIndex(afterKey)
-      const sectionId = newSectionId()
-      const saved = await insertPageSection(
-        index >= 0 ? index + 1 : pageSections.length,
-        {
-          id: sectionId,
-          type: 'heading',
-          level: 'level' in command ? command.level : 2,
-          value: '',
-        },
-      )
-      if (!saved) return
-      await tick()
-      document
-        .querySelector<HTMLElement>(
-          `[data-page-section="${CSS.escape(sectionId)}"] .heading-input`,
-        )
-        ?.focus()
       return
     }
     if (command.type === 'view') {
@@ -12424,11 +12526,11 @@
     const name = pageNameWithIcon(options.title, options.icon)
     const pageSections: PageSectionEntry[] = []
     if (options.introHeading) {
+      const level = options.introHeadingLevel ?? 2
       pageSections.push({
         id: newSectionId(),
-        type: 'heading',
-        level: options.introHeadingLevel ?? 2,
-        value: options.introHeading,
+        type: 'text',
+        value: `<h${level}>${options.introHeading}</h${level}>`,
       })
     }
     pageSections.push({
@@ -12438,11 +12540,11 @@
     })
     for (const section of options.extraText ?? []) {
       if (section.heading) {
+        const level = section.level ?? 2
         pageSections.push({
           id: newSectionId(),
-          type: 'heading',
-          level: section.level ?? 2,
-          value: section.heading,
+          type: 'text',
+          value: `<h${level}>${section.heading}</h${level}>`,
         })
       }
       pageSections.push({
@@ -12453,11 +12555,11 @@
     }
     if (options.table) {
       if (options.tableHeading) {
+        const level = options.tableHeadingLevel ?? 2
         pageSections.push({
           id: newSectionId(),
-          type: 'heading',
-          level: options.tableHeadingLevel ?? 2,
-          value: options.tableHeading,
+          type: 'text',
+          value: `<h${level}>${options.tableHeading}</h${level}>`,
         })
       }
       pageSections.push({
@@ -14326,6 +14428,7 @@
               {pageSectionLabel}
               {removeChecklistItem}
               onRemoveBlockEnd={removeBlockAtEnd}
+              onUnlinkChecklist={unlinkChecklistBlock}
               {saveChecklistLabel}
               {saveHeadingSection}
               {saveSection}

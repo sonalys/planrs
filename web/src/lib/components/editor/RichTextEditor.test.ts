@@ -293,18 +293,18 @@ describe('RichTextEditor', () => {
     const onSectionCommand = vi.fn()
     const { editor } = await setup({ value: '', onSectionCommand })
 
-    await userEvent.type(editor, '/h1')
+    await userEvent.type(editor, '/checklist')
     await userEvent.click(
-      await screen.findByRole('option', { name: /Heading 1/ }),
+      await screen.findByRole('option', { name: /Checklist/ }),
     )
 
     await waitFor(() =>
       expect(onSectionCommand).toHaveBeenCalledWith(
-        'heading1',
+        'checklist',
         expect.any(String),
       ),
     )
-    expect(editor.textContent).not.toContain('/h1')
+    expect(editor.textContent).not.toContain('/checklist')
   })
 
   it('takes a slash command back on undo', async () => {
@@ -312,17 +312,17 @@ describe('RichTextEditor', () => {
     const onSectionCommand = vi.fn(() => cancel)
     const { editor } = await setup({ value: '', onSectionCommand })
 
-    await userEvent.type(editor, '/h1')
+    await userEvent.type(editor, '/checklist')
     await userEvent.click(
-      await screen.findByRole('option', { name: /Heading 1/ }),
+      await screen.findByRole('option', { name: /Checklist/ }),
     )
     await waitFor(() => expect(onSectionCommand).toHaveBeenCalled())
-    expect(editor.textContent).not.toContain('/h1')
+    expect(editor.textContent).not.toContain('/checklist')
 
     await userEvent.keyboard('{Control>}z{/Control}')
 
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
-    expect(editor.textContent).toContain('/h1')
+    expect(editor.textContent).toContain('/checklist')
   })
 
   it('leaves undo to the editor after another edit', async () => {
@@ -330,9 +330,9 @@ describe('RichTextEditor', () => {
     const onSectionCommand = vi.fn(() => cancel)
     const { editor } = await setup({ value: '', onSectionCommand })
 
-    await userEvent.type(editor, '/h1')
+    await userEvent.type(editor, '/checklist')
     await userEvent.click(
-      await screen.findByRole('option', { name: /Heading 1/ }),
+      await screen.findByRole('option', { name: /Checklist/ }),
     )
     await waitFor(() => expect(onSectionCommand).toHaveBeenCalled())
 
