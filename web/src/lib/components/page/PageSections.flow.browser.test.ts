@@ -34,6 +34,13 @@ const textB: PageSectionEntry = {
   type: 'text',
   value: '<p>Last section</p>',
 }
+const emptyText: PageSectionEntry = {
+  id: trySectionId(
+    '0190a000-0000-7000-8000-000000000205',
+  ) as PageSectionEntry['id'],
+  type: 'text',
+  value: '',
+}
 
 describe('PageSections flow run', () => {
   it('renders one editor for neighboring text and heading sections', async () => {
@@ -230,5 +237,74 @@ describe('PageSections flow run', () => {
         '[data-page-section="0190a000-0000-7000-8000-000000000204"]',
       ),
     ).not.toBeNull()
+  })
+
+  // FR-EDITOR-001
+  it('removes an empty text section on Backspace and keeps the caret above', async () => {
+    const removed: string[] = []
+    render(PageSectionsHarness, {
+      sections: [textA, emptyText, textB],
+      newSectionAfterKey: null,
+      onRemoveEmptyTextSection: (id) => removed.push(id),
+    })
+    const editor = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!element) throw new Error('flow editor missing')
+      return element
+    })
+    await waitFor(() => expect(editor.textContent).toContain('Last section'))
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: emptyText.id },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Backspace}')
+
+    await waitFor(() => expect(removed).toEqual([emptyText.id]))
+    await waitFor(() =>
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2),
+    )
+    expect(
+      editor.querySelector(`[data-section-id="${emptyText.id}"]`),
+    ).toBeNull()
+    const selection = window.getSelection()
+    const node = selection?.anchorNode
+    const element =
+      node instanceof Element ? node : (node?.parentElement ?? null)
+    expect(
+      element?.closest<HTMLElement>('[data-section-id]')?.dataset.sectionId,
+    ).toBe(textA.id)
+  })
+
+  // FR-EDITOR-003
+  it('keeps an empty first text section when Backspace has no section above', async () => {
+    const removed: string[] = []
+    render(PageSectionsHarness, {
+      sections: [emptyText, textB],
+      newSectionAfterKey: null,
+      onRemoveEmptyTextSection: (id) => removed.push(id),
+    })
+    const editor = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!element) throw new Error('flow editor missing')
+      return element
+    })
+    await waitFor(() => expect(editor.textContent).toContain('Last section'))
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: emptyText.id },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Backspace}')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(removed).toEqual([])
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
   })
 })

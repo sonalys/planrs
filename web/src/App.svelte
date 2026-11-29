@@ -8001,6 +8001,17 @@
     return true
   }
 
+  /**
+   * Remove an empty text section after Backspace at its start. Section
+   * navigation and the first-section guard live in PageSections.
+   */
+  function removeEmptyTextSection(id: string): void {
+    if (!requirePageWrite()) return
+    const section = findPageSection(id)
+    if (!section || section.type !== 'text') return
+    void removeSection(section)
+  }
+
   function saveSection(id: string, html: string): void {
     const timer = sectionSaveTimers.get(id)
     if (timer) {
@@ -13551,6 +13562,7 @@
               {chooseNewSectionCommand}
               {commitChecklistDraft}
               {commitNewSection}
+              {removeEmptyTextSection}
               {dragOverChecklistSlot}
               {dragOverTableColumn}
               {dragOverTableRow}

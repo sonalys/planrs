@@ -18,6 +18,14 @@ function renderFlow(
     direction: 'previous' | 'next',
     sectionId?: string,
   ) => void,
+  onBackspaceEmptySection?: (sectionId: string) => boolean,
+  sections?: Array<{
+    id: string
+    type: 'text' | 'heading'
+    value: string
+    level?: number
+  }>,
+  onDiscardEmptySection?: (sectionId: string) => void,
 ) {
   const onFlowSectionsChange = vi.fn()
   const onFlowBlur = vi.fn()
@@ -25,7 +33,7 @@ function renderFlow(
   const result = render(RichTextEditor, {
     value: '',
     readOnly,
-    flowSections: [
+    flowSections: sections ?? [
       {
         id: '0190a000-0000-7000-8000-000000000101',
         type: 'text',
@@ -49,6 +57,8 @@ function renderFlow(
     onreferenceschange,
     onEnterAtEnd,
     onNavigateSection,
+    onBackspaceEmptySection,
+    onDiscardEmptySection,
     onOpenReference: () => {},
     onchange: () => {},
   })
@@ -524,6 +534,126 @@ describe('RichTextEditor flow mode', () => {
       expect(offset).toBe(0)
     }
     expect(editor.querySelector('.ProseMirror-gapcursor')).toBeNull()
+  })
+
+  // FR-EDITOR-001
+  it('deletes an empty text section on Backspace when the app accepts it', async () => {
+    const emptyId = '0190a000-0000-7000-8000-000000000612'
+    const aboveId = '0190a000-0000-7000-8000-000000000611'
+    const onBackspaceEmptySection = vi.fn(() => true)
+    const { editor } = renderFlow(
+      false,
+      undefined,
+      undefined,
+      onBackspaceEmptySection,
+      [
+        { id: aboveId, type: 'text', value: '<p>Above text</p>' },
+        { id: emptyId, type: 'text', value: '' },
+      ],
+    )
+    await waitFor(() => expect(editor.textContent).toContain('Above text'))
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: emptyId },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Backspace}')
+
+    await waitFor(() =>
+      expect(onBackspaceEmptySection).toHaveBeenCalledWith(emptyId),
+    )
+    await waitFor(() =>
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(1),
+    )
+    expect(editor).toHaveTextContent('Above text')
+  })
+
+  // FR-EDITOR-001
+  it('does not also run the empty-last-section discard during Backspace deletion', async () => {
+    const aboveId = '0190a000-0000-7000-8000-000000000631'
+    const emptyId = '0190a000-0000-7000-8000-000000000632'
+    const onDiscardEmptySection = vi.fn()
+    let editorElement: HTMLElement | null = null
+    const onBackspaceEmptySection = vi.fn(() => {
+      editorElement?.dispatchEvent(
+        new CustomEvent('planrs-focus-section', {
+          bubbles: true,
+          detail: { id: aboveId, atEnd: true },
+        }),
+      )
+      return true
+    })
+    const { editor } = renderFlow(
+      false,
+      undefined,
+      undefined,
+      onBackspaceEmptySection,
+      [
+        { id: aboveId, type: 'text', value: '<p>Above text</p>' },
+        { id: emptyId, type: 'text', value: '' },
+      ],
+      onDiscardEmptySection,
+    )
+    editorElement = editor
+    await waitFor(() => expect(editor.textContent).toContain('Above text'))
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: emptyId },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Backspace}')
+
+    await waitFor(() =>
+      expect(onBackspaceEmptySection).toHaveBeenCalledWith(emptyId),
+    )
+    expect(onDiscardEmptySection).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(1),
+    )
+  })
+
+  // FR-EDITOR-002
+  it('keeps a non-empty section when Backspace is pressed at its start', async () => {
+    const onBackspaceEmptySection = vi.fn(() => true)
+    const { editor } = renderFlow(
+      false,
+      undefined,
+      undefined,
+      onBackspaceEmptySection,
+      [
+        {
+          id: '0190a000-0000-7000-8000-000000000621',
+          type: 'text',
+          value: '<p>Above</p>',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000622',
+          type: 'text',
+          value: '<p>Keep me</p>',
+        },
+      ],
+    )
+    await waitFor(() => expect(editor.textContent).toContain('Keep me'))
+
+    editor.dispatchEvent(
+      new CustomEvent('planrs-focus-section', {
+        bubbles: true,
+        detail: { id: '0190a000-0000-7000-8000-000000000622' },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await userEvent.keyboard('{Backspace}')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(onBackspaceEmptySection).not.toHaveBeenCalled()
+    expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
+    expect(editor).toHaveTextContent('Keep me')
   })
 
   it('keeps section boundaries when deleting at a section edge', async () => {

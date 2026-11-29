@@ -47,7 +47,7 @@ members or public links.
 | Table row drag ordering | `FR-TABLE` | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
 | Loading placeholders | `FR-LOADING` | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | implemented |
-| Editor, block content, properties | — | no requirement-ID spec yet | gap |
+| Editor, block content, properties | `FR-EDITOR` | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) (empty text section Backspace); remaining editor content is a gap | gap |
 | Search and mentions | — | no requirement-ID spec yet | gap |
 | API and deployment | `FR-API` | this spec; [`README.md`](../../README.md) | accepted |
 
@@ -274,8 +274,8 @@ regression test with the requirement ID when fixing.
 
 ## Open questions
 
-- Detailed requirement-ID specs for editor content, block content, properties,
-  search, and the WebSocket protocol are still missing; see the gap register in
-  [`README.md`](README.md).
+- Detailed requirement-ID specs for the remaining editor content, block content,
+  properties, search, and the WebSocket protocol are still missing; see the gap
+  register in [`README.md`](README.md).
 - The pre-release database baseline is recreated rather than migrated across
   development data models; revisit before the first production release.

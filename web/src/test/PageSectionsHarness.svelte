@@ -19,6 +19,7 @@
     pageCanWrite?: boolean
     pageReorderMode?: boolean
     onDiscardViewDraft?: (sectionId: string) => void
+    onRemoveEmptyTextSection?: (sectionId: string) => void
     onActivateTable?: (sectionId: string) => void
     checklistItems?: ChecklistItemState[]
     checklistSupported?: boolean
@@ -38,6 +39,7 @@
     pageCanWrite = true,
     pageReorderMode = false,
     onDiscardViewDraft,
+    onRemoveEmptyTextSection,
     onActivateTable,
     checklistItems = [],
     checklistSupported = false,
@@ -142,6 +144,7 @@
     chooseNewSectionCommand: () => {},
     commitChecklistDraft: async () => {},
     commitNewSection: async () => {},
+    removeEmptyTextSection: (id) => onRemoveEmptyTextSection?.(id),
     dragOverChecklistSlot: () => {},
     dragOverTableColumn: () => {},
     dragOverTableRow: () => {},

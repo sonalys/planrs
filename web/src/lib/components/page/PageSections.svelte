@@ -126,6 +126,7 @@
     chooseNewSectionCommand: (commandId: SectionCommandId) => void
     commitChecklistDraft: (html: string) => Promise<void>
     commitNewSection: () => Promise<void>
+    removeEmptyTextSection: (id: string) => void
     dragOverChecklistSlot: (
       event: DragEvent,
       sectionId: string,
@@ -252,6 +253,7 @@
     chooseNewSectionCommand,
     commitChecklistDraft,
     commitNewSection,
+    removeEmptyTextSection,
     dragOverChecklistSlot,
     dragOverTableColumn,
     dragOverTableRow,
@@ -435,6 +437,21 @@
     if (!sectionId) return
     focusAdjacentPageSection(sectionId, direction === 'previous' ? -1 : 1)
   }
+
+  /**
+   * Backspace at the start of an empty text section removes it and keeps the
+   * caret in the section above. The page's first section stays.
+   */
+  function handleBackspaceEmptySection(sectionId: string): boolean {
+    if (!pageCanWrite) return false
+    const index = pageSections.findIndex((section) => section.id === sectionId)
+    if (index <= 0) return false
+    const section = pageSections[index]
+    if (section?.type !== 'text') return false
+    if (!focusAdjacentPageSection(sectionId, -1)) return false
+    removeEmptyTextSection(sectionId)
+    return true
+  }
 </script>
 
 
@@ -548,6 +565,7 @@
               onFlowSectionsChange={handleFlowChange}
               onFlowBlur={handleFlowBlur}
               onDiscardEmptySection={(id) => saveSection(id, '')}
+              onBackspaceEmptySection={handleBackspaceEmptySection}
               onreferenceschange={handleFlowReferences}
               onEnterAtEnd={handleFlowEnter}
               sectionCommands={editorSectionCommands}
