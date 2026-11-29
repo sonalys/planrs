@@ -152,6 +152,62 @@
     else selectionHandles.delete(key)
   }
 
+  // Desktop row actions ignore the pointer so a press in their area starts a
+  // text selection like the rest of the row. Clicks are routed to the action
+  // whose bounds contain the release point, and a drag never triggers one.
+  const rowPresses = new WeakMap<HTMLElement, { x: number; y: number }>()
+
+  function handleRowPointerDown(event: PointerEvent): void {
+    if (event.button !== 0) return
+    const row = event.currentTarget
+    if (!(row instanceof HTMLElement)) return
+    rowPresses.set(row, { x: event.clientX, y: event.clientY })
+  }
+
+  function handleRowClick(
+    event: MouseEvent,
+    item: ChecklistItemState,
+  ): void {
+    const row = event.currentTarget
+    if (!(row instanceof HTMLElement)) return
+    const press = rowPresses.get(row)
+    rowPresses.delete(row)
+    const target = event.target
+    if (
+      target instanceof Element &&
+      target.closest('button, a, input, [data-checklist-handle]')
+    ) {
+      return
+    }
+    if (event.detail === 0 || !itemCanWrite(item) || !canWriteSource()) {
+      return
+    }
+    if (
+      press &&
+      Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4
+    ) {
+      return
+    }
+    for (const action of row.querySelectorAll<HTMLElement>(
+      '[data-row-action]',
+    )) {
+      const rect = action.getBoundingClientRect()
+      if (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      ) {
+        continue
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      if (action.dataset.rowAction === 'edit') onEdit(item)
+      else if (action.dataset.rowAction === 'remove') onRemove(item)
+      return
+    }
+  }
+
   function normalizedLabelText(value: string): string {
     return value.replace(/\s+/g, ' ').trim()
   }
@@ -448,11 +504,14 @@
             target !== event.currentTarget &&
             !target.closest('[data-checklist-handle]')
           ) {
+            event.preventDefault()
             return
           }
           onDragStart(event, item.key)
         }}
         ondragend={onDragEnd}
+        onpointerdown={handleRowPointerDown}
+        onclick={(event) => handleRowClick(event, item)}
         onkeydown={(event) => {
           if (
             !event.altKey ||
@@ -478,6 +537,15 @@
           data-selection-key={selectionKey ?? undefined}
           data-selection-private={selectionKey ? 'true' : undefined}
           use:remoteSelectionRects={rowSelections}
+          ondragstartcapture={(event) => {
+            // Firefox starts an HTML5 text drag when the pointer moves on
+            // selected label text, which moves the text and can reach the row
+            // reorder handler. Selection already marks the drag start, so
+            // cancel the drag here and leave reordering to the grip and the
+            // touch row.
+            event.preventDefault()
+            event.stopPropagation()
+          }}
         >
           {#if item.label === REDACTED_REFERENCE}
             <div class="redacted-checklist-label" title={REDACTED_REASON}>
@@ -534,6 +602,7 @@
             class="row-action check-entry-props"
             class:active={editor?.mode === 'edit' && editor.key === item.key}
             data-touch-drag-ignore
+            data-row-action="edit"
             title="Edit entry"
             aria-label="Edit entry"
             onclick={() => onEdit(item)}
@@ -543,6 +612,7 @@
           <button
             class="row-action"
             data-touch-drag-ignore
+            data-row-action="remove"
             title="Remove item"
             aria-label="Remove checklist item"
             onclick={() => onRemove(item)}

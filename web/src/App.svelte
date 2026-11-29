@@ -640,6 +640,10 @@
   let focusedSectionKey = $state<string | null>(
     pendingRoute?.pageId ? pendingRoute.focus : null,
   )
+  // Firefox cancels an in-progress text selection when the route hash changes
+  // mid-gesture. Focus arrives on pointer-down, so hold the hash update until
+  // the pointer is released.
+  let pointerGestureActive = $state(false)
   let suppressFocusClearUntil = 0
   let flushingProperties = false
   let creatingFolderParentId = $state<string | null>(null)
@@ -3606,6 +3610,7 @@
 
   $effect(() => {
     if (
+      pointerGestureActive ||
       !initialRouteDone ||
       routeApplying ||
       invitationCode ||
@@ -13212,6 +13217,18 @@
 
 <svelte:window
   ondragend={endDrag}
+  onpointerdown={() => {
+    pointerGestureActive = true
+  }}
+  onpointerup={() => {
+    pointerGestureActive = false
+  }}
+  onpointercancel={() => {
+    pointerGestureActive = false
+  }}
+  onblur={() => {
+    pointerGestureActive = false
+  }}
   onbeforeinput={() => {
     // Typing is a newer edit than the slash command, so undo belongs to the
     // text from here on.

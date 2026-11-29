@@ -60,6 +60,10 @@ arrangement spec for the surrounding page model.
 - **FR-EDITOR-005** When a user presses the pointer outside the editor that
   owns the visible floating formatting toolbar and outside that toolbar, the
   system shall hide the toolbar.
+- **FR-EDITOR-006** When a text selection crosses out of an editor into a
+  neighboring section or checklist label, the system shall place that editor's
+  floating formatting toolbar above the top of the whole selection instead of
+  at the end that stays inside the editor.
 
 ## Non-functional requirements
 
@@ -89,6 +93,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-005` — `ChecklistBlock.toolbar.browser.test.ts` shows a label
   toolbar, presses a control outside the checklist, and asserts no floating
   toolbar remains attached to the page.
+- `FR-EDITOR-006` — `RichTextEditor.browser.test.ts` grows a selection from one
+  editor into the editor above it and asserts the visible toolbar sits above
+  the whole selection instead of at the bottom editor.
 
 ## Open questions
 
