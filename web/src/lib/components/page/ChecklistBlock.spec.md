@@ -58,8 +58,9 @@ remain references.
 ### Selection and clipboard
 
 - **FR-CHECK-002** In write mode, the system shall allow one native text
-  selection to start in one checklist label and continue through other
-  checklist labels, while a click still places the caret for editing.
+  selection to start inside a checklist label or a neighboring text section and
+  continue through other checklist labels, while a click still places the caret
+  for editing.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -75,6 +76,10 @@ remain references.
   table cell, the system shall paste a value: one label may contribute its
   nested reference or user to a typed column, while several labels become one
   multi-line text value.
+- **FR-CHECK-007** When a user pastes a copied checklist selection into a text
+  section, the system shall add the copied labels to the page as checklist
+  entries and shall ensure the page renders a checklist block that contains
+  them.
 
 ## Out of scope
 
@@ -88,7 +93,8 @@ remain references.
   read-only checklist source both disable the checkbox and label editing.
 - `FR-CHECK-002` — `ChecklistBlock.clipboard.browser.test.ts` drags one
   selection across two labels and proves a native click still types into the
-  label.
+  label; `PageSections.selection.browser.test.ts` starts in a text section and
+  expands the same selection into the checklist below it.
 - `FR-CHECK-003` — `ChecklistBlock.clipboard.browser.test.ts` copies a whole
   label, a partial label, and a label with a nested reference, then inspects the
   checklist clipboard payload.
@@ -101,3 +107,6 @@ remain references.
   them after the receiving row.
 - `FR-CHECK-006` — `tableCells.test.ts` covers one and several copied labels
   pasted into string and typed table columns, including a nested reference.
+- `FR-CHECK-007` — `PageSections.selection.browser.test.ts` pastes a checklist
+  payload into a text section and proves the app receives the target section and
+  one entry per copied label.

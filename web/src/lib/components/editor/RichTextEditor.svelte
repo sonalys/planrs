@@ -949,7 +949,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onfocus?: () => void
     onblur?: (html: string) => void
     /** A copied checklist payload should recreate entries instead of text. */
-    onpastechecklist?: (entries: ChecklistClipboardEntry[]) => void
+    onpastechecklist?: (
+      entries: ChecklistClipboardEntry[],
+      sectionId?: string,
+    ) => void
     /** Exposes range serialization for a parent that owns several editors. */
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void
   }
@@ -1287,7 +1290,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
    * ignores selection changes, so sync its state for keyboard navigation.
    */
   function syncNativeSelectionToView(): void {
-    if (!nativeSelection || !editor) return
+    if (!editor) return
     const view = editor.view
     if (view.hasFocus() || !view.dom.isConnected) return
     const selection = window.getSelection()
@@ -2711,14 +2714,18 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
-          mousedown: () => {
+          mousedown: (view) => {
             // Read-only sections share one native selection with the rest of
             // the page. ProseMirror's mousedown handler prevents the browser's
             // selection and clamps drags to this editor, which stopped readers
             // from selecting text across references, headings, and neighboring
             // sections. Let the browser own selection there; ProseMirror still
             // syncs it back from selectionchange for awareness.
-            return readOnly || nativeSelection
+            return (
+              readOnly ||
+              nativeSelection ||
+              Boolean(view.dom.closest('[data-selection-bridge]'))
+            )
           },
           // Reorder drags from checklists and tables move their source item;
           // they must never insert their payload as text here. Refuse to mark
@@ -2778,7 +2785,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           )
           if (checklistEntries && onpastechecklist) {
             event.preventDefault()
-            onpastechecklist(checklistEntries)
+            const sectionId = flowMode
+              ? (sectionIdAt(view.state.doc, view.state.selection.from) ??
+                undefined)
+              : undefined
+            onpastechecklist(checklistEntries, sectionId)
             return true
           }
           const planrsSlice = parsePlanrsClipboard(

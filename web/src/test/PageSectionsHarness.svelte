@@ -2,6 +2,7 @@
   import type { ComponentProps } from 'svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import { createDraft } from '@/lib/forms/draft.svelte'
+  import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { SectionCommand } from '@/lib/models/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
@@ -28,6 +29,10 @@
       typeof PageSections
     >['tableRowDragSection']
     tableRowDrop?: ComponentProps<typeof PageSections>['tableRowDrop']
+    onPasteChecklistSection?: (
+      sectionId: string,
+      entries: ChecklistClipboardEntry[],
+    ) => void
   }
 
   let {
@@ -46,6 +51,7 @@
     tableRowDrag = null,
     tableRowDragSection = null,
     tableRowDrop = null,
+    onPasteChecklistSection,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -95,6 +101,8 @@
     checklistDragSection: null,
     checklistItemCanWrite: () => true,
     checklistPasteEntries: () => {},
+    checklistPasteSection: (sectionId, entries) =>
+      onPasteChecklistSection?.(sectionId, entries),
     checklistSourceCanWrite: () => true,
     collaborationFor: () => undefined as never,
     remoteSelections: {},

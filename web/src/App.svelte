@@ -4775,6 +4775,20 @@
     beginChecklistDraft(item.targetId, sectionId)
   }
 
+  async function createPastedChecklistEntries(
+    entries: ChecklistClipboardEntry[],
+    parentId?: string,
+  ): Promise<ReferenceAnnotation[]> {
+    const created: ReferenceAnnotation[] = []
+    for (const entry of entries) {
+      const rich = entry.html.trim() !== '' ? entry.html : entry.text
+      const plain = richTextToPlainText(rich)
+      if (plain.trim() === '') continue
+      created.push(await createChecklistDocument(plain, false, parentId, rich))
+    }
+    return created
+  }
+
   /**
    * Recreate copied checklist entries after the row that received the paste.
    * Each copied label is a value: the new entry owns its label, and references
@@ -4792,16 +4806,8 @@
     if (!requireOnline('Pasting checklist items')) return
     if (!isTemplatePage) return
     const parentId = checklistSourceId || selectedId || undefined
-    const created: ReferenceAnnotation[] = []
     try {
-      for (const entry of entries) {
-        const rich = entry.html.trim() !== '' ? entry.html : entry.text
-        const plain = richTextToPlainText(rich)
-        if (plain.trim() === '') continue
-        created.push(
-          await createChecklistDocument(plain, false, parentId, rich),
-        )
-      }
+      const created = await createPastedChecklistEntries(entries, parentId)
       if (created.length === 0) return
       if (checklistSourceId) {
         const annotations = [...linkedChecklistAnnotations]
@@ -4821,6 +4827,56 @@
         (annotation) => annotation.$ref === item.targetId,
       )
       items.splice(index >= 0 ? index + 1 : items.length, 0, ...created)
+      applySectionValues([['checklist', items]])
+    } catch (error) {
+      editorError = errorText(error)
+    }
+  }
+
+  /**
+   * Pasting copied checklist entries into a text section creates the checklist
+   * block that holds them. If the page already renders a checklist, the new
+   * entries join that list instead of duplicating the whole block.
+   */
+  async function pasteChecklistSection(
+    sectionId: PageSectionKey,
+    entries: ChecklistClipboardEntry[],
+  ): Promise<void> {
+    if (!requirePageWrite()) return
+    if (!checklistSourceCanWrite()) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
+    if (!requireOnline('Pasting checklist items')) return
+    if (!isTemplatePage) return
+    const parentId = checklistSourceId || selectedId || undefined
+    try {
+      const created = await createPastedChecklistEntries(entries, parentId)
+      if (created.length === 0) return
+      const hasChecklist = pageSections.some(
+        (section) =>
+          section.type === 'checklist' ||
+          (section.type === 'view' &&
+            !section.draft &&
+            section.view?.section === 'checklist'),
+      )
+      if (!hasChecklist) {
+        const index = pageSectionIndex(sectionId)
+        const saved = await insertPageSection(
+          index >= 0 ? index + 1 : pageSections.length,
+          { id: newSectionId(), type: 'checklist' },
+        )
+        if (!saved) return
+      }
+      if (checklistSourceId) {
+        await updateLinkedChecklistArray([
+          ...linkedChecklistAnnotations,
+          ...created,
+        ])
+        return
+      }
+      const items = checklistRefs.map((entry) => entry.annotation)
+      items.push(...created)
       applySectionValues([['checklist', items]])
     } catch (error) {
       editorError = errorText(error)
@@ -13644,6 +13700,7 @@
               {checklistDragSection}
               {checklistItemCanWrite}
               checklistPasteEntries={pasteChecklistEntries}
+              checklistPasteSection={pasteChecklistSection}
               {checklistSourceCanWrite}
               {collaborationFor}
               {remoteSelections}

@@ -133,6 +133,20 @@ function clipEvent(type: 'copy' | 'cut' | 'paste'): {
   }
 }
 
+describe('ChecklistBlock read-only affordance', () => {
+  // FR-CHECK-001
+  it('does not show a pointer cursor for a disabled checkbox', () => {
+    const { container } = setup({ itemCanWrite: false })
+    const checkbox = container.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )
+    if (!checkbox) throw new Error('checkbox missing')
+
+    expect(checkbox.disabled).toBe(true)
+    expect(getComputedStyle(checkbox).cursor).toBe('default')
+  })
+})
+
 describe('ChecklistBlock selection bridge', () => {
   // FR-CHECK-002
   it('selects text across checklist labels in write mode', async () => {
