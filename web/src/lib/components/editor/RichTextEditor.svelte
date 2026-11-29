@@ -71,6 +71,11 @@
     parsePlanrsClipboard,
     serializePlanrsClipboard,
   } from '@/lib/editor/richTextClipboard'
+  import {
+    type RichTextBubbleMenuController,
+    registerRichTextBubbleMenu,
+    showExclusiveRichTextBubbleMenu,
+  } from '@/lib/editor/richTextBubbleMenus'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import {
     type FlowSectionInput,
@@ -1024,6 +1029,12 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let rootElement = $state<HTMLDivElement | null>(null)
   let toolbarElement = $state<HTMLDivElement | null>(null)
   let editor: Editor | null = null
+  const bubbleMenuController: RichTextBubbleMenuController = {
+    hide: () => {
+      if (!editor) return
+      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'))
+    },
+  }
   let ready = $state(false)
   let revision = $state(0)
   let colorOpen = $state(false)
@@ -2611,6 +2622,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
 
   onMount(() => {
     if (!editorElement || !toolbarElement) return
+    const unregisterBubbleMenu = registerRichTextBubbleMenu(
+      bubbleMenuController,
+    )
     editor = new Editor({
       element: editorElement,
       editable: !readOnly,
@@ -2662,6 +2676,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             // stale spot (or the CSS default 0,0). Keep it invisible until
             // the position has been measured for the current selection.
             onShow: () => {
+              // Each editor owns a toolbar on document.body. Showing this one
+              // must remove any toolbar another editor left on screen.
+              showExclusiveRichTextBubbleMenu(bubbleMenuController)
               const element = toolbarElement
               if (!element) return
               element.style.visibility = 'hidden'
@@ -3424,6 +3441,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       colorOpen = false
       bubblePointerDown = false
       commandUndo = null
+      unregisterBubbleMenu()
       document.removeEventListener('pointerdown', handleBubblePointerDown, true)
       document.removeEventListener('pointerup', handleBubblePointerUp, true)
       document.removeEventListener(
