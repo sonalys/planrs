@@ -17,7 +17,7 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 
 ## Context
 
-A local table renders `page_sections` rows as table rows. A writer reorders
+A local table renders `page_blocks` rows as table rows. A writer reorders
 them by dragging the row handle in the gutter, or on touch by holding the row.
 Cells can show a linked page as a reference link, or show a URL. Those anchors
 must not replace the row as the browser's native drag source, otherwise the

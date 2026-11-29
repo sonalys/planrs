@@ -34,9 +34,9 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
 
 ## Definitions
 
-- **Text section** — a `page_sections` entry with type `text`, rendered as a
+- **Text section** — a `page_blocks` entry with type `text`, rendered as a
   virtual section node inside the page root.
-- **Opaque section** — a checklist, table, or view `page_sections` entry,
+- **Opaque section** — a checklist, table, or view `page_blocks` entry,
   rendered as an atom node whose NodeView hosts the section's own editor.
 - **Empty text section** — a text section whose serialized HTML has no visible
   text, images, or horizontal rules.

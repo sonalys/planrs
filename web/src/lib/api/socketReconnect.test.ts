@@ -73,7 +73,7 @@ async function pageState(title: string): Promise<Uint8Array> {
   )
   document.setSection('title', JSON.stringify(title))
   document.setSection('done', JSON.stringify(false))
-  document.setPageSections(
+  document.setPageBlocks(
     JSON.stringify([{ id: newSectionId(), type: 'text', value: '<p>Body</p>' }]),
   )
   return document.encodeState()

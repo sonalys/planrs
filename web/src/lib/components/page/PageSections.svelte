@@ -9,7 +9,6 @@
   import type { Draft } from '@/lib/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
-  import { trySectionId } from '@/lib/models/ids'
   import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
@@ -35,7 +34,7 @@
 
   interface Props {
     singlePageRoot?: boolean
-    pageSections: NonNullable<Snapshot['page_sections']>
+    pageSections: NonNullable<Snapshot['blocks']>
     flowRevision: number
     viewTableConfigs: Record<string, TableSectionConfig>
     viewTableStatuses: Record<
@@ -201,7 +200,6 @@
     pageCanWrite,
     pageReorderMode,
     arrangeActiveSection,
-    arrangeActiveEntry,
     arrangeSelection,
     checklistItems,
     checklistDraft,
@@ -289,7 +287,6 @@
     scheduleSectionSave,
     setHeadingLevel,
     toggleChecklist,
-    togglePageReorderMode,
     openViewSourceEditor,
     confirmRemoveSection,
     dragOverPageSectionBody,
@@ -1069,61 +1066,6 @@
     {@render sectionBlock(section, sectionIndex(sectionId))}
   {/if}
 {/snippet}
-
-{#if pageCanWrite && pageSections.length > 0}
-  {#if pageReorderMode}
-    <div
-      class="page-reorder-bar"
-      role="region"
-      aria-label="Section arrangement"
-    >
-      <span class="page-reorder-hint">
-        <span class="page-reorder-mark">
-          <Icon name="grip" />
-        </span>
-        <span>Drag a grip to reorder.</span>
-        <span class="muted page-reorder-keys">
-          ↑/↓ selects a section, Alt+↑/↓ moves it.
-        </span>
-      </span>
-      <div class="page-reorder-actions">
-        {#if arrangeActiveEntry?.type === 'view'}
-          <button
-            type="button"
-            class="page-reorder-action"
-            title="Change linked source"
-            aria-label="Change linked source"
-            onclick={() => {
-              if (!arrangeActiveSection) return
-              const id = trySectionId(arrangeActiveSection)
-              if (id) openViewSourceEditor(id)
-            }}
-          >
-            <Icon name="clip" />
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="secondary small page-reorder-done"
-          onclick={togglePageReorderMode}
-        >
-          Done
-        </button>
-      </div>
-    </div>
-  {:else}
-    <div class="page-arrange-row">
-      <button
-        type="button"
-        class="page-reorder-toggle"
-        onclick={togglePageReorderMode}
-      >
-        <Icon name="grip" />
-        <span>Rearrange sections</span>
-      </button>
-    </div>
-  {/if}
-{/if}
 
 {#snippet flowEditor(key: string, inputs: FlowSectionInput[], pageRoot: boolean)}
   <section

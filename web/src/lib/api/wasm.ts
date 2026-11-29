@@ -38,7 +38,7 @@ export function normalizeSnapshot(raw: Partial<Snapshot>): Snapshot {
     shape: raw.shape ?? null,
     sections: raw.sections ?? {},
     properties: raw.properties ?? {},
-    page_sections: raw.page_sections ?? null,
+    blocks: raw.blocks ?? null,
   }
 }
 

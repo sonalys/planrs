@@ -30,14 +30,13 @@ export class WasmCrdtDocument {
      */
     encodeState(): Uint8Array;
     getSection(section: string): string;
-    insertPageSection(index: number, value_json: string): Uint8Array;
+    insertPageBlock(index: number, value_json: string): Uint8Array;
     loadSnapshot(snapshot: Uint8Array | number[]): void;
-    movePageSection(id: string, index: number): Uint8Array;
     constructor();
-    removePageSection(id: string): Uint8Array;
+    removePageBlock(index: number): Uint8Array;
     removeProperty(name: string): Uint8Array;
-    setPageSection(id: string, value_json: string): Uint8Array;
-    setPageSections(sections_json: string): Uint8Array;
+    setPageBlock(index: number, value_json: string): Uint8Array;
+    setPageBlocks(blocks_json: string): Uint8Array;
     setProperty(name: string, value_json: string): Uint8Array;
     setSection(section: string, value_json: string): Uint8Array;
     snapshot(): string;
@@ -98,14 +97,13 @@ export interface InitOutput {
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
-    readonly wasmcrdtdocument_insertPageSection: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
-    readonly wasmcrdtdocument_movePageSection: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_new: () => number;
-    readonly wasmcrdtdocument_removePageSection: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
-    readonly wasmcrdtdocument_setPageSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
-    readonly wasmcrdtdocument_setPageSections: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;

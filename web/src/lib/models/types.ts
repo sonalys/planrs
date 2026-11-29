@@ -208,7 +208,7 @@ export interface Snapshot {
   shape: Shape | null
   sections: Record<string, unknown>
   properties: Record<string, unknown>
-  page_sections?: PageSectionEntry[] | null
+  blocks?: PageSectionEntry[] | null
 }
 
 export interface ReferenceAnnotation {

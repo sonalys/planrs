@@ -63,16 +63,6 @@ describe('PageSections command menu binding', () => {
     expect(menuButtons()[1]).toHaveClass('active')
   })
 
-  it('offers the arrange entry point for writable pages', async () => {
-    const onToggleArrange = vi.fn()
-    renderHarness(0, { onToggleArrange })
-
-    await fireEvent.click(
-      screen.getByRole('button', { name: /Rearrange sections/ }),
-    )
-    expect(onToggleArrange).toHaveBeenCalledOnce()
-  })
-
   it('renders an empty draft for a view without a source', async () => {
     renderHarness(0, {
       sections: [

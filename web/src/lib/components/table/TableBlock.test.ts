@@ -11,7 +11,7 @@ import {
 import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
- * Requirements: a table is a generic `page_sections` entry. Columns are simple
+ * Requirements: a table is a generic `page_blocks` entry. Columns are simple
  * definitions without sources; rows are linked page documents or
  * `local-row:<uuid>` keys. `/table` adds a ghost column header (`+`) and a
  * ghost row (`+ New row`). Hovering a column header reveals a `+` handle on

@@ -306,7 +306,7 @@
     readPageState,
     withDocumentSocket,
     withPageSocket,
-    writeTemplatePageSections,
+    writeTemplatePageBlocks,
     writeTemplateProperties,
   } from './lib/api/documentSockets'
   import {
@@ -796,7 +796,7 @@
   let socket: DocumentSocket | null = null
   let connectToken = 0
   let initialLoaded = $state(false)
-  let snapshot = $state<Snapshot>({ shape: null, sections: {}, properties: {}, page_sections: null })
+  let snapshot = $state<Snapshot>({ shape: null, sections: {}, properties: {}, blocks: null })
   let editorError = $state('')
   let editorNotice = $state('')
   let noticeTone = $state<'success' | 'warning' | 'error'>('success')
@@ -1061,7 +1061,7 @@
         }
       : null,
   )
-  let pageSections = $derived(snapshot.page_sections ?? [])
+  let pageSections = $derived(snapshot.blocks ?? [])
   let editorSectionCommands = $derived(SECTION_COMMANDS)
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
@@ -3626,7 +3626,7 @@
     const focus = focusedSectionKey
     if (
       focus &&
-      Array.isArray(snapshot.page_sections) &&
+      Array.isArray(snapshot.blocks) &&
       !isFocusKeyAllowed(focus)
     ) {
       focusedSectionKey = null
@@ -4098,7 +4098,7 @@
     }
     crdt = null
     initialLoaded = false
-    snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
+    snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
     watchedSections = {}
     deltaCount = 0
     documentEventCount = 0
@@ -4182,7 +4182,7 @@
       snapshotRefreshFrame = null
     }
     if (!crdt) {
-      snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
+      snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
       return
     }
     try {
@@ -5968,7 +5968,7 @@
     if (!document) return
     try {
       const snapshot = parseSnapshot(document)
-      const sections = snapshot.page_sections ?? []
+      const sections = snapshot.blocks ?? []
       const table = sections.find(
         (section) => section.type === 'table' && section.table,
       )
@@ -6068,7 +6068,7 @@
       const initial = await socket.waitForInitial(15_000)
       const document = new WasmCrdtDocument()
       document.loadSnapshot(initial)
-      return parseSnapshot(document).page_sections ?? []
+      return parseSnapshot(document).blocks ?? []
     } finally {
       socket.close()
     }
@@ -7543,12 +7543,14 @@
   }
 
   function savePageSection(section: PageSectionEntry): Promise<boolean> {
-    const current = findPageSection(section.id)
+    const index = pageSectionIndex(section.id)
+    if (index < 0) return Promise.resolve(false)
+    const current = pageSections[index]
     if (current && sameValue(current, section)) {
       return Promise.resolve(true)
     }
     return applyPageSectionUpdate((document) =>
-      document.setPageSection(section.id, JSON.stringify(section)),
+      document.setPageBlock(index, JSON.stringify(section)),
     )
   }
 
@@ -7557,17 +7559,32 @@
     section: PageSectionEntry,
   ): Promise<boolean> {
     return applyPageSectionUpdate((document) =>
-      document.insertPageSection(index, JSON.stringify(section)),
+      document.insertPageBlock(index, JSON.stringify(section)),
     )
   }
 
   function removePageSection(id: string): Promise<boolean> {
-    return applyPageSectionUpdate((document) => document.removePageSection(id))
+    const index = pageSectionIndex(id)
+    if (index < 0) return Promise.resolve(false)
+    return applyPageSectionUpdate((document) =>
+      document.removePageBlock(index),
+    )
   }
 
+  /**
+   * Legacy arrange helper kept for the dormant keyboard path. The product no
+   * longer exposes section reordering; if it is ever called it rewrites the
+   * ordered block array in one update.
+   */
   function movePageSectionTo(id: string, index: number): Promise<boolean> {
+    const from = pageSectionIndex(id)
+    if (from < 0) return Promise.resolve(false)
+    const next = [...pageSections]
+    const [moved] = next.splice(from, 1)
+    if (!moved) return Promise.resolve(false)
+    next.splice(Math.min(index, next.length), 0, moved)
     return applyPageSectionUpdate((document) =>
-      document.movePageSection(id, index),
+      document.setPageBlocks(JSON.stringify(next)),
     )
   }
 
@@ -9441,7 +9458,7 @@
     initialLoaded = false
     pageActivity = null
     pageCanWrite = true
-    snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
+    snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
     titleDraft.value = ''
     watchedSections = {}
     sectionDrafts.value = {}
@@ -11987,7 +12004,7 @@
         title: name,
         ...(options.userProperties ?? {}),
       })
-      writeTemplatePageSections(document, pageSocket, pageSections)
+      writeTemplatePageBlocks(document, pageSocket, pageSections)
       if (options.includeChecklist === false) return
       if (options.linkedChecklist) {
         writeTemplateSection(document, pageSocket, 'checklist', [

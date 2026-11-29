@@ -131,7 +131,7 @@ fn table_section(rows: Value, columns: Value, cells: Value) -> Value {
 fn table_page(rows: &[&str], columns: &[(&str, &str)], cells: Value) -> CrdtDocument {
     let mut document = CrdtDocument::new();
     document
-        .set_page_sections(Value::Array(vec![table_section(
+        .set_page_blocks(Value::Array(vec![table_section(
             table_rows(rows),
             table_columns(columns),
             cells,
@@ -175,16 +175,16 @@ fn item_property(document: &CrdtDocument, name: &str) -> Option<Value> {
     document.get_properties().unwrap().get(name).cloned()
 }
 
-fn page_section(document: &CrdtDocument, id: &str) -> Option<Value> {
+fn page_block(document: &CrdtDocument, id: &str) -> Option<Value> {
     document
-        .get_page_sections()
+        .get_page_blocks()
         .unwrap()
         .into_iter()
-        .find(|section| section["id"] == id)
+        .find(|block| block["id"] == id)
 }
 
 fn table_config(document: &CrdtDocument) -> Value {
-    page_section(document, TABLE_SECTION).unwrap()["table"].clone()
+    page_block(document, TABLE_SECTION).unwrap()["table"].clone()
 }
 
 fn table_rows_of(document: &CrdtDocument) -> Vec<String> {
@@ -231,12 +231,12 @@ fn table_section_with_columns(document: &CrdtDocument, columns: &[(&str, &str)])
     )
 }
 
-fn page_section_order(document: &CrdtDocument) -> Vec<String> {
+fn page_block_order(document: &CrdtDocument) -> Vec<String> {
     document
-        .get_page_sections()
+        .get_page_blocks()
         .unwrap()
         .into_iter()
-        .map(|section| section["id"].as_str().unwrap().to_string())
+        .map(|block| block["id"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -432,9 +432,7 @@ fn changing_a_table_cell_while_reordering_rows_keeps_both_changes() {
 
     // Client 2 reorders rows in the table configuration on the page document.
     let reordered = table_section_with_rows(&reordering_page, &[ITEM_B, ITEM_A, ITEM_C]);
-    reordering_page
-        .set_page_section(TABLE_SECTION, reordered)
-        .unwrap();
+    reordering_page.set_page_block(0, reordered).unwrap();
 
     sync(&mut changing_page, &mut reordering_page);
     sync(&mut changing_cell, &mut reordering_row);
@@ -481,9 +479,7 @@ fn changing_a_table_cell_while_reordering_columns_keeps_both_changes() {
         &reordering_page,
         &[(OWNER_COLUMN, "Owner"), (STATUS_COLUMN, "Status")],
     );
-    reordering_page
-        .set_page_section(TABLE_SECTION, reordered)
-        .unwrap();
+    reordering_page.set_page_block(0, reordered).unwrap();
 
     sync(&mut changing_page, &mut reordering_page);
     sync(&mut changing_cell, &mut reordering_row);
@@ -561,9 +557,7 @@ fn removing_a_table_row_while_editing_its_cell_keeps_the_row_removed() {
 
     // One replica removes Beta from the table.
     let without_beta = table_section_with_rows(&removing_page, &[ITEM_A]);
-    removing_page
-        .set_page_section(TABLE_SECTION, without_beta)
-        .unwrap();
+    removing_page.set_page_block(0, without_beta).unwrap();
 
     // The other replica edits Beta's cell while offline.
     editing_row.set_property("Status", json!("Done")).unwrap();
@@ -582,45 +576,42 @@ fn removing_a_table_row_while_editing_its_cell_keeps_the_row_removed() {
 }
 
 #[test]
-fn editing_page_section_content_while_moving_it_keeps_both_changes() {
+fn editing_a_page_block_keeps_other_blocks_intact() {
     let mut page = CrdtDocument::new();
-    page.set_page_sections(json!([
+    page.set_page_blocks(json!([
         text_section(TEXT_SECTION, "First"),
         text_section(TABLE_SECTION, "Second"),
         text_section(SECOND_TEXT_SECTION, "Third"),
     ]))
     .unwrap();
 
-    let mut editing_page = clone_document(&page);
-    let mut moving_page = clone_document(&page);
+    let mut editing_first = clone_document(&page);
+    let mut editing_last = clone_document(&page);
 
-    editing_page
-        .set_page_section(TEXT_SECTION, text_section(TEXT_SECTION, "Edited first"))
+    editing_first
+        .set_page_block(0, text_section(TEXT_SECTION, "Edited first"))
         .unwrap();
-    moving_page
-        .move_page_section(SECOND_TEXT_SECTION, 0)
+    editing_last
+        .set_page_block(2, text_section(SECOND_TEXT_SECTION, "Edited third"))
         .unwrap();
 
-    sync(&mut editing_page, &mut moving_page);
+    sync(&mut editing_first, &mut editing_last);
 
-    let expected_order = [SECOND_TEXT_SECTION, TEXT_SECTION, TABLE_SECTION];
-    assert_eq!(page_section_order(&editing_page), expected_order);
-    assert_eq!(page_section_order(&moving_page), expected_order);
     assert_eq!(
-        page_section(&editing_page, TEXT_SECTION).unwrap()["value"],
+        page_block(&editing_first, TEXT_SECTION).unwrap()["value"],
         json!("Edited first")
     );
     assert_eq!(
-        page_section(&moving_page, TEXT_SECTION).unwrap()["value"],
-        json!("Edited first")
+        page_block(&editing_first, SECOND_TEXT_SECTION).unwrap()["value"],
+        json!("Edited third")
     );
-    assert_converged(&editing_page, &moving_page);
+    assert_converged(&editing_first, &editing_last);
 }
 
 #[test]
-fn concurrent_page_section_insertions_keep_both_sections_and_converge() {
+fn concurrent_page_block_insertions_keep_both_blocks_and_converge() {
     let mut page = CrdtDocument::new();
-    page.set_page_sections(json!([
+    page.set_page_blocks(json!([
         text_section(TEXT_SECTION, "First"),
         text_section(TABLE_SECTION, "Second"),
     ]))
@@ -629,16 +620,16 @@ fn concurrent_page_section_insertions_keep_both_sections_and_converge() {
     let mut left = clone_document(&page);
     let mut right = clone_document(&page);
 
-    left.insert_page_section(1, text_section(SECOND_TEXT_SECTION, "Inserted by left"))
+    left.insert_page_block(1, text_section(SECOND_TEXT_SECTION, "Inserted by left"))
         .unwrap();
     right
-        .insert_page_section(1, text_section(THIRD_TEXT_SECTION, "Inserted by right"))
+        .insert_page_block(1, text_section(THIRD_TEXT_SECTION, "Inserted by right"))
         .unwrap();
 
     sync(&mut left, &mut right);
 
-    let mut order = page_section_order(&left);
-    let mut other_order = page_section_order(&right);
+    let mut order = page_block_order(&left);
+    let mut other_order = page_block_order(&right);
     order.sort();
     other_order.sort();
     let mut expected = vec![
@@ -652,25 +643,20 @@ fn concurrent_page_section_insertions_keep_both_sections_and_converge() {
     assert_eq!(order, expected);
     assert_eq!(other_order, expected);
     assert_eq!(
-        page_section_order(&left).len(),
-        4,
-        "concurrent insertions must not duplicate a section id"
-    );
-    assert_eq!(
-        page_section(&left, SECOND_TEXT_SECTION).unwrap()["value"],
+        page_block(&left, SECOND_TEXT_SECTION).unwrap()["value"],
         json!("Inserted by left")
     );
     assert_eq!(
-        page_section(&left, THIRD_TEXT_SECTION).unwrap()["value"],
+        page_block(&left, THIRD_TEXT_SECTION).unwrap()["value"],
         json!("Inserted by right")
     );
     assert_converged(&left, &right);
 }
 
 #[test]
-fn removing_a_page_section_while_editing_its_content_keeps_it_removed() {
+fn removing_a_page_block_keeps_the_remaining_blocks() {
     let mut page = CrdtDocument::new();
-    page.set_page_sections(json!([
+    page.set_page_blocks(json!([
         text_section(TEXT_SECTION, "First"),
         text_section(TABLE_SECTION, "Second"),
         text_section(SECOND_TEXT_SECTION, "Third"),
@@ -680,23 +666,26 @@ fn removing_a_page_section_while_editing_its_content_keeps_it_removed() {
     let mut removing_page = clone_document(&page);
     let mut editing_page = clone_document(&page);
 
-    removing_page.remove_page_section(TABLE_SECTION).unwrap();
+    removing_page.remove_page_block(2).unwrap();
     editing_page
-        .set_page_section(TABLE_SECTION, text_section(TABLE_SECTION, "Edited"))
+        .set_page_block(0, text_section(TEXT_SECTION, "Edited"))
         .unwrap();
 
     sync(&mut removing_page, &mut editing_page);
 
     assert_eq!(
-        page_section_order(&removing_page),
-        [TEXT_SECTION, SECOND_TEXT_SECTION]
+        page_block_order(&removing_page),
+        [TEXT_SECTION, TABLE_SECTION]
     );
     assert_eq!(
-        page_section_order(&editing_page),
-        [TEXT_SECTION, SECOND_TEXT_SECTION]
+        page_block_order(&editing_page),
+        [TEXT_SECTION, TABLE_SECTION]
     );
-    assert!(page_section(&removing_page, TABLE_SECTION).is_none());
-    assert!(page_section(&editing_page, TABLE_SECTION).is_none());
+    assert_eq!(
+        page_block(&removing_page, TEXT_SECTION).unwrap()["value"],
+        json!("Edited")
+    );
+    assert!(page_block(&editing_page, SECOND_TEXT_SECTION).is_none());
     assert_converged(&removing_page, &editing_page);
 }
 
@@ -778,16 +767,12 @@ fn three_replicas_editing_cells_rows_and_columns_converge_in_any_order() {
 
     cell_editor.set_property("Status", json!("Done")).unwrap();
     let moved_rows = table_section_with_rows(&row_mover, &[ITEM_B, ITEM_A, ITEM_C]);
-    row_mover
-        .set_page_section(TABLE_SECTION, moved_rows)
-        .unwrap();
+    row_mover.set_page_block(0, moved_rows).unwrap();
     let moved_columns = table_section_with_columns(
         &column_mover,
         &[(OWNER_COLUMN, "Owner"), (STATUS_COLUMN, "Status")],
     );
-    column_mover
-        .set_page_section(TABLE_SECTION, moved_columns)
-        .unwrap();
+    column_mover.set_page_block(0, moved_columns).unwrap();
 
     // Row order and column order both rewrite the same page section, so apply
     // them in two orders to prove the result is deterministic even though the
@@ -977,9 +962,7 @@ fn concurrent_table_configuration_rewrites_resolve_to_one_consistent_configurati
     let mut renaming_page = clone_document(&page);
 
     let without_beta = table_section_with_rows(&removing_page, &[ITEM_A]);
-    removing_page
-        .set_page_section(TABLE_SECTION, without_beta)
-        .unwrap();
+    removing_page.set_page_block(0, without_beta).unwrap();
 
     let renamed_columns = table_section_with_columns(
         &renaming_page,
@@ -989,9 +972,7 @@ fn concurrent_table_configuration_rewrites_resolve_to_one_consistent_configurati
             (DUE_COLUMN, "Due"),
         ],
     );
-    renaming_page
-        .set_page_section(TABLE_SECTION, renamed_columns)
-        .unwrap();
+    renaming_page.set_page_block(0, renamed_columns).unwrap();
 
     sync(&mut removing_page, &mut renaming_page);
 

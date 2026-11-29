@@ -140,7 +140,7 @@ impl Seeder<'_> {
             .await?;
 
         let tour_intro = format!(
-            "<p>Every block is a generic <code>page_sections</code> entry addressed by id. Use the <strong>+</strong> handle beside a block to add another, or drag the handle to reorder. This page links to the {}.</p>",
+            "<p>Every block is an opaque entry in one ordered <code>page_blocks</code> array. This page links to the {}.</p>",
             reference(launch.id, "🚀 Launch checklist", None),
         );
         let tour = self
@@ -160,9 +160,9 @@ impl Seeder<'_> {
                     checklist_section(),
                 ],
                 checklist: ChecklistSpec::Items(vec![
-                    ("Read the page-section model", true),
+                    ("Read the opaque block model", true),
                     ("Insert a reference with #", false),
-                    ("Reorder a block with its handle", false),
+                    ("Edit an opaque block in place", false),
                 ]),
                 user_properties: properties(json!({
                     "Related page": { "type": "reference", "value": { "$ref": launch.id.to_string() } },
@@ -298,7 +298,7 @@ impl Seeder<'_> {
             .await?;
 
         let welcome_intro = format!(
-            "<p>This workspace shows the full page model: generic sections, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The Project hub is currently {} and its checklist is a live view of the {}.</p>",
+            "<p>This workspace shows the full page model: opaque page blocks, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The Project hub is currently {} and its checklist is a live view of the {}.</p>",
             reference(tour.id, "🧭 Feature tour", None),
             reference(project.id, "📚 Project hub", None),
             reference(project.id, "Active", Some("Status")),
@@ -416,7 +416,7 @@ impl Seeder<'_> {
                 .map_err(|error| error.to_string())?;
         }
         document
-            .set_page_sections(Value::Array(spec.sections))
+            .set_page_blocks(Value::Array(spec.sections))
             .map_err(|error| error.to_string())?;
         if let Some(checklist) = checklist {
             document
@@ -796,7 +796,7 @@ mod tests {
             assert_eq!(snapshot.shape.as_ref().unwrap().name, "page");
 
             let mut section_ids = BTreeSet::new();
-            for section in &snapshot.page_sections {
+            for section in &snapshot.blocks {
                 let id = section["id"].as_str().unwrap();
                 assert!(section_ids.insert(id.to_string()), "duplicate section id");
                 let kind = section["type"].as_str().unwrap();
@@ -807,7 +807,7 @@ mod tests {
             }
 
             let mut strings = Vec::new();
-            collect_strings(&Value::Array(snapshot.page_sections.clone()), &mut strings);
+            collect_strings(&Value::Array(snapshot.blocks.clone()), &mut strings);
             collect_strings(
                 &Value::Array(snapshot.sections.values().cloned().collect()),
                 &mut strings,
@@ -862,7 +862,7 @@ mod tests {
 
         let tracker = &snapshots[&titles["📊 Release tracker"]];
         let table = tracker
-            .page_sections
+            .blocks
             .iter()
             .find(|section| section["type"] == json!("table"))
             .expect("release tracker table section");

@@ -37,7 +37,7 @@ describe('linkedDocumentIds', () => {
       properties: {
         link: { type: 'reference', value: { $ref: PROPERTY } },
       },
-      page_sections: [
+      blocks: [
         {
           id: newSectionId(),
           type: 'view',

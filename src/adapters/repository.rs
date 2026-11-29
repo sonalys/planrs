@@ -1055,7 +1055,7 @@ mod tests {
         let intro_id = planrs_api::PageSectionId::new().to_string();
         let checklist_id = planrs_api::PageSectionId::new().to_string();
         client
-            .set_page_sections(json!([
+            .set_page_blocks(json!([
                 {"id": intro_id, "type": "intro"},
                 {"id": checklist_id, "type": "checklist"}
             ]))
@@ -1081,12 +1081,12 @@ mod tests {
             updated.properties["folder"],
             json!("0190a000-0000-7000-8000-000000000001")
         );
-        assert!(updated.properties.get("page_sections").is_none());
+        assert!(updated.properties.get("blocks").is_none());
 
         let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
         let snapshot = loaded.document.snapshot().unwrap();
         assert_eq!(
-            snapshot.page_sections,
+            snapshot.blocks,
             vec![
                 json!({"id": intro_id, "type": "intro"}),
                 json!({"id": checklist_id, "type": "checklist"})

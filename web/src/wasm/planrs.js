@@ -296,13 +296,13 @@ export class WasmCrdtDocument {
      * @param {string} value_json
      * @returns {Uint8Array}
      */
-    insertPageSection(index, value_json) {
+    insertPageBlock(index, value_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             const val2 = +index;
             const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
             const len0 = WASM_VECTOR_LEN;
-            wasm.wasmcrdtdocument_insertPageSection(retptr, this.__wbg_ptr, val2, ptr0, len0);
+            wasm.wasmcrdtdocument_insertPageBlock(retptr, this.__wbg_ptr, val2, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -335,32 +335,6 @@ export class WasmCrdtDocument {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
-    /**
-     * @param {string} id
-     * @param {number} index
-     * @returns {Uint8Array}
-     */
-    movePageSection(id, index) {
-        try {
-            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const val2 = +index;
-            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.wasmcrdtdocument_movePageSection(retptr, this.__wbg_ptr, ptr0, len0, val2);
-            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-            if (r3) {
-                throw takeFromExternrefTable0(r2);
-            }
-            var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
-            return v3;
-        } finally {
-            wasm.__wbindgen_add_to_stack_pointer(16);
-        }
-    }
     constructor() {
         const ret = wasm.wasmcrdtdocument_new();
         this.__wbg_ptr = ret;
@@ -368,15 +342,13 @@ export class WasmCrdtDocument {
         return this;
     }
     /**
-     * @param {string} id
+     * @param {number} index
      * @returns {Uint8Array}
      */
-    removePageSection(id) {
+    removePageBlock(index) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
-            const len0 = WASM_VECTOR_LEN;
-            wasm.wasmcrdtdocument_removePageSection(retptr, this.__wbg_ptr, ptr0, len0);
+            wasm.wasmcrdtdocument_removePageBlock(retptr, this.__wbg_ptr, index);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -384,9 +356,9 @@ export class WasmCrdtDocument {
             if (r3) {
                 throw takeFromExternrefTable0(r2);
             }
-            var v2 = getArrayU8FromWasm0(r0, r1).slice();
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
             wasm.__wbindgen_export3(r0, r1 * 1, 1);
-            return v2;
+            return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -416,25 +388,17 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * @param {string} id
+     * @param {number} index
      * @param {string} value_json
      * @returns {Uint8Array}
      */
-    setPageSection(id, value_json) {
+    setPageBlock(index, value_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            let ptr0, len0, ptr1, len1;
-            try {
-                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
-                len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
-                len1 = WASM_VECTOR_LEN;
-            } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
-                throw e;
-            }
-            wasm.wasmcrdtdocument_setPageSection(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            const val2 = +index;
+            const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_setPageBlock(retptr, this.__wbg_ptr, val2, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -450,15 +414,15 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * @param {string} sections_json
+     * @param {string} blocks_json
      * @returns {Uint8Array}
      */
-    setPageSections(sections_json) {
+    setPageBlocks(blocks_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(sections_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(blocks_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
             const len0 = WASM_VECTOR_LEN;
-            wasm.wasmcrdtdocument_setPageSections(retptr, this.__wbg_ptr, ptr0, len0);
+            wasm.wasmcrdtdocument_setPageBlocks(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);

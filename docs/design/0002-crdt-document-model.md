@@ -1,6 +1,6 @@
 # DR-0002: Yrs CRDT for content, server-authoritative structural metadata
 
-Status: accepted (2026-11-28)
+Status: superseded by DR-0014 (2026-11-29)
 
 ## Context
 

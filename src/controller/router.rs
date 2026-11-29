@@ -7123,7 +7123,7 @@ mod tests {
             )
             .unwrap();
         initial
-            .set_page_sections(json!([text_with_reference(
+            .set_page_blocks(json!([text_with_reference(
                 &section_id,
                 &reference_target,
                 "Cached title"
@@ -7160,7 +7160,7 @@ mod tests {
             let mut replica = CrdtDocument::new();
             replica.apply_update(&bytes[DOCUMENT_ID_BYTES..]).unwrap();
             assert_eq!(
-                replica.snapshot().unwrap().page_sections[0]["value"],
+                replica.snapshot().unwrap().blocks[0]["value"],
                 text_with_reference(&section_id, &reference_target, "Cached title")["value"]
             );
         }
@@ -7168,8 +7168,8 @@ mod tests {
         let mut alice_document = CrdtDocument::new();
         alice_document.apply_update(&initial_state).unwrap();
         alice_document
-            .set_page_section(
-                &section_id,
+            .set_page_block(
+                0,
                 text_with_reference(&section_id, &reference_target, "Resolved title"),
             )
             .unwrap();
@@ -7194,14 +7194,14 @@ mod tests {
             replica.apply_update(&update[DOCUMENT_ID_BYTES..]).unwrap();
             let snapshot = replica.snapshot().unwrap();
             assert_eq!(
-                snapshot.page_sections[0]["value"],
+                snapshot.blocks[0]["value"],
                 text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
             );
         }
 
         let upstream = document_snapshot(&documents, document.id).await;
         assert_eq!(
-            upstream.page_sections[0]["value"],
+            upstream.blocks[0]["value"],
             text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
         );
 

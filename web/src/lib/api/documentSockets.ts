@@ -25,12 +25,12 @@ export function writeTemplateProperties(
   }
 }
 
-export function writeTemplatePageSections(
+export function writeTemplatePageBlocks(
   document: WasmCrdtDocument,
   pageSocket: DocumentSocket,
   sections: PageSectionEntry[],
 ): void {
-  const update = document.setPageSections(JSON.stringify(sections))
+  const update = document.setPageBlocks(JSON.stringify(sections))
   if (update.length > 0) pageSocket.sendUpdate(update)
 }
 

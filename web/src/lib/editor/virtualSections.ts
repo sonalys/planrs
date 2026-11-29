@@ -275,7 +275,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
   addProseMirrorPlugins() {
     const key = new PluginKey('flowSectionGuard')
     // Any top-level page section node, text or opaque widget, must survive
-    // keyboard edits: each one is also a page_sections entry. Remote Yjs
+    // keyboard edits: each one is also a page_blocks entry. Remote Yjs
     // updates and programmatic content swaps bypass this guard.
     const ids = (doc: ProseMirrorNode): string[] => {
       const result: string[] = []
