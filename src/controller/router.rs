@@ -3525,9 +3525,11 @@ async fn activate_subscription(
         }
     }
     let key = (document_id, mode.clone());
-    if subscriptions.contains_key(&key) {
-        return Ok(());
-    }
+    // A logical subscriber may re-subscribe on the same transport before its
+    // previous unsubscribe is processed. Keep the existing subscription task
+    // but still reply with the acknowledgement and current state: the new
+    // subscriber is waiting for its initial frame.
+    let already_active = subscriptions.contains_key(&key);
     let summary = state
         .dependencies
         .document_repository
@@ -3546,29 +3548,31 @@ async fn activate_subscription(
         .load_document(document_id)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    let updates = subscribe_updates(state, document_id)?;
-    let awareness = subscribe_awareness(state, document_id)?;
-    let access_events = subscribe_access_events(state, access_document_key(document_id))?;
-    let task = spawn_subscription_task(
-        events_tx.clone(),
-        document_id,
-        mode.clone(),
-        updates,
-        awareness,
-        access_events,
-    );
-    subscriptions.insert(
-        key,
-        Subscription {
+    if !already_active {
+        let updates = subscribe_updates(state, document_id)?;
+        let awareness = subscribe_awareness(state, document_id)?;
+        let access_events = subscribe_access_events(state, access_document_key(document_id))?;
+        let task = spawn_subscription_task(
+            events_tx.clone(),
             document_id,
-            mode: mode.clone(),
-            can_write: access.can_write(),
-            deleted,
-            last_access_check: Instant::now(),
-            metas,
-            task,
-        },
-    );
+            mode.clone(),
+            updates,
+            awareness,
+            access_events,
+        );
+        subscriptions.insert(
+            key,
+            Subscription {
+                document_id,
+                mode: mode.clone(),
+                can_write: access.can_write(),
+                deleted,
+                last_access_check: Instant::now(),
+                metas,
+                task,
+            },
+        );
+    }
     send_ws_message(
         socket,
         &WsServerMessage::Subscribed {
@@ -6928,6 +6932,34 @@ mod tests {
         assert_eq!(
             expect_error(&mut viewer).await["message"],
             json!("Forbidden")
+        );
+    }
+
+    // Requirement: FR-COLLAB-011 — re-subscribing to the same document and
+    // mode on one transport still acknowledges the subscription and replays
+    // the current state. A logical socket may re-subscribe after closing a
+    // previous one before the server processes its unsubscribe.
+    #[tokio::test]
+    async fn websocket_duplicate_stream_subscribe_replays_initial_state() {
+        let server = TestServer::start().await;
+        let (_editor_id, token) = server.session("editor", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": WORKSPACE_FOLDER,
+                "title": "Repeated subscription"
+            }))
+            .await;
+        let mut socket = server.connect(&token).await;
+        consume_initial_access(&mut socket).await;
+
+        let first = subscribe_stream(&mut socket, page.id).await;
+        assert!(!first.is_empty(), "first subscription state");
+
+        let second = subscribe_stream(&mut socket, page.id).await;
+        assert_eq!(
+            second, first,
+            "a duplicate subscription must replay the full current state"
         );
     }
 

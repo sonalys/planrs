@@ -1358,6 +1358,70 @@
     return blockChecklists[blockChecklistKey(sourceId, section)] ?? null
   }
 
+  /**
+   * Build the rendered rows for a checklist block from a known annotation
+   * list. Writers use this with the annotations they just wrote, so a block
+   * never has to read back a document that was created moments ago.
+   */
+  async function buildBlockChecklistItems(
+    sectionId: string,
+    annotations: ReferenceAnnotation[],
+  ): Promise<ChecklistItemState[]> {
+    return Promise.all(
+      annotations.map(async (annotation, index) => {
+        const mapping = checklistEntryMapping(annotation)
+        let values: Record<string, unknown> | undefined
+        let redacted = false
+        try {
+          const itemInitial = await readPageState(annotation.$ref)
+          const itemDocument = new WasmCrdtDocument()
+          itemDocument.loadSnapshot(itemInitial)
+          const itemSnapshot = parseSnapshot(itemDocument)
+          values = {
+            ...itemSnapshot.sections,
+            properties: itemSnapshot.properties,
+          }
+        } catch {
+          redacted = true
+        }
+        const label = checklistEntryValue(values, mapping.label)
+        const done = checklistEntryValue(values, mapping.done)
+        return {
+          key: `block:${sectionId}:${index}:${annotation.$ref}`,
+          index,
+          targetId: annotation.$ref,
+          mapping,
+          values,
+          labelIsProperty: checklistValueIsProperty(values, mapping.label),
+          ...(redacted
+            ? { label: REDACTED_REFERENCE }
+            : checklistLabelValue(label, propertyDocumentOptions)),
+          done: redacted ? false : done === true,
+          loaded: values !== undefined || redacted,
+          status: values ? ('live' as const) : ('connecting' as const),
+          error: undefined,
+        }
+      }),
+    )
+  }
+
+  function primeBlockChecklist(
+    sourceId: DocumentId,
+    section: string,
+    annotations: ReferenceAnnotation[],
+    items: ChecklistItemState[],
+  ): void {
+    blockChecklists = {
+      ...blockChecklists,
+      [blockChecklistKey(sourceId, section)]: {
+        sourceId,
+        section,
+        annotations,
+        items,
+      },
+    }
+  }
+
   async function loadBlockChecklist(
     sectionId: string,
     sourceId: DocumentId,
@@ -1375,46 +1439,8 @@
       const annotations = Array.isArray(raw)
         ? raw.filter(isReferenceAnnotation)
         : []
-      const items = await Promise.all(
-        annotations.map(async (annotation, index) => {
-          const mapping = checklistEntryMapping(annotation)
-          let values: Record<string, unknown> | undefined
-          let redacted = false
-          try {
-            const itemInitial = await readPageState(annotation.$ref)
-            const itemDocument = new WasmCrdtDocument()
-            itemDocument.loadSnapshot(itemInitial)
-            const itemSnapshot = parseSnapshot(itemDocument)
-            values = {
-              ...itemSnapshot.sections,
-              properties: itemSnapshot.properties,
-            }
-          } catch {
-            redacted = true
-          }
-          const label = checklistEntryValue(values, mapping.label)
-          const done = checklistEntryValue(values, mapping.done)
-          return {
-            key: `block:${sectionId}:${index}:${annotation.$ref}`,
-            index,
-            targetId: annotation.$ref,
-            mapping,
-            values,
-            labelIsProperty: checklistValueIsProperty(values, mapping.label),
-            ...(redacted
-              ? { label: REDACTED_REFERENCE }
-              : checklistLabelValue(label, propertyDocumentOptions)),
-            done: redacted ? false : done === true,
-            loaded: values !== undefined || redacted,
-            status: values ? ('live' as const) : ('connecting' as const),
-            error: undefined,
-          }
-        }),
-      )
-      blockChecklists = {
-        ...blockChecklists,
-        [key]: { sourceId, section, annotations, items },
-      }
+      const items = await buildBlockChecklistItems(sectionId, annotations)
+      primeBlockChecklist(sourceId, section, annotations, items)
     } catch (error) {
       editorError = errorText(error)
     } finally {
@@ -5125,7 +5151,10 @@
   async function createChecklistSourceDocument(
     entries: ChecklistClipboardEntry[],
     parentId?: DocumentId,
-  ): Promise<DocumentId | null> {
+  ): Promise<{
+    id: DocumentId
+    annotations: ReferenceAnnotation[]
+  } | null> {
     const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
@@ -5168,7 +5197,7 @@
       ...pageTitles,
       [document.id]: '📋 Copied checklist',
     }
-    return document.id
+    return { id: document.id, annotations }
   }
 
   /**
@@ -5195,12 +5224,14 @@
       const block: PageSectionEntry = {
         id: newSectionId(),
         type: 'view',
-        view: { $ref: createdSource, section: 'checklist' },
+        view: { $ref: createdSource.id, section: 'checklist' },
       }
       const inserted = await insertPageSection(index + 1, block)
       if (!inserted) return null
-      // The loader effect picks the new source up on the next render.
-      void loadBlockChecklist(block.id, createdSource, 'checklist')
+      // Seed the block from the annotations just written. Reading the new
+      // document back over a fresh socket can race the server persistence.
+      const items = await buildBlockChecklistItems(block.id, createdSource.annotations)
+      primeBlockChecklist(createdSource.id, 'checklist', createdSource.annotations, items)
       return block
     })()
     void work.then((block) => {
@@ -5235,17 +5266,9 @@
     if (section.view.section !== 'checklist') return
     if (!requirePageWrite()) return
     if (!requireOnline('Unlinking a checklist')) return
-    const sourceId = section.view.$ref
     const oldView = section.view
     try {
-      const initial = await readPageState(sourceId)
-      const sourceDocument = new WasmCrdtDocument()
-      sourceDocument.loadSnapshot(initial)
-      const sourceSnapshot = parseSnapshot(sourceDocument)
-      const raw = sourceSnapshot.sections[oldView.section]
-      const annotations = Array.isArray(raw)
-        ? raw.filter(isReferenceAnnotation)
-        : []
+      const annotations = blockChecklistForSection(sectionId)?.annotations ?? []
       const clone = await workspace.createDocument({
         content_type: PAGE_CONTENT_TYPE,
         ...(selectedId ? { parent: selectedId } : {}),
@@ -5313,6 +5336,8 @@
         ...documents.filter((entry) => entry.id !== clone.id),
       ]
       const newView = { $ref: clone.id, section: oldView.section }
+      const clonedItems = await buildBlockChecklistItems(sectionId, cloned)
+      primeBlockChecklist(clone.id, oldView.section, cloned, clonedItems)
       const saved = await savePageSection({ ...section, view: newView })
       if (!saved) return
       pushPageHistory({
