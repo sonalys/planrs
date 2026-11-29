@@ -10,7 +10,7 @@ import type { ChecklistItemState } from '@/lib/models/checklist'
  * key as attributes. The markup is native Tiptap task-list HTML; each row's
  * label editor is mounted into the item content by ChecklistBlock.
  */
-export const ChecklistTaskItem = TaskItem.extend({
+const ChecklistTaskItem = TaskItem.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -32,12 +32,12 @@ export const ChecklistTaskItem = TaskItem.extend({
   },
 })
 
-export const ChecklistTaskList = TaskList.configure({
+const ChecklistTaskList = TaskList.configure({
   HTMLAttributes: { class: 'checklist-list' },
 })
 
 /** Build one native task list from the block's reference-backed items. */
-export function checklistListContent(
+function checklistListContent(
   items: readonly ChecklistItemState[],
 ): Record<string, unknown> {
   if (items.length === 0) return { type: 'doc', content: [] }

@@ -152,5 +152,6 @@ remain references.
   the single page root, asserts the row's top edge does not move, and types into
   that label.
 - `FR-CHECK-014` — `ChecklistBlock.test.ts` asserts the rendered list is a
-  Tiptap `taskList` and each row is a `taskItem`; the live app shows the same
-  markup with one reference-backed label editor per item.
+  Tiptap `taskList`, each row is a `taskItem`, and `data-checked` follows the
+  item's done value; the live app shows the same markup with one
+  reference-backed label editor per item.

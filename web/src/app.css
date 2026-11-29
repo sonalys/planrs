@@ -4017,12 +4017,13 @@ tr.property-editing td {
 }
 
 /* The checklist list is a native Tiptap task list. Flatten the editor, list,
-   and item wrappers so rows and their drop slots stay direct flex children of
-   the checklist, matching the previous layout. */
+   and slot wrappers so rows and their drop slots stay direct flex children of
+   the checklist. Task items stay real grid rows: their label cell holds the
+   checkbox and their content cell holds the label editor and row actions. */
 .checklist > .checklist-editor,
 .checklist > .checklist-editor > *,
 .checklist .checklist-list,
-.checklist .checklist-list > li {
+.checklist .checklist-list > .check-slot {
   display: contents;
 }
 
@@ -4205,7 +4206,7 @@ tr.property-editing td {
   outline: none;
 }
 
-.check-row.done .check-label {
+.check-row[data-checked="true"] .check-label-editor {
   color: var(--muted);
   text-decoration: line-through;
 }

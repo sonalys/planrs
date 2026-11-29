@@ -246,6 +246,7 @@
     li.dataset.checklistKey = item.key
     li.dataset.checklistTarget = item.targetId
     if (writable) li.dataset.touchDrag = 'hold'
+    li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
     li.classList.toggle('redacted', isRedacted(item))
     li.classList.toggle('dragging', dragKey === item.key)
@@ -332,6 +333,7 @@
     li.dataset.checklistTarget = item.targetId
     if (writable) li.dataset.touchDrag = 'hold'
     else delete li.dataset.touchDrag
+    li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
     li.classList.toggle('redacted', isRedacted(item))
     li.classList.toggle('dragging', dragKey === item.key)

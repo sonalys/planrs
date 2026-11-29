@@ -177,6 +177,8 @@ describe('ChecklistBlock', () => {
     const rows = screen.getAllByRole('listitem')
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveAttribute('data-type', 'taskItem')
+    expect(rows[0]).toHaveAttribute('data-checked', 'false')
+    expect(rows[1]).toHaveAttribute('data-checked', 'true')
   })
 
   // FR-LOADING-001
