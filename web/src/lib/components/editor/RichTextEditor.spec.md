@@ -113,10 +113,12 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-005` — `ChecklistBlock.toolbar.browser.test.ts` shows a label
   toolbar, presses a control outside the checklist, and asserts no floating
   toolbar remains attached to the page.
-- `FR-EDITOR-006` — `RichTextEditor.browser.test.ts` grows a selection from one
-  editor into the editor above it and asserts the visible toolbar sits above
-  the whole selection. `PageSections.selection.browser.test.ts` covers an
-  upward drag from a checklist into page text near the top of the viewport.
+- `FR-EDITOR-006` — `richTextSelection.test.ts` rejects boxes above the
+  selection's start caret; `RichTextEditor.browser.test.ts` grows a selection
+  from one editor into the editor above it and asserts the visible toolbar sits
+  above the whole selection. `PageSections.selection.browser.test.ts` covers an
+  upward drag from a checklist into page text near the top of the viewport and
+  an upward multi-entry checklist selection.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

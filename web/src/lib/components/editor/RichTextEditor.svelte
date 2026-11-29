@@ -78,6 +78,7 @@
     showExclusiveRichTextBubbleMenu,
   } from '@/lib/editor/richTextBubbleMenus'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import { selectionLineBounds } from '@/lib/editor/richTextSelection'
   import {
     type FlowSectionInput,
     FlowSectionNode,
@@ -2110,7 +2111,25 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (!range) return null
     const rect = range.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0) return null
-    return rect
+    // `getBoundingClientRect` unions containers and unrelated boxes with the
+    // selected lines, so a multi-line selection can report a top at the page
+    // edge and floating-ui flips the toolbar below it. Measure from the line
+    // that holds the selection's document-order start instead.
+    const start = document.createRange()
+    start.setStart(range.startContainer, range.startOffset)
+    start.collapse(true)
+    const startRect = start.getBoundingClientRect()
+    const bounds = selectionLineBounds(
+      [...range.getClientRects()],
+      startRect.height > 0 ? startRect.top : rect.top,
+    )
+    if (!bounds) return rect
+    return new DOMRect(
+      bounds.left,
+      bounds.top,
+      bounds.right - bounds.left,
+      bounds.bottom - bounds.top,
+    )
   }
 
   function selectToolbarEditorRange(): void {

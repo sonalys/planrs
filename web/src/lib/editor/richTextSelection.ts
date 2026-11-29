@@ -4,6 +4,48 @@
  * The handle only serializes and deletes the part of a DOM range that falls
  * inside its own editor, which keeps references and mentions exact.
  */
+export interface SelectionLineRect {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface SelectionLineBounds {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/**
+ * Bounds of the lines covered by a selection.
+ *
+ * `Range.getBoundingClientRect()` unions every box the range touches,
+ * including block containers and boxes outside the selected text. A selection
+ * that spans several editors can therefore report a top at the page edge;
+ * floating-ui then treats the selection as starting off-screen and flips the
+ * toolbar below it. Keep only the non-empty boxes that reach the selection's
+ * document-order start caret.
+ */
+export function selectionLineBounds(
+  rects: readonly SelectionLineRect[],
+  startCaretTop: number,
+): SelectionLineBounds | null {
+  const lines = rects.filter(
+    (rect) => rect.width > 0 && rect.height > 0 && rect.bottom > startCaretTop,
+  )
+  if (lines.length === 0) return null
+  return {
+    left: Math.min(...lines.map((rect) => rect.left)),
+    top: Math.min(...lines.map((rect) => rect.top)),
+    right: Math.max(...lines.map((rect) => rect.right)),
+    bottom: Math.max(...lines.map((rect) => rect.bottom)),
+  }
+}
+
 export interface RichTextSelectionHandle {
   readonly dom: HTMLElement
   /** Serialize the part of `range` inside this editor, or null when none. */

@@ -267,6 +267,52 @@ describe('PageSections selection bridge', () => {
     })
   })
 
+  // FR-EDITOR-006
+  it('keeps a multi-entry checklist selection above its first line', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const first = labels[0]?.querySelector('p')
+    const last = labels[1]?.querySelector('p')
+    if (!first || !last) throw new Error('Selection endpoints missing')
+    await userEvent.pointer([
+      {
+        target: last,
+        coords: { x: 80, y: last.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: first,
+        coords: { x: 1, y: first.getBoundingClientRect().height / 2 },
+      },
+      {
+        target: first,
+        coords: { x: 1, y: first.getBoundingClientRect().height / 2 },
+        keys: '[/MouseLeft]',
+      },
+    ])
+    await waitFor(() => {
+      const selected = window.getSelection()?.toString() ?? ''
+      expect(selected).toContain('first checklist label')
+      expect(selected).toContain('second')
+    })
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+      }),
+    )
+    const firstLineTop = labels[0]?.getBoundingClientRect().top ?? 0
+    await waitFor(() => {
+      const toolbar = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar',
+      )
+      expect(toolbar?.style.visibility).toBe('visible')
+      expect(toolbar?.getBoundingClientRect().bottom).toBeLessThan(firstLineTop)
+    })
+  })
+
   // FR-CHECK-013
   it('keeps a clicked checklist entry in place and places its caret', async () => {
     const container = setup()
