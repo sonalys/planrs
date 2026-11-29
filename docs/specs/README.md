@@ -45,6 +45,7 @@ Agent workflows for top-down and bottom-up questions live in
 | `FR-DRAG` | Shared drag gesture and preview layer | [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) |
 | `FR-SECTION` | Page section arrangement drag preview | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) |
 | `FR-LOADING` | Skeleton placeholders for loading block content | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) |
+| `FR-EDITOR` | Empty text section Backspace deletion | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) |
 | `FR-REL` | Relation transport, cache, offline outbox | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) |
 | `FR-INDEX` | Workspace-index ordering fields | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) |
 | `NFR-RELIABILITY` | Durable persistence and recovery | [`product.spec.md`](product.spec.md) |
@@ -52,8 +53,8 @@ Agent workflows for top-down and bottom-up questions live in
 | `NFR-COMPAT` | Remote/local parity and schema compatibility | [`product.spec.md`](product.spec.md) |
 | `NFR-PRESENCE` | Ephemeral presence and caret retention | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) |
 
-Reserved for gap specs (do not reuse for another area): `FR-EDITOR`,
-`FR-TABLE`, `FR-PROP`, `FR-WS`, `FR-OFFLINE`, `FR-NAV`, `FR-SEARCH`,
+Reserved for gap specs (do not reuse for another area): `FR-TABLE`, `FR-PROP`,
+`FR-WS`, `FR-OFFLINE`, `FR-NAV`, `FR-SEARCH`,
 `FR-SEED`, `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
 owner; a capability row may reference related prefixes. `FR-OFFLINE` is
 reserved for storage and cleanup detail that refines `FR-SYNC`, and `FR-WS`
@@ -74,6 +75,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | Drag gestures and preview overlay | `FR-DRAG` | implemented | `touchDrag.ts`, `dragPreview.ts`, `dragImage.ts`, `App.svelte` | `touchDrag.test.ts`, `touchDrag.browser.test.ts`, `dragPreview.test.ts`, `dragImage.test.ts` |
 | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | Page section arrangement drag preview | `FR-SECTION` | implemented | `PageSections.svelte`, `App.svelte`, `dragImage.ts`, `dragPreview.ts` | `dragImage.test.ts`, `dragPreview.test.ts` |
 | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | Skeleton placeholders for loading content | `FR-LOADING` | implemented | `ChecklistBlock.svelte`, `ReferencePicker.svelte`, `app.css` | `ChecklistBlock.test.ts`, `ReferencePicker.test.ts` |
+| [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) | Empty text section Backspace deletion | `FR-EDITOR` | implemented | `RichTextEditor.svelte`, `PageSections.svelte`, `App.svelte` | `RichTextEditor.flow.browser.test.ts`, `PageSections.flow.browser.test.ts` |
 | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) | Presence, carets, and touch text activation | `FR-PRESENCE` | implemented | `awareness.ts`, `caretActivation.ts`, `textSelectionState.ts`, `textSelection.ts`, `App.svelte`, `RichTextEditor.svelte` | `awareness.test.ts`, `caretActivation.test.ts`, `RichTextEditor.caret.browser.test.ts`, `socket.test.ts` |
 
 ## Code anchor map
@@ -100,8 +102,8 @@ owning spec has the exact requirement IDs.
 | `web/src/lib/models/pageFlow.ts` | gap: editor flow (`FR-EDITOR`) | DR-0002 |
 | `web/src/lib/components/auth/ShareDialog.svelte`, `ShareOptions.svelte` | share dialog (`FR-SHARE`) | DR-0003, DR-0005, DR-0008 |
 | `web/src/lib/components/navigation/Sidebar.svelte` | sidebar (`FR-SIDEBAR`) | DR-0002 |
-| `web/src/lib/components/editor/`, `web/src/lib/editor/` | presence carets (`FR-PRESENCE`); gap: editor (`FR-EDITOR`) | DR-0002, DR-0004 |
-| `web/src/lib/components/page/PageSections.svelte`, `web/src/lib/drag/dragImage.ts`, `web/src/lib/drag/dragPreview.ts` | section arrangement drag preview (`FR-SECTION`) in [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md); gap: section content and flow (`FR-EDITOR`) | DR-0010 |
+| `web/src/lib/components/editor/`, `web/src/lib/editor/` | presence carets (`FR-PRESENCE`); empty text section Backspace (`FR-EDITOR`) in [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md); gap: remaining editor content (`FR-EDITOR`) | DR-0002, DR-0004 |
+| `web/src/lib/components/page/PageSections.svelte`, `web/src/lib/drag/dragImage.ts`, `web/src/lib/drag/dragPreview.ts` | section arrangement drag preview (`FR-SECTION`) in [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md); empty text section Backspace (`FR-EDITOR`) in [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md); gap: remaining section content and flow (`FR-EDITOR`) | DR-0010 |
 | `web/src/lib/components/page/ChecklistBlock.svelte`, `web/src/lib/components/page/ReferencePicker.svelte`, `.skeleton` in `web/src/app.css` | loading state (`FR-LOADING`) in [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | — |
 | `web/src/lib/components/table/`, `web/src/lib/models/properties.ts` | table row drag ordering (`FR-TABLE`) in [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md); gap: other table editing and properties (`FR-PROP`) | DR-0002, DR-0010 |
 | `web/src/lib/drag/touchDrag.ts`, `web/src/lib/drag/dragPreview.ts` | drag gestures and preview (`FR-DRAG`) in [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | DR-0010 |
@@ -118,7 +120,7 @@ permanent substitute.
 
 | Area | Current evidence | Next spec |
 | --- | --- | --- |
-| Editor content, slash commands, rich text | `web/src/lib/components/editor/*.test.ts`, `web/src/lib/editor/*.test.ts`, `web/src/lib/models/pageFlow.test.ts` | `web/src/lib/components/editor/RichTextEditor.spec.md` (`FR-EDITOR`) |
+| Editor content beyond empty-section Backspace, slash commands, rich text | `web/src/lib/components/editor/*.test.ts`, `web/src/lib/editor/*.test.ts`, `web/src/lib/models/pageFlow.test.ts` | extend `web/src/lib/components/editor/RichTextEditor.spec.md` (`FR-EDITOR`) |
 | Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | extend `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) for editing, cell bindings, and linked views |
 | Properties and typed values | `web/src/lib/models/properties.test.ts`, `PropertyValueEditor.test.ts` | `web/src/lib/models/properties.spec.md` (`FR-PROP`) |
 | WebSocket protocol details | Router WebSocket tests, `web/src/lib/api/socket.test.ts` | `src/controller/websocket.spec.md` (`FR-WS`) |

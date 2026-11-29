@@ -932,6 +932,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
     /** The caret left an empty trailing flow section; the app may drop it. */
     onDiscardEmptySection?: (sectionId: string) => void
+    /**
+     * Backspace at the start of an empty text section. Return true when the
+     * section was above another one and the app removed it.
+     */
+    onBackspaceEmptySection?: (sectionId: string) => boolean
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
     onfocus?: () => void
@@ -967,6 +972,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onSectionCommand,
     onFlowSectionsChange,
     onDiscardEmptySection,
+    onBackspaceEmptySection,
     onFlowBlur,
     onchange,
     onfocus,
@@ -982,6 +988,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let allowFlowPrune = false
   let lastFlowRevision = 0
   let lastSelectionSection: string | null = null
+  // Set while a Backspace deletion has already asked the app to remove the
+  // section, so leaving it does not also trigger the empty-last-section discard.
+  let suppressEmptySectionDiscard = false
   let lastFlowSignature = ''
   let lastSectionReferenceKeys = new Map<string, string>()
 
@@ -2286,6 +2295,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const previous = lastSelectionSection
     lastSelectionSection = id
     if (!previous || previous === id || !onDiscardEmptySection) return
+    if (suppressEmptySectionDiscard) return
     const sections = serializeFlowSections(current.state.doc)
     const last = sections[sections.length - 1]
     if (!last || last.id !== previous) return
@@ -2852,6 +2862,56 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               }
             } catch {
               // Fall back to the editor's normal arrow handling.
+            }
+          }
+          if (
+            flowMode &&
+            !readOnly &&
+            onBackspaceEmptySection &&
+            event.key === 'Backspace' &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            view.state.selection.empty
+          ) {
+            const currentId = sectionIdAt(
+              view.state.doc,
+              view.state.selection.from,
+            )
+            const currentRange = currentId
+              ? sectionTextRange(currentId)
+              : null
+            const currentSection = currentId
+              ? currentFlowSections().find(
+                  (section) => section.id === currentId,
+                )
+              : undefined
+            if (
+              currentId &&
+              currentRange &&
+              currentSection &&
+              currentSection.type === 'text' &&
+              view.state.selection.from <= currentRange.from &&
+              flowSectionValueEmpty(currentSection)
+            ) {
+              suppressEmptySectionDiscard = true
+              let removed = false
+              try {
+                removed = onBackspaceEmptySection(currentId)
+              } finally {
+                suppressEmptySectionDiscard = false
+              }
+              if (!removed) return false
+              event.preventDefault()
+              // The app removed the page section. Prune it here too because
+              // external flow updates wait while the editor keeps focus. Keep
+              // the last node: an empty document is invalid and the app drops
+              // the whole flow run in that case.
+              if (view.state.doc.childCount > 1) {
+                pruneFlowSections(new Set([currentId]))
+              }
+              return true
             }
           }
           if (
