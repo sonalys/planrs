@@ -4,6 +4,57 @@
  * The handle only serializes and deletes the part of a DOM range that falls
  * inside its own editor, which keeps references and mentions exact.
  */
+export interface SelectionLineRect {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface SelectionLineBounds {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/**
+ * Bounds of the lines covered by a selection.
+ *
+ * `Range.getBoundingClientRect()` unions every box the range touches,
+ * including block containers and boxes outside the selected text. A selection
+ * that spans several editors can therefore report a top at the page edge;
+ * floating-ui then treats the selection as starting off-screen and flips the
+ * toolbar below it. Keep only the non-empty boxes that reach the selection's
+ * document-order start caret.
+ */
+export function selectionLineBounds(
+  rects: readonly SelectionLineRect[],
+  startCaret: SelectionLineRect,
+): SelectionLineBounds | null {
+  const lines = rects.filter(
+    (rect) => rect.width > 0 && rect.height > 0 && rect.bottom > startCaret.top,
+  )
+  if (lines.length === 0) return null
+  // Anchor the horizontal position on the caret's own line so a row container
+  // or its action buttons cannot pull the toolbar to the right of the pointer.
+  const caretLine = lines.filter(
+    (rect) =>
+      rect.top <= startCaret.top + 2 &&
+      rect.bottom >= startCaret.bottom - 2 &&
+      Math.abs(rect.height - startCaret.height) <= 2,
+  )
+  const horizontal = caretLine.length > 0 ? caretLine : lines
+  return {
+    left: Math.min(...horizontal.map((rect) => rect.left)),
+    top: Math.min(...lines.map((rect) => rect.top)),
+    right: Math.max(...horizontal.map((rect) => rect.right)),
+    bottom: Math.max(...lines.map((rect) => rect.bottom)),
+  }
+}
+
 export interface RichTextSelectionHandle {
   readonly dom: HTMLElement
   /** Serialize the part of `range` inside this editor, or null when none. */

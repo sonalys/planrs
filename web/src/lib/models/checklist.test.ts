@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  checklistLabelValue,
   checklistValueMatches,
   type ChecklistItemState,
 } from './checklist'
@@ -31,7 +32,11 @@ function item(values?: Record<string, unknown>): ChecklistItemState {
 describe('checklistValueMatches', () => {
   it('matches unchanged section values', () => {
     expect(
-      checklistValueMatches(item({ label: 'Write tests' }), 'label', 'Write tests'),
+      checklistValueMatches(
+        item({ label: 'Write tests' }),
+        'label',
+        'Write tests',
+      ),
     ).toBe(true)
     expect(
       checklistValueMatches(item({ label: 'Write tests' }), 'label', 'Other'),
@@ -70,4 +75,24 @@ describe('checklistValueMatches', () => {
     expect(checklistValueMatches(item(), 'label', 'Write tests')).toBe(false)
     expect(checklistValueMatches(item(), 'label', undefined)).toBe(true)
   })
+})
+
+// FR-CHECK-012
+it('keeps typed text and mapped reference targets in checklist labels', () => {
+  const id = newDocumentId()
+  const documents = [{ id, title: 'Release' }]
+  expect(
+    checklistLabelValue({ type: 'string', value: '<p>Notes</p>' }, documents),
+  ).toEqual({ label: '<p>Notes</p>' })
+  const reference = checklistLabelValue(
+    {
+      type: 'reference',
+      value: { $ref: id, section: 'notes' },
+    },
+    documents,
+  )
+  expect(reference.labelIsReference).toBe(true)
+  expect(reference.label).toContain(
+    `data-doc-ref="${id}" data-doc-section="notes"`,
+  )
 })

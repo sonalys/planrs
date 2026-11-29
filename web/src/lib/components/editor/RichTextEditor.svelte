@@ -78,6 +78,7 @@
     showExclusiveRichTextBubbleMenu,
   } from '@/lib/editor/richTextBubbleMenus'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import { selectionLineBounds } from '@/lib/editor/richTextSelection'
   import {
     type FlowSectionInput,
     FlowSectionNode,
@@ -148,6 +149,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     atom: true,
     selectable: true,
     draggable: false,
+    marks: '',
     addAttributes() {
       return {
         docId: {
@@ -308,19 +310,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               tooltip?.classList.remove('visible')
             }, 180)
           }
-          const referenceTarget = (current: typeof node) => ({
-            docId: isDocumentId(current.attrs.docId)
-              ? current.attrs.docId
-              : null,
-            section:
-              typeof current.attrs.docSection === 'string'
-                ? current.attrs.docSection
-                : null,
-            property:
-              typeof current.attrs.docProperty === 'string'
-                ? current.attrs.docProperty
-                : null,
-          })
           const editReference = (event: MouseEvent) => {
             event.preventDefault()
             event.stopPropagation()
@@ -373,6 +362,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           removeOutsideListener = () =>
             document.removeEventListener('pointerdown', hideIfOutside)
         }
+        function referenceTarget(current: typeof node) {
+          return {
+            docId: isDocumentId(current.attrs.docId) ? current.attrs.docId : null,
+            section: typeof current.attrs.docSection === 'string' ? current.attrs.docSection : null,
+            property: typeof current.attrs.docProperty === 'string' ? current.attrs.docProperty : null,
+          }
+        }
         const render = (current: typeof node) => {
           currentNode = current
           label.textContent =
@@ -416,18 +412,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             showTooltipForTouch()
             return
           }
-          const docId = isDocumentId(node.attrs.docId)
-            ? node.attrs.docId
-            : null
+          const { docId, section: docSection, property: docProperty } =
+            referenceTarget(currentNode)
           if (!docId) return
-          const docSection =
-            typeof node.attrs.docSection === 'string'
-              ? node.attrs.docSection
-              : null
-          const docProperty =
-            typeof node.attrs.docProperty === 'string'
-              ? node.attrs.docProperty
-              : null
           if (onOpenReference) {
             onOpenReference(docId, docSection, docProperty)
             return
@@ -540,6 +527,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       ...(flow ? [FlowSectionNode] : []),
       DocumentReference,
       UserMention,
+      OpaqueInlineMarks,
       LinkWithTitle.configure({
         openOnClick: false,
         autolink: true,
@@ -596,6 +584,44 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             decorations(state) {
               return key.getState(state) ?? null
             },
+          },
+        }),
+      ]
+    },
+  })
+
+  /**
+   * Reference and mention atoms keep their own content and attributes.
+   * Formatting a range that includes one only marks the text around it, so
+   * strip any mark that a mark command attaches to the atom itself.
+   */
+  const OpaqueInlineMarks = Extension.create({
+    name: 'opaqueInlineMarks',
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          appendTransaction: (transactions, _oldState, newState) => {
+            if (!transactions.some((transaction) => transaction.docChanged)) {
+              return null
+            }
+            const positions: number[] = []
+            newState.doc.descendants((node, position) => {
+              if (
+                node.marks.length > 0 &&
+                (node.type.name === 'documentReference' ||
+                  node.type.name === 'userMention')
+              ) {
+                positions.push(position)
+              }
+            })
+            if (positions.length === 0) return null
+            const transaction = newState.tr
+            for (const position of positions) {
+              const node = newState.doc.nodeAt(position)
+              if (!node) continue
+              transaction.setNodeMarkup(position, null, node.attrs, [])
+            }
+            return transaction
           },
         }),
       ]
@@ -1045,6 +1071,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let toolbarElement = $state<HTMLDivElement | null>(null)
   let editor: Editor | null = null
   let bubbleMenuVisible = false
+  // Floating UI flips the toolbar below the selection when there is no room
+  // above. A selection that grows upward out of an opaque widget must keep the
+  // toolbar above its top edge, so flipping is disabled for that range only.
+  let bubbleFlipAllowed = true
   const bubbleMenuController: RichTextBubbleMenuController = {
     hide: () => {
       if (!editor || !bubbleMenuVisible) return
@@ -1294,7 +1324,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (range.compareBoundaryPoints(Range.START_TO_START, bounds) > 0) {
       if (!view.dom.contains(range.startContainer)) return null
       try {
-        from = view.posAtDOM(range.startContainer, range.startOffset)
+        const atom = referenceAt(range.startContainer)
+        from = atom ? view.posAtDOM(atom, 0) : view.posAtDOM(range.startContainer, range.startOffset)
       } catch {
         return null
       }
@@ -1302,7 +1333,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (range.compareBoundaryPoints(Range.END_TO_END, bounds) < 0) {
       if (!view.dom.contains(range.endContainer)) return null
       try {
-        to = view.posAtDOM(range.endContainer, range.endOffset)
+        const atom = referenceAt(range.endContainer)
+        to = atom ? view.posAtDOM(atom, 0) + 1 : view.posAtDOM(range.endContainer, range.endOffset)
       } catch {
         return null
       }
@@ -1311,6 +1343,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     from = Math.max(0, Math.min(size, from))
     to = Math.max(0, Math.min(size, to))
     return from < to ? { from, to } : null
+  }
+
+  function referenceAt(node: globalThis.Node): Element | null {
+    const element = node instanceof Element ? node : node.parentElement
+    return element?.closest('[data-doc-ref], [data-user-id]') ?? null
   }
 
   /**
@@ -1370,6 +1407,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         }
       },
       deleteRange(range) {
+        if (!view.editable) return false
         const positions = rangePositions(view, range)
         if (!positions) return false
         const transaction = view.state.tr
@@ -1382,7 +1420,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       },
       focusRange(range) {
         if (!view.dom.contains(range.startContainer)) return false
-        view.focus()
         try {
           const size = view.state.doc.content.size
           const from = Math.max(
@@ -1401,6 +1438,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               ? TextSelection.create(view.state.doc, from, to)
               : TextSelection.near(view.state.doc.resolve(from))
           view.dispatch(view.state.tr.setSelection(selection))
+          view.focus()
           return true
         } catch {
           return false
@@ -1633,10 +1671,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   function setFlowContent(sections: readonly FlowSectionInput[]): void {
     if (!editor) return
     syncing = true
-    editor.commands.setContent(
-      flowDocumentJSON(sections, flowContentExtensions()),
-      { emitUpdate: false },
-    )
+    editor.chain()
+      .setMeta('addToHistory', false)
+      .setContent(flowDocumentJSON(sections, flowContentExtensions()), { emitUpdate: false })
+      .run()
     syncing = false
     lastFlowSignature = JSON.stringify(serializeFlowSections(editor.state.doc))
     reportReferences()
@@ -2006,7 +2044,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       })
     })
     if (replacements.length === 0) return
-    const transaction = state.tr
+    const transaction = state.tr.setMeta('addToHistory', false)
     for (const replacement of replacements.sort(
       (left, right) => right.position - left.position,
     )) {
@@ -2058,24 +2096,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
   }
 
-  function selectionTouchesReference(state: EditorState): boolean {
+  function selectionTouchesReference(
+    state: EditorState,
+    { from, to }: { from: number; to: number } = state.selection,
+  ): boolean {
     const atomTypes = [
       state.schema.nodes.documentReference,
       state.schema.nodes.userMention,
     ].filter((type) => type !== undefined)
     if (atomTypes.length === 0) return false
     let found = false
-    state.doc.nodesBetween(
-      state.selection.from,
-      state.selection.to,
-      (node) => {
-        if (atomTypes.includes(node.type)) {
-          found = true
-          return false
-        }
-        return undefined
-      },
-    )
+    state.doc.nodesBetween(from, to, (node) => {
+      if (atomTypes.includes(node.type)) {
+        found = true
+        return false
+      }
+      return undefined
+    })
     return found
   }
 
@@ -2087,7 +2124,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
    * The DOM range spans both endpoints, so use its rect for cross-editor
    * selections and keep ProseMirror's own rect for selections inside here.
    */
-  function crossEditorSelectionRect(): DOMRect | null {
+  function crossEditorSelectionRange(): Range | null {
     const viewDOM = editor?.view.dom
     if (!viewDOM) return null
     const selection = window.getSelection()
@@ -2095,12 +2132,49 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       return null
     }
     const range = selection.getRangeAt(0)
-    const startInside = ownsDOMPosition(range.startContainer, viewDOM)
-    const endInside = ownsDOMPosition(range.endContainer, viewDOM)
-    if (startInside === endInside) return null
+    if (!selection.anchorNode || !selection.focusNode) return null
+    // Only the editor where the gesture started owns the toolbar. A selection
+    // growing up out of a widget is anchored in the widget editor even while
+    // the focus endpoint sits in the page text above it.
+    if (!ownsDOMPosition(selection.anchorNode, viewDOM) || ownsDOMPosition(selection.focusNode, viewDOM)) {
+      return null
+    }
+    return range
+  }
+
+  function crossEditorSelectionRect(): DOMRect | null {
+    const range = crossEditorSelectionRange()
+    if (!range) return null
     const rect = range.getBoundingClientRect()
     if (rect.width === 0 && rect.height === 0) return null
-    return rect
+    // `getBoundingClientRect` unions containers and unrelated boxes with the
+    // selected lines, so a multi-line selection can report a top at the page
+    // edge and floating-ui flips the toolbar below it. Measure from the line
+    // that holds the selection's document-order start instead.
+    const start = document.createRange()
+    start.setStart(range.startContainer, range.startOffset)
+    start.collapse(true)
+    const startRect = start.getBoundingClientRect()
+    const bounds = selectionLineBounds([...range.getClientRects()], startRect)
+    if (!bounds) return rect
+    return new DOMRect(
+      bounds.left,
+      bounds.top,
+      bounds.right - bounds.left,
+      bounds.bottom - bounds.top,
+    )
+  }
+
+  function selectToolbarEditorRange(): void {
+    if (!editor) return
+    const range = crossEditorSelectionRange()
+    if (!range) return
+    const { state, view } = editor
+    const positions = rangePositions(view, range)
+    if (!positions) return
+    view.dispatch(state.tr.setSelection(TextSelection.between(
+      state.doc.resolve(positions.from), state.doc.resolve(positions.to),
+    )))
   }
 
   function shouldShowBubbleMenu(
@@ -2109,14 +2183,21 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     view?: EditorView,
     element?: HTMLElement,
   ): boolean {
+    if (!editable || bubblePointerDown || referenceOpen || mentionOpen || slashOpen) return false
+    const crossEditorRange = crossEditorSelectionRange()
+    if (crossEditorRange && editor) {
+      // A range that only covers line breaks or the empty tail of a label has
+      // nothing to format; keep the toolbar hidden.
+      if (crossEditorRange.toString().trim() === '') return false
+      const positions = rangePositions(editor.view, crossEditorRange)
+      return positions !== null
+    }
+    const selectedText = state.selection.empty
+      ? ''
+      : state.doc.textBetween(state.selection.from, state.selection.to).trim()
     return (
-      editable &&
-      !bubblePointerDown &&
-      !referenceOpen &&
-      !mentionOpen &&
-      !slashOpen &&
       !state.selection.empty &&
-      !selectionTouchesReference(state) &&
+      selectedText !== '' &&
       // The menu is appended to the body, so the extension's own
       // "related target is a child of the menu parent" check is always true
       // and it never hides on blur. Require focus here, or an interaction
@@ -2765,6 +2846,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         HardBreakFill,
         DocumentReference,
         UserMention,
+        OpaqueInlineMarks,
         LinkWithTitle.configure({
           openOnClick: false,
           autolink: true,
@@ -2811,18 +2893,24 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             // the position has been measured for the current selection.
             onShow: () => {
               bubbleMenuVisible = true
+              setBubbleFlip(!crossEditorSelectionRange())
               // Each editor owns a toolbar on document.body. Showing this one
               // must remove any toolbar another editor left on screen.
               showExclusiveRichTextBubbleMenu(bubbleMenuController)
               const element = toolbarElement
               if (!element) return
               element.style.visibility = 'hidden'
-              queueMicrotask(() => {
+              const reposition = (): void => {
                 if (!editor || !element.isConnected) return
                 editor.view.dispatch(
                   editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
                 )
-              })
+              }
+              queueMicrotask(reposition)
+              // Firefox can measure the hidden toolbar before it has a real
+              // height, which leaves it overlapping the selection. Measure
+              // again once the browser has laid it out.
+              requestAnimationFrame(reposition)
             },
             onHide: () => {
               bubbleMenuVisible = false
@@ -2971,6 +3059,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           )
           if (checklistEntries && onpastechecklist) {
             event.preventDefault()
+            commandUndo = null
             const sectionId = flowMode
               ? (sectionIdAt(view.state.doc, view.state.selection.from) ??
                 undefined)
@@ -3026,12 +3115,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             const owningEditor = keyTarget.closest('.rich-text-content')
             if (owningEditor && owningEditor !== view.dom) return false
           }
+          const undoShortcut = (event.metaKey || event.ctrlKey) &&
+            !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z'
           if (commandUndo) {
-            const undoShortcut =
-              (event.metaKey || event.ctrlKey) &&
-              !event.altKey &&
-              !event.shiftKey &&
-              event.key.toLowerCase() === 'z'
             if (undoShortcut) {
               const pending = commandUndo
               commandUndo = null
@@ -3048,6 +3134,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             }
           }
           clearKeyboardCaretGuard()
+          if (undoShortcut && view.editable && !canUndo()) {
+            // An exhausted ProseMirror history must not fall back to native
+            // undo of the temporarily editable selection-bridge DOM.
+            event.preventDefault()
+          }
           if (
             !referenceOpen &&
             !event.ctrlKey &&
@@ -3409,9 +3500,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           pendingExternalValue !== current.getHTML()
         ) {
           syncing = true
-          current.commands.setContent(pendingExternalValue, {
-            emitUpdate: false,
-          })
+          current.chain().setMeta('addToHistory', false)
+            .setContent(pendingExternalValue, { emitUpdate: false }).run()
           syncing = false
           reportReferences()
         }
@@ -3583,7 +3673,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       if (event.button > 0 || !editor) return
       const target = event.target as HTMLElement | null
       if (!target || typeof target.nodeType !== 'number') return
-      if (!editor.view.dom.contains(target)) {
+      if (!ownsDOMPosition(target, editor.view.dom)) {
         // Pressing anywhere outside this editor hides its toolbar, unless the
         // press is on the toolbar itself (formatting controls, link panel, or
         // color menu). Without this, a checklist label editor that never had
@@ -3597,6 +3687,19 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const handleBubblePointerUp = (): void => {
       if (!bubblePointerDown) return
       bubblePointerDown = false
+      if (crossEditorSelectionRange()) {
+        // The page bridge finalizes its pointer range after native mouseup.
+        requestAnimationFrame(() => {
+          if (!editor || !crossEditorSelectionRect()) return
+          if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
+          setBubbleFlip(false)
+          editor.view.dispatch(editor.state.tr.setMeta(
+            BUBBLE_MENU_KEY,
+            bubbleMenuVisible ? 'updatePosition' : 'show',
+          ))
+        })
+        return
+      }
       if (
         !editor ||
         !shouldShowBubbleMenu(editor.state, editor.isEditable)
@@ -3608,17 +3711,39 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const handleBubblePointerCancel = (): void => {
       bubblePointerDown = false
     }
+    function setBubbleFlip(allowed: boolean): void {
+      if (!editor || bubbleFlipAllowed === allowed) return
+      bubbleFlipAllowed = allowed
+      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, {
+        type: 'updateOptions',
+        options: { flip: allowed ? {} : false },
+      }))
+    }
     const repositionCrossEditorBubbleMenu = (): void => {
       // A visible toolbar follows the same selection while it grows into a
       // neighboring editor. ProseMirror gets no transaction for that part, so
       // ask the bubble menu to recompute against the DOM range.
-      if (!editor || !bubbleMenuVisible) return
-      if (!crossEditorSelectionRect()) return
-      editor.view.dispatch(
-        editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
-      )
+      if (!editor) return
+      if (!crossEditorSelectionRect()) {
+        if (bubbleMenuVisible) setBubbleFlip(true)
+        return
+      }
+      setBubbleFlip(false)
+      if (!bubbleMenuVisible) return
+      if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
+      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'))
+    }
+    const showBubbleForAnchor = (): void => {
+      if (!editor || !crossEditorSelectionRect()) return
+      if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
+      setBubbleFlip(false)
+      editor.view.dispatch(editor.state.tr.setMeta(
+        BUBBLE_MENU_KEY,
+        bubbleMenuVisible ? 'updatePosition' : 'show',
+      ))
     }
     document.addEventListener('pointerdown', handleBubblePointerDown, true)
+    document.addEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
     document.addEventListener('pointerup', handleBubblePointerUp, true)
     document.addEventListener('pointercancel', handleBubblePointerCancel, true)
     document.addEventListener('selectionchange', syncNativeSelectionToView)
@@ -3660,6 +3785,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       commandUndo = null
       unregisterBubbleMenu()
       document.removeEventListener('pointerdown', handleBubblePointerDown, true)
+      document.removeEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
       document.removeEventListener('pointerup', handleBubblePointerUp, true)
       document.removeEventListener(
         'pointercancel',
@@ -3793,7 +3919,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
     pendingExternalValue = null
     syncing = true
-    editor.commands.setContent(next, { emitUpdate: false })
+    editor.chain().setMeta('addToHistory', false)
+      .setContent(next, { emitUpdate: false }).run()
     syncing = false
     reportReferences()
   })
@@ -3894,6 +4021,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     class="rich-text-toolbar"
     role="toolbar"
     aria-label="Text formatting"
+    onpointerdowncapture={selectToolbarEditorRange}
     bind:this={toolbarElement}
   >
     <button

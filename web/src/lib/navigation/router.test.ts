@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { tryDocumentId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import {
   invitationLink,
   invitationRouteHash,
   parseRoute,
+  routeHash,
   SETTINGS_TABS,
   settingsRouteHash,
 } from './router'
@@ -51,5 +53,27 @@ describe('settings routes', () => {
   it('accepts the members alias and rejects unknown tabs', () => {
     expect(parseRoute('#/settings/members')?.settingsTab).toBe('users')
     expect(parseRoute('#/settings/unknown')).toBeNull()
+  })
+})
+
+// FR-NAV-001
+describe('page routes', () => {
+  it('round-trips a page section anchor', () => {
+    const folderKey = WORKSPACE_FOLDER_KEY
+    const pageId = tryDocumentId('0190a000-0000-7000-8000-000000000001')
+    if (!pageId) throw new Error('fixture page missing')
+    const focus = '01a227b5-461d-77a3-b84a-5dd3e2d44f24'
+    const hash = routeHash(folderKey, pageId, focus)
+
+    expect(hash).toBe(
+      '#/w/0190a000-0000-7000-8000-000000000001/p/0190a000-0000-7000-8000-000000000001/s/01a227b5-461d-77a3-b84a-5dd3e2d44f24',
+    )
+    expect(parseRoute(hash)).toEqual({ folderKey, pageId, focus })
+  })
+
+  it('omits a focus key without a page', () => {
+    expect(routeHash(WORKSPACE_FOLDER_KEY, null, 'section')).toBe(
+      '#/w/0190a000-0000-7000-8000-000000000001',
+    )
   })
 })

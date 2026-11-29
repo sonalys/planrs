@@ -1,16 +1,15 @@
 # Table Block Specification
 
-Status: implemented (2026-11-28)
+Status: implemented (2026-11-29)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: dragging and reordering rows in a local table block, including the row
-drag preview and the drop feedback. Column reordering, cell editing, and linked
-views are adjacent behavior that this first version does not specify yet.
+Scope: dragging and reordering rows in a local table block, and preserving
+reference targets in table cells and linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`, and the table row
 drag handlers in `App.svelte`. `PropertyValueDisplay.svelte` supplies the cell
-links that participate in the drag.
+links that participate in the drag; `tableCells.ts` handles typed cell paste.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-COLLAB`) and
@@ -66,11 +65,18 @@ therefore has to be scoped to the table where the drag started.
 - **FR-TABLE-003** A reader shall not be able to start a row drag or reorder
   rows.
 
+### References
+
+- **FR-TABLE-005** When a writer pastes a document reference into a reference
+  column, the system shall keep its document, section, and property target.
+- **FR-TABLE-006** When a table or linked table view displays a cell whose
+  value is a document reference, the system shall link to the value's target
+  subject to the reader's access to that target.
+
 ## Out of scope
 
 - Column reordering, column headers, and cell editing.
-- Cell value rendering, typed properties, and link resolution.
-- Linked view tables, which are read-only projections of another table.
+- Cell value rendering and linked view behavior beyond reference-valued cells.
 
 ## Acceptance criteria
 
@@ -90,3 +96,7 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-004` — `TableBlock.test.ts` proves the row keeps its touch hold
   source but is not a browser-native drag source; the gutter grip in
   `App.svelte` remains the native drag source.
+- `FR-TABLE-005` — `tableCells.test.ts` covers a section or property reference
+  pasted from HTML and from a typed value.
+- `FR-TABLE-006` — `PropertyValueDisplay.test.ts` covers a reference-valued cell
+  whose target differs from its source page, as used by local and linked tables.

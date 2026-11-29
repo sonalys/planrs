@@ -127,6 +127,30 @@ describe('PropertyValueDisplay references', () => {
     expect(links[0]).toHaveTextContent('Readable page')
   })
 
+  // FR-TABLE-006
+  it('opens the value target of a reference-valued cell linked to another page', async () => {
+    const onOpenDocument = vi.fn()
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'reference',
+        value: { $ref: READABLE, section: 'overview' },
+      },
+      documents: [
+        { id: ROW_PAGE, title: 'Row page' },
+        { id: READABLE, title: 'Roadmap' },
+      ],
+      referenceTarget: ROW_PAGE,
+      referenceProperty: 'related',
+      onOpenDocument,
+    })
+
+    const link = screen.getByRole('link', { name: 'Roadmap' })
+    expect(link).toHaveAttribute('data-doc-ref', READABLE)
+    expect(link).toHaveAttribute('data-doc-section', 'overview')
+    await userEvent.click(link)
+    expect(onOpenDocument).toHaveBeenCalledWith(READABLE, 'overview', null)
+  })
+
   it('redacts references to documents outside the readable set', async () => {
     const onOpenDocument = vi.fn()
     render(PropertyValueDisplay, {

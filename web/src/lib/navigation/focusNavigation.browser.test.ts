@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import { fieldCaretX } from './caretColumn'
-import { focusSectionTarget } from './focusNavigation'
+import {
+  focusSectionTarget,
+  routeFocusKeyFromTarget,
+  shouldClearSectionFocus,
+} from './focusNavigation'
 
 /*
  * Requirements: arrow navigation across separate editing surfaces keeps the
@@ -133,5 +137,60 @@ describe('caret column navigation', () => {
 
     expect(document.activeElement).toBe(target)
     expect(Math.abs(caretX() - (before ?? 0))).toBeLessThan(7)
+  })
+})
+
+// FR-NAV-002
+describe('route focus key', () => {
+  it('routes a checklist entry to its page section', () => {
+    const section = document.createElement('section')
+    section.dataset.pageSection = 'section-1'
+    const label = document.createElement('div')
+    label.dataset.focusKey = 'checklist:entry-1'
+    section.append(label)
+    document.body.append(section)
+
+    expect(routeFocusKeyFromTarget(label)).toBe('section-1')
+  })
+
+  it('keeps a section focus key', () => {
+    const section = document.createElement('section')
+    section.dataset.pageSection = 'section-2'
+    section.dataset.focusKey = 'section-2'
+    const child = document.createElement('span')
+    section.append(child)
+    document.body.append(section)
+
+    expect(routeFocusKeyFromTarget(child)).toBe('section-2')
+  })
+
+  it('keeps a non-section focus key', () => {
+    const cell = document.createElement('div')
+    cell.dataset.focusKey = 'row:column'
+    document.body.append(cell)
+
+    expect(routeFocusKeyFromTarget(cell)).toBe('row:column')
+  })
+})
+
+// FR-NAV-003
+describe('section focus retention', () => {
+  it('keeps the anchor when a control re-render leaves focus on the body', () => {
+    expect(shouldClearSectionFocus(document.body)).toBe(false)
+  })
+
+  it('keeps the anchor while focus stays in the section', () => {
+    const label = document.createElement('div')
+    label.dataset.focusKey = 'checklist:entry-1'
+    document.body.append(label)
+
+    expect(shouldClearSectionFocus(label)).toBe(false)
+  })
+
+  it('clears the anchor when focus leaves the section', () => {
+    const sidebar = document.createElement('button')
+    document.body.append(sidebar)
+
+    expect(shouldClearSectionFocus(sidebar)).toBe(true)
   })
 })

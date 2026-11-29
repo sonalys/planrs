@@ -152,28 +152,29 @@ describe('table cell access', () => {
   it('turns fields from existing pages into page references only', () => {
     const { config, row, column, source } = linkedTable()
 
-    expect(
-      tableCellReferenceDisplay(config, row, column, new Set()),
-    ).toEqual({ $ref: source, path: 'title' })
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
+      $ref: source,
+      path: 'title',
+    })
 
     config.cells[tableCellKey(row, column.id)] = { $ref: source, path: 'owner' }
-    expect(
-      tableCellReferenceDisplay(config, row, column, new Set()),
-    ).toEqual({ $ref: source, path: 'owner' })
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
+      $ref: source,
+      path: 'owner',
+    })
 
     config.cells[tableCellKey(row, column.id)] = { $ref: source, path: '' }
-    expect(
-      tableCellReferenceDisplay(config, row, column, new Set()),
-    ).toEqual({ $ref: source, path: 'title' })
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
+      $ref: source,
+      path: 'title',
+    })
 
     expect(
       tableCellReferenceDisplay(config, row, column, new Set([source])),
     ).toBeNull()
 
     config.cells = {}
-    expect(
-      tableCellReferenceDisplay(config, row, column, new Set()),
-    ).toBeNull()
+    expect(tableCellReferenceDisplay(config, row, column, new Set())).toBeNull()
   })
 
   it('binds a new row page to every column property', () => {
@@ -540,19 +541,28 @@ describe('checklist clipboard paste into a cell', () => {
     ).toBe('Buy milk\nShip release')
   })
 
-  it('keeps a nested reference for one copied label in a typed column', () => {
+  // FR-TABLE-005
+  it('keeps a nested reference target for one copied label in a typed column', () => {
     const reference = newDocumentId()
-    expect(
-      tableCellChecklistSource(
-        [
-          {
-            html: `<p>Read <span data-doc-ref="${reference}">Roadmap</span></p>`,
-            text: 'Read Roadmap',
-          },
-        ],
-        'reference',
-      ),
-    ).toEqual({ type: 'reference', value: { $ref: reference } })
+    const copied = tableCellChecklistSource(
+      [
+        {
+          html: `<p>Read <span data-doc-ref="${reference}" data-doc-property="owner">Roadmap</span></p>`,
+          text: 'Read Roadmap',
+        },
+      ],
+      'reference',
+    )
+    expect(copied).toEqual({
+      type: 'reference',
+      value: { $ref: reference, property: 'owner' },
+    })
+    expect(tableCellPastedValue(copied, 'reference')).toEqual(copied)
+    const sectionRef = {
+      type: 'reference',
+      value: { $ref: reference, section: 'overview' },
+    }
+    expect(tableCellPastedValue(sectionRef, 'reference')).toEqual(sectionRef)
   })
 
   it('falls back to text when several labels have no single typed value', () => {

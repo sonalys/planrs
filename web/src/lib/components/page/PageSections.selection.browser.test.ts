@@ -59,7 +59,11 @@ function item(
 
 const items = [
   item('checklist:0', firstItem, 'first checklist label'),
-  item('checklist:1', secondItem, 'second checklist label'),
+  item(
+    'checklist:1',
+    secondItem,
+    `second checklist label <span data-doc-ref="${firstItem}" data-doc-property="title">Related page</span>`,
+  ),
 ]
 
 function setup(
@@ -100,7 +104,7 @@ async function flowAndLabels(container: HTMLElement) {
 }
 
 describe('PageSections selection bridge', () => {
-  // FR-CHECK-002, FR-SECTION-004, FR-SECTION-006
+  // FR-CHECK-002, FR-SECTION-004, FR-SECTION-006, FR-SECTION-007
   it('selects from a text section into checklist labels', async () => {
     const container = setup()
     const { labels } = await flowAndLabels(container)
@@ -113,7 +117,11 @@ describe('PageSections selection bridge', () => {
     })
     const flow = paragraph.closest<HTMLElement>('[data-flow-editor]')
     const secondLabel = labels[1]
-    if (!flow || !secondLabel) throw new Error('target missing')
+    const nestedReference =
+      secondLabel?.querySelector<HTMLElement>('[data-doc-ref]')
+    if (!flow || !secondLabel || !nestedReference) {
+      throw new Error('target missing')
+    }
 
     // Coordinates are resolved against each step's own target, so the gesture
     // keeps pointing at the text even if an editor is still mounting.
@@ -124,13 +132,20 @@ describe('PageSections selection bridge', () => {
         keys: '[MouseLeft>]',
       },
       {
-        target: secondLabel,
+        target: nestedReference,
         coords: {
-          x: secondLabel.getBoundingClientRect().width - 4,
-          y: secondLabel.getBoundingClientRect().height / 2,
+          x: nestedReference.getBoundingClientRect().width / 2,
+          y: nestedReference.getBoundingClientRect().height / 2,
         },
       },
-      { keys: '[/MouseLeft]' },
+      {
+        target: nestedReference,
+        coords: {
+          x: nestedReference.getBoundingClientRect().width / 2,
+          y: nestedReference.getBoundingClientRect().height / 2,
+        },
+        keys: '[/MouseLeft]',
+      },
     ])
 
     const selected = await waitFor(() => {
@@ -140,6 +155,16 @@ describe('PageSections selection bridge', () => {
       expect(text).toContain('second checklist label')
       return text
     })
+
+    const copied = new DataTransfer()
+    const copy = new ClipboardEvent('copy', { bubbles: true, cancelable: true })
+    // Firefox ignores `clipboardData` in the init dictionary.
+    Object.defineProperty(copy, 'clipboardData', { value: copied })
+    flow.dispatchEvent(copy)
+    expect(copy.defaultPrevented).toBe(true)
+    expect(copied.getData('text/html')).toContain(`data-doc-ref="${firstItem}"`)
+    expect(copied.getData('text/html')).toContain('data-doc-property="title"')
+    expect(copied.getData('text/html')).not.toContain('data-section-id')
 
     const data = new DataTransfer()
     const cut = new ClipboardEvent('cut', { bubbles: true, cancelable: true })
@@ -192,8 +217,8 @@ describe('PageSections selection bridge', () => {
     })
   })
 
-  // FR-SECTION-004
-  it('keeps an upward drag anchored inside the checklist after release', async () => {
+  // FR-SECTION-004, FR-EDITOR-006
+  it('keeps an upward drag anchored in the checklist with the toolbar above the entire range', async () => {
     const container = setup()
     const { labels } = await flowAndLabels(container)
     const label = labels[0]?.querySelector('p')
@@ -209,7 +234,11 @@ describe('PageSections selection bridge', () => {
         target: above,
         coords: { x: 1, y: above.getBoundingClientRect().height / 2 },
       },
-      { keys: '[/MouseLeft]' },
+      {
+        target: above,
+        coords: { x: 1, y: above.getBoundingClientRect().height / 2 },
+        keys: '[/MouseLeft]',
+      },
     ])
     await waitFor(() => {
       const selection = window.getSelection()
@@ -217,6 +246,124 @@ describe('PageSections selection bridge', () => {
       expect(selection?.toString()).toContain('first')
       expect(label.contains(selection?.anchorNode ?? null)).toBe(true)
     })
+    // The test helper's final step does not emit the pointerup the bridge
+    // finishes on, so deliver it after the range has settled.
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+      }),
+    )
+    await waitFor(() => {
+      const selection = window.getSelection()
+      const toolbar = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar',
+      )
+      expect(toolbar?.style.visibility).toBe('visible')
+      const top = selection?.getRangeAt(0).getBoundingClientRect().top ?? 0
+      expect(toolbar?.getBoundingClientRect().bottom).toBeLessThan(top)
+    })
+  })
+
+  // FR-EDITOR-006
+  it('keeps a multi-entry checklist selection above its first line', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const first = labels[0]?.querySelector('p')
+    const last = labels[1]?.querySelector('p')
+    if (!first || !last) throw new Error('Selection endpoints missing')
+    await userEvent.pointer([
+      {
+        target: last,
+        coords: { x: 80, y: last.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: first,
+        coords: { x: 1, y: first.getBoundingClientRect().height / 2 },
+      },
+      {
+        target: first,
+        coords: { x: 1, y: first.getBoundingClientRect().height / 2 },
+        keys: '[/MouseLeft]',
+      },
+    ])
+    await waitFor(() => {
+      const selected = window.getSelection()?.toString() ?? ''
+      expect(selected).toContain('first checklist label')
+      expect(selected).toContain('second')
+    })
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+      }),
+    )
+    const firstLineTop = labels[0]?.getBoundingClientRect().top ?? 0
+    await waitFor(() => {
+      const toolbar = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar',
+      )
+      expect(toolbar?.style.visibility).toBe('visible')
+      expect(toolbar?.getBoundingClientRect().bottom).toBeLessThan(firstLineTop)
+    })
+  })
+
+  // FR-EDITOR-012
+  it('formats text around a reference without changing the reference', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const label = labels[1]
+    if (!label) throw new Error('Label missing')
+    label.focus()
+    const range = document.createRange()
+    range.selectNodeContents(label)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    const bold = await waitFor(() => {
+      const button = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar button[aria-label="Bold"]',
+      )
+      if (!button) throw new Error('bold button missing')
+      return button
+    })
+    await userEvent.click(bold)
+
+    await waitFor(() => {
+      const reference = label.querySelector<HTMLElement>('[data-doc-ref]')
+      expect(reference?.getAttribute('data-doc-ref')).toBe(firstItem)
+      expect(reference?.closest('strong')).toBeNull()
+      expect(label.querySelector('strong')?.textContent).toContain(
+        'second checklist label',
+      )
+    })
+  })
+
+  // FR-CHECK-013
+  it('keeps a clicked checklist entry in place and places its caret', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const label = labels[0]
+    const row = label?.closest<HTMLElement>('.check-row')
+    if (!label || !row) throw new Error('Label missing')
+    const before = row.getBoundingClientRect().top
+
+    await userEvent.click(label)
+    await waitFor(() => {
+      expect(
+        container.querySelector('.page-selection-bridge'),
+      ).not.toHaveAttribute('contenteditable')
+      expect(row.getBoundingClientRect().top).toBeCloseTo(before, 0)
+    })
+    await userEvent.keyboard('!')
+    expect(label.textContent).toContain('!')
   })
 
   // FR-CHECK-007

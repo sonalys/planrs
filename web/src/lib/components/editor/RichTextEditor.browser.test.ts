@@ -142,6 +142,39 @@ describe('RichTextEditor checklist label toolbar', () => {
   })
 })
 
+describe('RichTextEditor undo', () => {
+  // FR-EDITOR-010
+  it('does not undo an external content refresh', async () => {
+    const result = render(RichTextEditor, {
+      value: '<p>alpha</p>',
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor missing')
+    await waitFor(() => expect(editor.textContent).toContain('alpha'))
+
+    editor.focus()
+    await userEvent.keyboard('abc')
+    const typed = editor.textContent ?? ''
+    expect(typed).toContain('abc')
+    editor.blur()
+    await result.rerender({
+      value: `<p>${typed}</p><p>external</p>`,
+      onchange: () => {},
+    })
+    await waitFor(() => expect(editor.textContent).toContain('external'))
+
+    editor.focus()
+    for (let step = 0; step < 4; step += 1) {
+      await userEvent.keyboard('{Control>}z{/Control}')
+    }
+    // Undo must never take the externally refreshed content back.
+    expect(editor.textContent).toContain('external')
+  })
+})
+
 describe('RichTextEditor bubble menu', () => {
   // FR-EDITOR-006
   it('places the toolbar above a selection that crosses editors', async () => {
@@ -180,15 +213,14 @@ describe('RichTextEditor bubble menu', () => {
     // toolbar must follow the DOM range instead of staying at the bottom.
     const topText = topEditor.querySelector('p')?.firstChild
     if (!topText) throw new Error('top text missing')
-    const range = document.createRange()
-    range.setStart(topText, 0)
-    range.setEnd(bottomText, 5)
+    // Grow the range upward, keeping the anchor in the editor where the
+    // gesture started, as a real pointer drag does.
     const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
+    selection?.setBaseAndExtent(bottomText, 5, topText, 0)
     document.dispatchEvent(new Event('selectionchange'))
 
-    const selectionRect = range.getBoundingClientRect()
+    const selectionRect = selection?.getRangeAt(0).getBoundingClientRect()
+    if (!selectionRect) throw new Error('selection rect missing')
     await waitFor(() => {
       const rect = toolbar.getBoundingClientRect()
       expect(rect.bottom).toBeLessThanOrEqual(selectionRect.top + 1)

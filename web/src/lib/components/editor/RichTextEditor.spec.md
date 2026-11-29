@@ -68,8 +68,13 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
   system shall hide the toolbar.
 - **FR-EDITOR-006** When a text selection crosses out of an editor into a
   neighboring section or checklist label, the system shall place that editor's
-  floating formatting toolbar above the top of the whole selection instead of
-  at the end that stays inside the editor.
+  floating formatting toolbar above the top of the whole selection, regardless
+  of drag direction or proximity to the top of the viewport.
+- **FR-EDITOR-011** When the selected content contains no non-whitespace text,
+  the system shall not show the floating formatting toolbar.
+- **FR-EDITOR-012** When a text selection contains a reference or mention, the
+  system shall show the floating formatting toolbar and apply formatting marks
+  only to the selected text, leaving the reference or mention unchanged.
 
 ### Opaque sections in the page root
 
@@ -82,6 +87,8 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
 - **FR-EDITOR-009** When the caret moves past an opaque section boundary, the
   system shall hand focus to that section's own editor instead of placing a
   page-document caret inside it.
+- **FR-EDITOR-010** When the editor receives a content refresh from outside the
+  editor, the system shall keep that refresh out of the writer's undo history.
 
 ## Non-functional requirements
 
@@ -111,9 +118,17 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-005` — `ChecklistBlock.toolbar.browser.test.ts` shows a label
   toolbar, presses a control outside the checklist, and asserts no floating
   toolbar remains attached to the page.
-- `FR-EDITOR-006` — `RichTextEditor.browser.test.ts` grows a selection from one
-  editor into the editor above it and asserts the visible toolbar sits above
-  the whole selection instead of at the bottom editor.
+- `FR-EDITOR-006` — `richTextSelection.test.ts` rejects boxes above the
+  selection's start caret; `RichTextEditor.browser.test.ts` grows a selection
+  from one editor into the editor above it and asserts the visible toolbar sits
+  above the whole selection. `PageSections.selection.browser.test.ts` covers an
+  upward drag from a checklist into page text near the top of the viewport and
+  an upward multi-entry checklist selection.
+- `FR-EDITOR-011` — `ChecklistBlock.toolbar.browser.test.ts` double-clicks the
+  empty tail of a checklist label and asserts no floating toolbar is attached.
+- `FR-EDITOR-012` — `PageSections.selection.browser.test.ts` selects a
+  checklist label containing a reference, applies bold, and asserts the text is
+  marked while the reference keeps its target and no mark.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.
@@ -123,6 +138,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-009` — `PageSections.navigation.browser.test.ts` walks the caret
   across a checklist boundary in both directions and asserts the caret lands in
   the checklist labels and the neighboring flow sections.
+- `FR-EDITOR-010` — `RichTextEditor.test.ts` types, applies an external value
+  refresh, and checks that undo removes the typing without reverting the
+  refreshed content.
 
 ## Open questions
 
