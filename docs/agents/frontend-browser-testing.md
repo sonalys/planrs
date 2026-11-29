@@ -1,0 +1,236 @@
+# Testing the frontend in a browser
+
+This is an agent how-to, not a specification. Behavior requirements live in the
+co-located `*.spec.md` files; this page only covers how to drive the web client
+efficiently and avoid the traps that have wasted time before.
+
+## Pick the cheapest level that can fail
+
+| Level | Use it for | Command |
+| --- | --- | --- |
+| jsdom unit/component tests | Logic, props, rendering, events that do not need layout or a real selection | `bun run --cwd web test <path>` |
+| Browser component tests | Real hit testing, selection, focus, drag, z-index, toolbar placement | `bun run --cwd web test:browser` |
+| Running app + Playwright | Routes, the real app shell, real GraphQL/WebSocket data, seeded demo pages, service worker, anything that depends on collaboration | see below |
+
+Do not build a separate preview page for a regression you can reproduce in the
+running app. The live app is the acceptance venue. Use the harness only when a
+browser test needs a component in isolation.
+
+## Browser component tests
+
+```sh
+bun run --cwd web test:browser                     # all Chromium tests
+bun run --cwd web vitest run --config vitest.browser.config.ts \
+  src/lib/components/page/PageSections.selection.browser.test.ts
+```
+
+- The checked-in config runs one **mobile/touch** Chromium instance at
+  `414x896` with `hasTouch`/`isMobile`. Desktop-only behavior needs a temporary
+  config (see Firefox below) with a desktop viewport.
+- `CHROMIUM_PATH` selects the binary. Without it the config uses
+  `/usr/bin/chromium-browser` or Playwright's Chromium.
+- Playwright is a library dependency; do not run `playwright install`.
+
+### Run selected tests in Firefox
+
+The suite only has a Chromium instance, but the selection/focus bugs this repo
+hits are usually Firefox-specific. Use a throwaway config, never commit it:
+
+```sh
+cd web
+cp vitest.browser.config.ts .vitest-firefox.config.ts
+# In the copy: replace the whole playwright({...}) options block with
+#   provider: playwright(),
+# replace the instance with
+#   instances: [{ browser: 'firefox' }],
+# and set viewport: { width: 1024, height: 800 } for desktop layout.
+bunx vitest run --no-file-parallelism --config .vitest-firefox.config.ts \
+  src/lib/components/page/PageSections.selection.browser.test.ts
+rm .vitest-firefox.config.ts
+```
+
+`--no-file-parallelism` keeps output readable. Always delete the temporary
+config afterwards; `git status` must stay clean.
+
+## Run the real app
+
+The backend serves the API and WebSocket; Vite serves the UI with HMR.
+
+1. **Session-owned database.** Never reset another session's database. Create a
+   new one on the shared Postgres (or start your own container):
+
+   ```sh
+   docker exec <postgres-container> psql -U <user> -d <db> \
+     -c "CREATE DATABASE planrs_<task_slug>;"
+   ```
+
+2. **Backend on port 3000.** `web/vite.config.ts` hardcodes the `/api` proxy
+   target to `http://127.0.0.1:3000`, including the WebSocket upgrade. Check the
+   port first with `ss -ltn`; if another session holds 3000, add a temporary
+   proxy override in your checkout (do not commit it) or coordinate.
+
+   ```sh
+   DATABASE_URL=postgres://<user>:<pass>@127.0.0.1:<port>/planrs_<task> \
+   PLANRS_ADDR=127.0.0.1:3000 \
+   PLANRS_COOKIE_SECURE=false \
+   cargo run
+   ```
+
+   Wait for `Listening on 127.0.0.1:3000`. The process only serves the UI when
+   `web/dist` exists, so in development use Vite.
+
+3. **Vite on a session port.**
+
+   ```sh
+   bun run --cwd web dev --host 127.0.0.1 --port <port> --strictPort
+   ```
+
+   Record the PID and log path under `/tmp/opencode/deployments/`. Open
+   `http://127.0.0.1:<port>/`. Use the same host (`127.0.0.1`, not
+   `localhost`) for the app and Playwright so the session cookie matches.
+
+4. **First visitor creates the admin.** The setup screen calls `POST /api/setup`
+   and seeds the demo workspace. Usernames accept only letters, numbers,
+   hyphens, and underscores. On later visits the app shows the sign-in form.
+
+## Drive the app with Playwright
+
+Import the app's Playwright build and use real input APIs:
+
+```js
+import { chromium, firefox } from './web/node_modules/playwright/index.mjs'
+
+const browser = await chromium.launch({ executablePath: '/usr/bin/chromium-browser' })
+const page = await browser.newPage({ viewport: { width: 1200, height: 900 } })
+```
+
+### Sign in
+
+The sign-in inputs are unlabeled and the username input has **no `type`
+attribute**. `input[type="text"]` matches nothing even though `el.type` reports
+`"text"` in the DOM. Use:
+
+```js
+await page.goto('http://127.0.0.1:<port>/')
+await page.locator('input[autocomplete="username"]').fill('admin')
+await page.locator('input[type="password"]').fill('<password>')
+await page.getByRole('button', { name: 'Continue' }).click()
+```
+
+On a fresh database, fill the setup form instead (`Username`,
+`Password`, `Confirm password`, then `Create admin account`).
+
+Then navigate by hash URL and wait for a real sentinel, not a sleep:
+
+```js
+await page.goto('http://127.0.0.1:<port>/#/w/<folder>/p/<page>')
+await page.waitForSelector('.check-row .rich-text-content', { timeout: 20000 })
+```
+
+### Real gestures vs synthetic events
+
+- **Native selection, caret, drag, and hover only happen with
+  `page.mouse`/`page.keyboard`.** `dispatchEvent(new PointerEvent(...))` is fine
+  for unit-level logic, but it does not move the browser selection.
+- `locator.click()` is a press and release. To catch a row that moves while the
+  pointer is down, hold the button and measure in between:
+
+  ```js
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.waitForTimeout(400)
+  const held = await row.boundingBox()
+  await page.mouse.up()
+  const after = await row.boundingBox()
+  ```
+
+- Drag in several steps with small waits; one jump can be discarded by the
+  browser as a click.
+- A probe that types or undoes leaves state behind. Reload or use a fresh
+  context before the next probe; otherwise a later drag measures a re-rendered
+  or scrolled page.
+
+### Measure what the requirement says
+
+```js
+const rects = await page.evaluate(() => {
+  const sel = window.getSelection()
+  const range = sel?.rangeCount ? sel.getRangeAt(0) : null
+  const tops = range ? [...range.getClientRects()].map(r => r.top) : []
+  const bars = [...document.querySelectorAll('.rich-text-toolbar')]
+    .filter(el => el.parentElement === document.body)
+    .map(el => el.getBoundingClientRect().bottom)
+  return { selectionTop: tops.length ? Math.min(...tops) : null, bars }
+})
+```
+
+For a click that must not move a row, compare `boundingBox().y` before, while
+held, and after. For a caret, type a character into the clicked label, read the
+label text, then undo it (`Control+z` or `Backspace`) and verify the original
+text is back. Take a screenshot of the final state; do not rely on the numbers
+alone when the requirement is visual.
+
+### Use the in-app browser tool
+
+Load the `browser` skill before the first call. Useful calls: `tabs.open`,
+`wait` (selector/text/delay), `evaluate`, `screenshot`, `snapshot`, `find`.
+
+- Tabs are **session-scoped**. A tab ID from another session or a closed tab
+  fails with `tab_unavailable`; open a new tab instead.
+- Close extra tabs on the same page before taking screenshots. Each tab
+  publishes awareness, and a second tab's caret/selection decorations will
+  appear in your screenshot and look like a bug.
+- `browser.evaluate` returns DOM facts; `browser.screenshot` is for the user's
+  judgment. Use both.
+
+## Editor modes: why a fix may not show up
+
+The live app currently renders **legacy flow-run editors**: text sections in one
+ProseMirror run, each checklist/table/view in its own widget. The
+**single-page root** is an opt-in prototype and is not wired into `App.svelte`.
+`PageSections` only uses it when all of these are true:
+
+```ts
+usePageRoot = singlePageRoot && !pageReorderMode && !collabDoc
+```
+
+`collabDoc` is set for every live page, so passing `singlePageRoot` alone still
+renders the legacy path. To verify root-only behavior in the real app:
+
+1. Temporarily pass `singlePageRoot` from `web/src/App.svelte` and drop
+   `&& !collabDoc` from `usePageRoot`.
+2. Reload; confirm `document.querySelector('[data-page-root]')` is not null.
+3. Reproduce and measure. The root prototype must not be driven with live
+   collaboration in committed code; revert both edits before committing.
+4. State in your report that the page-root mode was temporarily enabled and is
+   not part of the live app.
+
+The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
+`singlePageRoot` to `true`; that is the only place the root is on by default.
+
+## Before you say "verified"
+
+- No new console errors or Svelte warnings in the running app
+  (`page.on('console')` or `browser.console`).
+- Browser tests pass in Chromium, plus the Firefox subset for selection/focus,
+  drag, or toolbar changes.
+- `make spec-check` for docs/spec edits; `make check` before merging.
+- Clean up: stop only the PIDs you recorded, drop your session database, remove
+  temporary vitest configs and preview files, and leave `git status` clean.
+
+## Short pitfall list
+
+| Symptom | Cause / fix |
+| --- | --- |
+| `input[type="text"]` waits forever | Username input has no `type` attribute; use `input[autocomplete="username"]` |
+| Login works once, second navigation fails | Cookie/host mismatch; use the same `127.0.0.1` host and wait for the form |
+| Click test passes but users see a jump | `click()` releases before measuring; hold the mouse button |
+| Drag selects a whole widget instead of text | Synthetic events or a path that never crosses an editor boundary; use real mouse moves in steps |
+| Toolbar looks below the selection | Check the centered editor's toolbar, not every `.rich-text-toolbar`; filter `parentElement === document.body` |
+| Screenshot has extra carets/highlights | Another tab is publishing awareness; close it and reload |
+| Behavior "not fixed" in the app | Legacy flow editors are active; see editor modes above |
+| Vite proxy 404/502 | Backend is not on `127.0.0.1:3000`; the proxy target is hardcoded |
+| Works locally, fails in CI | Browser tests use a mobile/touch viewport; check breakpoints |
+
+For commands and layout, see [`../README.md`](../README.md),
+[`../../web/README.md`](../../web/README.md), and [`../../AGENTS.md`](../../AGENTS.md).
