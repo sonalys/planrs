@@ -3,6 +3,7 @@
   import { onMount } from 'svelte'
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
+  import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
@@ -207,7 +208,7 @@
   }
 
   let {
-    singlePageRoot = false,
+    singlePageRoot = true,
     pageSections,
     flowRevision = 0,
     viewTableConfigs,
@@ -319,7 +320,7 @@
   let selectionBridgeElement = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>()
-  const usePageRoot = $derived(singlePageRoot && !pageReorderMode && !collabDoc)
+  const usePageRoot = $derived(singlePageRoot && !pageReorderMode)
   // Anchor captured on pointer-down. A native drag can be re-seated by the
   // browser when the gesture crosses into a nested editor, so the bridge keeps
   // the true anchor and extends the range itself once the pointer enters a
@@ -1129,7 +1130,7 @@
           value=""
           flowSections={inputs}
           {flowRevision}
-          collaboration={pageRoot ? null : collaborationFor(key)}
+          collaboration={collaborationFor(pageRoot ? PAGE_BODY_ROOT : key)}
           readOnly={!pageCanWrite}
           placeholder="Type / for commands, or start writing…"
           ariaLabel={pageRoot ? 'Page text' : 'Text flow'}

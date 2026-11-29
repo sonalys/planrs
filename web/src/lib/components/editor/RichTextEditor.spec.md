@@ -16,14 +16,15 @@ Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 
 ## Context
 
-The opt-in prototype renders the page in one rich-text root whose top-level
-nodes are the page sections in order (DR-0013). Text and heading nodes are isolated, so Backspace
-cannot merge across a boundary. Checklist, table, and view nodes are opaque
-atoms: the document holds their identity and kind, while their content and
-editors stay in the section. The page still needs a way to drop an empty text
-section from the keyboard: the writer presses Backspace at the start of the
-empty section and continues in the section above. See the page layout
-requirement `FR-DOC-003` and the section spec for the surrounding page model.
+A live page renders one rich-text root bound to its `page-body` Yjs fragment
+(DR-0015, DR-0019). Its top-level nodes are the page sections in order. Text and
+heading nodes are isolated, so Backspace cannot merge across a boundary.
+Checklist, table, and view nodes are opaque atoms: the document holds their
+identity and kind, while their content and editors stay in the section. The page
+still needs a way to drop an empty text section from the keyboard: the writer
+presses Backspace at the start of the empty section and continues in the section
+above. See the page layout requirement `FR-DOC-003` and the section spec for the
+surrounding page model.
 
 ## Actors
 
@@ -34,10 +35,10 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
 
 ## Definitions
 
-- **Text section** — a `page_blocks` entry with type `text`, rendered as a
-  virtual section node inside the page root.
-- **Opaque section** — a checklist, table, or view `page_blocks` entry,
-  rendered as an atom node whose NodeView hosts the section's own editor.
+- **Text section** — a fragment-backed page section with type `text`, rendered
+  as a virtual section node inside the page root.
+- **Opaque section** — a checklist, table, or view block, rendered as an atom
+  node whose NodeView hosts the section's own editor.
 - **Empty text section** — a text section whose serialized HTML has no visible
   text, images, or horizontal rules.
 - **Section above** — the page section immediately preceding the current one in
@@ -84,6 +85,12 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
 - **FR-EDITOR-015** When a writer applies or removes a heading in a page text
   block and then refreshes the page, the system shall show the same heading
   state after the refresh.
+
+### Page body collaboration
+
+- **FR-EDITOR-016** While a page is collaborative, the page editor shall bind
+  its document to the single `page-body` fragment and shall not create a
+  separate fragment for each text or heading section.
 
 ### Opaque sections in the page root
 
@@ -149,6 +156,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   collaborative page and asserts the section save receives the `<h1>` value;
   `RichTextEditor.flow.collab.test.ts` loads a stored `<h1>` text section; a
   manual Firefox run applies Heading 1, refreshes, and still sees the `h1`.
+- `FR-EDITOR-016` — `PageSections.flow.browser.test.ts` binds a real Y.Doc to
+  the page and asserts that its `page-body` fragment receives the editor content
+  and that one root renders.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

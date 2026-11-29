@@ -3,9 +3,9 @@
 Status: accepted (2026-11-29)
 
 Refines DR-0015's migration: the page body is a Yjs document, not a sequence of
-whole-block JSON replacements. The per-run fragment layout remains during the
-migration, but text and heading edits already live in CRDT fragments inside one
-Y.Doc and are no longer mirrored back into `page_blocks`.
+whole-block JSON replacements. The per-run fragment layout was superseded by
+DR-0019; text and heading edits still live in CRDT fragments inside one Y.Doc
+and are no longer mirrored back into `page_blocks`.
 
 ## Context
 
@@ -60,8 +60,7 @@ one update-log row, and one offline-cache entry per keystroke.
   fragment until the seed/summary is projected from the page document. Consumers
   must prefer the fragment for authored content.
 - **Negative** — the remaining per-run fragments still split selection, undo,
-  and awareness. Consolidating them into one `page-body` fragment is the
-  DR-0015 follow-up, not part of this decision.
+  and awareness until DR-0019 replaces them with one `page-body` fragment.
 - **Invariant** — no text/heading edit or blur may call `set_page_block` with
   the serialized block value (`FR-DOC-003`, `FR-DOC-010`).
 - **Invariant** — local edits render immediately; batching delays transport and
@@ -69,8 +68,8 @@ one update-log row, and one offline-cache entry per keystroke.
 - **Invariant** — offline replay and acknowledgements keep per-update ordering;
   a merged batch is cached as one pending update (`FR-COLLAB-013`,
   `FR-SYNC-008`).
-- **Follow-up** — make one `page-body` fragment authoritative (DR-0015 steps
-  1-2), project the page summary from it, and remove the per-run flow editor.
+- **Follow-up** — project the page summary from the `page-body` fragment and
+  remove the per-run flow editor (DR-0019).
 
 ## Alternatives considered
 

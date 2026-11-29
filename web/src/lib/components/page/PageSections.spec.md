@@ -5,16 +5,16 @@ Status: implemented (2026-11-29)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: how a page renders its ordered blocks, the single rich-text root that
-owns the authored text flow, and the drag preview used by other block drags.
-Blocks are opaque values in one ordered array; the page has no separate block
-map, order index, or section-arrangement mode. Block content editing, slash
-commands, and the per-kind editors (checklist, table, view) are out of scope
-here and stay in their own specs.
+owns the authored body, and the drag preview used by other block drags. The page
+body is one `page-body` Yjs fragment; `page_blocks` is a seed and layout
+summary. The page has no separate block map, order index, or section-arrangement
+mode. Block content editing, slash commands, and the per-kind editors
+(checklist, table, view) are out of scope here and stay in their own specs.
 
 Implemented by: `PageSections.svelte`, the page section drag handlers in
 `App.svelte`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
-overlay in `web/src/lib/drag/dragPreview.ts`, and the page root in
-`RichTextEditor.svelte` with `web/src/lib/editor/virtualSections.ts`.
+overlay in `web/src/lib/drag/dragPreview.ts`, the page root in
+`RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
@@ -31,15 +31,15 @@ the editor-side section nodes. Design: DR-0013.
 
 ## Definitions
 
-- **Page root** — the single ProseMirror document that renders the page's
-  authored flow in the opt-in prototype.
+- **Page root** — the single ProseMirror document bound to the page's
+  `page-body` Yjs fragment.
 - **Block** — one entry in the page's ordered `page_blocks` summary. Text and
   heading entries identify a fragment-backed section; checklist, table, and view
   entries carry the opaque metadata for that widget. The page layout does not
   interpret a block's authored content.
 - **Opaque widget** — a checklist, table, or view block. The page root stores
-  only its identity and kind; the widget keeps its own content, editors,
-  collaboration, and access checks.
+  only its identity and kind as an atom node; the widget keeps its own content,
+  editors, collaboration, and access checks.
 - **Flow run** — a maximal contiguous run of text and heading blocks rendered
   by one parser. Flow runs are a rendering detail, not an order container.
 
@@ -47,9 +47,9 @@ the editor-side section nodes. Design: DR-0013.
 
 ### Page root
 
-- **FR-SECTION-002** When the page-root prototype renders outside arrangement
-  mode, the system shall render its blocks inside one rich-text root in page
-  order.
+- **FR-SECTION-002** When a page renders its blocks, the system shall render
+  them inside one rich-text root bound to the page's `page-body` fragment, in
+  page order.
 - **FR-SECTION-003** When a block is a checklist, table, or view, the system
   shall render it as an opaque widget whose content stays in that block; the
   page document shall not store or mirror that content, and the widget shall
@@ -63,7 +63,7 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-007** When a copy spans an opaque block boundary in the
   prototype, the system shall copy the selected widget and page text with their
   visible references intact.
-- **FR-SECTION-008** The page shall render blocks in `page_blocks` array order
+- **FR-SECTION-008** The page shall render blocks in `page-body` fragment order
   and shall not offer a separate block or section reordering mode.
 - **FR-SECTION-010** When a writer places the caret after a block and presses
   Backspace or Delete, the system shall remove that block.
@@ -84,7 +84,7 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
-  its editor losing focus shall update the page's CRDT content fragment and
+  its editor losing focus shall update the page's `page-body` fragment and
   shall not persist the edit by rewriting the block's whole value.
 
 ### Withdrawn requirements
@@ -107,7 +107,8 @@ the editor-side section nodes. Design: DR-0013.
 ## Acceptance criteria
 
 - `FR-SECTION-002` — `PageSections.flow.browser.test.ts` asserts that text,
-  headings, and a checklist render in one `[data-flow-editor]` in page order.
+  headings, and a checklist render in one `[data-flow-editor]` in page order and
+  that a real Y.Doc converges through its `page-body` fragment.
 - `FR-SECTION-003` — `PageSections.flow.browser.test.ts` asserts the checklist
   widget sits behind a non-editable frame and that updating a label in the
   widget leaves the page editor document untouched.
@@ -136,6 +137,7 @@ the editor-side section nodes. Design: DR-0013.
   and grant copying.
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
-- `FR-SECTION-016` — `web/src/lib/collab/updateBatcher.test.ts` proves that a
-  keystroke burst becomes one merged fragment update; the live app types in a
-  collaborative text block and leaves it without a whole-block value rewrite.
+- `FR-SECTION-016` — `PageSections.flow.browser.test.ts` types into a real
+  collaborative page and asserts the text reaches `page-body` and survives a
+  structural update; `web/src/lib/collab/updateBatcher.test.ts` proves a
+  keystroke burst becomes one merged fragment update.

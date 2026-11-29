@@ -1617,8 +1617,30 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const next = state.schema.nodeFromJSON(
       flowDocumentJSON(sections, flowContentExtensions()),
     )
+    const currentById = new Map<string, ProseMirrorNode>()
+    if (collaboration) {
+      state.doc.forEach((node) => {
+        const id = node.attrs.id
+        if (typeof id === 'string' && id) currentById.set(id, node)
+      })
+    }
     const nodes: ProseMirrorNode[] = []
     next.forEach((node) => {
+      const id = node.attrs.id
+      const current = typeof id === 'string' ? currentById.get(id) : undefined
+      if (current && current.type === node.type) {
+        // The app owns section order and identity; the Yjs fragment owns the
+        // authored content. Preserve the live node so a structural update does
+        // not replace text that page_blocks has not seen yet.
+        nodes.push(
+          current.type.create(
+            { ...current.attrs, ...node.attrs },
+            current.content,
+            current.marks,
+          ),
+        )
+        return
+      }
       nodes.push(node)
     })
     let from = 0

@@ -119,14 +119,14 @@ members or public links.
 - **FR-DOC-002** The workspace shall support `page`, `checklist`, and
   `workspace-index` content types; a page is the ordinary user-authored
   document.
-- **FR-DOC-003** A page shall keep its layout in one ordered `page_blocks`
-  array of opaque block values, while its title and user properties live in the
-  CRDT `properties` map. Authored text and headings shall live in the page's
-  CRDT content fragments, not in a block value that is rewritten on each edit.
-  The page shall not keep a separate block map or order index, and block order
-  shall be array order.
+- **FR-DOC-003** A page shall keep its body in one `page-body` Yjs fragment, and
+  its title and user properties in the CRDT `properties` map. `page_blocks`
+  shall remain the ordered seed and layout summary of block identity and
+  opaque widget metadata, not the live text store. The page shall not keep a
+  separate block map or order index; the page-body fragment order is the
+  visible order.
 - **FR-DOC-010** While a page is collaborative, editing a text block or heading
-  or leaving its editor shall update the page's CRDT content fragment and shall
+  or leaving its editor shall update the page's `page-body` fragment and shall
   not rewrite that block's whole value.
 - **FR-DOC-004** Creating a document shall require create access to the target
   folder; moving, updating, deleting, or restoring it shall require write access
@@ -237,9 +237,9 @@ members or public links.
 - **FR-SYNC-007** Cached arrays shall be validated before use; a missing or
   non-array cached value shall be treated as an empty array rather than
   reaching a component as malformed data.
-- **FR-SYNC-008** Concurrent text and heading edits shall merge as CRDT fragment
-  operations; a burst of keystrokes shall be persisted as merged updates rather
-  than as a whole-block replacement.
+- **FR-SYNC-008** Concurrent text and heading edits shall merge as operations
+  within the page's `page-body` fragment; a burst of keystrokes shall be
+  persisted as merged updates rather than as a whole-block replacement.
 
 ## API and deployment
 

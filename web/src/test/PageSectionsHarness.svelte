@@ -32,6 +32,7 @@
     >['tableRowDragSection']
     tableRowDrop?: ComponentProps<typeof PageSections>['tableRowDrop']
     collabDoc?: ComponentProps<typeof PageSections>['collabDoc']
+    collaborationFor?: ComponentProps<typeof PageSections>['collaborationFor']
     onScheduleSectionSave?: (id: string, html: string) => void
     onScheduleHeadingSave?: (id: string, value: string) => void
     onPasteChecklistSection?: (
@@ -59,6 +60,7 @@
     tableRowDragSection = null,
     tableRowDrop = null,
     collabDoc = null,
+    collaborationFor = () => undefined as never,
     onScheduleSectionSave,
     onScheduleHeadingSave,
     onPasteChecklistSection,
@@ -118,7 +120,8 @@
     checklistPasteSection: (sectionId, entries) =>
       onPasteChecklistSection?.(sectionId, entries),
     checklistSourceCanWrite: () => true,
-    collaborationFor: () => undefined as never,
+    // svelte-ignore state_referenced_locally
+    collaborationFor,
     remoteSelections: {},
     linkOptions: [],
     currentUserSummary: null as never,
