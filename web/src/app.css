@@ -4016,15 +4016,26 @@ tr.property-editing td {
   width: 100%;
 }
 
-/* The checklist list is a native Tiptap task list. Flatten the editor, list,
-   and slot wrappers so rows and their drop slots stay direct flex children of
-   the checklist. Task items stay real grid rows: their label cell holds the
-   checkbox and their content cell holds the label editor and row actions. */
-.checklist > .checklist-editor,
-.checklist > .checklist-editor > *,
-.checklist .checklist-list,
-.checklist .checklist-list > .check-slot {
+/* The checklist list is a native Tiptap task list. The editor wrapper only
+   inserts the generated list, so it disappears from layout. The list itself is
+   the flex column that holds the task items and drop slots; task items stay
+   real grid rows whose label cell holds the checkbox. */
+.checklist > .checklist-editor {
   display: contents;
+}
+
+.checklist .checklist-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checklist .checklist-list > .check-slot {
+  display: block;
+  list-style: none;
 }
 
 .checklist {
