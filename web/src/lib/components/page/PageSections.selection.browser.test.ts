@@ -100,7 +100,7 @@ async function flowAndLabels(container: HTMLElement) {
 }
 
 describe('PageSections selection bridge', () => {
-  // FR-CHECK-002
+  // FR-CHECK-002, FR-SECTION-004, FR-SECTION-006
   it('selects from a text section into checklist labels', async () => {
     const container = setup()
     const { labels } = await flowAndLabels(container)
@@ -114,36 +114,44 @@ describe('PageSections selection bridge', () => {
     const flow = paragraph.closest<HTMLElement>('[data-flow-editor]')
     const secondLabel = labels[1]
     if (!flow || !secondLabel) throw new Error('target missing')
-    const flowRect = flow.getBoundingClientRect()
-    const paragraphRect = paragraph.getBoundingClientRect()
-    const labelRect = secondLabel.getBoundingClientRect()
 
+    // Coordinates are resolved against each step's own target, so the gesture
+    // keeps pointing at the text even if an editor is still mounting.
     await userEvent.pointer([
       {
-        target: flow,
-        coords: {
-          x: paragraphRect.left - flowRect.left + 4,
-          y: paragraphRect.top - flowRect.top + paragraphRect.height / 2,
-        },
+        target: paragraph,
+        coords: { x: 4, y: paragraph.getBoundingClientRect().height / 2 },
         keys: '[MouseLeft>]',
       },
       {
         target: secondLabel,
         coords: {
-          x: labelRect.width - 4,
-          y: labelRect.height / 2,
+          x: secondLabel.getBoundingClientRect().width - 4,
+          y: secondLabel.getBoundingClientRect().height / 2,
         },
       },
       { keys: '[/MouseLeft]' },
     ])
 
-    const selected = window.getSelection()?.toString() ?? ''
-    expect(selected).toContain('alpha beta')
-    expect(selected).toContain('first checklist label')
-    expect(selected).toContain('second checklist label')
+    const selected = await waitFor(() => {
+      const text = window.getSelection()?.toString() ?? ''
+      expect(text).toContain('alpha beta')
+      expect(text).toContain('first checklist label')
+      expect(text).toContain('second checklist label')
+      return text
+    })
+
+    const data = new DataTransfer()
+    const cut = new ClipboardEvent('cut', { bubbles: true, cancelable: true })
+    Object.defineProperty(cut, 'clipboardData', { value: data })
+    flow.dispatchEvent(cut)
+    expect(cut.defaultPrevented).toBe(true)
+    expect(data.getData('text/plain')).toBe(selected)
+    expect(paragraph).toHaveTextContent('alpha beta gamma delta')
+    expect(secondLabel).toHaveTextContent('second checklist label')
   })
 
-  // FR-CHECK-002
+  // FR-CHECK-002, FR-SECTION-004
   it('selects from a checklist label into a later text section', async () => {
     const container = setup()
     const { labels } = await flowAndLabels(container)
@@ -157,29 +165,58 @@ describe('PageSections selection bridge', () => {
     })
     const tailFlow = tailParagraph.closest<HTMLElement>('[data-flow-editor]')
     if (!secondLabel || !tailFlow) throw new Error('target missing')
-    const labelRect = secondLabel.getBoundingClientRect()
-    const flowRect = tailFlow.getBoundingClientRect()
-    const paragraphRect = tailParagraph.getBoundingClientRect()
 
     await userEvent.pointer([
       {
         target: secondLabel,
-        coords: { x: 2, y: labelRect.height / 2 },
+        coords: {
+          x: 2,
+          y: secondLabel.getBoundingClientRect().height / 2,
+        },
         keys: '[MouseLeft>]',
       },
       {
-        target: tailFlow,
+        target: tailParagraph,
         coords: {
-          x: paragraphRect.left - flowRect.left + paragraphRect.width - 4,
-          y: paragraphRect.top - flowRect.top + paragraphRect.height / 2,
+          x: tailParagraph.getBoundingClientRect().width - 4,
+          y: tailParagraph.getBoundingClientRect().height / 2,
         },
       },
       { keys: '[/MouseLeft]' },
     ])
 
-    const selected = window.getSelection()?.toString() ?? ''
-    expect(selected).toContain('second checklist label')
-    expect(selected).toContain('tail text')
+    await waitFor(() => {
+      const selected = window.getSelection()?.toString() ?? ''
+      expect(selected).toContain('second checklist label')
+      expect(selected).toContain('tail text')
+    })
+  })
+
+  // FR-SECTION-004
+  it('keeps an upward drag anchored inside the checklist after release', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const label = labels[0]?.querySelector('p')
+    const above = container.querySelector(`[data-page-section="${textA}"] p`)
+    if (!label || !above) throw new Error('Selection endpoints missing')
+    await userEvent.pointer([
+      {
+        target: label,
+        coords: { x: 80, y: label.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: above,
+        coords: { x: 1, y: above.getBoundingClientRect().height / 2 },
+      },
+      { keys: '[/MouseLeft]' },
+    ])
+    await waitFor(() => {
+      const selection = window.getSelection()
+      expect(selection?.toString()).toContain('alpha beta')
+      expect(selection?.toString()).toContain('first')
+      expect(label.contains(selection?.anchorNode ?? null)).toBe(true)
+    })
   })
 
   // FR-CHECK-007
@@ -206,13 +243,13 @@ describe('PageSections selection bridge', () => {
     ]
     const data = new DataTransfer()
     data.setData(CHECKLIST_CLIPBOARD_MIME, serializeChecklistClipboard(entries))
-    flow.dispatchEvent(
-      new ClipboardEvent('paste', {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: data,
-      }),
-    )
+    const paste = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+    })
+    // A synthetic clipboard event has no OS clipboard access in Firefox.
+    Object.defineProperty(paste, 'clipboardData', { value: data })
+    flow.dispatchEvent(paste)
 
     expect(onPasteChecklistSection).toHaveBeenCalledOnce()
     expect(onPasteChecklistSection).toHaveBeenCalledWith(textA, entries)

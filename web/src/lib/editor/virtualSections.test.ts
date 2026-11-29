@@ -6,6 +6,8 @@ import {
   type FlowSectionInput,
   FlowSectionNode,
   flowDocumentJSON,
+  SectionWidgetNode,
+  sectionAt,
   sectionIdAt,
   sectionRange,
   serializeFlowSections,
@@ -48,7 +50,11 @@ const contentExtensions = [
   StarterKit.configure({ link: false }),
   DocumentReference,
 ]
-const schema = getSchema([...contentExtensions, FlowSectionNode])
+const schema = getSchema([
+  ...contentExtensions,
+  FlowSectionNode,
+  SectionWidgetNode,
+])
 
 function documentFrom(sections: FlowSectionInput[]): ProseMirrorNode {
   return ProseMirrorNode.fromJSON(
@@ -141,5 +147,38 @@ describe('section lookup', () => {
 
   it('returns null for an unknown section', () => {
     expect(sectionRange(doc, 'missing')).toBeNull()
+  })
+})
+
+describe('opaque section widgets', () => {
+  const doc = documentFrom([
+    { id: 's1', type: 'text', value: '<p>Before</p>' },
+    { id: 's2', type: 'widget', widget: 'checklist' },
+    { id: 's3', type: 'widget', widget: 'table' },
+    { id: 's4', type: 'text', value: '<p>After</p>' },
+  ])
+
+  // FR-EDITOR-008
+  it('stores identity and kind only and keeps page order', () => {
+    const widget = doc.child(1)
+    expect(widget.type.name).toBe('sectionWidget')
+    expect(widget.isAtom).toBe(true)
+    expect(widget.nodeSize).toBe(1)
+    expect(widget.attrs).toEqual({ id: 's2', kind: 'checklist' })
+    expect(doc.child(2).attrs).toEqual({ id: 's3', kind: 'table' })
+    expect(serializeFlowSections(doc)).toEqual([
+      { id: 's1', type: 'text', value: '<p>Before</p>' },
+      { id: 's2', type: 'widget', value: '', widget: 'checklist' },
+      { id: 's3', type: 'widget', value: '', widget: 'table' },
+      { id: 's4', type: 'text', value: '<p>After</p>' },
+    ])
+  })
+
+  // FR-EDITOR-009
+  it('reports widget sections as atoms with no text range', () => {
+    const widgetRange = sectionRange(doc, 's2')
+    expect(widgetRange?.atom).toBe(true)
+    expect(sectionAt(doc, widgetRange?.from ?? 0)?.kind).toBe('widget')
+    expect(sectionAt(doc, doc.content.size - 1)?.id).toBe('s4')
   })
 })

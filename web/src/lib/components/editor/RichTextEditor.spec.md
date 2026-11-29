@@ -2,9 +2,11 @@
 
 Status: implemented (2026-11-29)
 
-Scope: Backspace deletion of an empty page text section inside the shared flow
-editor, and the single floating formatting toolbar shared by the rich text
-editors on a page. This spec covers only those behaviors; the rest of the editor
+Scope: the page's single rich-text root, Backspace deletion of an empty page
+text section inside it, and the single floating formatting toolbar shared by the
+rich text editors on a page. Opaque section widgets stay outside the page
+document's content; their own behavior is specified by `FR-CHECK`, `FR-TABLE`,
+and `FR-SECTION`. This spec covers only those behaviors; the rest of the editor
 content contract remains the `FR-EDITOR` gap.
 
 Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
@@ -14,12 +16,14 @@ Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 
 ## Context
 
-Neighboring text and heading sections render in one flow editor whose virtual
-section nodes are isolated, so Backspace cannot merge across a boundary. The
-page still needs a way to drop an empty text section from the keyboard: the
-writer presses Backspace at the start of the empty section and continues in the
-section above. See the page layout requirement `FR-DOC-003` and the section
-arrangement spec for the surrounding page model.
+The opt-in prototype renders the page in one rich-text root whose top-level
+nodes are the page sections in order (DR-0013). Text and heading nodes are isolated, so Backspace
+cannot merge across a boundary. Checklist, table, and view nodes are opaque
+atoms: the document holds their identity and kind, while their content and
+editors stay in the section. The page still needs a way to drop an empty text
+section from the keyboard: the writer presses Backspace at the start of the
+empty section and continues in the section above. See the page layout
+requirement `FR-DOC-003` and the section spec for the surrounding page model.
 
 ## Actors
 
@@ -31,7 +35,9 @@ arrangement spec for the surrounding page model.
 ## Definitions
 
 - **Text section** — a `page_sections` entry with type `text`, rendered as a
-  virtual section node inside the flow editor.
+  virtual section node inside the page root.
+- **Opaque section** — a checklist, table, or view `page_sections` entry,
+  rendered as an atom node whose NodeView hosts the section's own editor.
 - **Empty text section** — a text section whose serialized HTML has no visible
   text, images, or horizontal rules.
 - **Section above** — the page section immediately preceding the current one in
@@ -65,6 +71,18 @@ arrangement spec for the surrounding page model.
   floating formatting toolbar above the top of the whole selection instead of
   at the end that stays inside the editor.
 
+### Opaque sections in the page root
+
+- **FR-EDITOR-007** When a keystroke's target is inside a nested section editor,
+  the system shall leave that event to the nested editor and shall not also
+  handle it in the page root.
+- **FR-EDITOR-008** When the page root serializes its document, the system shall
+  report each opaque section by its identity and kind in page order, and shall
+  not include that section's content.
+- **FR-EDITOR-009** When the caret moves past an opaque section boundary, the
+  system shall hand focus to that section's own editor instead of placing a
+  page-document caret inside it.
+
 ## Non-functional requirements
 
 None beyond the page write gate already owned by `FR-ACCESS`.
@@ -96,6 +114,15 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-006` — `RichTextEditor.browser.test.ts` grows a selection from one
   editor into the editor above it and asserts the visible toolbar sits above
   the whole selection instead of at the bottom editor.
+- `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
+  ArrowDown inside a checklist label and asserts focus moves exactly one
+  checklist entry, not the page section twice.
+- `FR-EDITOR-008` — `virtualSections.test.ts` builds a document with checklist
+  and table widgets and asserts serialization keeps their order and kind with
+  empty content.
+- `FR-EDITOR-009` — `PageSections.navigation.browser.test.ts` walks the caret
+  across a checklist boundary in both directions and asserts the caret lands in
+  the checklist labels and the neighboring flow sections.
 
 ## Open questions
 

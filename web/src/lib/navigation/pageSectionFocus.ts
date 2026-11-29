@@ -23,7 +23,12 @@ export function focusAdjacentPageSection(
   )
   if (!wrapper) return false
   const columnX = caretColumnX()
-  const flowEditor = wrapper.closest<HTMLElement>('[data-flow-editor]')
+  // Only an inline text/heading section is a ProseMirror section node. An
+  // opaque section (checklist, table, view) lives inside the same root but
+  // owns its own editable widgets, so focus goes to its first or last control.
+  const flowEditor = wrapper.classList.contains('flow-section')
+    ? wrapper.closest<HTMLElement>('[data-flow-editor]')
+    : null
   if (flowEditor) {
     scrollToTarget(wrapper)
     flowEditor.dispatchEvent(

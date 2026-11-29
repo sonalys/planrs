@@ -1,19 +1,18 @@
 <script lang="ts">
   import type { ComponentProps, Snippet } from 'svelte'
+  import { onMount } from 'svelte'
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
-  import type {
-    FlowSectionInput,
-    SerializedFlowSection,
-  } from '@/lib/editor/virtualSections'
+  import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
   import { trySectionId } from '@/lib/models/ids'
-  import { type PageFlowRun, pageFlowRuns } from '@/lib/models/pageFlow'
+  import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
+  import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
   import type {
     PageSectionEntry,
@@ -35,6 +34,7 @@
   type TableProps = ComponentProps<typeof TableBlock>
 
   interface Props {
+    singlePageRoot?: boolean
     pageSections: NonNullable<Snapshot['page_sections']>
     flowRevision: number
     viewTableConfigs: Record<string, TableSectionConfig>
@@ -189,6 +189,7 @@
   }
 
   let {
+    singlePageRoot = false,
     pageSections,
     flowRevision = 0,
     viewTableConfigs,
@@ -299,6 +300,19 @@
   let selectionBridgeElement = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>()
+  const usePageRoot = $derived(singlePageRoot && !pageReorderMode && !collabDoc)
+  const hasOpaqueSections = $derived(pageSections.some(
+    (section) => section.type !== 'text' && section.type !== 'heading',
+  ))
+  // Anchor captured on pointer-down. A native drag can be re-seated by the
+  // browser when the gesture crosses into a nested editor, so the bridge keeps
+  // the true anchor and extends the range itself once the pointer enters a
+  // different editor.
+  let bridgeAnchor: {
+    node: Node
+    offset: number
+    editor: Element | null
+  } | null = null
 
   function registerFlowSelectionHandle(
     key: string,
@@ -314,6 +328,23 @@
     return target instanceof Node ? target.parentElement : null
   }
 
+  function opaqueSelectionBoundary(selection: Selection): boolean {
+    const widgetFrame = (node: Node | null): Element | null => {
+      const element = node instanceof Element ? node : node?.parentElement
+      return element?.closest('[data-section-widget-frame]') ?? null
+    }
+    const bridge = selectionBridgeElement
+    if (!bridge?.contains(selection.anchorNode) || !bridge.contains(selection.focusNode)) return false
+    const anchorWidget = widgetFrame(selection.anchorNode)
+    const focusWidget = widgetFrame(selection.focusNode)
+    if (anchorWidget !== focusWidget) return true
+    if (anchorWidget || selection.rangeCount === 0 || selection.isCollapsed) return false
+    const range = selection.getRangeAt(0)
+    return [...bridge.querySelectorAll('[data-section-widget-frame]')].some((frame) =>
+      range.intersectsNode(frame),
+    )
+  }
+
   /**
    * A page-level selection can cross a section boundary in either direction,
    * including from a checklist label into neighboring text. While the pointer
@@ -326,20 +357,141 @@
   ): void {
     if (event.button > 0 || !pageCanWrite) return
     const target = eventElement(event)
-    if (!target?.closest('.rich-text-content')) return
+    const sourceEditor = target?.closest('.rich-text-content')
+    if (!sourceEditor) return
+    if (usePageRoot && !hasOpaqueSections) return
+    if (usePageRoot && event.type === 'mousedown' && bridgeAnchor) return
+    const start = usePageRoot ? caretRangeAtPoint(event.clientX, event.clientY) : null
     selectionBridgeElement?.setAttribute('contenteditable', 'true')
     selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
+    // Opaque NodeViews keep their content behind a non-editable frame so the
+    // nested editors stay focusable and keep their own keyboard handling. A
+    // selection that crosses that frame needs it open for the gesture only.
+    for (const frame of selectionBridgeElement?.querySelectorAll<HTMLElement>(
+      '[data-section-widget-frame]',
+    ) ?? []) {
+      frame.setAttribute('contenteditable', 'true')
+    }
     selectionBridgeActive = true
+    bridgeAnchor = null
+    if (!usePageRoot) return
+    if (start && sourceEditor.contains(start.startContainer)) {
+      bridgeAnchor = {
+        node: start.startContainer,
+        offset: start.startOffset,
+        editor: sourceEditor,
+      }
+    }
   }
 
-  function finishPageSelectionClipboard(): void {
+  /**
+   * Extend the bridged selection across an editor boundary.
+   *
+   * The browser can drop or re-seat a drag that leaves a nested editor, so once
+   * the pointer enters a different editor the bridge owns the range and asks
+   * the browser for the caret at the pointer position.
+   */
+  function extendPageSelectionBridge(event: PointerEvent): void {
+    if (!selectionBridgeActive || !bridgeAnchor) return
+    if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
+    const focus = caretRangeAtPoint(event.clientX, event.clientY)
+    if (!focus) return
+    const focusElement =
+      focus.startContainer instanceof Element
+        ? focus.startContainer
+        : (focus.startContainer.parentElement ?? null)
+    const focusEditor = focusElement?.closest('.rich-text-content') ?? null
+    if (!focusEditor || focusEditor === bridgeAnchor.editor) return
+    if (!selectionBridgeElement?.contains(focus.startContainer)) return
+    const selection = window.getSelection()
+    if (!selection) return
+    try {
+      selection.setBaseAndExtent(
+        bridgeAnchor.node,
+        bridgeAnchor.offset,
+        focus.startContainer,
+        focus.startOffset,
+      )
+    } catch {
+      return
+    }
+    document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+  }
+
+  function releasePageSelectionBridge(event: PointerEvent): void {
+    if (!usePageRoot || !bridgeAnchor || event.pointerType === 'touch') {
+      deactivatePageSelectionBridge()
+      return
+    }
+    const anchor = bridgeAnchor
+    // Finish after the browser applies mouseup's native selection. Firefox
+    // can otherwise replace the cross-editor endpoint with the frame edge.
+    requestAnimationFrame(() => {
+      if (bridgeAnchor !== anchor) return
+      extendPageSelectionBridge(event)
+      deactivatePageSelectionBridge()
+    })
+  }
+
+  function finishPageSelectionClipboard(event: ClipboardEvent): void {
+    const selection = window.getSelection()
+    if (usePageRoot && event.type === 'cut' && selection && opaqueSelectionBoundary(selection)) {
+      // The browser must not delete DOM across two independently owned editors.
+      // Preserve the text on the clipboard; each section owns its own cut path.
+      event.clipboardData?.setData('text/plain', selection.toString())
+      event.preventDefault()
+      event.stopPropagation()
+    }
     // Let the browser finish its default copy/cut with the selection intact,
     // then drop the editable ancestor before the next interaction.
     setTimeout(() => deactivatePageSelectionBridge(true), 0)
   }
 
+  function protectBridgedSelection(event: InputEvent): void {
+    const selection = window.getSelection()
+    if (usePageRoot && selectionBridgeActive && selection && opaqueSelectionBoundary(selection)) {
+      event.preventDefault()
+    }
+  }
+
+  /**
+   * A browser selection can start in page text and end inside an opaque
+   * section's nested editor. ProseMirror cannot map that endpoint into a text
+   * position, so its selection reader would throw and collapse the selection.
+   * While the bridge owns such a range, keep the DOM selection away from the
+   * ProseMirror views; they still receive every selection that stays inside one
+   * editor.
+   */
+  onMount(() => {
+    const editorHost = (node: Node | null): Element | null => {
+      const element =
+        node instanceof Element ? node : (node?.parentElement ?? null)
+      return element?.closest('.rich-text-content') ?? null
+    }
+    const guard = (event: Event): void => {
+      if (!usePageRoot || !selectionBridgeActive) return
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0) return
+      const range = selection.getRangeAt(0)
+      const startEditor = editorHost(range.startContainer)
+      const endEditor = editorHost(range.endContainer)
+      if (startEditor && startEditor === endEditor) return
+      const inWidget = (editor: Element | null): boolean => {
+        if (!editor) return false
+        return editor.closest('[data-section-widget-frame]') !== null
+      }
+      const crossesWidget = inWidget(startEditor) || inWidget(endEditor)
+      if (!crossesWidget) return
+      event.stopImmediatePropagation()
+      document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    }
+    document.addEventListener('selectionchange', guard, true)
+    return () => document.removeEventListener('selectionchange', guard, true)
+  })
+
   function deactivatePageSelectionBridge(force: boolean | Event = false): void {
     if (!selectionBridgeActive) return
+    bridgeAnchor = null
     const forced = force === true
     const selection = window.getSelection()
     if (!forced && selection && !selection.isCollapsed) {
@@ -354,6 +506,14 @@
     selectionBridgeActive = false
     selectionBridgeElement?.removeAttribute('contenteditable')
     selectionBridgeElement?.removeAttribute('data-selection-bridge')
+    for (const frame of selectionBridgeElement?.querySelectorAll<HTMLElement>(
+      '[data-section-widget-frame][contenteditable="true"]',
+    ) ?? []) {
+      // Restore the non-editable island instead of removing the attribute:
+      // an attribute-less frame would inherit editability from the page root
+      // and the nested editors would lose their own focus and key handling.
+      frame.setAttribute('contenteditable', 'false')
+    }
     if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
       return
     }
@@ -364,9 +524,7 @@
     const editor = anchor?.closest<HTMLElement>('.rich-text-content')
     if (!editor) return
     const range = selection.getRangeAt(0).cloneRange()
-    const handle = [...flowSelectionHandles.values()].find(
-      (entry) => entry.dom === editor,
-    )
+    const handle = [...flowSelectionHandles.values()].find((entry) => entry.dom === editor)
     if (handle?.focusRange(range)) return
     if (document.activeElement !== editor) {
       editor.focus({ preventScroll: true })
@@ -393,56 +551,39 @@
 
   let headingLevelDrafts = $state<Record<string, number>>({})
 
-  const flowRuns = $derived(pageFlowRuns(pageSections))
-  const flowRunByStart = $derived(
-    new Map(
-      flowRuns
-        .filter(
-          (run): run is Extract<PageFlowRun, { kind: 'flow' }> =>
-            run.kind === 'flow',
-        )
-        .map((run) => [run.sections[0]?.id ?? '', run]),
+  /**
+   * One page root: every section is a top-level node in document order. Text
+   * and heading sections carry inline content; the rest are opaque widgets.
+   */
+  function sectionFlowInput(section: PageSectionEntry): FlowSectionInput {
+    if (section.type === 'heading') {
+      return {
+        id: section.id,
+        type: 'heading',
+        value: headingDrafts.value[section.id] ?? section.value ?? '',
+        level: headingLevelDrafts[section.id] ?? section.level ?? 2,
+      }
+    }
+    if (section.type === 'text') {
+      return {
+        id: section.id,
+        type: 'text',
+        value: sectionDrafts.value[section.id] ?? section.value ?? '',
+      }
+    }
+    return { id: section.id, type: 'widget', widget: section.type }
+  }
+
+  const pageFlowInputs = $derived(pageSections.map(sectionFlowInput))
+
+  const sectionIndex = (id: string): number =>
+    pageSections.findIndex((section) => section.id === id)
+
+  const legacyRuns = $derived(new Map(
+    pageReorderMode || usePageRoot ? [] : pageFlowRuns(pageSections).flatMap((run) =>
+      run.kind === 'flow' ? run.sections.map((section) => [section.id, run] as const) : [],
     ),
-  )
-  const flowSectionIds = $derived(
-    new Set(
-      flowRuns.flatMap((run) =>
-        run.kind === 'flow'
-          ? run.sections.map((section) => section.id)
-          : [],
-      ),
-    ),
-  )
-
-  function flowRunStartingAt(id: SectionId) {
-    return flowRunByStart.get(id) ?? null
-  }
-
-  function flowRunOwns(id: SectionId): boolean {
-    return flowSectionIds.has(id)
-  }
-
-  function flowInputs(
-    run: Extract<PageFlowRun, { kind: 'flow' }>,
-  ): FlowSectionInput[] {
-    return run.sections.map((section) =>
-      section.type === 'heading'
-        ? {
-            id: section.id,
-            type: 'heading',
-            value:
-              headingDrafts.value[section.id] ?? section.value ?? '',
-            level:
-              headingLevelDrafts[section.id] ?? section.level ?? 2,
-          }
-        : {
-            id: section.id,
-            type: 'text',
-            value:
-              sectionDrafts.value[section.id] ?? section.value ?? '',
-          },
-    )
-  }
+  ))
 
   function setFlowDraft(section: SerializedFlowSection): void {
     if (section.type === 'heading') {
@@ -462,6 +603,8 @@
 
   function handleFlowChange(sections: SerializedFlowSection[]): void {
     for (const section of sections) {
+      // Opaque sections are not part of the page text document.
+      if (section.type === 'widget') continue
       if (section.type === 'heading') {
         const source = pageSections.find(
           (entry) => entry.id === section.id,
@@ -491,6 +634,7 @@
 
   function handleFlowBlur(sections: SerializedFlowSection[]): void {
     for (const section of sections) {
+      if (section.type === 'widget') continue
       if (section.type === 'heading') {
         saveHeadingSection(section.id, section.value)
       } else {
@@ -563,132 +707,51 @@
   {/if}
 {/snippet}
 
-{#if pageCanWrite && pageSections.length > 0}
-  {#if pageReorderMode}
-    <div
-      class="page-reorder-bar"
-      role="region"
-      aria-label="Section arrangement"
-    >
-      <span class="page-reorder-hint">
-        <span class="page-reorder-mark">
-          <Icon name="grip" />
-        </span>
-        <span>Drag a grip to reorder.</span>
-        <span class="muted page-reorder-keys">
-          ↑/↓ selects a section, Alt+↑/↓ moves it.
-        </span>
-      </span>
-      <div class="page-reorder-actions">
-        {#if arrangeActiveEntry?.type === 'view'}
-          <button
-            type="button"
-            class="page-reorder-action"
-            title="Change linked source"
-            aria-label="Change linked source"
-            onclick={() => {
-              if (!arrangeActiveSection) return
-              const id = trySectionId(arrangeActiveSection)
-              if (id) openViewSourceEditor(id)
-            }}
-          >
-            <Icon name="clip" />
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="secondary small page-reorder-done"
-          onclick={togglePageReorderMode}
+{#snippet sectionDraft(sectionId: string)}
+  {#if newSectionAfterKey === sectionId}
+    <div class="block new-block-draft">
+      <input
+        class="new-block-input"
+        bind:value={newSectionDraft.value}
+        use:focusOnMount
+        placeholder="Type / for commands, or start writing…"
+        aria-label="New section"
+        oninput={() => (newSectionMenuIndex = 0)}
+        onblur={() => void commitNewSection()}
+        onkeydown={handleNewSectionKeydown}
+      />
+      {#if newSectionDraft.value.trim().startsWith('/')}
+        <div
+          class="new-block-menu"
+          role="listbox"
+          tabindex="-1"
+          aria-label="Section types"
+          onmousedown={(event) => event.preventDefault()}
         >
-          Done
-        </button>
-      </div>
-    </div>
-  {:else}
-    <div class="page-arrange-row">
-      <button
-        type="button"
-        class="page-reorder-toggle"
-        onclick={togglePageReorderMode}
-      >
-        <Icon name="grip" />
-        <span>Rearrange sections</span>
-      </button>
+          {#each availableNewSectionCommands() as command, commandIndex (command.command)}
+            <button
+              type="button"
+              class:active={commandIndex === newSectionMenuIndex}
+              onmouseenter={() => (newSectionMenuIndex = commandIndex)}
+              onclick={() => chooseNewSectionCommand(command.command)}
+            >
+              <span class="new-block-menu-icon">{command.icon}</span>
+              <span>{command.label}</span>
+            </button>
+          {:else}
+            <div class="new-block-empty">No sections found</div>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
-{/if}
+{/snippet}
 
-<svelte:window
-  onpointerup={deactivatePageSelectionBridge}
-  onpointercancel={deactivatePageSelectionBridge}
-  oncopycapture={finishPageSelectionClipboard}
-  oncutcapture={finishPageSelectionClipboard}
-/>
-
-<div
-  class="page-selection-bridge"
-  bind:this={selectionBridgeElement}
-  contenteditable={selectionBridgeActive ? 'true' : undefined}
-  data-selection-bridge={selectionBridgeActive ? 'true' : undefined}
-  onpointerdowncapture={activatePageSelectionBridge}
-  onmousedowncapture={activatePageSelectionBridge}
->
-{#each pageSections as section, index (section.id)}
-  {@const flowRun = !pageReorderMode ? flowRunStartingAt(section.id) : null}
-  {#if !pageReorderMode && flowRunOwns(section.id) && !flowRun}
-    <!-- Rendered by the flow editor owned by the run's first section. -->
-  {:else}
-    {@render dropzone(index)}
-    {#if flowRun}
-      <section
-        class="block flow-run page-block"
-        data-flow-run={flowRun.key}
-        role="group"
-        aria-label="Text flow"
-      >
-        <div class="page-block-content">
-          {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-            <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-          {:then { default: RichTextEditor }}
-            <RichTextEditor
-              value=""
-              flowSections={flowInputs(flowRun)}
-              {flowRevision}
-              collaboration={collaborationFor(flowRun.key)}
-              readOnly={!pageCanWrite}
-              placeholder="Type / for commands, or start writing…"
-              ariaLabel="Text flow"
-              referenceOptions={linkOptions}
-              users={userDirectory}
-              currentUser={currentUserSummary}
-              referenceValueResolver={resolveReferenceValue}
-              referencePropertyValueResolver={resolveReferencePropertyValue}
-              onOpenReference={openDocumentReference}
-              onOpenUser={openUserProfile}
-              loadReferenceTarget={loadReferenceTarget}
-              referenceValues={referenceValues}
-              onFlowSectionsChange={handleFlowChange}
-              onFlowBlur={handleFlowBlur}
-              onDiscardEmptySection={(id) => saveSection(id, '')}
-              onBackspaceEmptySection={handleBackspaceEmptySection}
-              onreferenceschange={handleFlowReferences}
-              onEnterAtEnd={handleFlowEnter}
-              sectionCommands={editorSectionCommands}
-              onSectionCommand={handleFlowCommand}
-              onNavigateSection={handleFlowNavigate}
-              onpastechecklist={(entries, sectionId) =>
-                checklistPasteSection(sectionId ?? section.id, entries)}
-              onselectionhandle={(handle) =>
-                registerFlowSelectionHandle(flowRun.key, handle)}
-              onchange={() => {}}
-            />
-          {/await}
-        </div>
-      </section>
-    {:else if section.type === 'checklist' ||
-      (section.type === 'view' &&
-        !section.draft &&
-        section.view?.section !== 'table')}
+{#snippet sectionBlock(section: PageSectionEntry, index: number)}
+  {#if section.type === 'checklist' ||
+    (section.type === 'view' &&
+      !section.draft &&
+      section.view?.section !== 'table')}
     <section
       class="block checklist-block page-block"
       class:view-block={section.type === 'view'}
@@ -763,16 +826,16 @@
           onDragStart={(event, key) =>
             beginChecklistDrag(event, key, section.id)}
           onDragEnd={endChecklistDrag}
-          onSlotDragOver={(event, index) =>
-            dragOverChecklistSlot(event, section.id, index)}
-          onSlotDrop={(event, index) =>
-            dropChecklistSlot(event, section.id, index)}
+          onSlotDragOver={(event, slotIndex) =>
+            dragOverChecklistSlot(event, section.id, slotIndex)}
+          onSlotDrop={(event, slotIndex) =>
+            dropChecklistSlot(event, section.id, slotIndex)}
           onReorderKeydown={(event, key) =>
             handleChecklistReorderKeydown(event, key)}
           editorPanel={checklistEntryEditorPanel}
         />
-    </div>
-    {@render pageSectionArrangeChrome(section.id)}
+      </div>
+      {@render pageSectionArrangeChrome(section.id)}
     </section>
   {:else if section.type === 'view'}
     {@const link = section.view}
@@ -837,9 +900,9 @@
           </button>
         {/if}
       </div>
-    {@render pageSectionArrangeChrome(section.id)}
+      {@render pageSectionArrangeChrome(section.id)}
     </section>
-  {:else if section.type === 'table'}
+  {:else}
     <section
       class="block table-block page-block"
       class:dragging={pageSectionDragKeys.includes(section.id)}
@@ -892,8 +955,158 @@
           toolsHeaderSnippet={tableToolsHeaderSnippet}
         />
       </div>
-    {@render pageSectionArrangeChrome(section.id)}
+      {@render pageSectionArrangeChrome(section.id)}
     </section>
+  {/if}
+{/snippet}
+
+{#snippet sectionWidget(sectionId: string)}
+  {@const section = pageSections.find((entry) => entry.id === sectionId)}
+  {#if section}
+    {@render sectionBlock(section, sectionIndex(sectionId))}
+  {/if}
+{/snippet}
+
+{#if pageCanWrite && pageSections.length > 0}
+  {#if pageReorderMode}
+    <div
+      class="page-reorder-bar"
+      role="region"
+      aria-label="Section arrangement"
+    >
+      <span class="page-reorder-hint">
+        <span class="page-reorder-mark">
+          <Icon name="grip" />
+        </span>
+        <span>Drag a grip to reorder.</span>
+        <span class="muted page-reorder-keys">
+          ↑/↓ selects a section, Alt+↑/↓ moves it.
+        </span>
+      </span>
+      <div class="page-reorder-actions">
+        {#if arrangeActiveEntry?.type === 'view'}
+          <button
+            type="button"
+            class="page-reorder-action"
+            title="Change linked source"
+            aria-label="Change linked source"
+            onclick={() => {
+              if (!arrangeActiveSection) return
+              const id = trySectionId(arrangeActiveSection)
+              if (id) openViewSourceEditor(id)
+            }}
+          >
+            <Icon name="clip" />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="secondary small page-reorder-done"
+          onclick={togglePageReorderMode}
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  {:else}
+    <div class="page-arrange-row">
+      <button
+        type="button"
+        class="page-reorder-toggle"
+        onclick={togglePageReorderMode}
+      >
+        <Icon name="grip" />
+        <span>Rearrange sections</span>
+      </button>
+    </div>
+  {/if}
+{/if}
+
+{#snippet flowEditor(key: string, inputs: FlowSectionInput[], pageRoot: boolean)}
+  <section
+    class="block flow-run page-block"
+    data-page-root={pageRoot ? '' : undefined}
+    data-flow-run={pageRoot ? undefined : key}
+    role="group"
+    aria-label={pageRoot ? 'Page text' : 'Text flow'}
+  >
+    <div class="page-block-content">
+      {#await import('@/lib/components/editor/RichTextEditor.svelte')}
+        <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+      {:then { default: RichTextEditor }}
+        <RichTextEditor
+          value=""
+          flowSections={inputs}
+          {flowRevision}
+          collaboration={pageRoot ? null : collaborationFor(key)}
+          readOnly={!pageCanWrite}
+          placeholder="Type / for commands, or start writing…"
+          ariaLabel={pageRoot ? 'Page text' : 'Text flow'}
+          referenceOptions={linkOptions}
+          users={userDirectory}
+          currentUser={currentUserSummary}
+          referenceValueResolver={resolveReferenceValue}
+          referencePropertyValueResolver={resolveReferencePropertyValue}
+          onOpenReference={openDocumentReference}
+          onOpenUser={openUserProfile}
+          loadReferenceTarget={loadReferenceTarget}
+          referenceValues={referenceValues}
+          sectionContext={pageRoot ? {
+            widget: sectionWidget,
+            dropzone,
+            draft: sectionDraft,
+            indexOf: sectionIndex,
+          } : null}
+          onFlowSectionsChange={handleFlowChange}
+          onFlowBlur={handleFlowBlur}
+          onDiscardEmptySection={(id) => saveSection(id, '')}
+          onBackspaceEmptySection={handleBackspaceEmptySection}
+          onreferenceschange={handleFlowReferences}
+          onEnterAtEnd={handleFlowEnter}
+          sectionCommands={editorSectionCommands}
+          onSectionCommand={handleFlowCommand}
+          onNavigateSection={handleFlowNavigate}
+          onpastechecklist={(entries, sectionId) =>
+            checklistPasteSection(
+              sectionId ?? inputs[0]?.id ?? '',
+              entries,
+            )}
+          onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
+          onchange={() => {}}
+        />
+      {/await}
+    </div>
+  </section>
+{/snippet}
+
+<svelte:window
+  onpointerup={releasePageSelectionBridge}
+  onpointercancel={deactivatePageSelectionBridge}
+  oncopycapture={finishPageSelectionClipboard}
+  oncutcapture={finishPageSelectionClipboard}
+/>
+
+<div
+  class="page-selection-bridge"
+  bind:this={selectionBridgeElement}
+  contenteditable={selectionBridgeActive ? 'true' : undefined}
+  data-selection-bridge={selectionBridgeActive ? 'true' : undefined}
+  onpointerdowncapture={activatePageSelectionBridge}
+  onmousedowncapture={activatePageSelectionBridge}
+  onpointermovecapture={extendPageSelectionBridge}
+  onbeforeinputcapture={protectBridgedSelection}
+>
+{#if usePageRoot && pageFlowInputs.length > 0}
+  {@render flowEditor('page-root', pageFlowInputs, true)}
+{:else}
+  {#each pageSections as section, index (section.id)}
+    {@const run = legacyRuns.get(section.id)}
+    {#if !run || run.sections[0]?.id === section.id}
+      {@render dropzone(index)}
+      {#if run}
+        {@render flowEditor(run.key, run.sections.map(sectionFlowInput), false)}
+      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table'}
+        {@render sectionBlock(section, index)}
   {:else if section.type === 'heading'}
     {@const headingLevel = section.level ?? 2}
     {@const headingValue =
@@ -1116,45 +1329,10 @@
     {@render pageSectionArrangeChrome(section.id)}
     </section>
   {/if}
-  {#if newSectionAfterKey === section.id && !pageReorderMode}
-    <div class="block new-block-draft">
-      <input
-        class="new-block-input"
-        bind:value={newSectionDraft.value}
-        use:focusOnMount
-        placeholder="Type / for commands, or start writing…"
-        aria-label="New section"
-        oninput={() => (newSectionMenuIndex = 0)}
-        onblur={() => void commitNewSection()}
-        onkeydown={handleNewSectionKeydown}
-      />
-      {#if newSectionDraft.value.trim().startsWith('/')}
-        <div
-          class="new-block-menu"
-          role="listbox"
-          tabindex="-1"
-          aria-label="Section types"
-          onmousedown={(event) => event.preventDefault()}
-        >
-          {#each availableNewSectionCommands() as command, index (command.command)}
-            <button
-              type="button"
-              class:active={index === newSectionMenuIndex}
-              onmouseenter={() => (newSectionMenuIndex = index)}
-              onclick={() => chooseNewSectionCommand(command.command)}
-            >
-              <span class="new-block-menu-icon">{command.icon}</span>
-              <span>{command.label}</span>
-            </button>
-          {:else}
-            <div class="new-block-empty">No sections found</div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  {/if}
-  {/if}
-{/each}
+      {#if !pageReorderMode}{@render sectionDraft(section.id)}{/if}
+    {/if}
+  {/each}
+{/if}
 </div>
 {@render tableColumnEditor()}
 {@render tableCellSetup()}
