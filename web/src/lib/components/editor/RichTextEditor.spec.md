@@ -3,10 +3,12 @@
 Status: implemented (2026-11-29)
 
 Scope: Backspace deletion of an empty page text section inside the shared flow
-editor. This spec covers only that keyboard behavior; the rest of the editor
+editor, and the single floating formatting toolbar shared by the rich text
+editors on a page. This spec covers only those behaviors; the rest of the editor
 content contract remains the `FR-EDITOR` gap.
 
-Implemented by: `RichTextEditor.svelte`, `PageSections.svelte`, `App.svelte`.
+Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
+`PageSections.svelte`, `App.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 [`product.spec.md`](../../../../../docs/specs/product.spec.md).
 
@@ -49,6 +51,13 @@ arrangement spec for the surrounding page model.
   page and the writer presses Backspace, the system shall keep the section in
   place because it has no section above it.
 
+### Selection formatting toolbar
+
+- **FR-EDITOR-004** When a rich text editor shows its floating formatting
+  toolbar for a text selection, the system shall hide any other rich text
+  editor's floating formatting toolbar on the same page, so at most one such
+  toolbar is visible at a time.
+
 ## Non-functional requirements
 
 None beyond the page write gate already owned by `FR-ACCESS`.
@@ -57,7 +66,8 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 
 - Backspace inside headings, checklists, tables, and views.
 - Section content editing in general, slash commands, references, and rich
-  text behavior; these remain the wider `FR-EDITOR` gap.
+  text behavior other than the selection formatting toolbar; these remain the
+  wider `FR-EDITOR` gap.
 - Section removal from arrange mode, owned by
   [`PageSections.spec.md`](../page/PageSections.spec.md).
 
@@ -70,6 +80,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   a non-empty section start and asserts the section survives.
 - `FR-EDITOR-003` — `PageSections.flow.browser.test.ts` presses Backspace in
   the page's first empty text section and asserts it stays in place.
+- `FR-EDITOR-004` — `ChecklistBlock.toolbar.browser.test.ts` selects text in two
+  checklist labels while focus stays outside each editor and asserts at most one
+  floating toolbar is attached to the page.
 
 ## Open questions
 
