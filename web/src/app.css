@@ -2206,9 +2206,29 @@ tr.property-editing td {
   min-height: 1lh;
 }
 
+/* A caret placed after the last block: focus it and press Backspace to remove
+   the block without entering its editor. */
+.block-end-caret {
+  position: absolute;
+  top: 0.15em;
+  right: calc(var(--rail-size) + var(--rail-gap));
+  width: 2px;
+  height: 1.3em;
+  padding: 0;
+  border: 0;
+  border-radius: 1px;
+  background: transparent;
+  cursor: text;
+}
+
+.block-end-caret:focus,
+.block-end-caret:hover {
+  background: var(--text);
+  outline: none;
+}
+
 /* Reorder mode reserves matching grip and action lanes on both sides. */
-.page.reordering {
-  padding-left: 52px;
+.page.reordering {  padding-left: 52px;
   padding-right: 52px;
 }
 
@@ -2685,10 +2705,8 @@ tr.property-editing td {
   color: var(--text);
 }
 
-/* Section drag lanes only exist in edit (arrange) mode. */
-.page:not(.reordering) .page-block-drag {
-  display: none;
-}
+/* The grip is visible on hover outside arrangement mode too: every block can
+   be dragged to another position. */
 
 .page-block-drag:hover {
   background: var(--hover);

@@ -27,8 +27,13 @@ configuration, or view link.
 - The CRDT API exposes whole-array seeding plus element insert, replace, and
   remove by index. There is no section move command and no section-order graph.
 - The product no longer exposes a section arrangement mode. Blocks render in
-  array order. The dormitory arrange helpers are unreachable and can be deleted
-  in a follow-up.
+  array order and can be dragged by a per-block grip without entering a mode.
+- Pasting copied checklist entries creates a new checklist block backed by its
+  own checklist document, so several independent checklist blocks can share a
+  page. Direct checklist blocks still use the page-level list.
+- The page keeps a small undo/redo stack for opaque operations: checklist
+  toggles, block moves, block deletes, and checklist-block creation. Text
+  editors keep their own ProseMirror history.
 - Legacy page data is not migrated. The database is recreated from seed data,
   which writes `page_blocks` directly.
 - Checklist entries, table rows/cells, and view sources keep their existing
@@ -47,6 +52,8 @@ configuration, or view link.
   moves are last-writer-wins at the array level. The prototype accepts this;
   block identity is preserved inside the value, but the array does not offer a
   move primitive.
+- **Positive** — each opaque block can be dragged, deleted from a trailing
+  caret, and restored through the page history without a section mode.
 - **Negative** — text and heading collaboration still uses per-run Yjs
   fragments in live pages. Pulling all authored text into one page fragment
   needs the page-root work described in DR-0013, which remains a prototype.
@@ -72,6 +79,9 @@ configuration, or view link.
 - `web/src/lib/models/types.ts` — `Snapshot.blocks`.
 - `web/src/lib/api/documentSockets.ts` — template block writer.
 - `web/src/App.svelte` — block persistence, no arrangement entry point.
-- `web/src/lib/components/page/PageSections.svelte` — ordered block rendering.
+- `web/src/lib/components/page/PageSections.svelte` — ordered block rendering,
+  grips, trailing carets, and per-block checklist items.
+- `web/src/lib/editor/virtualSections.ts` — rail, caret, dropzone, and widget
+  hosts for text and heading nodes.
 - `web/src/lib/api/crdtConflict.test.ts`, `tests/crdt_conflicts.rs` — block
   conflict evidence.

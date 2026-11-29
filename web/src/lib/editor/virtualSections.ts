@@ -55,7 +55,7 @@ interface SectionHostMount {
 function mountSectionHost(
   context: PageSectionHostContext | null,
   sectionId: string,
-  role: 'widget' | 'dropzone' | 'draft',
+  role: 'widget' | 'dropzone' | 'draft' | 'rail' | 'caret',
 ): SectionHostMount | null {
   if (!context) return null
   const dom = document.createElement('div')
@@ -146,6 +146,11 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
       contentWrapper.className = 'page-block-content'
       const editorWrapper = document.createElement('div')
       const contentDOM = document.createElement('div')
+      const railHost = mountSectionHost(
+        context,
+        String(node.attrs.id ?? ''),
+        'rail',
+      )
       const dropzoneHost = mountSectionHost(
         context,
         String(node.attrs.id ?? ''),
@@ -155,6 +160,11 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
         context,
         String(node.attrs.id ?? ''),
         'draft',
+      )
+      const caretHost = mountSectionHost(
+        context,
+        String(node.attrs.id ?? ''),
+        'caret',
       )
       const menu = document.createElement('div')
       menu.className = 'heading-level-menu'
@@ -188,9 +198,11 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
       menu.append(trigger, options)
       editorWrapper.append(contentDOM, menu)
       contentWrapper.append(editorWrapper)
+      if (railHost) dom.append(railHost.dom)
       if (dropzoneHost) dom.append(dropzoneHost.dom)
       dom.append(contentWrapper)
       if (draftHost) dom.append(draftHost.dom)
+      if (caretHost) dom.append(caretHost.dom)
 
       const setLevel = (level: number): void => {
         const position = getPos?.()
@@ -254,11 +266,15 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
         stopEvent: (event) =>
           event.target instanceof globalThis.Node &&
           (dropzoneHost?.dom.contains(event.target) === true ||
-            draftHost?.dom.contains(event.target) === true),
+            draftHost?.dom.contains(event.target) === true ||
+            railHost?.dom.contains(event.target) === true ||
+            caretHost?.dom.contains(event.target) === true),
         ignoreMutation: (mutation) =>
           mutation.type !== 'selection' &&
           (dropzoneHost?.dom.contains(mutation.target) === true ||
-            draftHost?.dom.contains(mutation.target) === true),
+            draftHost?.dom.contains(mutation.target) === true ||
+            railHost?.dom.contains(mutation.target) === true ||
+            caretHost?.dom.contains(mutation.target) === true),
         update: (next) => {
           if (next.type !== current.type) return false
           if (next.attrs.id !== current.attrs.id) return false
@@ -266,8 +282,10 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
           return true
         },
         destroy: () => {
+          railHost?.destroy()
           dropzoneHost?.destroy()
           draftHost?.destroy()
+          caretHost?.destroy()
         },
       }
     }
@@ -363,9 +381,11 @@ export const SectionWidgetNode = Node.create<SectionChromeOptions>({
       const dropzoneHost = mountSectionHost(context, sectionId, 'dropzone')
       const widgetHost = mountSectionHost(context, sectionId, 'widget')
       const draftHost = mountSectionHost(context, sectionId, 'draft')
+      const caretHost = mountSectionHost(context, sectionId, 'caret')
       if (dropzoneHost) dom.append(dropzoneHost.dom)
       if (widgetHost) dom.append(widgetHost.dom)
       if (draftHost) dom.append(draftHost.dom)
+      if (caretHost) dom.append(caretHost.dom)
       return {
         dom,
         stopEvent: () => true,

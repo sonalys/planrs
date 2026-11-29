@@ -63,6 +63,19 @@ describe('PageSections command menu binding', () => {
     expect(menuButtons()[1]).toHaveClass('active')
   })
 
+  it('deletes a block from the trailing caret with Backspace', async () => {
+    const onRemoveBlockEnd = vi.fn()
+    renderHarness(0, { onRemoveBlockEnd })
+    const caret = await waitFor(() => {
+      const element = document.querySelector('.block-end-caret')
+      if (!element) throw new Error('Missing block end caret')
+      return element
+    })
+    ;(caret as HTMLElement).focus()
+    await fireEvent.keyDown(caret, { key: 'Backspace' })
+    expect(onRemoveBlockEnd).toHaveBeenCalledWith(heading.id)
+  })
+
   it('renders an empty draft for a view without a source', async () => {
     renderHarness(0, {
       sections: [
