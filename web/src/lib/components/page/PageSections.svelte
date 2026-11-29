@@ -414,6 +414,20 @@
             editor: sourceEditor,
           }
         : null
+    // A press on a text block belongs to its own editor; the browser must keep
+    // owning that caret so a double click can select the word. A press in the
+    // blank space between blocks needs the editable ancestor to place a native
+    // caret across the page chrome.
+    const textBlock = target?.closest(
+      'p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, code',
+    )
+    const insideTextBlock = Boolean(
+      textBlock && sourceEditor.contains(textBlock),
+    )
+    const opensForPageChrome =
+      !usePageRoot ||
+      sourceEditor.closest('[data-section-widget-frame]') === null
+    if (!insideTextBlock && opensForPageChrome) openPageSelectionBridge()
   }
 
   /**
