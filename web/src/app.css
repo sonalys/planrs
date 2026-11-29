@@ -1332,6 +1332,12 @@ button.folder-icon {
 
 .page-selection-bridge {
   display: block;
+  outline: none;
+}
+
+.page-selection-bridge:focus,
+.page-selection-bridge:focus-visible {
+  outline: none;
 }
 
 .page-shell {
@@ -3954,6 +3960,12 @@ tr.property-editing td {
   flex-direction: column;
   width: 100%;
   padding-right: var(--check-handle-gutter);
+  outline: none;
+}
+
+.checklist:focus,
+.checklist:focus-visible {
+  outline: none;
 }
 
 @media (max-width: 720px),

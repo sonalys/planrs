@@ -305,10 +305,11 @@
   }
 
   /**
-   * A page-level selection can start in a text or heading section and continue
-   * into the checklist below it. While the pointer is down, one editable
-   * ancestor lets the browser own that selection; the nested editors keep
-   * their own content and sync their ProseMirror state from the DOM selection.
+   * A page-level selection can cross a section boundary in either direction,
+   * including from a checklist label into neighboring text. While the pointer
+   * is down, one editable ancestor lets the browser own that selection; the
+   * nested editors keep their own content and sync their ProseMirror state from
+   * the DOM selection.
    */
   function activatePageSelectionBridge(
     event: PointerEvent | MouseEvent,
@@ -316,8 +317,6 @@
     if (event.button > 0 || !pageCanWrite) return
     const target = eventElement(event)
     if (!target?.closest('.rich-text-content')) return
-    // Checklist-origin drags use the list-scoped bridge in ChecklistBlock.
-    if (target.closest('.checklist')) return
     selectionBridgeElement?.setAttribute('contenteditable', 'true')
     selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
     selectionBridgeActive = true
@@ -600,6 +599,8 @@
 <svelte:window
   onpointerup={deactivatePageSelectionBridge}
   onpointercancel={deactivatePageSelectionBridge}
+  oncopycapture={finishPageSelectionClipboard}
+  oncutcapture={finishPageSelectionClipboard}
 />
 
 <div
@@ -609,8 +610,6 @@
   data-selection-bridge={selectionBridgeActive ? 'true' : undefined}
   onpointerdowncapture={activatePageSelectionBridge}
   onmousedowncapture={activatePageSelectionBridge}
-  oncopy={finishPageSelectionClipboard}
-  oncut={finishPageSelectionClipboard}
 >
 {#each pageSections as section, index (section.id)}
   {@const flowRun = !pageReorderMode ? flowRunStartingAt(section.id) : null}
