@@ -73,6 +73,7 @@
     onDraftLabel: (html: string) => void
     onDraftBlur: (html: string) => void
     onDraftNavigate: (direction: -1 | 1) => void
+    onDraftIndent: (direction: -1 | 1) => void
     onReferencesChange: (
       item: ChecklistItemState,
       references: Parameters<
@@ -124,6 +125,7 @@
     onDraftLabel,
     onDraftBlur,
     onDraftNavigate,
+    onDraftIndent,
     onReferencesChange,
     onPasteEntries,
     onFocusAdjacent,
@@ -150,7 +152,7 @@
   const rowElements = new Map<string, HTMLLIElement>()
   let slots: Array<{ element: HTMLLIElement; index: number }> = []
   let renderedKeys = ''
-  let draftElement: HTMLLIElement | null = null
+  let draftElement = $state.raw<HTMLLIElement | null>(null)
   let draftInput: HTMLInputElement | null = null
   let draftInstance: unknown = null
   let draftKey: string | null = null
@@ -804,7 +806,24 @@
     const target = event.target
     if (!(target instanceof Element)) return
     const row = target.closest('.check-row')
-    if (!row || row.classList.contains('checklist-draft')) return
+    if (!row) return
+    if (row.classList.contains('checklist-draft')) {
+      if (!draft) return
+      const direction: -1 | 1 = event.shiftKey ? -1 : 1
+      const anchor = draft.afterTargetId
+        ? items.findIndex((item) => item.targetId === draft.afterTargetId)
+        : -1
+      const previous = anchor >= 0 ? items[anchor] : items.at(-1)
+      const max = Math.min(
+        (previous?.indent ?? -1) + 1,
+        MAX_CHECKLIST_INDENT,
+      )
+      if (direction > 0 ? draft.indent >= max : draft.indent <= 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      onDraftIndent(direction)
+      return
+    }
     const key = row.getAttribute('data-checklist-key')
     const item = key ? itemForKey(key) : null
     if (!item || !itemEditable(item)) return
@@ -933,6 +952,12 @@
     const handler = (event: KeyboardEvent) => handleChecklistKeydown(event)
     element.addEventListener('keydown', handler, true)
     return () => element.removeEventListener('keydown', handler, true)
+  })
+
+  $effect(() => {
+    if (draftElement && draft) {
+      draftElement.dataset.indent = String(draft.indent)
+    }
   })
 
   $effect.pre(() => {

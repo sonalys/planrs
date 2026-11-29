@@ -100,6 +100,7 @@
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
     onUnlinkChecklist: () => {},
     checklistDraft: null,
+    checklistDraftIndent: () => {},
     // svelte-ignore state_referenced_locally
     checklistSupported,
     checklistLabelName: 'Label',

@@ -114,11 +114,14 @@ remain references.
 
 - **FR-CHECK-017** When a user presses Tab on a writable checklist row, the
   system shall move that row and its indented descendants one level deeper
-  under the preceding row, up to three levels; Shift+Tab shall move them one
-  level out, and the depth shall persist with that checklist's entry order.
+  under the preceding row, up to an indent depth of three; Shift+Tab shall
+  move them one level out, and the depth shall persist with that checklist's entry order.
 - **FR-CHECK-018** When a user drags or moves a row with the keyboard, the
   system shall move its indented descendants with it and shall clamp the moved
   subtree so no row is deeper than the row before it plus one.
+- **FR-CHECK-019** When a user presses Tab or Shift+Tab while editing a new
+  checklist entry, the system shall adjust that draft's level within the same
+  limits, and the committed entry shall keep the chosen level.
 
 ## Out of scope
 
@@ -182,3 +185,6 @@ remain references.
   `checklistIndent.test.ts` covers the level cap and subtree shift.
 - `FR-CHECK-018` — `checklistIndent.test.ts` moves a subtree, clamps it to the
   destination level, and rejects dropping a row inside its own descendants.
+- `FR-CHECK-019` — `ChecklistBlock.test.ts` presses Tab on a mounted draft row
+  and asserts the draft indentation callback; the live app shows the draft row
+  shifting and the committed entry retaining its depth.

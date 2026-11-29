@@ -57,6 +57,7 @@
     checklistItems: ChecklistProps['items']
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
+    checklistDraftIndent: (direction: -1 | 1) => void
     checklistSupported: ChecklistProps['supported']
     checklistLabelName: string
     checklistDragKey: string | null
@@ -222,6 +223,7 @@
     arrangeSelection,
     checklistItemsFor,
     checklistDraft,
+    checklistDraftIndent,
     checklistSupported,
     checklistLabelName,
     checklistDragKey,
@@ -940,6 +942,7 @@
             if (checklistDraft) checklistDraft.label = html
           }}
           onDraftBlur={(html) => void commitChecklistDraft(html)}
+          onDraftIndent={checklistDraftIndent}
           onDraftNavigate={(direction) =>
             navigateChecklistDraft(direction, section.id)}
           onReferencesChange={(item, ids) =>

@@ -63,6 +63,7 @@ function setup(
   const onDraftEnter = vi.fn()
   const onDraftBlur = vi.fn()
   const onDraftNavigate = vi.fn()
+  const onDraftIndent = vi.fn()
   const onReorderKeydown = vi.fn()
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
@@ -101,6 +102,7 @@ function setup(
     onDraftLabel: vi.fn(),
     onDraftBlur,
     onDraftNavigate,
+    onDraftIndent,
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),
@@ -124,6 +126,7 @@ function setup(
     onDraftEnter,
     onDraftBlur,
     onDraftNavigate,
+    onDraftIndent,
     onReorderKeydown,
     onSlotDragOver,
     onSlotDrop,
@@ -316,6 +319,28 @@ describe('ChecklistBlock', () => {
         screen.getByRole('textbox', { name: 'Checklist item' }),
       ).toBeInTheDocument()
     })
+  })
+
+  // FR-CHECK-017
+  it('indents the draft row before it is committed', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const { onDraftIndent } = setup({
+      items: [first],
+      draft: {
+        key: 'draft:indent',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: first.targetId,
+        sectionId: 'checklist',
+      },
+    })
+    const draftRow = document.querySelector('.checklist-draft')
+    if (!(draftRow instanceof HTMLElement)) {
+      throw new Error('draft row missing')
+    }
+    await fireEvent.keyDown(draftRow, { key: 'Tab' })
+    expect(onDraftIndent).toHaveBeenCalledWith(1)
   })
 
   // FR-CHECK-017

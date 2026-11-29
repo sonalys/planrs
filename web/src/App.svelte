@@ -353,6 +353,7 @@
     type ChecklistItemState,
   } from './lib/models/checklist'
   import {
+    MAX_CHECKLIST_INDENT,
     checklistIndent,
     checklistSubtreeEnd,
     indentChecklistEntries,
@@ -5461,6 +5462,16 @@
       !draft?.afterTargetId || draft.afterTargetId === last?.targetId
     checklistDraft = null
     if (isLast) void addSectionAfter(sectionId)
+  }
+
+  function indentChecklistDraft(direction: -1 | 1): void {
+    const draft = checklistDraft
+    if (!draft) return
+    const next = Math.max(
+      0,
+      Math.min(draft.indent + direction, MAX_CHECKLIST_INDENT),
+    )
+    if (next !== draft.indent) draft.indent = next
   }
 
   function beginChecklistDraft(
@@ -14430,6 +14441,7 @@
               {checklistItems}
               checklistItemsFor={blockChecklistItems}
               {checklistDraft}
+              checklistDraftIndent={indentChecklistDraft}
               {checklistSupported}
               {checklistLabelName}
               {checklistDragKey}

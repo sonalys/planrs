@@ -78,6 +78,7 @@ function setup(options: {
     onDraftLabel: vi.fn(),
     onDraftBlur: vi.fn(),
     onDraftNavigate: vi.fn(),
+    onDraftIndent: vi.fn(),
     onReferencesChange: vi.fn(),
     onPasteEntries,
     onFocusAdjacent: vi.fn(),
