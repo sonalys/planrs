@@ -58,9 +58,8 @@ remain references.
 ### Selection and clipboard
 
 - **FR-CHECK-002** In write mode, the system shall allow one native text
-  selection to start inside a checklist label or a neighboring text section and
-  continue through other checklist labels, while a click still places the caret
-  for editing.
+  selection to cross between checklist labels and neighboring text sections in
+  either direction, while a click still places the caret for editing.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -94,7 +93,8 @@ remain references.
 - `FR-CHECK-002` — `ChecklistBlock.clipboard.browser.test.ts` drags one
   selection across two labels and proves a native click still types into the
   label; `PageSections.selection.browser.test.ts` starts in a text section and
-  expands the same selection into the checklist below it.
+  expands the same selection into the checklist below it, and starts in a
+  checklist label and expands it into a later text section.
 - `FR-CHECK-003` — `ChecklistBlock.clipboard.browser.test.ts` copies a whole
   label, a partial label, and a label with a nested reference, then inspects the
   checklist clipboard payload.
