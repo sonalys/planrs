@@ -1330,6 +1330,10 @@ button.folder-icon {
   padding: 58px 48px 140px;
 }
 
+.page-selection-bridge {
+  display: block;
+}
+
 .page-shell {
   width: 100%;
   min-height: calc(100vh - 44px);
@@ -4048,6 +4052,10 @@ tr.property-editing td {
   height: 14px;
   margin: 0;
   accent-color: var(--accent);
+  cursor: default;
+}
+
+.check-row input[type="checkbox"]:enabled {
   cursor: pointer;
 }
 

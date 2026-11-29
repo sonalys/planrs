@@ -2,6 +2,7 @@
   import type { ComponentProps, Snippet } from 'svelte'
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
+  import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type {
     FlowSectionInput,
     SerializedFlowSection,
@@ -62,6 +63,10 @@
     checklistDragSection: string | null
     checklistItemCanWrite: ChecklistProps['itemCanWrite']
     checklistPasteEntries: ChecklistProps['onPasteEntries']
+    checklistPasteSection: (
+      sectionId: PageSectionKey,
+      entries: ChecklistClipboardEntry[],
+    ) => void
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
@@ -205,6 +210,7 @@
     checklistDragSection,
     checklistItemCanWrite,
     checklistPasteEntries,
+    checklistPasteSection,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -288,6 +294,66 @@
     dropPageSectionBody,
     updateRichTextReferences,
   }: Props = $props()
+
+  let selectionBridgeElement = $state<HTMLDivElement | null>(null)
+  let selectionBridgeActive = $state(false)
+
+  function eventElement(event: Event): Element | null {
+    const target = event.target
+    if (target instanceof Element) return target
+    return target instanceof Node ? target.parentElement : null
+  }
+
+  /**
+   * A page-level selection can start in a text or heading section and continue
+   * into the checklist below it. While the pointer is down, one editable
+   * ancestor lets the browser own that selection; the nested editors keep
+   * their own content and sync their ProseMirror state from the DOM selection.
+   */
+  function activatePageSelectionBridge(
+    event: PointerEvent | MouseEvent,
+  ): void {
+    if (event.button > 0 || !pageCanWrite) return
+    const target = eventElement(event)
+    if (!target?.closest('.rich-text-content')) return
+    // Checklist-origin drags use the list-scoped bridge in ChecklistBlock.
+    if (target.closest('.checklist')) return
+    selectionBridgeElement?.setAttribute('contenteditable', 'true')
+    selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
+    selectionBridgeActive = true
+  }
+
+  function finishPageSelectionClipboard(): void {
+    // Let the browser finish its default copy/cut with the selection intact,
+    // then drop the editable ancestor before the next interaction.
+    setTimeout(() => deactivatePageSelectionBridge(true), 0)
+  }
+
+  function deactivatePageSelectionBridge(force: boolean | Event = false): void {
+    if (!selectionBridgeActive) return
+    const forced = force === true
+    const selection = window.getSelection()
+    if (!forced && selection && !selection.isCollapsed) return
+    selectionBridgeActive = false
+    selectionBridgeElement?.removeAttribute('contenteditable')
+    selectionBridgeElement?.removeAttribute('data-selection-bridge')
+    if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+      return
+    }
+    const anchor =
+      selection.anchorNode instanceof Element
+        ? selection.anchorNode
+        : selection.anchorNode?.parentElement
+    const editor = anchor?.closest<HTMLElement>('.rich-text-content')
+    if (!editor) return
+    const range = selection.getRangeAt(0).cloneRange()
+    if (document.activeElement !== editor) {
+      editor.focus({ preventScroll: true })
+    }
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  }
 
   function focusOnMount(node: HTMLElement): void {
     node.focus()
@@ -530,6 +596,22 @@
     </div>
   {/if}
 {/if}
+
+<svelte:window
+  onpointerup={deactivatePageSelectionBridge}
+  onpointercancel={deactivatePageSelectionBridge}
+/>
+
+<div
+  class="page-selection-bridge"
+  bind:this={selectionBridgeElement}
+  contenteditable={selectionBridgeActive ? 'true' : undefined}
+  data-selection-bridge={selectionBridgeActive ? 'true' : undefined}
+  onpointerdowncapture={activatePageSelectionBridge}
+  onmousedowncapture={activatePageSelectionBridge}
+  oncopy={finishPageSelectionClipboard}
+  oncut={finishPageSelectionClipboard}
+>
 {#each pageSections as section, index (section.id)}
   {@const flowRun = !pageReorderMode ? flowRunStartingAt(section.id) : null}
   {#if !pageReorderMode && flowRunOwns(section.id) && !flowRun}
@@ -573,6 +655,8 @@
               sectionCommands={editorSectionCommands}
               onSectionCommand={handleFlowCommand}
               onNavigateSection={handleFlowNavigate}
+              onpastechecklist={(entries, sectionId) =>
+                checklistPasteSection(sectionId ?? section.id, entries)}
               onchange={() => {}}
             />
           {/await}
@@ -1048,6 +1132,7 @@
   {/if}
   {/if}
 {/each}
+</div>
 {@render tableColumnEditor()}
 {@render tableCellSetup()}
 {@render viewSourceEditor()}
