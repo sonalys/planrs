@@ -1595,16 +1595,13 @@ fn service_backend(error: String) -> ServiceError {
     ServiceError::Backend
 }
 
-#[tracing::instrument(name = "workspace.create_document", skip_all)]
-async fn create_document_service(
+/// Validate that the principal may place a new document at the requested
+/// folder, parent, or workspace root. Shared by creation and cloning.
+async fn validate_document_placement(
     state: &AppState,
     principal: &AccessPrincipal,
-    properties: Value,
-) -> Result<DocumentSummary, ServiceError> {
-    // Every document records an owner, so creation requires a real user.
-    if principal.subject_id.user_id().is_none() {
-        return Err(ServiceError::Forbidden);
-    }
+    properties: &Value,
+) -> Result<(), ServiceError> {
     let object = properties
         .as_object()
         .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
@@ -1652,6 +1649,24 @@ async fn create_document_service(
     {
         return Err(ServiceError::Forbidden);
     }
+    Ok(())
+}
+
+#[tracing::instrument(name = "workspace.create_document", skip_all)]
+async fn create_document_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    properties: Value,
+) -> Result<DocumentSummary, ServiceError> {
+    // Every document records an owner, so creation requires a real user.
+    if principal.subject_id.user_id().is_none() {
+        return Err(ServiceError::Forbidden);
+    }
+    validate_document_placement(state, principal, &properties).await?;
+    let content_type = properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let document = state
         .dependencies
         .document_repository
@@ -1700,6 +1715,77 @@ async fn create_document_service(
         "Created document"
     );
     Ok(document)
+}
+
+/// Copy a document's state for the caller while keeping the source author as
+/// the clone's creator and mirroring the source's direct access grants. The
+/// cloning user does not become an owner, so a readable document cannot be
+/// used to mint an owned copy.
+#[tracing::instrument(name = "workspace.clone_document", skip_all)]
+async fn clone_document_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    source_id: DocumentId,
+    properties: Value,
+) -> Result<DocumentSummary, ServiceError> {
+    if principal.subject_id.user_id().is_none() {
+        return Err(ServiceError::Forbidden);
+    }
+    validate_document_placement(state, principal, &properties).await?;
+    let source = state
+        .dependencies
+        .document_repository
+        .get_document_summary(source_id)
+        .await
+        .map_err(service_backend)?
+        .ok_or(ServiceError::NotFound)?;
+    let access = document_access(state, principal, &source)
+        .await
+        .map_err(service_backend)?;
+    if !access.can_read() {
+        return Err(ServiceError::NotFound);
+    }
+    let clone = state
+        .dependencies
+        .document_repository
+        .clone_document(source_id, &properties)
+        .await
+        .map_err(service_backend)?
+        .ok_or(ServiceError::NotFound)?;
+    // Mirror direct grants so the clone is accessible to exactly the people
+    // who could already access the source. Folder-derived grants still apply
+    // to the clone from its placement, as for any new document.
+    let relations = state
+        .dependencies
+        .access_repository
+        .list_object_relations("document", &source_id.to_string())
+        .await
+        .map_err(service_backend)?;
+    for relation in relations {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &relation.subject_id,
+                "document",
+                &clone.id.to_string(),
+                &relation.relation,
+            )
+            .await
+            .map_err(service_backend)?;
+        publish_subject_relations(state, &relation.subject_id)
+            .await
+            .map_err(service_backend)?;
+    }
+    tracing::info!(
+        target: "audit",
+        event = "document.cloned",
+        actor_id = %principal.subject_id,
+        source_id = %source_id,
+        document_id = %clone.id,
+        "Cloned document"
+    );
+    Ok(clone)
 }
 
 #[tracing::instrument(
@@ -2778,6 +2864,19 @@ impl GraphqlMutation {
     ) -> FieldResult<crate::local_graphql::Document> {
         let properties = graphql_json_object(&properties_json)?;
         create_document_service(&context.state, &context.principal, properties)
+            .await
+            .map(graphql_summary_document)
+            .map_err(graphql_service_error)
+    }
+
+    async fn clone_document(
+        context: &GraphqlContext,
+        source_id: String,
+        properties_json: String,
+    ) -> FieldResult<crate::local_graphql::Document> {
+        let source = graphql_document_id(&source_id)?;
+        let properties = graphql_json_object(&properties_json)?;
+        clone_document_service(&context.state, &context.principal, source, properties)
             .await
             .map(graphql_summary_document)
             .map_err(graphql_service_error)
@@ -6400,6 +6499,143 @@ mod tests {
         assert_eq!(
             document_access(&state, &viewer, &document).await.unwrap(),
             AccessLevel::None
+        );
+    }
+
+    // Requirement: FR-ACCESS — a clone keeps the source author as its creator
+    // and copies the source's direct grants, so a reader cannot mint a copy
+    // they own.
+    #[tokio::test]
+    async fn cloning_preserves_source_author_and_direct_relations() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let author_id = UserId::new();
+        let reader_id = UserId::new();
+        let author = member_principal(author_id);
+        let reader = member_principal(reader_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+
+        let source = create_document_service(
+            &state,
+            &author,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source" }),
+        )
+        .await
+        .unwrap();
+        for request in [
+            json!({
+                "type": "define_shape",
+                "name": "page",
+                "sections": { "scratch": "string" }
+            }),
+            json!({
+                "type": "set_section",
+                "operation": { "section": "scratch", "value": "copied" }
+            }),
+        ] {
+            let message = serde_json::from_value(request).unwrap();
+            process_ws_message(&state, source.id, message, Some(author_id), true)
+                .await
+                .unwrap();
+        }
+
+        // The reader may place a child under a container they can edit, but
+        // cannot read the source yet.
+        let container = create_document_service(
+            &state,
+            &author,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Container" }),
+        )
+        .await
+        .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(reader_id),
+                "document",
+                &container.id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            clone_document_service(
+                &state,
+                &reader,
+                source.id,
+                json!({ "content_type": "page", "parent": container.id.to_string() }),
+            )
+            .await,
+            Err(ServiceError::NotFound)
+        ));
+
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(reader_id),
+                "document",
+                &source.id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+        let clone = clone_document_service(
+            &state,
+            &reader,
+            source.id,
+            json!({ "content_type": "page", "parent": container.id.to_string() }),
+        )
+        .await
+        .unwrap();
+
+        let activity = state
+            .dependencies
+            .document_repository
+            .get_document_activity(clone.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(author_id));
+        assert_eq!(activity.last_editor_id, Some(author_id));
+
+        let relations = state
+            .dependencies
+            .access_repository
+            .list_object_relations("document", &clone.id.to_string())
+            .await
+            .unwrap();
+        assert!(relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(author_id) && relation.relation == "owner"
+        }));
+        assert!(relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(reader_id) && relation.relation == "viewer"
+        }));
+        assert!(!relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(reader_id) && relation.relation == "owner"
+        }));
+
+        let copied = state
+            .dependencies
+            .document_repository
+            .load_document(clone.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            copied.document.get_section("scratch").unwrap(),
+            Some(json!("copied"))
         );
     }
 

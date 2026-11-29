@@ -693,6 +693,120 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn clone_document(
+        &self,
+        source: DocumentId,
+        properties: &Value,
+    ) -> Result<Option<DocumentSummary>, String> {
+        let Some(source_summary) = self.get_document_summary(source).await? else {
+            return Ok(None);
+        };
+        let Some(loaded) = self.load_document(source).await? else {
+            return Ok(None);
+        };
+        let state = loaded.document.encode_state();
+        // The first event defines `created by`; keep it on the source author
+        // instead of the cloning user.
+        let author_row = sqlx::query(
+            "SELECT actor_id FROM document_updates \
+             WHERE document_id = $1 ORDER BY id ASC LIMIT 1",
+        )
+        .bind(source.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| format!("Failed to load the source author: {error}"))?;
+        let author = author_row
+            .as_ref()
+            .map(|row| optional_user_id_from_row(row, "actor_id"))
+            .transpose()?
+            .flatten();
+
+        let mut merged = source_summary.properties.clone();
+        let requested_placement =
+            properties.get("folder").is_some() || properties.get("parent").is_some();
+        if let Some(target) = merged.as_object_mut() {
+            if requested_placement {
+                // Placement is either folder-based or parent-based; never
+                // inherit the source's other placement key.
+                target.remove("folder");
+                target.remove("parent");
+            }
+            if let Some(overrides) = properties.as_object() {
+                for (key, value) in overrides {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+
+        let id = DocumentId::new();
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| format!("Failed to begin document clone: {error}"))?;
+        let row = sqlx::query(
+            "INSERT INTO documents (id, snapshot, snapshot_event_id, state_current, properties, author_id) \
+             VALUES ($1, $2, 0, true, $3, $4) \
+             RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+        )
+        .bind(id.as_uuid())
+        .bind(&state)
+        .bind(Json(merged))
+        .bind(author.map(|id| id.as_uuid()))
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|error| format!("Failed to create the cloned document: {error}"))?;
+
+        if let Some(author) = author {
+            // One synthetic event records the copied state as the source
+            // author's work, so `updated by` matches `created by` when the
+            // clone is created.
+            let event_row = sqlx::query(
+                "INSERT INTO document_updates (document_id, actor_id, update_data) \
+                 VALUES ($1, $2, $3) RETURNING id, created_at",
+            )
+            .bind(id.as_uuid())
+            .bind(author.as_uuid())
+            .bind(&state)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| format!("Failed to record the cloned document state: {error}"))?;
+            let event_id: i64 = event_row.get("id");
+            let created_at: DateTime<Utc> = event_row.get("created_at");
+            sqlx::query("UPDATE documents SET snapshot_event_id = $2 WHERE id = $1")
+                .bind(id.as_uuid())
+                .bind(event_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| {
+                    format!("Failed to point the clone at its state event: {error}")
+                })?;
+            sqlx::query(
+                "INSERT INTO user_document_activity \
+                     (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+                 VALUES ($1, $2, $3, $4, 1) \
+                 ON CONFLICT (actor_id, document_id) DO UPDATE SET \
+                     last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
+                     last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
+                     activity_count = user_document_activity.activity_count + 1",
+            )
+            .bind(author.as_uuid())
+            .bind(id.as_uuid())
+            .bind(event_id)
+            .bind(created_at)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| format!("Failed to update the clone author activity: {error}"))?;
+        }
+
+        transaction
+            .commit()
+            .await
+            .map_err(|error| format!("Failed to commit the document clone: {error}"))?;
+        document_summary_from_row(&row).map(Some)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn list_documents(
         &self,
         before: Option<DocumentId>,

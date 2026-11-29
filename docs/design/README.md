@@ -31,6 +31,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0013](0013-single-page-editor-root.md) | One ProseMirror root per page, with opaque section widgets (superseded by DR-0014) | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-EDITOR`, `FR-COLLAB` |
 | [DR-0014](0014-sectionless-page-blocks.md) | Page bodies are one ordered `page_blocks` array of opaque values; no section order or arrangement mode | `FR-DOC`, `FR-SECTION`, `FR-SYNC`, `FR-COLLAB` |
 | [DR-0015](0015-tiptap-native-page-content.md) | One authoritative Tiptap page document; native headings and reference-backed checklist rows with explicit unlinking | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-EDITOR`, `FR-COLLAB` |
+| [DR-0016](0016-clone-authorship-and-access.md) | Clones keep the source author and copy direct access grants instead of granting the copier ownership | `FR-ACCESS`, `FR-DOC` |
 
 ## Conventions
 

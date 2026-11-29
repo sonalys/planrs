@@ -172,6 +172,9 @@ members or public links.
   demand while online and render it once the server confirms read access, rather
   than treating the missing metadata as a denial; the value shall stay hidden
   until access is resolved.
+- **FR-ACCESS-008** A cloned document shall keep the source author as its
+  creator and updated-by author at creation, and shall copy the source's direct
+  access relations; the cloning user shall not become its owner.
 
 ## Real-time collaboration
 

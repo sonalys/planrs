@@ -5267,54 +5267,30 @@
     if (!requirePageWrite()) return
     if (!requireOnline('Unlinking a checklist')) return
     const oldView = section.view
+    if (!canWriteReference(oldView.$ref)) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
     try {
       const annotations = blockChecklistForSection(sectionId)?.annotations ?? []
-      const clone = await workspace.createDocument({
+      // Clone through the server so every copy keeps its source author and
+      // direct access grants. The cloning user never becomes the creator.
+      const clone = await workspace.cloneDocument(oldView.$ref, {
         content_type: PAGE_CONTENT_TYPE,
         ...(selectedId ? { parent: selectedId } : {}),
       })
       const cloned: ReferenceAnnotation[] = []
       for (const annotation of annotations) {
-        const mapping = checklistEntryMapping(annotation)
-        let values: Record<string, unknown> | undefined
-        try {
-          const itemInitial = await readPageState(annotation.$ref)
-          const itemDocument = new WasmCrdtDocument()
-          itemDocument.loadSnapshot(itemInitial)
-          const itemSnapshot = parseSnapshot(itemDocument)
-          values = {
-            ...itemSnapshot.sections,
-            properties: itemSnapshot.properties,
-          }
-        } catch {
-          values = undefined
-        }
-        const labelValue = checklistEntryValue(values, mapping.label)
-        const rich =
-          typeof labelValue === 'string' && /<[a-z][\s>]/i.test(labelValue)
-            ? labelValue
-            : undefined
-        const plain =
-          typeof labelValue === 'string'
-            ? richTextToPlainText(labelValue).trim()
-            : ''
-        const done = checklistEntryValue(values, mapping.done) === true
-        cloned.push(
-          await createChecklistDocument(
-            plain === '' ? 'Untitled' : plain,
-            done,
-            clone.id,
-            rich,
-          ),
-        )
+        const item = await workspace.cloneDocument(annotation.$ref, {
+          content_type: PAGE_CONTENT_TYPE,
+          parent: clone.id,
+        })
+        // Keep the original mapping paths; only the target document changes.
+        cloned.push({ ...annotation, $ref: item.id })
       }
       await withPageSocket(
         clone.id,
         (checklistDocument, checklistSocket) => {
-          definePageTemplate(checklistDocument, checklistSocket)
-          writeTemplateProperties(checklistDocument, checklistSocket, {
-            title: '📋 Cloned checklist',
-          })
           writeTemplateSection(
             checklistDocument,
             checklistSocket,
@@ -5324,17 +5300,6 @@
         },
         oldView.section,
       )
-      pageTitles = { ...pageTitles, [clone.id]: '📋 Cloned checklist' }
-      documents = [
-        {
-          ...clone,
-          properties: {
-            ...clone.properties,
-            title: '📋 Cloned checklist',
-          },
-        },
-        ...documents.filter((entry) => entry.id !== clone.id),
-      ]
       const newView = { $ref: clone.id, section: oldView.section }
       const clonedItems = await buildBlockChecklistItems(sectionId, cloned)
       primeBlockChecklist(clone.id, oldView.section, cloned, clonedItems)
@@ -12172,17 +12137,18 @@
       copyTitle = sourceTitle
       titleDelta = null
     }
-    const copy = await workspace.createDocument({
-      ...source.properties,
+    // Clone through the server so the copy keeps the source author as its
+    // creator and mirrors the source's access grants instead of making the
+    // duplicating user an owner.
+    const copy = await workspace.cloneDocument(id, {
       ...(propertiesOverride ?? {}),
     })
     try {
-      await withPageSocket(copy.id, (_document, pageSocket) => {
-        pageSocket.sendUpdate(state)
-        if (titleDelta && titleDelta.length > 0) {
+      if (titleDelta && titleDelta.length > 0) {
+        await withPageSocket(copy.id, (_document, pageSocket) => {
           pageSocket.sendUpdate(titleDelta)
-        }
-      })
+        })
+      }
       pageTitles = { ...pageTitles, [copy.id]: copyTitle || '📄 Untitled' }
     } catch (error) {
       try {

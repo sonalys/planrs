@@ -79,8 +79,10 @@ the editor-side section nodes. Design: DR-0013.
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.
 - **FR-SECTION-014** When a writer unlinks a reference-backed checklist block,
-  the system shall clone the referenced checklist and item documents and point
-  only that block at the clone.
+  the system shall clone the referenced checklist and item documents, keep the
+  source author as creator and copy the source access grants, and point only
+  that block at the clone. A writer without write access to the source shall
+  not unlink it.
 
 ### Withdrawn requirements
 
@@ -127,4 +129,6 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-013` — `PageToc.test.ts` covers heading levels and section focus
   keys; seeded pages store headings as `<h1>`–`<h3>` inside text blocks.
 - `FR-SECTION-014` — the live app unlinks a copied checklist block, toggles the
-  clone, and the original block keeps its previous checked value.
+  clone, and the original block keeps its previous checked value; the server
+  test `cloning_preserves_source_author_and_direct_relations` covers authorship
+  and grant copying.

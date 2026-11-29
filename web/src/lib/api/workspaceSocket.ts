@@ -82,6 +82,14 @@ export interface WorkspaceSocket {
   createDocument(
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary>
+  /**
+   * Copy a document's state while keeping the source author as the clone's
+   * creator and mirroring the source's access grants.
+   */
+  cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary>
   updateDocumentProperties(
     id: DocumentId,
     properties: Record<string, unknown>,
@@ -326,6 +334,21 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
       { propertiesJson: JSON.stringify(properties) },
     )
     return fromGraphqlDocument(data.createDocument)
+  }
+
+  async cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    const data = await graphqlRequest<{ cloneDocument: GraphqlDocument }>(
+      `mutation CloneDocument($sourceId: String!, $propertiesJson: String!) {
+        cloneDocument(sourceId: $sourceId, propertiesJson: $propertiesJson) {
+          ${DOCUMENT_FIELDS}
+        }
+      }`,
+      { sourceId, propertiesJson: JSON.stringify(properties) },
+    )
+    return fromGraphqlDocument(data.cloneDocument)
   }
 
   async updateDocumentProperties(
@@ -665,6 +688,12 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     )
   }
 
+  async cloneDocument(): Promise<DocumentSummary> {
+    throw new OfflineUnavailableError(
+      'Cloning documents requires a connection.',
+    )
+  }
+
   async updateDocumentProperties(): Promise<DocumentSummary> {
     throw new OfflineUnavailableError(
       'Changing structural properties requires a connection.',
@@ -893,6 +922,16 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(
       () => this.remote.createDocument(properties),
       () => this.local.createDocument(),
+    )
+  }
+
+  cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.cloneDocument(sourceId, properties),
+      () => this.local.cloneDocument(),
     )
   }
 
