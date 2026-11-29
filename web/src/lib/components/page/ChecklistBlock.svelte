@@ -23,9 +23,11 @@
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import { checklistListHTML } from '@/lib/editor/checklistList'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+  import ChecklistDraftContent from './ChecklistDraftContent.svelte'
   import ChecklistRowContent from './ChecklistRowContent.svelte'
   import {
     createChecklistRowState,
+    type ChecklistRowConfig,
     type ChecklistRowState,
   } from './checklistRowState.svelte'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
@@ -145,6 +147,26 @@
   const rowElements = new Map<string, HTMLLIElement>()
   let slots: Array<{ element: HTMLLIElement; index: number }> = []
   let renderedKeys = ''
+  let draftElement: HTMLLIElement | null = null
+  let draftInput: HTMLInputElement | null = null
+  let draftInstance: unknown = null
+  let draftKey: string | null = null
+
+  // Rows are mounted by hand, so pass one reactive config object instead of
+  // frozen props; a later user directory or collaboration factory then reaches
+  // every editor without remounting it.
+  const rowConfig = $state<ChecklistRowConfig>({
+    labelName: '',
+    collaborationFor: () => null,
+    linkOptions: [],
+    currentUser: null,
+    users: [],
+    resolveReferenceValue: async () => '',
+    resolveReferencePropertyValue: async () => '',
+    openDocumentReference: async () => {},
+    openUser: () => {},
+    loadReferenceTarget: async () => ({ properties: [], sections: [] }),
+  })
   let bridgeAnchor: { node: Node; offset: number; editor: Element } | null =
     null
 
@@ -201,15 +223,6 @@
   function rowProps(item: ChecklistItemState) {
     return {
       row: rowStates.get(item.key) as ChecklistRowState,
-      collaborationFor,
-      linkOptions,
-      currentUser,
-      users,
-      resolveReferenceValue,
-      resolveReferencePropertyValue,
-      openDocumentReference,
-      openUser,
-      loadReferenceTarget,
       onSaveLabel,
       onEdit,
       onRemove,
@@ -285,6 +298,7 @@
         editor: latest.editor,
         remoteSelections: latest.remoteSelections,
         referenceValues: latest.referenceValues,
+        config: rowConfig,
       })
       rowStates.set(item.key, state)
       rowInstances.set(
@@ -381,42 +395,147 @@
     }
   }
 
-  function destroyRows(): void {
-    for (const instance of rowInstances.values()) {
+  function disposeRow(key: string): void {
+    const instance = rowInstances.get(key)
+    if (instance) {
       void unmount(instance as Parameters<typeof unmount>[0])
     }
-    rowInstances.clear()
-    rowStates.clear()
-    rowElements.clear()
+    rowInstances.delete(key)
+    rowStates.delete(key)
+    rowElements.delete(key)
+  }
+
+  function destroyRows(): void {
+    for (const key of [...rowInstances.keys()]) disposeRow(key)
     slots = []
+    destroyDraft()
     listRoot?.replaceChildren()
+  }
+
+  function destroyDraft(): void {
+    if (draftInstance) {
+      void unmount(draftInstance as Parameters<typeof unmount>[0])
+    }
+    draftInstance = null
+    draftElement?.remove()
+    draftElement = null
+    draftInput = null
+    draftKey = null
+  }
+
+  function ensureDraft(): HTMLLIElement | null {
+    if (!draft || !canWriteSource()) {
+      destroyDraft()
+      return null
+    }
+    if (draftElement && draftKey === draft.key) {
+      draftInput?.setAttribute('aria-label', rowConfig.labelName)
+      return draftElement
+    }
+    destroyDraft()
+    const li = document.createElement('li')
+    li.className = 'check-row checklist-draft'
+    li.setAttribute('role', 'listitem')
+    li.dataset.checklistKey = draft.key
+    li.dataset.focusKey = 'checklist:draft'
+    const input = document.createElement('input')
+    input.type = 'checkbox'
+    input.disabled = true
+    input.setAttribute('aria-label', rowConfig.labelName)
+    const content = document.createElement('div')
+    content.className = 'check-label-editor'
+    li.append(input, content)
+    draftElement = li
+    draftInput = input
+    draftKey = draft.key
+    draftInstance = mount(ChecklistDraftContent, {
+      target: content,
+      props: {
+        draft,
+        config: rowConfig,
+        referenceValues: referenceValues ?? {},
+        onDraftEnter,
+        onDraftLabel,
+        onDraftBlur,
+        onDraftNavigate,
+      },
+    })
+    return li
+  }
+
+  /** Insert the draft after the entry the "+" button was pressed on. */
+  function draftAfterIndex(): number {
+    if (!draft?.afterTargetId) return -1
+    return items.findIndex(
+      (item) => item.targetId === draft?.afterTargetId,
+    )
+  }
+
+  function renderSignature(): string {
+    const keys = items.map((item) => item.key).join('|')
+    const draftKey = draft && canWriteSource() ? draft.key : ''
+    return `${keys}|${draftKey}`
   }
 
   function renderRows(): void {
     if (!listRoot) return
-    destroyRows()
+    const live = new Set(items.map((item) => item.key))
+    for (const key of [...rowInstances.keys()]) {
+      if (!live.has(key)) disposeRow(key)
+    }
     const html = checklistListHTML(items)
+    let list = listRoot.querySelector<HTMLUListElement>(':scope > ul')
+    if (!list) {
+      list = document.createElement('ul')
+      list.className = 'checklist-list'
+      list.setAttribute('data-type', 'taskList')
+      listRoot.append(list)
+    }
     if (html === '') {
-      renderedKeys = ''
+      slots = []
+      list.replaceChildren()
+      const draftRow = ensureDraft()
+      if (draftRow) list.append(draftRow)
+      renderedKeys = renderSignature()
+      updateSlots()
       return
     }
     const template = document.createElement('template')
     template.innerHTML = html.trim()
-    const list = template.content.querySelector('ul')
-    if (!list) return
-    const generated = [
-      ...list.querySelectorAll<HTMLLIElement>(':scope > li[data-type="taskItem"]'),
-    ]
-    list.replaceChildren()
+    const generatedList = template.content.querySelector('ul')
+    const generated = new Map<string, HTMLLIElement>()
+    if (generatedList) {
+      for (const li of generatedList.querySelectorAll<HTMLLIElement>(
+        ':scope > li[data-type="taskItem"]',
+      )) {
+        const key = li.dataset.checklistKey
+        if (key) generated.set(key, li)
+      }
+    }
+    slots = []
+    const children: HTMLLIElement[] = []
     items.forEach((item, index) => {
-      list.append(createSlot(index))
-      const li = generated[index] ?? document.createElement('li')
-      configureRow(li, item, index)
-      list.append(li)
+      children.push(createSlot(index))
+      let li = rowElements.get(item.key)
+      if (!li) {
+        li = generated.get(item.key) ?? document.createElement('li')
+        configureRow(li, item, index)
+      } else {
+        updateRowElement(li, item)
+        const state = rowStates.get(item.key)
+        if (state) updateRowState(state, item)
+      }
+      children.push(li)
     })
-    list.append(createSlot(items.length))
-    listRoot.append(list)
-    renderedKeys = items.map((item) => item.key).join('|')
+    children.push(createSlot(items.length))
+    const draftRow = ensureDraft()
+    if (draftRow) {
+      const anchor = draftAfterIndex()
+      if (anchor >= 0) children.splice(anchor * 2 + 2, 0, draftRow)
+      else children.push(draftRow)
+    }
+    list.replaceChildren(...children)
+    renderedKeys = renderSignature()
     updateSlots()
   }
 
@@ -433,8 +552,8 @@
   $effect(() => {
     refreshLatest()
     if (!listRoot) return
-    const keys = items.map((item) => item.key).join('|')
-    if (keys !== renderedKeys) {
+    const signature = renderSignature()
+    if (signature !== renderedKeys) {
       renderRows()
       return
     }
@@ -764,6 +883,22 @@
     }
   }
 
+  $effect.pre(() => {
+    // Fill the shared editor config before rows mount and update it in place
+    // so mounted rows see later user-directory, reference, or collaboration
+    // changes.
+    rowConfig.labelName = labelName
+    rowConfig.collaborationFor = collaborationFor
+    rowConfig.linkOptions = linkOptions
+    rowConfig.currentUser = currentUser
+    rowConfig.users = users
+    rowConfig.resolveReferenceValue = resolveReferenceValue
+    rowConfig.resolveReferencePropertyValue = resolveReferencePropertyValue
+    rowConfig.openDocumentReference = openDocumentReference
+    rowConfig.openUser = openUser
+    rowConfig.loadReferenceTarget = loadReferenceTarget
+  })
+
   $effect(() => {
     // Keep the list alive across route changes and drop mounted editors.
     return () => destroyRows()
@@ -789,45 +924,6 @@
     onbeforeinput={preventUnlabelledInput}
   >
     <div class="checklist-editor" bind:this={listRoot}></div>
-    {#if draft && canWriteSource()}
-      <div
-        class="check-row checklist-draft"
-        role="listitem"
-        data-checklist-key={draft.key}
-        data-focus-key="checklist:draft"
-      >
-        <input type="checkbox" disabled aria-label={labelName} />
-        <div class="check-label-editor">
-          {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-            <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-          {:then { default: RichTextEditor }}
-            <RichTextEditor
-              value={draft.label}
-              collaboration={null}
-              compact
-              inlineOnly
-              singleLine
-              placeholder={labelName}
-              ariaLabel={labelName}
-              referenceOptions={linkOptions}
-              users={users}
-              currentUser={currentUser}
-              referenceValueResolver={resolveReferenceValue}
-              referencePropertyValueResolver={resolveReferencePropertyValue}
-              onOpenReference={openDocumentReference}
-              onOpenUser={openUser}
-              loadReferenceTarget={loadReferenceTarget}
-              referenceValues={referenceValues}
-              onchange={onDraftLabel}
-              onEnter={onDraftEnter}
-              onblur={onDraftBlur}
-              onNavigateSection={(direction) =>
-                onDraftNavigate(direction === 'previous' ? -1 : 1)}
-            />
-          {/await}
-        </div>
-      </div>
-    {/if}
   </div>
 {:else}
   <p class="muted small">

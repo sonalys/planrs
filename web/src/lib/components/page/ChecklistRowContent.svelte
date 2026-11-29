@@ -14,21 +14,6 @@
 
   interface Props {
     row: ChecklistRowState
-    collaborationFor: (key: string) => RichTextEditorProps['collaboration']
-    linkOptions: RichTextEditorProps['referenceOptions']
-    currentUser: RichTextEditorProps['currentUser']
-    users: RichTextEditorProps['users']
-    resolveReferenceValue: NonNullable<
-      RichTextEditorProps['referenceValueResolver']
-    >
-    resolveReferencePropertyValue: NonNullable<
-      RichTextEditorProps['referencePropertyValueResolver']
-    >
-    openDocumentReference: NonNullable<RichTextEditorProps['onOpenReference']>
-    openUser: NonNullable<RichTextEditorProps['onOpenUser']>
-    loadReferenceTarget: NonNullable<
-      RichTextEditorProps['loadReferenceTarget']
-    >
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
@@ -53,15 +38,6 @@
 
   let {
     row,
-    collaborationFor,
-    linkOptions,
-    currentUser,
-    users,
-    resolveReferenceValue,
-    resolveReferencePropertyValue,
-    openDocumentReference,
-    openUser,
-    loadReferenceTarget,
     onSaveLabel,
     onEdit,
     onRemove,
@@ -113,22 +89,22 @@
         value={item.label}
         collaboration={item.labelIsProperty
           ? null
-          : collaborationFor(`checklist:${item.targetId}`)}
+          : row.config.collaborationFor(`checklist:${item.targetId}`)}
         readOnly={item.labelIsReference || !editable}
         nativeSelection
         compact
         inlineOnly
         singleLine
-        placeholder="Checklist item"
-        ariaLabel="Checklist item"
-        referenceOptions={linkOptions}
-        users={users}
-        currentUser={currentUser}
-        referenceValueResolver={resolveReferenceValue}
-        referencePropertyValueResolver={resolveReferencePropertyValue}
-        onOpenReference={openDocumentReference}
-        onOpenUser={openUser}
-        loadReferenceTarget={loadReferenceTarget}
+        placeholder={row.config.labelName}
+        ariaLabel={row.config.labelName}
+        referenceOptions={row.config.linkOptions}
+        users={row.config.users}
+        currentUser={row.config.currentUser}
+        referenceValueResolver={row.config.resolveReferenceValue}
+        referencePropertyValueResolver={row.config.resolveReferencePropertyValue}
+        onOpenReference={row.config.openDocumentReference}
+        onOpenUser={row.config.openUser}
+        loadReferenceTarget={row.config.loadReferenceTarget}
         referenceValues={row.referenceValues}
         onreferenceschange={(ids) => onReferencesChange(item, ids)}
         onpastechecklist={(entries) => onPasteEntries(item, entries)}

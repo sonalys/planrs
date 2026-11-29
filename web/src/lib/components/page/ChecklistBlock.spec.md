@@ -102,6 +102,12 @@ remain references.
   task items carry the entry reference and checked value; the label editor and
   row actions shall mount inside each task item's content instead of the
   checklist hand-rendering the list rows.
+- **FR-CHECK-015** When a user starts a new checklist entry from an existing
+  entry, the system shall place the entry's editor directly after that entry,
+  and at the end of the checklist when it starts without an anchor.
+- **FR-CHECK-016** When another entry is added, removed, or reordered, the
+  system shall keep the remaining entries' mounted label editors and their
+  in-progress edits.
 
 ## Out of scope
 
@@ -153,5 +159,9 @@ remain references.
   that label.
 - `FR-CHECK-014` — `ChecklistBlock.test.ts` asserts the rendered list is a
   Tiptap `taskList`, each row is a `taskItem`, and `data-checked` follows the
-  item's done value; the live app shows the same markup with one
-  reference-backed label editor per item.
+  item's done value.
+- `FR-CHECK-015` — `ChecklistBlock.test.ts` starts a draft after a middle
+  entry and asserts its row appears between the surrounding entries, and
+  starts one without an anchor and asserts it appears last.
+- `FR-CHECK-016` — `ChecklistBlock.test.ts` adds and removes an entry and
+  asserts the other rows keep the same mounted label editors.
