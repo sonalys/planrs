@@ -29,9 +29,9 @@ answers read/write questions through the same engine on the server and in WASM.
   workspace tree, and editor on the workspace index. The workspace index is
   readable by every authenticated user but never inherits folder access or
   becomes public.
-- Public principals use the `public` role and can only read explicitly granted
-  documents; WebSocket writes are rejected, while GraphQL mutation enforcement
-  is a known gap recorded in the product spec.
+- Public principals use the `public` role and are capped at read even if an
+  `editor` grant exists. Relation mutations accept only the public `viewer`
+  grant, and the server and WASM client share the same cap.
 
 The server enforces every decision. The browser repeats checks only to hide
 unavailable actions and to work offline.

@@ -32,12 +32,16 @@
 //!    authenticated users.
 //! 6. The workspace index document is readable by every authenticated user;
 //!    writing it requires an explicit editor or owner grant.
+//! 7. The `public` role is capped at read, even when an editor grant addresses
+//!    the public wildcard; public principals never write or create.
 //!
 //! Lists and page filtering use this same engine offline and online; the server
 //! remains authoritative and reloads the tuples from PostgreSQL.
 
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
-use planrs_auth::{AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role};
+use planrs_auth::{
+    AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role, WORKSPACE_SYSTEM,
+};
 
 const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
 const PROJECTS_FOLDER: &str = concat!(
@@ -342,6 +346,49 @@ fn public_wildcard_subject_uses_the_same_model() {
         vec![doc.clone()],
     );
     assert!(editor.can_write_document(&doc));
+}
+
+// FR-AUTH-005
+#[test]
+fn public_principals_never_write_even_with_editor_grants() {
+    let doc = document(DocumentId::new(), "page", Some(PUBLIC_FOLDER), None);
+    let public_relation = |relation: &str, object_type: &str, object_id: &str| AccessRelation {
+        subject_id: SubjectId::public(),
+        object_type: object_type.to_string(),
+        object_id: ObjectId::from(object_id),
+        relation: relation.to_string(),
+    };
+
+    let control = AccessControl::new(
+        Role::Public,
+        vec![
+            public_relation("editor", "folder", PUBLIC_FOLDER),
+            public_relation("editor", "document", &doc.id.to_string()),
+        ],
+        vec![doc.clone()],
+    );
+
+    assert_eq!(control.document_access(&doc), AccessLevel::Read);
+    assert!(!control.can_write_document(&doc));
+    assert!(!control.can_write_folder(PUBLIC_FOLDER));
+    assert!(!control.can_create_folder(PUBLIC_FOLDER));
+
+    let viewer = AccessControl::new(
+        Role::Public,
+        vec![public_relation("viewer", "document", &doc.id.to_string())],
+        vec![doc.clone()],
+    );
+    assert_eq!(viewer.document_access(&doc), AccessLevel::Read);
+
+    let workspace_admin = AccessControl::new(
+        Role::Public,
+        vec![role_relation("admin", "admin", "system", WORKSPACE_SYSTEM)],
+        [],
+    );
+    assert!(!workspace_admin.is_admin());
+    assert!(!workspace_admin.can_manage_users());
+    assert!(!workspace_admin.can_manage_folders());
+    assert!(!workspace_admin.can_share());
 }
 
 #[test]

@@ -8,13 +8,11 @@
   const PUBLIC_OPTIONS = [
     { value: '', label: 'Restricted' },
     { value: 'viewer', label: 'Anyone with link can view' },
-    { value: 'editor', label: 'Anyone with link can edit' },
   ]
 
   const FOLDER_PUBLIC_OPTIONS = [
     { value: '', label: 'Restricted' },
     { value: 'viewer', label: 'Anyone with link can view' },
-    { value: 'editor', label: 'Anyone with link can create and edit' },
   ]
 
   const ROLE_OPTIONS = [
@@ -85,6 +83,11 @@
 
   const publicOptions = $derived(
     targetKind === 'folder' ? FOLDER_PUBLIC_OPTIONS : PUBLIC_OPTIONS,
+  )
+  // A legacy public editor grant is read-only now, so the dialog shows it as
+  // viewer instead of offering an option the server rejects.
+  const publicValue = $derived(
+    publicRelation === 'editor' ? 'viewer' : publicRelation,
   )
   const roleOptions = $derived(
     targetKind === 'folder' ? FOLDER_ROLE_OPTIONS : ROLE_OPTIONS,
@@ -190,13 +193,13 @@
   }
 
   const publicTitle = $derived(
-    publicRelation === '' ? 'Restricted' : 'Anyone with the link',
+    publicValue === '' ? 'Restricted' : 'Anyone with the link',
   )
 
   const publicHint = $derived(
-    publicRelation === ''
+    publicValue === ''
       ? 'Only people with direct or folder access can open this'
-      : 'Public link access',
+      : 'Anyone with the link can read; public links are read-only',
   )
 </script>
 
@@ -213,7 +216,7 @@
     </div>
     <Select
       ariaLabel="General access"
-      value={publicRelation}
+      value={publicValue}
       options={publicOptions}
       disabled={saving}
       onchange={onPublicChange}

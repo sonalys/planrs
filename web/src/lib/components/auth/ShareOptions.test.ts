@@ -58,11 +58,32 @@ describe('ShareOptions', () => {
     const publicSelect = screen.getByRole('combobox', {
       name: 'General access',
     })
-    expect(within(publicSelect).getAllByRole('option')).toHaveLength(3)
+    expect(within(publicSelect).getAllByRole('option')).toHaveLength(2)
     expect(publicSelect).toHaveValue('')
 
-    await fireEvent.change(publicSelect, { target: { value: 'editor' } })
-    expect(onPublicChange).toHaveBeenCalledWith('editor')
+    await fireEvent.change(publicSelect, { target: { value: 'viewer' } })
+    expect(onPublicChange).toHaveBeenCalledWith('viewer')
+  })
+
+  // FR-SHARE-039
+  it('offers read-only public links and shows a legacy editor grant as viewer', () => {
+    setup({ publicRelation: 'editor' })
+
+    const publicSelect = screen.getByRole('combobox', {
+      name: 'General access',
+    })
+    expect(within(publicSelect).getAllByRole('option')).toHaveLength(2)
+    expect(
+      within(publicSelect).queryByRole('option', {
+        name: 'Anyone with link can edit',
+      }),
+    ).toBeNull()
+    expect(publicSelect).toHaveValue('viewer')
+    expect(
+      screen.getByText(
+        'Anyone with the link can read; public links are read-only',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('shows only roles with access and keeps role grants out of the people list', async () => {
