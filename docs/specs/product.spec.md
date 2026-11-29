@@ -1,6 +1,6 @@
 # planrs Product Specification
 
-Status: accepted (2026-11-28)
+Status: accepted (2026-11-29)
 
 Scope: product-wide actors, workspace lifecycle, access model, collaboration,
 offline guarantees, and deployment contract. Detailed feature behavior lives in
@@ -119,10 +119,15 @@ members or public links.
 - **FR-DOC-002** The workspace shall support `page`, `checklist`, and
   `workspace-index` content types; a page is the ordinary user-authored
   document.
-- **FR-DOC-003** A page shall keep its body in one ordered `page_blocks` array
-  of opaque block values, while its title and user properties live in the CRDT
-  `properties` map. The page shall not keep a separate block map or order
-  index, and block order shall be array order.
+- **FR-DOC-003** A page shall keep its layout in one ordered `page_blocks`
+  array of opaque block values, while its title and user properties live in the
+  CRDT `properties` map. Authored text and headings shall live in the page's
+  CRDT content fragments, not in a block value that is rewritten on each edit.
+  The page shall not keep a separate block map or order index, and block order
+  shall be array order.
+- **FR-DOC-010** While a page is collaborative, editing a text block or heading
+  or leaving its editor shall update the page's CRDT content fragment and shall
+  not rewrite that block's whole value.
 - **FR-DOC-004** Creating a document shall require create access to the target
   folder; moving, updating, deleting, or restoring it shall require write access
   to the document and, for moves, the target folder.
@@ -204,6 +209,11 @@ members or public links.
 - **FR-COLLAB-011** A repeated subscription for the same document and mode on
   one transport shall be acknowledged and shall replay the current state even
   when the server still holds the previous subscription.
+- **FR-COLLAB-012** The client shall coalesce consecutive incremental document
+  updates within a flush window and send one merged update per flush.
+- **FR-COLLAB-013** The client shall flush coalesced document updates when the
+  editor loses focus, the document becomes hidden or unloaded, or the
+  collaboration session is torn down.
 
 ## Offline and synchronization
 
@@ -221,12 +231,15 @@ members or public links.
   reported.
 - **FR-SYNC-005** The local GraphQL schema shall match the server shape for
   every operation the offline client supports.
-- **FR-SYNC-006** Concurrent edits shall converge through the CRDT; a
-  same-block rewrite performed concurrently shall resolve to one complete value
-  without duplicates.
+- **FR-SYNC-006** Concurrent opaque block rewrites shall converge through the
+  CRDT; a same-block rewrite performed concurrently shall resolve to one
+  complete value without duplicates.
 - **FR-SYNC-007** Cached arrays shall be validated before use; a missing or
   non-array cached value shall be treated as an empty array rather than
   reaching a component as malformed data.
+- **FR-SYNC-008** Concurrent text and heading edits shall merge as CRDT fragment
+  operations; a burst of keystrokes shall be persisted as merged updates rather
+  than as a whole-block replacement.
 
 ## API and deployment
 
@@ -266,7 +279,7 @@ evidence is concentrated in these suites:
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
-| Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
+| Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

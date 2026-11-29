@@ -33,6 +33,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0015](0015-tiptap-native-page-content.md) | One authoritative Tiptap page document; native headings and reference-backed checklist rows with explicit unlinking | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-EDITOR`, `FR-COLLAB` |
 | [DR-0016](0016-clone-authorship-and-access.md) | Clones keep the source author and copy direct access grants instead of granting the copier ownership | `FR-ACCESS`, `FR-DOC` |
 | [DR-0017](0017-checklist-row-indent.md) | Checklist rows store a per-arrangement indent depth in a flat reference array; subtree moves clamp to valid levels | `FR-CHECK` |
+| [DR-0018](0018-incremental-page-updates.md) | One page Y.Doc; text/heading edits stay in CRDT fragments and coalesced updates are merged before persistence | `FR-DOC`, `FR-COLLAB`, `FR-SYNC` |
 
 ## Conventions
 
