@@ -38,6 +38,23 @@ export function selectionField(key: string): string {
   return `${SELECTION_FIELD_PREFIX}${key}`
 }
 
+/**
+ * Fields that describe where a writer is. When a new caret or selection becomes
+ * active, the older ones must be cleared so the user does not appear in two
+ * places while their previous selection stays retained together with presence.
+ */
+export function clearOtherTextAwarenessFields(
+  state: Record<string, unknown> | null,
+  keep: string,
+): string[] {
+  if (!state) return []
+  return Object.keys(state).filter(
+    (field) =>
+      field !== keep &&
+      (field.startsWith('cursor:') || field.startsWith(SELECTION_FIELD_PREFIX)),
+  )
+}
+
 /** Read the target key out of a `focus`/`cellFocus` awareness payload. */
 export function awarenessFocusKey(value: unknown): string {
   if (typeof value === 'string') return value.trim()

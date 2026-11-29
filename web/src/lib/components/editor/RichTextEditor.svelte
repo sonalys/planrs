@@ -34,11 +34,22 @@
     type EditorView,
   } from '@tiptap/pm/view'
   import StarterKit from '@tiptap/starter-kit'
-  import { yCursorPlugin } from '@tiptap/y-tiptap'
+  import {
+    absolutePositionToRelativePosition,
+    createDecorations,
+    isStructuralTransaction,
+    setMeta,
+    ySyncPluginKey,
+  } from '@tiptap/y-tiptap'
   import { onMount } from 'svelte'
   import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
   import type { Awareness } from 'y-protocols/awareness'
-  import type { Doc } from 'yjs'
+  import * as Y from 'yjs'
+  import { clearOtherTextAwarenessFields } from '@/lib/collab/awareness'
+  import {
+    CARET_ACTIVATED_EVENT,
+    caretPublishingAllowed,
+  } from '@/lib/collab/caretActivation'
   import {
     isInternalDrag,
     suppressInternalDrag,
@@ -672,6 +683,137 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }) as Awareness
   }
 
+  type CaretUser = { name: string; color: string }
+
+  function sameCursor(
+    current: unknown,
+    next: { anchor: Y.RelativePosition; head: Y.RelativePosition },
+  ): boolean {
+    if (!current || typeof current !== 'object') return false
+    const record = current as { anchor?: unknown; head?: unknown }
+    if (!record.anchor || !record.head) return false
+    try {
+      return (
+        Y.compareRelativePositions(
+          Y.createRelativePositionFromJSON(record.anchor),
+          next.anchor,
+        ) &&
+        Y.compareRelativePositions(
+          Y.createRelativePositionFromJSON(record.head),
+          next.head,
+        )
+      )
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Local caret publishing with two rules the stock plugin does not cover:
+   * a touch scroll must not create a remote caret, and a caret that was
+   * deliberately placed stays on the page while its writer is still present,
+   * even after the editor loses focus or goes idle.
+   */
+  function collaborationCursorPlugin(
+    awareness: Awareness,
+    cursorSection: string,
+    cursorBuilder: (user: CaretUser) => HTMLElement,
+    selectionBuilder: (user: CaretUser) => { style: string; class: string },
+  ): Plugin<DecorationSet> {
+    const pluginKey = new PluginKey<DecorationSet>(
+      `collaboration-cursor-${cursorSection}`,
+    )
+    const awarenessFilter = (currentClientId: number, clientId: number) =>
+      currentClientId !== clientId
+    const decorationsFor = (state: EditorState): DecorationSet =>
+      createDecorations(
+        state,
+        awareness,
+        awarenessFilter,
+        cursorBuilder,
+        selectionBuilder,
+      )
+    return new Plugin<DecorationSet>({
+      key: pluginKey,
+      state: {
+        init: (_config, state) => decorationsFor(state),
+        apply: (tr, previous, oldState, newState) => {
+          const ystate = ySyncPluginKey.getState(newState)
+          const awarenessUpdated = (
+            tr.getMeta(pluginKey) as
+              | { awarenessUpdated?: boolean }
+              | undefined
+          )?.awarenessUpdated
+          if (ystate?.isChangeOrigin || awarenessUpdated) {
+            return decorationsFor(newState)
+          }
+          if (tr.docChanged && isStructuralTransaction(tr, oldState.doc)) {
+            return DecorationSet.empty
+          }
+          return tr.docChanged ? previous.map(tr.mapping, tr.doc) : previous
+        },
+      },
+      props: {
+        decorations: (state) =>
+          pluginKey.getState(state) ?? DecorationSet.empty,
+      },
+      view: (editorView) => {
+        let publishing = false
+        const publish = (): void => {
+          if (publishing || !caretPublishingAllowed()) return
+          const ystate = ySyncPluginKey.getState(editorView.state)
+          const localState = awareness.getLocalState()
+          if (!ystate || !localState || !editorView.hasFocus()) return
+          publishing = true
+          try {
+            const selection = editorView.state.selection
+            const cursor = {
+              anchor: absolutePositionToRelativePosition(
+                selection.anchor,
+                ystate.type,
+                ystate.binding.mapping,
+              ),
+              head: absolutePositionToRelativePosition(
+                selection.head,
+                ystate.type,
+                ystate.binding.mapping,
+              ),
+            }
+            if (sameCursor(localState[cursorSection], cursor)) return
+            for (const older of clearOtherTextAwarenessFields(
+              localState,
+              cursorSection,
+            )) {
+              awareness.setLocalStateField(older, null)
+            }
+            awareness.setLocalStateField(cursorSection, cursor)
+          } finally {
+            publishing = false
+          }
+        }
+        const onFocus = () => publish()
+        const onAwarenessChange = () => {
+          if (!editorView.isDestroyed) {
+            setMeta(editorView, pluginKey, { awarenessUpdated: true })
+          }
+        }
+        const onActivated = () => publish()
+        awareness.on('change', onAwarenessChange)
+        editorView.dom.addEventListener('focusin', onFocus)
+        document.addEventListener(CARET_ACTIVATED_EVENT, onActivated)
+        return {
+          update: () => publish(),
+          destroy: () => {
+            awareness.off('change', onAwarenessChange)
+            editorView.dom.removeEventListener('focusin', onFocus)
+            document.removeEventListener(CARET_ACTIVATED_EVENT, onActivated)
+            awareness.setLocalStateField(cursorSection, null)
+          },
+        }
+      },
+    })
+  }
+
   function collaborationCaret(config: CollaborationConfig) {
     const cursorSection = `cursor:${config.section}`
     const caretAwareness = cursorAwareness(config.awareness, cursorSection)
@@ -691,29 +833,27 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               }
             },
           }),
-          yCursorPlugin(
+          collaborationCursorPlugin(
             caretAwareness,
-            {
-              cursorBuilder: (user: { name?: string; color?: string }) => {
-                const color = user.color ?? '#888888'
-                const cursor = document.createElement('span')
-                cursor.classList.add('collaboration-caret')
-                cursor.style.setProperty('--collab-caret-color', color)
-                const label = document.createElement('span')
-                label.className = 'collaboration-caret-label'
-                label.style.backgroundColor = color
-                label.textContent = user.name ?? 'Guest'
-                cursor.appendChild(document.createTextNode('\u2060'))
-                cursor.appendChild(label)
-                cursor.appendChild(document.createTextNode('\u2060'))
-                return cursor
-              },
-              selectionBuilder: (user: { color?: string }) => ({
-                style: `background-color: ${user.color ?? '#888888'}70`,
-                class: 'collaboration-selection',
-              }),
-            },
             cursorSection,
+            (user: CaretUser) => {
+              const color = user.color ?? '#888888'
+              const cursor = document.createElement('span')
+              cursor.classList.add('collaboration-caret')
+              cursor.style.setProperty('--collab-caret-color', color)
+              const label = document.createElement('span')
+              label.className = 'collaboration-caret-label'
+              label.style.backgroundColor = color
+              label.textContent = user.name ?? 'Guest'
+              cursor.appendChild(document.createTextNode('\u2060'))
+              cursor.appendChild(label)
+              cursor.appendChild(document.createTextNode('\u2060'))
+              return cursor
+            },
+            (user: CaretUser) => ({
+              style: `background-color: ${user.color ?? '#888888'}70`,
+              class: 'collaboration-selection',
+            }),
           ),
         ]
       },
@@ -729,7 +869,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   type MentionUser = { id: UserId; username: string }
 
   interface CollaborationConfig {
-    doc: Doc
+    doc: Y.Doc
     section: string
     awareness: Awareness
     user: { name: string; color: string }

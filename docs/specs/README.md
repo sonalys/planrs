@@ -1,6 +1,6 @@
 # Specification index
 
-Status: maintained (2026-11-28)
+Status: maintained (2026-11-29)
 
 This is the entry point for every requirement question. Read the matching row,
 then open only the spec section you need. Do not read the whole directory.
@@ -36,6 +36,7 @@ Agent workflows for top-down and bottom-up questions live in
 | `FR-TRASH` | Soft delete, restore, retention | [`product.spec.md`](product.spec.md) |
 | `FR-ACCESS` | Relations, ownership, inheritance, admin grants | [`product.spec.md`](product.spec.md) |
 | `FR-COLLAB` | WebSocket, subscriptions, write gating, awareness | [`product.spec.md`](product.spec.md) |
+| `FR-PRESENCE` | Presence, carets, and touch text activation | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) |
 | `FR-SYNC` | IndexedDB cache, offline parity, CRDT convergence | [`product.spec.md`](product.spec.md) |
 | `FR-API` | Single origin, migrations, configuration | [`product.spec.md`](product.spec.md) |
 | `FR-GRAPHQL` | Server relation GraphQL API | [`relations.spec.md`](../../src/controller/relations.spec.md) |
@@ -48,10 +49,11 @@ Agent workflows for top-down and bottom-up questions live in
 | `NFR-RELIABILITY` | Durable persistence and recovery | [`product.spec.md`](product.spec.md) |
 | `NFR-OBS` | Tracing, audit, session lifecycle | [`product.spec.md`](product.spec.md) |
 | `NFR-COMPAT` | Remote/local parity and schema compatibility | [`product.spec.md`](product.spec.md) |
+| `NFR-PRESENCE` | Ephemeral presence and caret retention | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) |
 
 Reserved for gap specs (do not reuse for another area): `FR-EDITOR`,
-`FR-TABLE`, `FR-PROP`, `FR-WS`, `FR-OFFLINE`, `FR-PRESENCE`, `FR-NAV`,
-`FR-SEARCH`, `FR-SEED`, `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
+`FR-TABLE`, `FR-PROP`, `FR-WS`, `FR-OFFLINE`, `FR-NAV`, `FR-SEARCH`,
+`FR-SEED`, `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
 owner; a capability row may reference related prefixes. `FR-OFFLINE` is
 reserved for storage and cleanup detail that refines `FR-SYNC`, and `FR-WS`
 owns frame/acknowledgement protocol only while broad socket behavior stays in
@@ -70,6 +72,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | Table row drag ordering | `FR-TABLE` | implemented | `TableBlock.svelte`, `LocalTableView.svelte`, `App.svelte` | `PropertyValueDisplay.test.ts`, `PageSections.test.ts`, `TableBlock.test.ts`, `pageBlocks.browser.test.ts` |
 | [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | Drag gestures and preview overlay | `FR-DRAG` | implemented | `touchDrag.ts`, `dragPreview.ts`, `dragImage.ts`, `App.svelte` | `touchDrag.test.ts`, `touchDrag.browser.test.ts`, `dragPreview.test.ts`, `dragImage.test.ts` |
 | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | Page section arrangement drag preview | `FR-SECTION` | implemented | `PageSections.svelte`, `App.svelte`, `dragImage.ts`, `dragPreview.ts` | `dragImage.test.ts`, `dragPreview.test.ts` |
+| [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) | Presence, carets, and touch text activation | `FR-PRESENCE` | implemented | `awareness.ts`, `caretActivation.ts`, `textSelectionState.ts`, `textSelection.ts`, `App.svelte`, `RichTextEditor.svelte` | `awareness.test.ts`, `caretActivation.test.ts`, `RichTextEditor.caret.browser.test.ts`, `socket.test.ts` |
 
 ## Code anchor map
 
@@ -86,7 +89,7 @@ owning spec has the exact requirement IDs.
 | `crates/planrs-auth/` | product (`FR-ACCESS`, `FR-AUTH`) | DR-0003 |
 | `crates/planrs-local-graphql/` | product (`FR-SYNC`, `NFR-COMPAT`), relations | DR-0001, DR-0005 |
 | `src/telemetry.rs` | product (`NFR-OBS`) | — |
-| `web/src/App.svelte` | Sidebar, share dialog, product (`FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0005 |
+| `web/src/App.svelte` | Sidebar, share dialog, presence (`FR-PRESENCE`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0004, DR-0005 |
 | `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005, DR-0008 |
 | `web/src/lib/api/offlineLinks.ts`, `web/public/sw.js` | product (`FR-SYNC`) | DR-0005 |
 | `web/scripts/check-unsafe-json.mjs` | product (`FR-SYNC`) | DR-0005 |
@@ -94,11 +97,11 @@ owning spec has the exact requirement IDs.
 | `web/src/lib/models/pageFlow.ts` | gap: editor flow (`FR-EDITOR`) | DR-0002 |
 | `web/src/lib/components/auth/ShareDialog.svelte`, `ShareOptions.svelte` | share dialog (`FR-SHARE`) | DR-0003, DR-0005, DR-0008 |
 | `web/src/lib/components/navigation/Sidebar.svelte` | sidebar (`FR-SIDEBAR`) | DR-0002 |
-| `web/src/lib/components/editor/`, `web/src/lib/editor/` | gap: editor (`FR-EDITOR`) | DR-0002 |
+| `web/src/lib/components/editor/`, `web/src/lib/editor/` | presence carets (`FR-PRESENCE`); gap: editor (`FR-EDITOR`) | DR-0002, DR-0004 |
 | `web/src/lib/components/page/PageSections.svelte`, `web/src/lib/drag/dragImage.ts`, `web/src/lib/drag/dragPreview.ts` | section arrangement drag preview (`FR-SECTION`) in [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md); gap: section content and flow (`FR-EDITOR`) | DR-0010 |
 | `web/src/lib/components/table/`, `web/src/lib/models/properties.ts` | table row drag ordering (`FR-TABLE`) in [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md); gap: other table editing and properties (`FR-PROP`) | DR-0002, DR-0010 |
 | `web/src/lib/drag/touchDrag.ts`, `web/src/lib/drag/dragPreview.ts` | drag gestures and preview (`FR-DRAG`) in [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | DR-0010 |
-| `web/src/lib/collab/` | product (`FR-COLLAB`); gap for presence detail (`FR-PRESENCE`) | DR-0004 |
+| `web/src/lib/collab/` | presence (`FR-PRESENCE`), product (`FR-COLLAB`) | DR-0004 |
 | `web/src/lib/navigation/` | gap: routing (`FR-NAV`) | DR-0001 |
 | `Makefile`, `.gitea/workflows/ci.yml` | product (`FR-API`) | — |
 
@@ -116,7 +119,6 @@ permanent substitute.
 | Properties and typed values | `web/src/lib/models/properties.test.ts`, `PropertyValueEditor.test.ts` | `web/src/lib/models/properties.spec.md` (`FR-PROP`) |
 | WebSocket protocol details | Router WebSocket tests, `web/src/lib/api/socket.test.ts` | `src/controller/websocket.spec.md` (`FR-WS`) |
 | Offline storage and service worker | `web/src/lib/api/offline.test.ts`, `offlineLinks.test.ts`, `web/public/sw.js` | `web/src/lib/api/offline.spec.md` (`FR-OFFLINE`) |
-| Presence and awareness | `web/src/lib/collab/awareness.test.ts`, `socket.test.ts` | `web/src/lib/collab/awareness.spec.md` (`FR-PRESENCE`) |
 | Routing, breadcrumb, folder navigation | `web/src/lib/navigation/*.test.ts`, `Breadcrumb.test.ts` | `web/src/lib/navigation/router.spec.md` (`FR-NAV`) |
 | Search, pickers, mentions | `SearchPicker.test.ts`, `ReferencePicker` tests | `web/src/lib/components/common/SearchPicker.spec.md` (`FR-SEARCH`) |
 | Demo workspace seeding | `src/seed.rs`, `web/src/lib/components/page/seedPages.test.ts` | `src/seed.spec.md` (`FR-SEED`) |
