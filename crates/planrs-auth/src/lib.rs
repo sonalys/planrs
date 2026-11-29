@@ -293,12 +293,15 @@ impl AccessControl {
     }
 
     fn system_admin(&self) -> bool {
-        self.check(
-            &principal(),
-            relation::ADMIN,
-            &AuthzObject::new(object::SYSTEM, WORKSPACE_SYSTEM),
-            &[],
-        )
+        // Public link visitors never hold workspace management capabilities,
+        // even if a legacy tuple targets the public wildcard.
+        !self.role.is_public()
+            && self.check(
+                &principal(),
+                relation::ADMIN,
+                &AuthzObject::new(object::SYSTEM, WORKSPACE_SYSTEM),
+                &[],
+            )
     }
 
     pub fn is_admin(&self) -> bool {
@@ -402,6 +405,9 @@ impl AccessControl {
         tracing::instrument(name = "rebac.folder_create", skip_all, fields(folder = %key))
     )]
     pub fn can_create_folder(&self, key: &str) -> bool {
+        if self.role.is_public() {
+            return false;
+        }
         let Some(key) = valid_folder_key(key) else {
             return false;
         };
@@ -446,7 +452,9 @@ impl AccessControl {
         object: &AuthzObject,
         context: &[RelationshipTuple],
     ) -> AccessLevel {
-        if self.check(subject, relation::CAN_WRITE, object, context) {
+        // Public link visitors are read-only even when a legacy `editor` grant
+        // addresses the public wildcard. Server and WASM share this cap.
+        if !self.role.is_public() && self.check(subject, relation::CAN_WRITE, object, context) {
             AccessLevel::Write
         } else if self.check(subject, relation::CAN_READ, object, context) {
             AccessLevel::Read

@@ -1383,6 +1383,9 @@ async fn can_manage_relations(
     object_type: &str,
     object_id: &str,
 ) -> Result<bool, String> {
+    if principal.role.is_public() {
+        return Ok(false);
+    }
     let workspace_admin = can_manage_workspace(state, principal).await?;
     if object_type != "document" {
         return Ok(workspace_admin);
@@ -2156,6 +2159,9 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         }
         if !matches!(input.relation.as_str(), "viewer" | "editor" | "owner") {
             return Err(workspace_invalid("Invalid relation"));
+        }
+        if input.subject_id.is_public() && input.relation != "viewer" {
+            return Err(workspace_invalid("Public link access is read-only"));
         }
         if !can_manage_relations(
             self.state,
@@ -6497,10 +6503,93 @@ mod tests {
             .set_relation(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
             .await
             .unwrap();
+        // FR-AUTH-005: a public editor grant is capped at read, including
+        // every write path that uses the shared access model.
         assert_eq!(
             document_access(&state, &anonymous, &page).await.unwrap(),
-            AccessLevel::Write
+            AccessLevel::Read
         );
+        assert!(matches!(
+            update_document_properties_service(
+                &state,
+                &anonymous,
+                page.id,
+                json!({ "title": "Hacked" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            restore_document_service(&state, &anonymous, page.id).await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &anonymous,
+                json!({ "content_type": "page", "folder": PUBLIC_FOLDER })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // FR-GRAPHQL-006: public links cannot be granted write access.
+        grant_admin_relations(&state).await;
+        let admin = admin_principal(UserId::new());
+        let backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &admin,
+        };
+        assert!(matches!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::public(),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(PUBLIC_FOLDER),
+                    relation: "editor".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+        assert!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::public(),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(PUBLIC_FOLDER),
+                    relation: "viewer".to_string(),
+                })
+                .await
+                .is_ok()
+        );
+
+        // A legacy public owner tuple cannot let an anonymous principal
+        // manage sharing.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::public(),
+                "document",
+                &page.id.to_string(),
+                "owner",
+            )
+            .await
+            .unwrap();
+        let anonymous_backend = ServerWorkspaceBackend {
+            state: &state,
+            principal: &anonymous,
+        };
+        assert!(matches!(
+            anonymous_backend
+                .delete_relation(DeleteRelationInput {
+                    subject_id: SubjectId::user(UserId::new()),
+                    object_type: "document".to_string(),
+                    object_id: ObjectId::document(page.id),
+                })
+                .await,
+            Err(WorkspaceError::Unauthorized)
+        ));
     }
 
     // Requirement: trashed documents can still be fetched and read, so a stale
@@ -7901,7 +7990,8 @@ mod tests {
             json!("Forbidden")
         );
 
-        // Even an editor grant cannot be used without an authenticated actor.
+        // FR-AUTH-005: even an editor grant is capped at read for a public
+        // principal, so the write is rejected as forbidden.
         server
             .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
             .await;
@@ -7911,7 +8001,7 @@ mod tests {
         send_binary_frame(&mut socket, page.id, &[3, 4]).await;
         assert_eq!(
             expect_error(&mut socket).await["message"],
-            json!("Authentication required")
+            json!("Forbidden")
         );
         assert_eq!(
             server.snapshot_section(page.id, "title").await,

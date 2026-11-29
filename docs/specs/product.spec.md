@@ -87,7 +87,8 @@ members or public links.
   after expiry or invalidation; deleting a user shall invalidate that user's
   sessions.
 - **FR-AUTH-005** An unauthenticated public-link principal shall read only
-  documents with a public grant and shall never write.
+  documents with a public grant and shall never write, even when a public
+  `editor` grant exists.
 - **FR-AUTH-006** The server shall enforce authorization on every request; the
   client-side gate is an affordance, not the authorization decision.
 
@@ -268,9 +269,6 @@ The following behavior does not yet satisfy the requirement above. Treat the
 requirement as authoritative and fix the code, not the requirement. Add a
 regression test with the requirement ID when fixing.
 
-- `FR-AUTH-005`, `FR-DOC-004` — a public `editor` grant is accepted, and
-  `updateDocumentProperties`/`restoreDocument` do not require an authenticated
-  actor. WebSocket writes are gated, but these GraphQL mutations are not.
 - `FR-AUTH-002` — a bcrypt failure path can panic while including the plaintext
   password; hashing also runs synchronously inside async handlers.
 - `FR-WORKSPACE-003` — demo-workspace seeding is best effort. Setup returns

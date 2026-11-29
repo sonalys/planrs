@@ -58,11 +58,7 @@ export const ShowsAccessOptions: Story = {
       within(publicSelect)
         .getAllByRole('option')
         .map((option) => option.textContent?.trim()),
-    ).toEqual([
-      'Restricted',
-      'Anyone with link can view',
-      'Anyone with link can edit',
-    ])
+    ).toEqual(['Restricted', 'Anyone with link can view'])
     await expect(
       within(bobSelect)
         .getAllByRole('option')

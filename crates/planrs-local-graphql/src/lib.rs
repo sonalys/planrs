@@ -319,6 +319,9 @@ impl LocalDatabase {
         if !matches!(relation, "" | "viewer" | "editor" | "owner") {
             return Err("Invalid relation".to_string());
         }
+        if subject_id == "*" && !matches!(relation, "" | "viewer") {
+            return Err("Public link access is read-only".to_string());
+        }
         if relation == "owner" && object_type != "document" {
             return Err("Only documents have owners".to_string());
         }
@@ -376,7 +379,25 @@ impl LocalDatabase {
         self.glue
             .execute("DELETE FROM relations")
             .map_err(|error| error.to_string())?;
-        self.upsert_relations(relations)
+        for relation in relations {
+            // A server snapshot may still contain a legacy public editor
+            // grant. Import it as viewer instead of failing the whole sync;
+            // the access model would cap it at read anyway.
+            let relation_value = if relation.subject_id == "*"
+                && !matches!(relation.relation.as_str(), "" | "viewer")
+            {
+                "viewer"
+            } else {
+                relation.relation.as_str()
+            };
+            self.set_relation(
+                &relation.subject_id,
+                &relation.object_type,
+                &relation.object_id,
+                relation_value,
+            )?;
+        }
+        Ok(())
     }
 
     fn select_rows(&mut self, sql: &str) -> Result<Vec<Vec<Value>>, String> {
@@ -904,5 +925,45 @@ mod tests {
             None,
         );
         assert!(pages.contains("doc-a"), "{pages}");
+    }
+
+    // FR-GRAPHQL-006
+    #[test]
+    fn public_link_grants_are_read_only() {
+        let reset = execute("mutation { reset }", "", None);
+        assert!(reset.contains("\"reset\":true"), "{reset}");
+
+        let editor = execute(
+            "mutation { setRelation(subjectId: \"*\", objectType: \"document\", objectId: \"doc-a\", relation: \"editor\") }",
+            "",
+            None,
+        );
+        assert!(
+            editor.contains("Public link access is read-only"),
+            "{editor}"
+        );
+
+        let viewer = execute(
+            "mutation { setRelation(subjectId: \"*\", objectType: \"document\", objectId: \"doc-a\", relation: \"viewer\") }",
+            "",
+            None,
+        );
+        assert!(viewer.contains("\"setRelation\":true"), "{viewer}");
+
+        // Snapshot imports keep working when the server still has a legacy
+        // public editor grant; it is stored as a read-only viewer grant.
+        let replace = execute(
+            "mutation { replaceRelations(relations: [{subjectId: \"*\", objectType: \"document\", objectId: \"doc-a\", relation: \"editor\"}]) }",
+            "",
+            None,
+        );
+        assert!(replace.contains("\"replaceRelations\":true"), "{replace}");
+        let stored = execute(
+            "{ relations(objectId: \"doc-a\") { subjectId relation } }",
+            "",
+            None,
+        );
+        assert!(!stored.contains("\"relation\":\"editor\""), "{stored}");
+        assert!(stored.contains("\"relation\":\"viewer\""), "{stored}");
     }
 }

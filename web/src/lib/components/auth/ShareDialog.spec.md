@@ -1,6 +1,6 @@
 # Sharing Specification
 
-Status: implemented (2026-11-28)
+Status: implemented (2026-11-29)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -90,6 +90,9 @@ Server enforcement lives in `src/controller/relations.spec.md`.
   dialog open and display the server error.
 - **FR-SHARE-038** The system shall treat an empty relation as a delete and
   `viewer`/`editor` as a set.
+- **FR-SHARE-039** General link access shall offer only restricted and viewer
+  options, and shall display an existing public `editor` grant as viewer
+  because public links are read-only.
 
 ### Member directory
 
@@ -133,6 +136,9 @@ Server enforcement lives in `src/controller/relations.spec.md`.
 
 - `ShareDialog.test.ts` covers folder labels, owner display, inherited rows,
   direct-grant precedence, member search, errors, and save/close behavior.
+- `ShareOptions.test.ts` covers the general link options, including the
+  absence of a public editor option and the viewer fallback for an existing
+  public editor grant.
 - `workspaceSocket.test.ts` covers the single-request folder-chain read, cached
   fallback, batched saves, and offline queueing.
 - `src/controller/router.rs` tests cover graph-level authorization, batched

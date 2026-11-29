@@ -202,6 +202,36 @@ describe('resolved folder tree visibility', () => {
     expect(resolveFolderTree(TREE, readable).resolvedPageIds).toEqual([])
   })
 
+  // FR-AUTH-005
+  it('never grants write to public link visitors', async () => {
+    await initWasm()
+    const relations: AccessRelation[] = [
+      {
+        subject_id: '*',
+        object_type: 'document',
+        object_id: PUBLIC_PAGE,
+        relation: 'editor',
+      },
+      {
+        subject_id: '*',
+        object_type: 'folder',
+        object_id: folderKey(PUBLIC_FOLDER),
+        relation: 'editor',
+      },
+    ]
+    const meta = documentMeta(
+      PUBLIC_PAGE,
+      page(PUBLIC_PAGE, 'Public page', PUBLIC_FOLDER).properties,
+    )
+    const control = createDocumentAccessControl('public', relations, [meta])
+    expect(control).not.toBeNull()
+    expect(control?.canReadDocument(JSON.stringify(meta))).toBe(true)
+    expect(control?.canWriteDocument(JSON.stringify(meta))).toBe(false)
+    expect(control?.canWriteDocumentById(PUBLIC_PAGE)).toBe(false)
+    expect(control?.canWriteFolder(PUBLIC_FOLDER)).toBe(false)
+    expect(control?.canCreateFolder(PUBLIC_FOLDER)).toBe(false)
+  })
+
   it('allows folder editors to create pages in that folder and below', async () => {
     await initWasm()
     const control = createDocumentAccessControl('member', RELATIONS, [])

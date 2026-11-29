@@ -1,6 +1,6 @@
 # GraphQL Relation Specification
 
-Status: implemented (2026-11-28)
+Status: implemented (2026-11-29)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
@@ -27,6 +27,8 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
   owner relation; they transfer ownership instead.
 - **FR-GRAPHQL-005** Folder keys shall be UUID paths; legacy or malformed keys
   shall be rejected for relation mutations and folder-chain reads.
+- **FR-GRAPHQL-006** A relation mutation shall reject any public link grant
+  other than `viewer`, so public visitors can never receive write access.
 
 ## Queries
 
@@ -97,8 +99,8 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
 ## Acceptance criteria
 
 - `src/controller/router.rs` tests cover folder-chain authorization, malformed
-  keys, batched relation changes, owner protection, and GraphQL relation
-  queries.
+  keys, batched relation changes, owner protection, public link grant
+  validation, and GraphQL relation queries.
 - `src/adapters/postgres.rs` implements the single-query folder-chain read.
 - `crates/planrs-local-graphql/src/lib.rs` mirrors `folderRelations` for the
   offline transport.

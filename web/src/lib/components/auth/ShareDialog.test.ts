@@ -9,8 +9,8 @@ import { folderKey, userId } from '@/lib/models/ids'
  * public and person-level grants:
  * - Owner: the document author always keeps write access and can transfer
  *   ownership to another member; a document always keeps an owner.
- * - General access: Restricted, anyone with the link can view, or anyone with
- *   the link can edit.
+ * - General access: Restricted or anyone with the link can view; public links
+ *   are read-only.
  * - Role access: list only roles that already have a grant, each editable or
  *   removable; add a role the same way as a person. Admins are ordinary roles
  *   here, not a hardcoded override.
