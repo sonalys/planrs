@@ -186,6 +186,15 @@ members or public links.
   subscriptions.
 - **FR-COLLAB-006** Presence and awareness shall be relayed to subscribers,
   including read-only subscribers, and shall never grant write access.
+- **FR-COLLAB-007** A `document` subscription event shall carry the actor and
+  server timestamp of the persisted update it announces.
+- **FR-COLLAB-008** While a `document` subscription is active, the client shall
+  update the page's last editor and last edit time from each event instead of
+  requesting document activity after every update.
+- **FR-COLLAB-009** The client shall request document activity when a page
+  opens and again after the subscription reconnects or reports a resync.
+- **FR-COLLAB-010** The client shall request document history only while the
+  history view is open.
 
 ## Offline and synchronization
 
@@ -247,7 +256,7 @@ evidence is concentrated in these suites:
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
-| Collaboration and sync | Router WebSocket tests; [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
+| Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

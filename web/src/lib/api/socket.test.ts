@@ -312,6 +312,58 @@ describe('document sockets', () => {
     )
   })
 
+  it('passes subscription event actor and timestamp to document updates', async () => {
+    // FR-COLLAB-007
+    const target = documentId('0190a000-0000-7000-8000-000000000209')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    const events: Array<{ actor_id?: string; created_at?: string } | null> = []
+    let initialized = 0
+    open(
+      new DocumentSocket(target, { kind: 'document' }, {
+        canWrite: () => true,
+        onInitial() {
+          initialized += 1
+        },
+        onUpdate(_update, event) {
+          events.push(event)
+        },
+      }),
+    )
+
+    const transport = await openedSocket()
+    expect(await subscriptions(transport)).toEqual([
+      {
+        type: 'subscribe',
+        document_id: target,
+        mode: { kind: 'document' },
+      },
+    ])
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: target,
+      scope: 'document',
+      last_event_id: 0,
+    })
+    transport.receiveBinary(binaryFrame(target, rename.initial))
+    await vi.waitFor(() => expect(initialized).toBe(1))
+    const actorId = '0190a000-0000-7000-8000-0000000002aa'
+    transport.receiveJSON({
+      type: 'document_event',
+      document_id: target,
+      id: 7,
+      actor_id: actorId,
+      created_at: '2026-11-29T10:00:00+00:00',
+      resync: false,
+    })
+    transport.receiveBinary(binaryFrame(target, rename.renamed))
+
+    await vi.waitFor(() => expect(events).toHaveLength(1))
+    expect(events[0]).toMatchObject({
+      actor_id: actorId,
+      created_at: '2026-11-29T10:00:00+00:00',
+    })
+  })
+
   it('sends folder rename updates as binary index document updates', async () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000206')
     const rename = await indexStateWithFolder('Projects', 'Programs')
