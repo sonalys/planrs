@@ -337,7 +337,6 @@
   import {
     isSameInsertion,
     moveItemByOffset,
-    moveItemToIndex,
     reorderItems,
   } from './lib/drag/reorder'
   import {
@@ -353,6 +352,13 @@
     type ChecklistEntryEditor,
     type ChecklistItemState,
   } from './lib/models/checklist'
+  import {
+    checklistIndent,
+    checklistSubtreeEnd,
+    indentChecklistEntries,
+    moveChecklistSubtree,
+    normalizeChecklistIndents,
+  } from './lib/models/checklistIndent'
   import {
     DocumentSocket,
     markTransportOffline,
@@ -837,6 +843,10 @@
   // command back. Typing or choosing another command clears it.
   let pendingSectionCommandUndo: (() => void) | null = null
   let pendingChecklistPasteUndo: (() => void) | null = null
+  // Indenting happens outside the label editor, so the next history shortcut
+  // in that editor must reach the page history instead of the editor's own
+  // text undo stack. Typing clears it.
+  let pendingChecklistIndentHistory = false
   /** Page-level history for opaque block and checklist operations. */
   interface PageHistoryEntry {
     undo: () => Promise<void> | void
@@ -849,6 +859,7 @@
     if (replayingPageHistory) return
     pageHistory = [...pageHistory.slice(-99), entry]
     pageRedoHistory = []
+    pendingChecklistIndentHistory = false
   }
 
   /**
@@ -1296,6 +1307,7 @@
       return {
         key,
         index,
+        indent: checklistIndent(annotation),
         targetId: annotation.$ref,
         mapping,
         values,
@@ -1321,6 +1333,7 @@
       return {
         key: `linked:${index}:${annotation.$ref}`,
         index,
+        indent: checklistIndent(annotation),
         targetId: annotation.$ref,
         mapping,
         values,
@@ -1389,6 +1402,7 @@
         return {
           key: `block:${sectionId}:${index}:${annotation.$ref}`,
           index,
+          indent: checklistIndent(annotation),
           targetId: annotation.$ref,
           mapping,
           values,
@@ -1485,14 +1499,18 @@
     sectionId: string | undefined,
     next: ReferenceAnnotation[],
   ): Promise<boolean> {
+    // Every write to a checklist array goes through here or through the
+    // paste/draft paths, so normalize once to keep removed parents from
+    // leaving orphaned indents.
+    const normalized = normalizeChecklistIndents(next)
     if (sectionId && blockChecklistForSection(sectionId)) {
-      return updateBlockChecklistArray(sectionId, () => next)
+      return updateBlockChecklistArray(sectionId, () => normalized)
     }
     if (checklistSourceId) {
-      await updateLinkedChecklistArray(next)
+      await updateLinkedChecklistArray(normalized)
       return true
     }
-    applySectionValues([['checklist', next]])
+    applySectionValues([['checklist', normalized]])
     return true
   }
 
@@ -5105,7 +5123,7 @@
     item: ChecklistItemState,
     sectionId: string,
   ): void {
-    beginChecklistDraft(item.targetId, sectionId)
+    beginChecklistDraft(item.targetId, sectionId, item.indent)
   }
 
   async function createPastedChecklistEntries(
@@ -5117,6 +5135,8 @@
       const rich = entry.html.trim() !== '' ? entry.html : entry.text
       const plain = richTextToPlainText(rich)
       if (plain.trim() === '') continue
+      const indent = entry.indent ?? 0
+      const indentFields = indent > 0 ? { indent } : {}
       const referenceId = entry.reference
         ? tryDocumentId(entry.reference.$ref)
         : null
@@ -5127,10 +5147,14 @@
             label: entry.reference.label,
             done: entry.reference.done,
           },
+          ...indentFields,
         })
         continue
       }
-      created.push(await createChecklistDocument(plain, false, parentId, rich))
+      created.push({
+        ...(await createChecklistDocument(plain, false, parentId, rich)),
+        ...indentFields,
+      })
     }
     return created
   }
@@ -5159,9 +5183,8 @@
       content_type: PAGE_CONTENT_TYPE,
       ...(parentId ? { parent: parentId } : {}),
     })
-    const annotations = await createPastedChecklistEntries(
-      entries,
-      document.id,
+    const annotations = normalizeChecklistIndents(
+      await createPastedChecklistEntries(entries, document.id),
     )
     if (annotations.length === 0) {
       await workspace.deleteDocument(document.id).catch(() => undefined)
@@ -5379,10 +5402,12 @@
       }
       if (undone || !sameChecklist()) return []
       await updateEntries((current) =>
-        insertChecklistEntriesAfter(
-          current,
-          'afterItem' in target ? target.afterItem : null,
-          created,
+        normalizeChecklistIndents(
+          insertChecklistEntriesAfter(
+            current,
+            'afterItem' in target ? target.afterItem : null,
+            created,
+          ),
         ),
       )
       return created
@@ -5441,6 +5466,7 @@
   function beginChecklistDraft(
     afterTargetId: DocumentId | null,
     sectionId: string,
+    indent = 0,
   ): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
@@ -5460,6 +5486,7 @@
       label: '',
       creating: false,
       afterTargetId,
+      indent,
       sectionId,
     }
   }
@@ -5470,7 +5497,11 @@
     const label = isRichTextEmpty(html) ? '' : html
     const plain = richTextToPlainText(label)
     if (plain.trim() === '') {
-      checklistDraft = null
+      // A blur can fire while the draft row is being mounted or moved during a
+      // render. Defer the clear so it does not mutate state in that phase.
+      queueMicrotask(() => {
+        if (checklistDraft === draft) checklistDraft = null
+      })
       return
     }
     draft.creating = true
@@ -5488,18 +5519,24 @@
             )
           : -1
         annotations.splice(
-          index >= 0 ? index + 1 : annotations.length,
+          index >= 0 ? checklistSubtreeEnd(annotations, index) : annotations.length,
           0,
-          reference,
+          { ...reference, indent: draft.indent },
         )
-        await updateLinkedChecklistArray(annotations)
+        await updateLinkedChecklistArray(
+          normalizeChecklistIndents(annotations),
+        )
       } else {
         const items = checklistRefs.map((item) => item.annotation)
         const index = draft.afterTargetId
           ? items.findIndex((item) => item.$ref === draft.afterTargetId)
           : -1
-        items.splice(index >= 0 ? index + 1 : items.length, 0, reference)
-        applySectionValues([['checklist', items]])
+        items.splice(
+          index >= 0 ? checklistSubtreeEnd(items, index) : items.length,
+          0,
+          { ...reference, indent: draft.indent },
+        )
+        applySectionValues([['checklist', normalizeChecklistIndents(items)]])
       }
       if (checklistDraft === draft) checklistDraft = null
     } catch (error) {
@@ -7460,14 +7497,16 @@
         (annotation, index) => `linked:${index}:${annotation.$ref}` === sourceKey,
       )
       const moved = linkedChecklistAnnotations[sourceIndex]
-      const items = moveItemToIndex(
+      const items = moveChecklistSubtree(
         linkedChecklistAnnotations,
         sourceIndex,
         insertIndex,
       )
       if (!items || moved === undefined) return
       void updateLinkedChecklistArray(items)
-      const newIndex = items.indexOf(moved)
+      const newIndex = items.findIndex(
+        (annotation) => annotation.$ref === moved.$ref,
+      )
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
           targetId: moved.$ref,
@@ -7480,19 +7519,52 @@
       (item) => item.key === sourceKey,
     )
     const moved = checklistRefs[sourceIndex]?.annotation
-    const items = moveItemToIndex(
+    const items = moveChecklistSubtree(
       checklistRefs.map((item) => item.annotation),
       sourceIndex,
       insertIndex,
     )
     if (!items || moved === undefined) return
     applySectionValues([['checklist', items]])
-    const newIndex = items.indexOf(moved)
+    const newIndex = items.findIndex(
+      (annotation) => annotation.$ref === moved.$ref,
+    )
     if (newIndex >= 0) {
       pendingChecklistReorderFocus = {
         targetId: moved.$ref,
         key: referenceKey('checklist', newIndex, moved),
       }
+    }
+  }
+
+  async function indentChecklistItem(
+    item: ChecklistItemState,
+    direction: -1 | 1,
+    sectionId?: string,
+  ): Promise<void> {
+    if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
+    if (!requireOnline('Indenting a checklist item')) return
+    const current = checklistListFor(sectionId)
+    const index =
+      current[item.index]?.$ref === item.targetId
+        ? item.index
+        : current.findIndex((annotation) => annotation.$ref === item.targetId)
+    const next = indentChecklistEntries(current, index, direction)
+    if (!next) return
+    if (!await setChecklistList(sectionId, next)) return
+    if (!replayingPageHistory) {
+      pushPageHistory({
+        undo: async () => {
+          await setChecklistList(sectionId, current)
+        },
+        redo: async () => {
+          await setChecklistList(sectionId, next)
+        },
+      })
+      pendingChecklistIndentHistory = true
     }
   }
 
@@ -13841,10 +13913,34 @@
     // Typing is a newer edit than a section command or a checklist paste.
     pendingSectionCommandUndo = null
     pendingChecklistPasteUndo = null
+    pendingChecklistIndentHistory = false
   }}
   onpastecapture={() => { pendingChecklistPasteUndo = null }}
   onkeydowncapture={(event) => {
-    if (!pendingChecklistPasteUndo || event.defaultPrevented) return
+    if (event.defaultPrevented) return
+    if (pendingChecklistIndentHistory) {
+      const target = event.target
+      const insideLabel =
+        target instanceof Element &&
+        target.closest('.checklist .rich-text-content') !== null
+      const key = event.key.toLowerCase()
+      const undo =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        key === 'z'
+      const redo =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        (key === 'y' || (key === 'z' && event.shiftKey))
+      if (insideLabel && (undo || redo)) {
+        event.preventDefault()
+        event.stopPropagation()
+        void stepPageHistory(undo ? 'undo' : 'redo')
+        return
+      }
+    }
+    if (!pendingChecklistPasteUndo) return
     const undoShortcut = (event.metaKey || event.ctrlKey) && !event.altKey &&
       !event.shiftKey && event.key.toLowerCase() === 'z'
     const target = event.target
@@ -14341,6 +14437,8 @@
               {checklistDragSection}
               {checklistItemCanWrite}
               checklistPasteEntries={pasteChecklistEntries}
+              checklistIndent={(item, direction, sectionId) =>
+                void indentChecklistItem(item, direction, sectionId)}
               checklistPasteSection={pasteChecklistSection}
               {checklistSourceCanWrite}
               {collaborationFor}

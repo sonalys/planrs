@@ -1,0 +1,142 @@
+import type { ReferenceAnnotation } from './types'
+
+/**
+ * Maximum visual nesting depth for one checklist row. The data model stores a
+ * flat annotation array with a per-entry indent, so a cap keeps the page
+ * readable and the drag/drop targets predictable.
+ */
+export const MAX_CHECKLIST_INDENT = 3
+
+/** Read the stored indent, treating missing or invalid values as top level. */
+export function checklistIndent(value: ReferenceAnnotation): number {
+  return typeof value.indent === 'number' &&
+    Number.isInteger(value.indent) &&
+    value.indent > 0
+    ? Math.min(value.indent, MAX_CHECKLIST_INDENT)
+    : 0
+}
+
+/** Set or clear the indent without mutating the annotation. */
+export function withChecklistIndent(
+  value: ReferenceAnnotation,
+  indent: number,
+): ReferenceAnnotation {
+  if (indent <= 0) {
+    const { indent: _indent, ...rest } = value
+    return rest
+  }
+  return { ...value, indent: Math.min(indent, MAX_CHECKLIST_INDENT) }
+}
+
+/**
+ * Clamp every entry to at most one level deeper than the entry before it. A
+ * pasted or concurrently edited list can otherwise jump two levels and render
+ * a row under a parent that does not exist.
+ */
+export function normalizeChecklistIndents(
+  list: readonly ReferenceAnnotation[],
+): ReferenceAnnotation[] {
+  let previous = -1
+  return list.map((entry, index) => {
+    const max = index === 0 ? 0 : Math.min(previous + 1, MAX_CHECKLIST_INDENT)
+    const indent = Math.min(checklistIndent(entry), max)
+    previous = indent
+    return withChecklistIndent(entry, indent)
+  })
+}
+
+/** End index (exclusive) of the entry and every row indented beneath it. */
+export function checklistSubtreeEnd(
+  list: readonly ReferenceAnnotation[],
+  index: number,
+): number {
+  const entry = index >= 0 && index < list.length ? list[index] : undefined
+  const base = entry ? checklistIndent(entry) : 0
+  let end = index + 1
+  while (end < list.length) {
+    const next = list[end]
+    if (!next || checklistIndent(next) <= base) break
+    end += 1
+  }
+  return Math.min(end, list.length)
+}
+
+/**
+ * Indent or outdent one entry and its descendants. Returns null when the move
+ * is not allowed (first row, already at the maximum, or already top level).
+ */
+export function indentChecklistEntries(
+  list: readonly ReferenceAnnotation[],
+  index: number,
+  direction: -1 | 1,
+): ReferenceAnnotation[] | null {
+  if (index < 0 || index >= list.length) return null
+  const entry = list[index]
+  if (!entry) return null
+  const current = checklistIndent(entry)
+  if (direction > 0) {
+    if (index === 0) return null
+    const previousEntry = list[index - 1]
+    if (!previousEntry) return null
+    const previous = checklistIndent(previousEntry)
+    if (current >= Math.min(previous + 1, MAX_CHECKLIST_INDENT)) return null
+  } else if (current === 0) {
+    return null
+  }
+  const end = checklistSubtreeEnd(list, index)
+  if (direction > 0) {
+    const deepest = Math.max(
+      ...list.slice(index, end).map((entry) => checklistIndent(entry)),
+    )
+    if (deepest >= MAX_CHECKLIST_INDENT) return null
+  }
+  const delta = direction > 0 ? 1 : -1
+  return list.map((entry, entryIndex) =>
+    entryIndex >= index && entryIndex < end
+      ? withChecklistIndent(entry, checklistIndent(entry) + delta)
+      : entry,
+  )
+}
+
+/**
+ * Move an entry with its indented descendants. The destination indent is
+ * clamped to the row before it, and the whole list is normalized so a drop
+ * never creates a level that has no parent.
+ */
+export function moveChecklistSubtree(
+  list: readonly ReferenceAnnotation[],
+  sourceIndex: number,
+  insertIndex: number,
+): ReferenceAnnotation[] | null {
+  if (
+    sourceIndex < 0 ||
+    sourceIndex >= list.length ||
+    insertIndex < 0 ||
+    insertIndex > list.length
+  ) {
+    return null
+  }
+  const end = checklistSubtreeEnd(list, sourceIndex)
+  if (insertIndex > sourceIndex && insertIndex < end) return null
+  if (insertIndex === sourceIndex || insertIndex === end) return null
+  const subtree = list.slice(sourceIndex, end)
+  const rest = [...list.slice(0, sourceIndex), ...list.slice(end)]
+  const at = insertIndex > end ? insertIndex - (end - sourceIndex) : insertIndex
+  const next = [...rest.slice(0, at), ...subtree, ...rest.slice(at)]
+  const previous = at === 0 ? undefined : next[at - 1]
+  const allowed = previous
+    ? Math.min(checklistIndent(previous) + 1, MAX_CHECKLIST_INDENT)
+    : 0
+  const root = subtree[0]
+  if (!root) return null
+  const rootIndent = checklistIndent(root)
+  const delta = rootIndent - allowed
+  const shifted = delta > 0
+    ? next.map((entry, entryIndex) =>
+        entryIndex >= at && entryIndex < at + subtree.length
+          ? withChecklistIndent(entry, checklistIndent(entry) - delta)
+          : entry,
+      )
+    : next
+  return normalizeChecklistIndents(shifted)
+}

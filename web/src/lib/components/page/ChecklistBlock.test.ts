@@ -30,6 +30,7 @@ function item(overrides: Partial<ChecklistItemState> = {}): ChecklistItemState {
   return {
     key: `checklist:${targetId}`,
     index: 0,
+    indent: 0,
     targetId,
     mapping: { label: 'label', done: 'done' },
     labelIsProperty: false,
@@ -54,6 +55,7 @@ function setup(
 ) {
   const items = options.items ?? [item()]
   const onToggle = vi.fn()
+  const onIndent = vi.fn()
   const onSaveLabel = vi.fn()
   const onEdit = vi.fn()
   const onRemove = vi.fn()
@@ -90,6 +92,7 @@ function setup(
     openUser: vi.fn(),
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle,
+    onIndent,
     onSaveLabel,
     onEdit,
     onRemove,
@@ -113,6 +116,7 @@ function setup(
     items,
     rerender: result.rerender,
     onToggle,
+    onIndent,
     onSaveLabel,
     onEdit,
     onRemove,
@@ -195,6 +199,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: items[0].targetId,
         sectionId: 'checklist',
       },
@@ -209,6 +214,34 @@ describe('ChecklistBlock', () => {
     expect(children[2]).not.toHaveClass('checklist-draft')
   })
 
+  it('places the draft after the anchor subtree', () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const child = item({ loaded: true, label: 'Child task', indent: 1 })
+    const third = item({ loaded: true, label: 'Third task' })
+    setup({
+      items: [first, child, third],
+      draft: {
+        key: 'draft:child',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: first.targetId,
+        sectionId: 'checklist',
+      },
+    })
+
+    const list = document.querySelector('.checklist-list')
+    const rows = [...(list?.children ?? [])].filter(
+      (childElement) =>
+        childElement.classList.contains('check-row') ||
+        childElement.classList.contains('checklist-draft'),
+    )
+    expect(rows[0]).not.toHaveClass('checklist-draft')
+    expect(rows[1]).not.toHaveClass('checklist-draft')
+    expect(rows[2]).toHaveClass('checklist-draft')
+    expect(rows[3]).not.toHaveClass('checklist-draft')
+  })
+
   it('places an unanchored draft at the end of the checklist', () => {
     const items = [
       item({ loaded: true, label: 'First task' }),
@@ -220,6 +253,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:end',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: null,
         sectionId: 'checklist',
       },
@@ -234,7 +268,7 @@ describe('ChecklistBlock', () => {
 
   it('keeps mounted label editors when another entry is added or removed', async () => {
     const first = item({ loaded: true, label: 'First task' })
-    const second = item({ loaded: true, label: 'Second task' })
+    const second = item({ loaded: true, label: 'Second task', index: 1 })
     const { rerender } = setup({ items: [first, second] })
     await vi.waitFor(() => {
       expect(
@@ -282,6 +316,67 @@ describe('ChecklistBlock', () => {
         screen.getByRole('textbox', { name: 'Checklist item' }),
       ).toBeInTheDocument()
     })
+  })
+
+  // FR-CHECK-017
+  it('indents the focused row with Tab', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const second = item({ loaded: true, label: 'Second task', index: 1 })
+    const { onIndent } = setup({ items: [first, second] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const secondLabel = document.querySelectorAll(
+      '.check-row .rich-text-content',
+    )[1]
+    if (!(secondLabel instanceof HTMLElement)) {
+      throw new Error('second label missing')
+    }
+    await fireEvent.keyDown(secondLabel, { key: 'Tab' })
+    expect(onIndent).toHaveBeenCalledWith(second, 1)
+  })
+
+  it('outdents the focused row with Shift+Tab', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const indented = item({
+      loaded: true,
+      label: 'Indented task',
+      index: 1,
+      indent: 1,
+    })
+    const { onIndent } = setup({ items: [first, indented] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const indentedLabel = document.querySelectorAll(
+      '.check-row .rich-text-content',
+    )[1]
+    if (!(indentedLabel instanceof HTMLElement)) {
+      throw new Error('indented label missing')
+    }
+    await fireEvent.keyDown(indentedLabel, {
+      key: 'Tab',
+      shiftKey: true,
+    })
+    expect(onIndent).toHaveBeenCalledWith(indented, -1)
+  })
+
+  // FR-CHECK-017
+  it('renders the stored indent on the native task item', () => {
+    setup({
+      items: [
+        item({ loaded: true, label: 'Top level' }),
+        item({ loaded: true, label: 'Child', indent: 2 }),
+      ],
+    })
+
+    const rows = document.querySelectorAll('.check-row')
+    expect(rows[0]).toHaveAttribute('data-indent', '0')
+    expect(rows[1]).toHaveAttribute('data-indent', '2')
   })
 
   // FR-LOADING-001
@@ -369,6 +464,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: null,
         sectionId: 'section-one',
       },
@@ -391,6 +487,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: items[0]?.targetId ?? null,
         sectionId: 'section-one',
       },
@@ -415,6 +512,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: items[0]?.targetId ?? null,
         sectionId: 'section-one',
       },

@@ -215,6 +215,7 @@ impl<'de> Deserialize<'de> for SectionType {
 }
 
 fn is_reference_annotation(value: &Value) -> bool {
+    const MAX_INDENT: u64 = 8;
     let Some(annotation) = value.as_object() else {
         return false;
     };
@@ -224,10 +225,42 @@ fn is_reference_annotation(value: &Value) -> bool {
     if reference.trim().is_empty() {
         return false;
     }
-    if annotation.len() == 1 {
+    let allowed = [
+        "$ref",
+        "section",
+        "sections",
+        "property",
+        "properties",
+        "indent",
+    ];
+    if annotation
+        .keys()
+        .any(|key| !allowed.contains(&key.as_str()))
+    {
+        return false;
+    }
+    if let Some(indent) = annotation.get("indent") {
+        let Some(indent) = indent.as_u64() else {
+            return false;
+        };
+        if indent > MAX_INDENT {
+            return false;
+        }
+        if annotation.contains_key("section")
+            || annotation.contains_key("sections")
+            || annotation.contains_key("property")
+        {
+            return false;
+        }
+    }
+    let mapping: Vec<&String> = annotation
+        .keys()
+        .filter(|key| key.as_str() != "$ref" && key.as_str() != "indent")
+        .collect();
+    if mapping.is_empty() {
         return true;
     }
-    if annotation.len() != 2 {
+    if mapping.len() != 1 {
         return false;
     }
     if let Some(Value::String(section)) = annotation.get("section") {
@@ -267,6 +300,7 @@ fn is_view_reference_annotation(value: &Value) -> bool {
     is_reference_annotation(value)
         && value.get("section").is_none()
         && value.get("property").is_none()
+        && value.get("indent").is_none()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1018,7 +1052,8 @@ mod tests {
     //!   `date`, `datetime_tz`, and `view`; `null` is not a type. Dates use
     //!   `YYYY-MM-DD`, timezone-aware datetimes use RFC 3339.
     //! - References use `{"$ref":"<document-uuid>"}` with an optional
-    //!   `section`/`sections`; the latest state is always referenced. Arrays
+    //!   `section`/`sections`; the latest state is always referenced. A
+    //!   checklist annotation may also carry a small `indent` depth. Arrays
     //!   contain scalars or reference annotations, not nested objects/arrays.
     //!   Shape definitions are immutable.
     //! - A `view` section declares a content type and the child sections it
@@ -1290,6 +1325,25 @@ mod tests {
                 }),
             })
             .unwrap();
+        document
+            .set_section(&SetSection {
+                section: "related".into(),
+                value: serde_json::json!({
+                    "$ref": "document-uuid",
+                    "properties": {"label": "title", "done": "completed"},
+                    "indent": 2
+                }),
+            })
+            .unwrap();
+        document
+            .set_section(&SetSection {
+                section: "related".into(),
+                value: serde_json::json!({
+                    "$ref": "document-uuid",
+                    "indent": 0
+                }),
+            })
+            .unwrap();
 
         for value in [
             serde_json::json!({}),
@@ -1309,6 +1363,12 @@ mod tests {
             serde_json::json!({"$ref": "document-uuid", "object_id": "old-model"}),
             serde_json::json!({"$ref": "document-uuid", "version": 1}),
             serde_json::json!({"$ref": "document-uuid", "section": "name", "extra": true}),
+            serde_json::json!({"$ref": "document-uuid", "indent": -1}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 1.5}),
+            serde_json::json!({"$ref": "document-uuid", "indent": "2"}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 9}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 1, "section": "name"}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 1, "extra": true}),
         ] {
             let result = document.set_section(&SetSection {
                 section: "related".into(),

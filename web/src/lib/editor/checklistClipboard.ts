@@ -10,6 +10,8 @@ const CHECKLIST_CLIPBOARD_VERSION = 1
 export interface ChecklistClipboardEntry {
   html: string
   text: string
+  /** Nesting depth of the copied row in its checklist. */
+  indent?: number
   /** Existing item document copied or cut from a checklist block. */
   reference?: {
     $ref: string
@@ -74,6 +76,12 @@ export function parseChecklistClipboard(
       const html = typeof entry.html === 'string' ? entry.html : ''
       const text = typeof entry.text === 'string' ? entry.text : ''
       if (html === '' && text === '') continue
+      const indent =
+        typeof entry.indent === 'number' &&
+        Number.isInteger(entry.indent) &&
+        entry.indent >= 0
+          ? entry.indent
+          : undefined
       const reference = entry.reference
       const parsedReference =
         reference &&
@@ -90,6 +98,7 @@ export function parseChecklistClipboard(
       entries.push({
         html,
         text,
+        ...(indent !== undefined ? { indent } : {}),
         ...(parsedReference ? { reference: parsedReference } : {}),
       })
     }

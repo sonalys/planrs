@@ -22,6 +22,7 @@
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import { checklistListHTML } from '@/lib/editor/checklistList'
+  import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
   import ChecklistDraftContent from './ChecklistDraftContent.svelte'
   import ChecklistRowContent from './ChecklistRowContent.svelte'
@@ -63,6 +64,7 @@
       RichTextEditorProps['loadReferenceTarget']
     >
     onToggle: (item: ChecklistItemState) => void
+    onIndent: (item: ChecklistItemState, direction: -1 | 1) => void
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
@@ -113,6 +115,7 @@
     openUser,
     loadReferenceTarget,
     onToggle,
+    onIndent,
     onSaveLabel,
     onEdit,
     onRemove,
@@ -258,6 +261,7 @@
     li.tabIndex = -1
     li.dataset.checklistKey = item.key
     li.dataset.checklistTarget = item.targetId
+    li.dataset.indent = String(item.indent)
     if (writable) li.dataset.touchDrag = 'hold'
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
@@ -345,6 +349,7 @@
   function updateRowElement(li: HTMLLIElement, item: ChecklistItemState): void {
     const writable = itemEditable(item)
     li.dataset.checklistTarget = item.targetId
+    li.dataset.indent = String(item.indent)
     if (writable) li.dataset.touchDrag = 'hold'
     else delete li.dataset.touchDrag
     li.dataset.checked = String(item.done)
@@ -438,6 +443,7 @@
     li.setAttribute('role', 'listitem')
     li.dataset.checklistKey = draft.key
     li.dataset.focusKey = 'checklist:draft'
+    li.dataset.indent = String(draft.indent)
     const input = document.createElement('input')
     input.type = 'checkbox'
     input.disabled = true
@@ -463,12 +469,17 @@
     return li
   }
 
-  /** Insert the draft after the entry the "+" button was pressed on. */
+  /** Insert the draft after the entry and all of its indented descendants. */
   function draftAfterIndex(): number {
     if (!draft?.afterTargetId) return -1
-    return items.findIndex(
+    const anchor = items.findIndex(
       (item) => item.targetId === draft?.afterTargetId,
     )
+    if (anchor < 0) return -1
+    const base = items[anchor]?.indent ?? 0
+    let end = anchor + 1
+    while (end < items.length && (items[end]?.indent ?? 0) > base) end += 1
+    return end - 1
   }
 
   function renderSignature(): string {
@@ -721,6 +732,7 @@
         values.map(({ part, value }) => ({
           html: value.html,
           text: value.text,
+          ...(part.item ? { indent: part.item.indent } : {}),
           ...(part.item
             ? {
                 reference: {
@@ -778,6 +790,38 @@
         ? selection.anchorNode
         : selection?.anchorNode?.parentElement
     return Boolean(anchor?.closest('.rich-text-editor'))
+  }
+
+  function handleChecklistKeydown(event: KeyboardEvent): void {
+    if (
+      event.key !== 'Tab' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return
+    }
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const row = target.closest('.check-row')
+    if (!row || row.classList.contains('checklist-draft')) return
+    const key = row.getAttribute('data-checklist-key')
+    const item = key ? itemForKey(key) : null
+    if (!item || !itemEditable(item)) return
+    const direction: -1 | 1 = event.shiftKey ? -1 : 1
+    if (direction < 0) {
+      if (item.indent <= 0) return
+    } else {
+      const previous = items[item.index - 1]
+      const max = Math.min(
+        (previous?.indent ?? -1) + 1,
+        MAX_CHECKLIST_INDENT,
+      )
+      if (item.index === 0 || item.indent >= max) return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    onIndent(item, direction)
   }
 
   function preventUnlabelledInput(event: InputEvent): void {
@@ -882,6 +926,14 @@
       editorElement.focus({ preventScroll: true })
     }
   }
+
+  $effect(() => {
+    const element = checklistElement
+    if (!element) return
+    const handler = (event: KeyboardEvent) => handleChecklistKeydown(event)
+    element.addEventListener('keydown', handler, true)
+    return () => element.removeEventListener('keydown', handler, true)
+  })
 
   $effect.pre(() => {
     // Fill the shared editor config before rows mount and update it in place

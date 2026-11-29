@@ -68,6 +68,11 @@
       entries: ChecklistClipboardEntry[],
       sectionId?: string,
     ) => void
+    checklistIndent: (
+      item: ChecklistItemState,
+      direction: -1 | 1,
+      sectionId?: string,
+    ) => void
     checklistPasteSection: (
       sectionId: PageSectionKey,
       entries: ChecklistClipboardEntry[],
@@ -224,6 +229,7 @@
     checklistDragSection,
     checklistItemCanWrite,
     checklistPasteEntries,
+    checklistIndent,
     checklistPasteSection,
     checklistSourceCanWrite,
     collaborationFor,
@@ -907,6 +913,8 @@
           itemCanWrite={checklistItemCanWrite}
           onPasteEntries={(item, entries) =>
             checklistPasteEntries(item, entries, section.id)}
+          onIndent={(item, direction) =>
+            checklistIndent(item, direction, section.id)}
           collaborationFor={collaborationFor}
           remoteSelections={remoteSelections}
           linkOptions={linkOptions}

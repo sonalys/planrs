@@ -4096,6 +4096,30 @@ tr.property-editing td {
 
 /* Native Tiptap task item: the label cell owns the checkbox, the content cell
    hosts the reference-backed label editor and row actions. */
+/* Nesting is a flat row list with an indent depth; each level shifts the grid
+   and draws a guide without restructuring the native task list. */
+.check-row[data-indent='1'] {
+  margin-left: 20px;
+}
+
+.check-row[data-indent='2'] {
+  margin-left: 40px;
+}
+
+.check-row[data-indent='3'] {
+  margin-left: 60px;
+}
+
+.check-row[data-indent]:not([data-indent='0'])::before {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: -10px;
+  width: 1px;
+  background: var(--border);
+  content: '';
+}
+
 .check-row > label {
   display: flex;
   grid-column: 1;

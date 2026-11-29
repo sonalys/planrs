@@ -108,6 +108,7 @@
     checklistDragSection: null,
     checklistItemCanWrite: () => true,
     checklistPasteEntries: () => {},
+    checklistIndent: () => {},
     checklistPasteSection: (sectionId, entries) =>
       onPasteChecklistSection?.(sectionId, entries),
     checklistSourceCanWrite: () => true,

@@ -103,11 +103,22 @@ remain references.
   row actions shall mount inside each task item's content instead of the
   checklist hand-rendering the list rows.
 - **FR-CHECK-015** When a user starts a new checklist entry from an existing
-  entry, the system shall place the entry's editor directly after that entry,
-  and at the end of the checklist when it starts without an anchor.
+  entry, the system shall place the entry's editor after that entry and its
+  indented descendants, and at the end of the checklist when it starts without
+  an anchor.
 - **FR-CHECK-016** When another entry is added, removed, or reordered, the
   system shall keep the remaining entries' mounted label editors and their
   in-progress edits.
+
+### Indentation
+
+- **FR-CHECK-017** When a user presses Tab on a writable checklist row, the
+  system shall move that row and its indented descendants one level deeper
+  under the preceding row, up to three levels; Shift+Tab shall move them one
+  level out, and the depth shall persist with that checklist's entry order.
+- **FR-CHECK-018** When a user drags or moves a row with the keyboard, the
+  system shall move its indented descendants with it and shall clamp the moved
+  subtree so no row is deeper than the row before it plus one.
 
 ## Out of scope
 
@@ -161,7 +172,13 @@ remain references.
   Tiptap `taskList`, each row is a `taskItem`, and `data-checked` follows the
   item's done value.
 - `FR-CHECK-015` — `ChecklistBlock.test.ts` starts a draft after a middle
-  entry and asserts its row appears between the surrounding entries, and
-  starts one without an anchor and asserts it appears last.
+  entry and asserts its row appears between the surrounding entries, starts one
+  after an entry with an indented child and asserts it follows the whole
+  subtree, and starts one without an anchor and asserts it appears last.
 - `FR-CHECK-016` — `ChecklistBlock.test.ts` adds and removes an entry and
   asserts the other rows keep the same mounted label editors.
+- `FR-CHECK-017` — `ChecklistBlock.test.ts` dispatches Tab and Shift+Tab on a
+  focused label and asserts the indent direction handed to the page;
+  `checklistIndent.test.ts` covers the level cap and subtree shift.
+- `FR-CHECK-018` — `checklistIndent.test.ts` moves a subtree, clamps it to the
+  destination level, and rejects dropping a row inside its own descendants.

@@ -253,6 +253,7 @@ describe('PageSections flow run', () => {
     const item: ChecklistItemState = {
       key: 'checklist:0',
       index: 0,
+      indent: 0,
       targetId: documentId(referenceId),
       mapping: { label: 'title', done: 'done' },
       values: {},

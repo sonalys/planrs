@@ -4,6 +4,7 @@ import { Paragraph } from '@tiptap/extension-paragraph'
 import { Text } from '@tiptap/extension-text'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import type { ChecklistItemState } from '@/lib/models/checklist'
+import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
 
 /**
  * Task items in a checklist list carry the referenced document id and the row
@@ -26,6 +27,13 @@ const ChecklistTaskItem = TaskItem.extend({
         renderHTML: (attributes) =>
           attributes.ref
             ? { 'data-checklist-target': String(attributes.ref) }
+            : {},
+      },
+      indent: {
+        default: 0,
+        renderHTML: (attributes) =>
+          attributes.indent
+            ? { 'data-indent': String(attributes.indent) }
             : {},
       },
     }
@@ -52,6 +60,7 @@ function checklistListContent(
             checked: item.done,
             key: item.key,
             ref: item.targetId,
+            indent: Math.min(item.indent, MAX_CHECKLIST_INDENT),
           },
           content: [{ type: 'paragraph' }],
         })),

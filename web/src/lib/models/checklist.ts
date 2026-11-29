@@ -16,6 +16,8 @@ export interface ChecklistEntryMapping {
 export interface ChecklistItemState {
   key: string
   index: number
+  /** Visual nesting depth, 0 for a top-level row. */
+  indent: number
   targetId: DocumentId
   mapping: ChecklistEntryMapping
   values?: Record<string, unknown>
@@ -33,6 +35,8 @@ export interface ChecklistDraft {
   label: string
   creating: boolean
   afterTargetId: DocumentId | null
+  /** Indent the new entry inherits from the entry it follows. */
+  indent: number
   sectionId: string
 }
 
