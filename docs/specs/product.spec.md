@@ -163,6 +163,11 @@ members or public links.
   index, expressed as ordinary relations.
 - **FR-ACCESS-006** Access changes shall take effect on live subscriptions;
   writes queued or attempted after a downgrade or revocation shall be rejected.
+- **FR-ACCESS-007** When a reference or linked table cell points at a target
+  absent from the loaded workspace list, the system shall resolve the target on
+  demand while online and render it once the server confirms read access, rather
+  than treating the missing metadata as a denial; the value shall stay hidden
+  until access is resolved.
 
 ## Real-time collaboration
 
@@ -240,6 +245,7 @@ evidence is concentrated in these suites:
 | Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/repository.rs`](../../src/adapters/repository.rs) tests |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
+| Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests; [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts) |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |

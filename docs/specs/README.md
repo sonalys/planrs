@@ -89,7 +89,8 @@ owning spec has the exact requirement IDs.
 | `crates/planrs-auth/` | product (`FR-ACCESS`, `FR-AUTH`) | DR-0003 |
 | `crates/planrs-local-graphql/` | product (`FR-SYNC`, `NFR-COMPAT`), relations | DR-0001, DR-0005 |
 | `src/telemetry.rs` | product (`NFR-OBS`) | — |
-| `web/src/App.svelte` | Sidebar, share dialog, presence (`FR-PRESENCE`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0004, DR-0005 |
+| `web/src/App.svelte` | Sidebar, share dialog, presence (`FR-PRESENCE`), product (`FR-SYNC`, `FR-COLLAB`, `FR-ACCESS`) | DR-0001, DR-0004, DR-0005, DR-0011 |
+| `web/src/lib/models/referenceAccess.ts`, `web/src/lib/components/page/PropertyValueDisplay.svelte` | product (`FR-ACCESS`); gap: property rendering (`FR-PROP`) | DR-0003, DR-0011 |
 | `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005, DR-0008 |
 | `web/src/lib/api/offlineLinks.ts`, `web/public/sw.js` | product (`FR-SYNC`) | DR-0005 |
 | `web/scripts/check-unsafe-json.mjs` | product (`FR-SYNC`) | DR-0005 |

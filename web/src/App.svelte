@@ -169,6 +169,11 @@
     type DocumentMetaJson,
   } from './lib/models/documentAccess'
   import {
+    referenceAccessKind,
+    referenceVisibility,
+    type ReferenceAccessKind,
+  } from './lib/models/referenceAccess'
+  import {
     buildSidebarRows,
     copyFolderFilter,
     filterFoldersForSearch,
@@ -501,6 +506,20 @@
   let documents = $state<DocumentSummary[]>(
     readJsonArray<DocumentSummary>('documents'),
   )
+  // Pages fetched on demand because a reference or a table cell points at them
+  // before the workspace list includes them (for example a page created in
+  // another tab). Kept separate from `documents`, which mirrors the list.
+  let hydratedDocuments = $state<Record<DocumentId, DocumentSummary>>({})
+  // Targets the server answered as missing or unreadable. Kept until the
+  // access snapshot changes so a denied page is not requested on every render.
+  let deniedReferenceIds = $state<Record<DocumentId, true>>({})
+  // Bumped whenever memoized reference decisions are dropped, so render paths
+  // that read `canReadReference` re-evaluate instead of keeping a stale denial.
+  let referenceAccessVersion = $state(0)
+  const pendingDocumentRequests = new Set<DocumentId>()
+  // Retry backoff for metadata requests that failed transiently, so a flaky
+  // server does not trigger a request on every render.
+  const failedDocumentRequests = new Map<DocumentId, number>()
   // True only while `documents` mirrors a full online list. The offline view
   // is deliberately filtered and must not replace the cached full list.
   let documentsComplete = $state(false)
@@ -859,9 +878,13 @@
         Date.parse(right.updated_at) - Date.parse(left.updated_at),
     ),
   )
-  let documentsById = $derived(
-    new Map(documents.map((document) => [document.id, document])),
-  )
+  let documentsById = $derived.by(() => {
+    const map = new Map(documents.map((document) => [document.id, document]))
+    for (const document of Object.values(hydratedDocuments)) {
+      if (!map.has(document.id)) map.set(document.id, document)
+    }
+    return map
+  })
   let selectedDocument = $derived(
     (selectedId ? documentsById.get(selectedId) : undefined) ??
       (selectedId ? (documentMetadata[selectedId] ?? null) : null),
@@ -1000,7 +1023,7 @@
       .sort((left, right) => left.label.localeCompare(right.label))
   })
   let propertyDocumentOptions = $derived(
-    [...documents]
+    [...documentsById.values()]
       .filter((document) => canReadReference(document.id))
       .sort((left, right) => pageTitle(left.id).localeCompare(pageTitle(right.id)))
       .map((document) => ({
@@ -1541,6 +1564,9 @@
       session = null
       publicMode = false
       accessRelations = []
+      hydratedDocuments = {}
+      deniedReferenceIds = {}
+      failedDocumentRequests.clear()
       if (localAuth) {
         offlineLoginAvailable = true
         loginUsername = localAuth.username
@@ -1651,6 +1677,16 @@
         }),
       )
     }
+    // Pages fetched on demand are fresh from the server, so they beat the
+    // offline snapshot but never the live list or the current page.
+    for (const document of Object.values(hydratedDocuments)) {
+      if (!metas.has(document.id)) {
+        metas.set(
+          document.id,
+          documentMeta(document.id, document.properties),
+        )
+      }
+    }
     // Metadata captured when the offline set was saved, including ancestors
     // that may no longer be in the live page list. Never overwrite fresher
     // live metadata.
@@ -1692,6 +1728,9 @@
     try {
       const relations = await workspace.relations()
       accessRelations = relations
+      hydratedDocuments = {}
+      deniedReferenceIds = {}
+      failedDocumentRequests.clear()
       publicMode = true
       networkOnline = true
       pendingRoute = route
@@ -1770,6 +1809,12 @@
     accessRelations = nextRelations
     accessRelationsFetchedAt = Date.now()
     accessRelationsFetchedFor = subject
+    // A grant may make a page readable again; let the next render re-resolve a
+    // target the server previously denied.
+    if (changed) {
+      deniedReferenceIds = {}
+      failedDocumentRequests.clear()
+    }
     cacheJson('accessRelations', nextRelations)
     persistOfflineAccess(nextRelations)
     rebuildAccessControl()
@@ -2437,6 +2482,9 @@
 
   function invalidateReferenceAccess(): void {
     referenceAccessCache.clear()
+    // Render paths memoize decisions through this cache; the generation makes
+    // them re-evaluate after the authorization inputs change.
+    referenceAccessVersion += 1
   }
 
   /**
@@ -2448,6 +2496,7 @@
     id: DocumentId,
     parentId?: DocumentId,
   ): WasmAccessControl | null | undefined {
+    void referenceAccessVersion
     const key = `${id}|${parentId ?? ''}`
     if (referenceAccessCache.has(key)) {
       return referenceAccessCache.get(key)
@@ -2488,19 +2537,100 @@
     return null
   }
 
+  /**
+   * Read access for a reference target. A missing target is `unknown`, which
+   * is not the same as a denial: the server filters the document list, so a
+   * readable page may simply not be loaded yet.
+   */
+  function referenceAccess(
+    id: DocumentId,
+    parentId?: DocumentId,
+  ): ReferenceAccessKind {
+    return referenceAccessKind(referenceAccessControl(id, parentId), id)
+  }
+
   function canReadReference(
     id: DocumentId | null | undefined,
     parentId?: DocumentId,
   ): boolean {
     if (!id) return false
-    const control = referenceAccessControl(id, parentId)
-    if (control === undefined) return true
-    if (control === null) return false
-    try {
-      return control.canReadDocumentById(id)
-    } catch {
-      return true
-    }
+    const access = referenceAccess(id, parentId)
+    return access === 'readable' || access === 'unavailable'
+  }
+
+  function referenceVisible(
+    id: DocumentId,
+    access: ReferenceAccessKind,
+  ): { visible: boolean; request: boolean } {
+    return referenceVisibility(access, {
+      denied: deniedReferenceIds[id] === true,
+      online: networkOnline,
+    })
+  }
+
+  /**
+   * Ask the server for a page the local authorization snapshot does not know
+   * yet. The server enforces access: a summary means the page is readable, a
+   * null answer means it is missing or denied. Without this, a reference to a
+   * page that is simply absent from the loaded list stays redacted until a
+   * full reload refetches the list.
+   */
+  function ensureReferenceMetadata(id: DocumentId): void {
+    if (!networkOnline || (!session && !publicMode)) return
+    if (hydratedDocuments[id] || deniedReferenceIds[id]) return
+    if (pendingDocumentRequests.has(id)) return
+    if ((failedDocumentRequests.get(id) ?? 0) > Date.now()) return
+    pendingDocumentRequests.add(id)
+    void workspace
+      .getDocument(id)
+      .then((document) => {
+        if (document && document.id === id && document.deleted_at == null) {
+          hydratedDocuments = { ...hydratedDocuments, [id]: document }
+          failedDocumentRequests.delete(id)
+          rebuildAccessControl()
+          return
+        }
+        deniedReferenceIds = { ...deniedReferenceIds, [id]: true }
+        rebuildAccessControl()
+      })
+      .catch((error) => {
+        if (handleUnauthorized(error)) return
+        if (isNetworkError(error)) {
+          networkOnline = false
+          return
+        }
+        // A transient failure must not become a permanent denial; retry after
+        // a short backoff instead.
+        failedDocumentRequests.set(id, Date.now() + 30_000)
+      })
+      .finally(() => pendingDocumentRequests.delete(id))
+  }
+
+  /**
+   * How a rendered reference may be shown. Unknown targets are resolved on
+   * demand while online but stay hidden until the server confirms the page, so
+   * a denied target never renders as a link.
+   */
+  function referenceDisplayAccess(
+    id: DocumentId,
+  ): 'readable' | 'unreadable' | 'unknown' {
+    const access = referenceAccess(id)
+    const { visible, request } = referenceVisible(id, access)
+    if (request) ensureReferenceMetadata(id)
+    if (visible) return 'readable'
+    return access === 'unknown' ? 'unknown' : 'unreadable'
+  }
+
+  /**
+   * Read access used when subscribing to a table cell source. Unknown metadata
+   * stays hidden while the on-demand fetch resolves it, so no subscription is
+   * opened for an id the local snapshot cannot vouch for.
+   */
+  function tableDocumentReadable(id: DocumentId): boolean {
+    const access = referenceAccess(id)
+    const { visible, request } = referenceVisible(id, access)
+    if (request) ensureReferenceMetadata(id)
+    return visible
   }
 
   function canWriteReference(
@@ -4981,7 +5111,7 @@
       config,
       rowRef,
       column,
-      canReadReference,
+      tableDocumentReadable,
       tableDocRedacted,
     )
   }
@@ -5491,7 +5621,16 @@
       tableDocRedacted = redacted
     }
     for (const id of required) {
-      if (!canReadReference(id, selectedId ?? undefined)) {
+      // Resolve against the real metadata, not the current page as a synthetic
+      // parent: until the server confirms the page, the cell must stay hidden
+      // instead of opening a subscription the local snapshot cannot vouch for.
+      const access = referenceAccess(id)
+      const { visible, request } = referenceVisible(id, access)
+      // The local snapshot may not know the page yet; resolve its metadata
+      // before subscribing. The cell stays redacted until the server confirms
+      // the page, so an unknown id never renders cached content.
+      if (request) ensureReferenceMetadata(id)
+      if (!visible) {
         const existing = tableDocSockets.get(id)
         if (existing) {
           existing.close()
@@ -5532,6 +5671,39 @@
               tableDocRedacted = redacted
             }
           },
+          onError(message) {
+            // The local snapshot could resolve the cell but the server denied
+            // it (or the page is gone): hide the values and redact the cell.
+            if (!/forbidden|not found/i.test(message)) return
+            const active = tableDocSockets.get(id)
+            if (active) {
+              active.close()
+              tableDocSockets.delete(id)
+            }
+            const values = { ...tableDocValues }
+            delete values[id]
+            tableDocValues = values
+            tableDocRedacted = { ...tableDocRedacted, [id]: true }
+            // Remember the denial so the next sync does not reconnect to the
+            // same forbidden document.
+            deniedReferenceIds = { ...deniedReferenceIds, [id]: true }
+          },
+          onStatus(status) {
+            // A fatal hub close drops the subscription without an error text.
+            // Hide the values, remember the denial, and let the next sync skip
+            // this target instead of reconnecting to a dead document.
+            if (status !== 'closed') return
+            const active = tableDocSockets.get(id)
+            if (active) {
+              tableDocSockets.delete(id)
+              active.close()
+            }
+            const values = { ...tableDocValues }
+            delete values[id]
+            tableDocValues = values
+            tableDocRedacted = { ...tableDocRedacted, [id]: true }
+            deniedReferenceIds = { ...deniedReferenceIds, [id]: true }
+          },
         },
       )
       tableDocSockets.set(id, socket)
@@ -5546,6 +5718,8 @@
     accessRelations
     accessControl
     tableDocValues
+    void documents
+    void hydratedDocuments
     if (!page || (tables.length === 0 && views.length === 0)) {
       stopTableSubscriptions()
       return
@@ -8606,6 +8780,12 @@
         ? (selectedId ?? undefined)
         : undefined
     if (!canReadReference(targetId, checklistParent)) {
+      // A target missing from the local snapshot may be readable; resolve it
+      // on demand and retry once the metadata arrives. A known denial stays
+      // redacted.
+      if (!deniedReferenceIds[targetId] && networkOnline) {
+        ensureReferenceMetadata(targetId)
+      }
       state.status = 'error'
       state.error = REDACTED_REASON
       state.present = false
@@ -11772,6 +11952,9 @@
     publicMode = false
     loginError = ''
     accessRelations = []
+    hydratedDocuments = {}
+    deniedReferenceIds = {}
+    failedDocumentRequests.clear()
     localAuth = readJson<LocalAuth | null>('localAuth', null)
     offlineLoginAvailable = localAuth !== null
     if (localAuth) loginUsername = localAuth.username
@@ -11787,6 +11970,9 @@
     localAuth = null
     publicMode = false
     accessRelations = []
+    hydratedDocuments = {}
+    deniedReferenceIds = {}
+    failedDocumentRequests.clear()
     accessRelationsFetchedAt = 0
     accessRelationsFetchedFor = ''
     offlineLoginAvailable = false
@@ -11827,6 +12013,9 @@
     networkOnline = true
     publicMode = false
     accessRelations = []
+    hydratedDocuments = {}
+    deniedReferenceIds = {}
+    failedDocumentRequests.clear()
     loginError = ''
     reconnectAccess()
     cacheJson('session', session)
@@ -12573,6 +12762,7 @@
           redacted={cellRedacted}
           referenceTarget={cellReference?.$ref ?? null}
           referenceProperty={cellReference?.path}
+          referenceAccess={referenceDisplayAccess}
           onOpenDocument={(id, section, property) =>
             void openDocumentReference(id, section, property)}
           onOpenUser={openUserProfile}
@@ -12660,6 +12850,7 @@
           redacted={cellRedacted}
           referenceTarget={cellReference?.$ref ?? null}
           referenceProperty={cellReference?.path}
+          referenceAccess={referenceDisplayAccess}
           onOpenDocument={(id, section, property) =>
             void openDocumentReference(id, section, property)}
           onOpenUser={openUserProfile}
@@ -13257,6 +13448,7 @@
               {propertyUserOptions}
               {propertyDocumentOptions}
               {referenceValues}
+              referenceAccess={referenceDisplayAccess}
               onOpenDocument={(
                 id: DocumentId,
                 section: string | null | undefined,

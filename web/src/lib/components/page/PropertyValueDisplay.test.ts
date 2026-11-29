@@ -142,6 +142,42 @@ describe('PropertyValueDisplay references', () => {
     expect(onOpenDocument).not.toHaveBeenCalled()
   })
 
+  it('keeps a reference visible when the caller resolves it as readable', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: UNREADABLE } },
+      documents: [],
+      referenceAccess: () => 'readable',
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Untitled' })).toBeInTheDocument()
+  })
+
+  it('redacts an unresolved reference while the caller fetches its metadata', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: UNREADABLE } },
+      documents: [{ id: UNREADABLE, title: 'Hidden page' }],
+      referenceAccess: () => 'unknown',
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText(REDACTED_REFERENCE)).toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('redacts a reference when the caller reports it unreadable', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: UNREADABLE } },
+      documents: [{ id: UNREADABLE, title: 'Hidden page' }],
+      referenceAccess: () => 'unreadable',
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText(REDACTED_REFERENCE)).toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
   it('redacts any value when the source document is unreadable', () => {
     render(PropertyValueDisplay, {
       value: { type: 'string', value: 'Secret row value' },

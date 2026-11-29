@@ -28,6 +28,7 @@
     propertyUserOptions: Array<{ id: UserId; username: string }>
     propertyDocumentOptions: ComponentProps<typeof PropertyValueDisplay>['documents']
     referenceValues: ComponentProps<typeof PropertyValueDisplay>['referenceValues']
+    referenceAccess?: ComponentProps<typeof PropertyValueDisplay>['referenceAccess']
     onOpenDocument: ComponentProps<typeof PropertyValueDisplay>['onOpenDocument']
     onOpenUser: ComponentProps<typeof PropertyValueDisplay>['onOpenUser']
     loadReferenceTarget: (
@@ -66,6 +67,7 @@
     propertyUserOptions,
     propertyDocumentOptions,
     referenceValues,
+    referenceAccess,
     onOpenDocument,
     onOpenUser,
     loadReferenceTarget,
@@ -220,6 +222,7 @@
                   documents={propertyDocumentOptions}
                   users={propertyUserOptions}
                   referenceValues={referenceValues}
+                  {referenceAccess}
                   {onOpenDocument}
                   {onOpenUser}
                 />

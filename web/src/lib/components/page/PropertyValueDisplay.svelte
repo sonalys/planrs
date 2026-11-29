@@ -41,6 +41,15 @@
     referenceProperty?: string
     /** Hide the value entirely, for example when its source page is unreadable. */
     redacted?: boolean
+    /**
+     * Resolve a reference target that is absent from `documents`. Only
+     * `readable` shows the link; `unknown` and `unreadable` hide it while the
+     * caller resolves the metadata. Without it, a target missing from
+     * `documents` is treated as unreadable.
+     */
+    referenceAccess?: (
+      id: DocumentId,
+    ) => 'readable' | 'unreadable' | 'unknown'
   }
 
   let {
@@ -53,6 +62,7 @@
     referenceTarget = null,
     referenceProperty = 'title',
     redacted = false,
+    referenceAccess,
   }: Props = $props()
 
   let reference = $derived(redacted ? null : referenceTarget)
@@ -117,6 +127,11 @@
 
   function hasDocument(id: DocumentId): boolean {
     return documents.some((document) => document.id === id)
+  }
+
+  function referenceReadable(id: DocumentId): boolean {
+    if (!referenceAccess) return hasDocument(id)
+    return referenceAccess(id) === 'readable'
   }
 
   function isoDate(input: unknown): string {
@@ -257,7 +272,7 @@
     {@const section = referenceSectionOf(input)}
     {@const property = referencePropertyOf(input)}
     {@const resolved = resolvedReferenceValue(input)}
-    {#if input === REDACTED_REFERENCE || resolved.redacted || (id && !hasDocument(id))}
+    {#if input === REDACTED_REFERENCE || resolved.redacted || (id && !referenceReadable(id))}
       <span class="property-reference-redacted" title={REDACTED_REASON}>
         {REDACTED_REFERENCE}
       </span>
