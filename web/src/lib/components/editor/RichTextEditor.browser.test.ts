@@ -287,3 +287,44 @@ describe('RichTextEditor bubble menu', () => {
     expect(Math.abs(rect.top - firstRect.top)).toBeGreaterThan(40)
   })
 })
+
+describe('RichTextEditor heading toolbar', () => {
+  // FR-EDITOR-014
+  it('formats a text section as a heading from the toolbar', async () => {
+    const result = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000701',
+          type: 'text',
+          value: '<p>hello world</p>',
+        },
+      ],
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    if (!editor) throw new Error('flow editor missing')
+    await waitFor(() => expect(editor.textContent).toContain('hello world'))
+
+    const text = editor.querySelector('p')?.firstChild
+    if (!text) throw new Error('text missing')
+    editor.focus()
+    selectText(text, 0, 5)
+
+    const heading = await waitFor(() => {
+      const button = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar [aria-label="Heading 1"]',
+      )
+      if (!button) throw new Error('heading button missing')
+      return button
+    })
+    await userEvent.click(heading)
+
+    await waitFor(() =>
+      expect(editor.querySelector('h1')?.textContent).toContain('hello'),
+    )
+  })
+})

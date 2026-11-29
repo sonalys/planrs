@@ -117,14 +117,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
 
-  /**
-   * Opening the mobile keyboard can make the browser collapse the DOM
-   * selection to the start of the editor. ProseMirror reports that as a normal
-   * selection change, so the tap that placed the caret needs a short-lived
-   * guard that puts the caret back.
-   */
-  const KEYBOARD_CARET_GUARD_MS = 2000
-
   const PENCIL_ICON = iconMarkup('pencil', { size: 12 })
 
   const LinkWithTitle = Link.extend({
@@ -1145,15 +1137,15 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let syncing = false
   let pendingExternalValue: string | null = null
   let bubblePointerDown = false
-  let keyboardCaretGuard: {
-    doc: ProseMirrorNode
-    position: number | null
-    until: number
-  } | null = null
 
   function isActive(name: string): boolean {
     revision
     return editor?.isActive(name) ?? false
+  }
+
+  function isHeading(level: number): boolean {
+    revision
+    return editor?.isActive('heading', { level }) ?? false
   }
 
   function currentColor(): string {
@@ -1178,29 +1170,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   }
 
   /**
-   * Remember the caret a tap will place. The guard is armed on pointerdown and
-   * focus, then tracks the latest collapsed caret ProseMirror reads.
-   */
-  function armKeyboardCaretGuard(current: Editor | null = editor): void {
-    if (keyboardCaretGuard && Date.now() < keyboardCaretGuard.until) return
-    if (!current) return
-    keyboardCaretGuard = {
-      doc: current.state.doc,
-      position: null,
-      until: Date.now() + KEYBOARD_CARET_GUARD_MS,
-    }
-  }
-
-  function clearKeyboardCaretGuard(): void {
-    keyboardCaretGuard = null
-  }
-
-  /** The first caret position the editor accepts, for any block structure. */
-  function documentStartPosition(state: EditorState): number {
-    return Selection.near(state.doc.resolve(0), 1).from
-  }
-
-  /**
    * Caret positions at the start of the first and end of the last text block.
    * In flow mode `doc.content.size - 1` points at the virtual section's end,
    * not the last line, which made arrow navigation miss the boundary and let
@@ -1219,48 +1188,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       return false
     })
     return { first: first ?? 1, last: Math.max(1, last) }
-  }
-
-  /**
-   * Restore the caret when the browser resets the selection to the start of
-   * the editor while the software keyboard opens, without fighting typing,
-   * remote edits, or deliberate caret moves.
-   */
-  function trackKeyboardCaret(current: Editor): void {
-    const guard = keyboardCaretGuard
-    if (!guard) return
-    if (Date.now() > guard.until) {
-      keyboardCaretGuard = null
-      return
-    }
-    if (current.state.doc !== guard.doc) {
-      keyboardCaretGuard = null
-      return
-    }
-    if (current.view.composing) return
-    const { selection } = current.state
-    if (!selection.empty) {
-      keyboardCaretGuard = null
-      return
-    }
-    const start = documentStartPosition(current.state)
-    if (selection.from > start) {
-      guard.position = selection.from
-      return
-    }
-    if (guard.position === null) return
-    const position = Math.min(
-      guard.position,
-      Math.max(start, current.state.doc.content.size - 1),
-    )
-    queueMicrotask(() => {
-      if (!editor || editor !== current) return
-      if (!current.isFocused || current.view.composing) return
-      if (current.state.doc !== guard.doc) return
-      const { selection: next } = current.state
-      if (!next.empty || next.from > start) return
-      current.commands.setTextSelection(position)
-    })
   }
 
   function focusInput(node: HTMLInputElement): void {
@@ -3019,37 +2946,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               event as ClipboardEvent,
               true,
             ),
-          pointerdown: () => {
-            // A new gesture re-arms the guard so the caret placed by a tap is
-            // remembered even when the editor already had focus.
-            clearKeyboardCaretGuard()
-            armKeyboardCaretGuard()
-            return false
-          },
-          pointerup: (view, event) => {
-            if (event.button !== 0 || !view.state.selection.empty) {
-              return false
-            }
-            const guard = keyboardCaretGuard
-            if (
-              !guard ||
-              guard.position !== null ||
-              guard.doc !== view.state.doc ||
-              !view.hasFocus()
-            ) {
-              return false
-            }
-            // The selection change may not have reached ProseMirror yet, so
-            // fall back to the tapped coordinates.
-            const coords = view.posAtCoords({
-              left: event.clientX,
-              top: event.clientY,
-            })
-            if (coords && coords.pos > documentStartPosition(view.state)) {
-              guard.position = coords.pos
-            }
-            return false
-          },
         },
         handlePaste: (view, event, slice) => {
           const data = event.clipboardData
@@ -3133,7 +3029,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               commandUndo = null
             }
           }
-          clearKeyboardCaretGuard()
           if (undoShortcut && view.editable && !canUndo()) {
             // An exhausted ProseMirror history must not fall back to native
             // undo of the temporarily editable selection-bridge DOM.
@@ -3480,11 +3375,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             else referenceQuery = text.slice(1)
           }
         }
-        trackKeyboardCaret(current)
         trackFlowSectionFocus(current)
       },
       onFocus: ({ editor: current }) => {
-        armKeyboardCaretGuard(current)
         lastSelectionSection = flowMode
           ? sectionIdAt(current.state.doc, current.state.selection.from)
           : null
@@ -4147,9 +4040,47 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     </div>
     {#if !inlineOnly}
       <span class="rich-text-separator"></span>
-    <button
-      type="button"
-      class:active={isActive('bulletList')}
+      {#if flowMode}
+        <button
+          type="button"
+          class:active={isHeading(1)}
+          title="Heading 1"
+          aria-label="Heading 1"
+          onclick={() =>
+            run((current) =>
+              current.chain().focus().toggleHeading({ level: 1 }).run(),
+            )}
+        >
+          H1
+        </button>
+        <button
+          type="button"
+          class:active={isHeading(2)}
+          title="Heading 2"
+          aria-label="Heading 2"
+          onclick={() =>
+            run((current) =>
+              current.chain().focus().toggleHeading({ level: 2 }).run(),
+            )}
+        >
+          H2
+        </button>
+        <button
+          type="button"
+          class:active={isHeading(3)}
+          title="Heading 3"
+          aria-label="Heading 3"
+          onclick={() =>
+            run((current) =>
+              current.chain().focus().toggleHeading({ level: 3 }).run(),
+            )}
+        >
+          H3
+        </button>
+      {/if}
+      <button
+        type="button"
+        class:active={isActive('bulletList')}
       title="Bullet list"
       aria-label="Bullet list"
       onclick={() =>

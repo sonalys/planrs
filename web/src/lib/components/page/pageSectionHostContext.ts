@@ -5,7 +5,6 @@ export type PageSectionHostRole =
   | 'widget'
   | 'dropzone'
   | 'draft'
-  | 'rail'
   | 'caret'
 
 /**
@@ -22,8 +21,6 @@ export interface PageSectionHostContext {
   widget: Snippet<[string]>
   /** Renders the drop slot before the section at the given page index. */
   dropzone: Snippet<[number]>
-  /** Renders the drag rail for a section id. */
-  rail: Snippet<[string]>
   /** Renders the trailing block caret for a section id. */
   caret: Snippet<[string]>
   /** Renders the new-section draft when it follows this section id. */

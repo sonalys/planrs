@@ -72,9 +72,11 @@ function setup(
     sectionId: string,
     entries: Array<{ html: string; text: string }>,
   ) => void,
+  singlePageRoot = true,
 ) {
   const result = render(PageSectionsHarness, {
     sections,
+    singlePageRoot,
     newSectionAfterKey: null,
     checklistItems: items,
     checklistSupported: true,
@@ -369,6 +371,35 @@ describe('PageSections selection bridge', () => {
     })
     await userEvent.keyboard('!')
     expect(label.textContent).toContain('!')
+  })
+
+  // FR-EDITOR-013
+  it('keeps the native page editor editable on a press inside one editor', async () => {
+    const container = setup(undefined, false)
+    const flow = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>('[data-flow-editor]')
+      if (!element) throw new Error('flow editor missing')
+      return element
+    })
+    const paragraph = flow.querySelector<HTMLElement>('p')
+    if (!paragraph) throw new Error('page paragraph missing')
+
+    await userEvent.pointer([
+      {
+        target: paragraph,
+        coords: { x: 20, y: 8 },
+        keys: '[MouseLeft>]',
+      },
+    ])
+
+    // A press that stays inside one editor must not make an ancestor editable:
+    // Firefox then treats the second click as a new caret instead of selecting
+    // the word under the pointer.
+    expect(
+      container.querySelector('.page-selection-bridge'),
+    ).not.toHaveAttribute('contenteditable')
+
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
   })
 
   // FR-CHECK-007

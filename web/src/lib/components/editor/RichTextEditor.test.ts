@@ -52,26 +52,6 @@ function clipboardEvent(type: string, data: Record<string, string>): Event {
   return event
 }
 
-function setEditorCaret(editor: HTMLElement, offset: number): void {
-  const text = editor.querySelector('p')?.firstChild
-  if (!text) throw new Error('editor text missing')
-  const range = document.createRange()
-  range.setStart(text, offset)
-  range.collapse(true)
-  const selection = window.getSelection()
-  selection?.removeAllRanges()
-  selection?.addRange(range)
-  document.dispatchEvent(new Event('selectionchange'))
-}
-
-function editorCaretOffset(editor: HTMLElement): number | null {
-  const selection = window.getSelection()
-  if (!selection || selection.rangeCount === 0) return null
-  const range = selection.getRangeAt(0)
-  if (!editor.contains(range.startContainer)) return null
-  return range.startOffset
-}
-
 describe('RichTextEditor', () => {
   it('inserts a hard break for Shift+Enter in a single-line editor', async () => {
     const { onchange } = await setup({ singleLine: true })
@@ -162,56 +142,6 @@ describe('RichTextEditor', () => {
 
     editor.blur()
     await waitFor(() => expect(editor).toHaveTextContent('External change'))
-  })
-
-  it('restores the caret when the keyboard resets it to the start', async () => {
-    const { editor } = await setup({ value: 'Hello world' })
-
-    // The keyboard opens well after the tap, once ProseMirror's own short
-    // post-focus selection guard has already expired.
-    await new Promise((resolve) => setTimeout(resolve, 500))
-
-    setEditorCaret(editor, 5)
-    await waitFor(() => expect(editorCaretOffset(editor)).toBe(5))
-
-    // Mobile browsers collapse the selection to the editor start while the
-    // software keyboard opens. ProseMirror reports that as a normal selection
-    // change, so the tap caret must win over it.
-    setEditorCaret(editor, 0)
-    await waitFor(() => expect(editorCaretOffset(editor)).toBe(5))
-
-    // Browsers may repeat the reset while the keyboard animates.
-    setEditorCaret(editor, 0)
-    await waitFor(() => expect(editorCaretOffset(editor)).toBe(5))
-  })
-
-  it('restores the caret in a section that starts with a list', async () => {
-    const { editor } = await setup({
-      value: '<ul><li><p>Alpha</p></li></ul>',
-    })
-    await new Promise((resolve) => setTimeout(resolve, 500))
-
-    setEditorCaret(editor, 2)
-    await waitFor(() => expect(editorCaretOffset(editor)).toBe(2))
-
-    // The browser resets to the first caret position, which is inside the
-    // list item rather than position 1 of the document.
-    setEditorCaret(editor, 0)
-    await waitFor(() => expect(editorCaretOffset(editor)).toBe(2))
-  })
-
-  it('stops guarding the caret once the user types', async () => {
-    const { editor } = await setup({ value: 'Hello world' })
-    await new Promise((resolve) => setTimeout(resolve, 500))
-
-    setEditorCaret(editor, 5)
-    await waitFor(() => expect(editorCaretOffset(editor)).toBe(5))
-
-    await userEvent.keyboard('!')
-
-    setEditorCaret(editor, 0)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(editorCaretOffset(editor)).toBe(0)
   })
 
   it('keeps the bubble menu hidden until the mouse is released', async () => {

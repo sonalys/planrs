@@ -69,7 +69,6 @@
   type HarnessProps = Omit<
     PageSectionsProps,
     | 'newSectionMenuIndex'
-    | 'rail'
     | 'dropzone'
     | 'tableColumnEditor'
     | 'tableCellSetup'
@@ -208,7 +207,6 @@
   }
 </script>
 
-{#snippet rail(_key: string)}{/snippet}
 {#snippet dropzone(_index: number)}{/snippet}
 {#snippet tableColumnEditor()}{/snippet}
 {#snippet tableCellSetup()}{/snippet}
@@ -222,7 +220,6 @@
   pageSections={sections}
   {checklistItems}
   bind:newSectionMenuIndex
-  {rail}
   {dropzone}
   {tableColumnEditor}
   {tableCellSetup}
