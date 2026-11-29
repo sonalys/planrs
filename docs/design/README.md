@@ -27,6 +27,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0009](0009-manual-page-order.md) | Page order stored on workspace-index folder nodes | `FR-INDEX`, `FR-SIDEBAR` |
 | [DR-0010](0010-drag-preview-overlay.md) | Drag previews rendered in a fixed overlay instead of the browser drag image | `FR-DRAG`, `FR-SECTION`, `FR-TABLE` |
 | [DR-0011](0011-reference-metadata-resolution.md) | Unknown reference metadata is resolved on demand, not treated as denied | `FR-ACCESS` |
+| [DR-0012](0012-agent-code-navigation.md) | Agent code navigation uses a project-local MCP-to-LSP bridge | — |
 
 ## Conventions
 
