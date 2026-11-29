@@ -86,8 +86,9 @@ function setup(options: {
     onReorderKeydown: vi.fn(),
     editorPanel: vi.fn(),
   })
-  const editors = () =>
-    [...result.container.querySelectorAll<HTMLElement>('.rich-text-content')]
+  const editors = () => [
+    ...result.container.querySelectorAll<HTMLElement>('.rich-text-content'),
+  ]
   return {
     container: result.container,
     items,
@@ -108,7 +109,12 @@ function labelEnd(editor: HTMLElement): [Node, number] {
   return [range.endContainer, range.endOffset]
 }
 
-function selectBetween(start: Node, startOffset: number, end: Node, endOffset: number): void {
+function selectBetween(
+  start: Node,
+  startOffset: number,
+  end: Node,
+  endOffset: number,
+): void {
   const range = document.createRange()
   range.setStart(start, startOffset)
   range.setEnd(end, endOffset)
@@ -123,14 +129,10 @@ function clipEvent(type: 'copy' | 'cut' | 'paste'): {
   data: DataTransfer
 } {
   const data = new DataTransfer()
-  return {
-    data,
-    event: new ClipboardEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: data,
-    }),
-  }
+  const event = new ClipboardEvent(type, { bubbles: true, cancelable: true })
+  // Firefox ignores `clipboardData` in the init dictionary.
+  Object.defineProperty(event, 'clipboardData', { value: data })
+  return { data, event }
 }
 
 describe('ChecklistBlock read-only affordance', () => {
@@ -199,6 +201,34 @@ describe('ChecklistBlock selection bridge', () => {
 })
 
 describe('ChecklistBlock copy and cut', () => {
+  // FR-CHECK-012
+  it('copies a mapped reference even when the range ends inside its label', async () => {
+    const id = newDocumentId()
+    const mapped = {
+      ...item(
+        `<p><span data-doc-ref="${id}" data-doc-property="owner">Owner</span></p>`,
+        'checklist:a',
+      ),
+      labelIsReference: true,
+    }
+    const { editors } = setup({ items: [mapped] })
+    await waitFor(() => expect(editors()).toHaveLength(1))
+    const editor = editors()[0]
+    const text = editor?.querySelector('.document-reference-label')?.firstChild
+    if (!editor || !text) throw new Error('missing mapped reference')
+    expect(editor).toHaveAttribute('contenteditable', 'false')
+    selectBetween(text, 0, text, 3)
+
+    const { event, data } = clipEvent('copy')
+    editor.dispatchEvent(event)
+
+    expect(event.defaultPrevented).toBe(true)
+    const [copied] =
+      parseChecklistClipboard(data.getData(CHECKLIST_CLIPBOARD_MIME)) ?? []
+    expect(copied?.html).toContain(`data-doc-ref="${id}"`)
+    expect(copied?.html).toContain('data-doc-property="owner"')
+  })
+
   // FR-CHECK-003
   it('copies one value per entry and keeps a nested reference', async () => {
     const innerReference = newDocumentId()

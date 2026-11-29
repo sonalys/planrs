@@ -65,8 +65,6 @@
     referenceAccess,
   }: Props = $props()
 
-  let reference = $derived(redacted ? null : referenceTarget)
-
   type PropertyType =
     | 'string'
     | 'url'
@@ -119,6 +117,9 @@
   }
 
   let entry = $derived(entryOf(value))
+  let reference = $derived(
+    redacted || entry.type === 'reference' ? null : referenceTarget,
+  )
 
   function documentTitle(id: DocumentId | null): string {
     if (!id) return 'Untitled'

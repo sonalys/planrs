@@ -316,7 +316,9 @@
   function handleChecklistCut(event: ClipboardEvent): void {
     const parts = checklistClipboardParts()
     if (!parts) return
-    const writable = parts.filter((part) => part.writable)
+    const writable = parts.filter((part) =>
+      part.writable && (part.full || !part.item?.labelIsReference),
+    )
     if (writable.length === 0) return
     if (!writeChecklistClipboard(event, parts)) return
     event.preventDefault()
@@ -560,7 +562,7 @@
                 collaboration={item.labelIsProperty
                   ? null
                   : collaborationFor(`checklist:${item.targetId}`)}
-                readOnly={!itemCanWrite(item) || !canWriteSource()}
+                readOnly={item.labelIsReference || !itemCanWrite(item) || !canWriteSource()}
                 nativeSelection
                 compact
                 inlineOnly
@@ -588,8 +590,11 @@
                   )}
                 onchange={() => {}}
                 onEnter={() => onEnterItem(item)}
-                onblur={(html) =>
-                  onSaveLabel(item, isRichTextEmpty(html) ? '' : html)}
+                onblur={(html) => {
+                  if (!item.labelIsReference) {
+                    onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
+                  }
+                }}
               />
             {/await}
           {:else}

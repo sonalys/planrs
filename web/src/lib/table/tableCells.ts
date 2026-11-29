@@ -247,7 +247,7 @@ export function tableCellPastedValue(
     if (entry.type === 'reference') {
       const id = (entry.value as { $ref?: unknown } | null)?.$ref
       const direct = tryDocumentId(id)
-      if (direct) return { type: 'reference', value: { $ref: direct } }
+      if (direct) return source
     }
     const raw = propertyInputValue(source).trim()
     // A typed user carries a UUID too; never reinterpret it as a document.
@@ -497,14 +497,25 @@ export function tableCellRedacted(
 /** Parse a copied HTML cell value back into a reference or user property. */
 export function tableCellValueFromHtml(html: string): unknown | undefined {
   if (html.trim() === '') return undefined
-  const container = document.createElement('div')
-  container.innerHTML = html
-  const reference = container.querySelector('[data-doc-ref]')
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const reference = template.content.querySelector('[data-doc-ref]')
   if (reference) {
     const id = tryDocumentId(reference.getAttribute('data-doc-ref'))
-    if (id) return { type: 'reference', value: { $ref: id } }
+    if (id) {
+      const section = reference.getAttribute('data-doc-section')
+      const property = reference.getAttribute('data-doc-property')
+      return {
+        type: 'reference',
+        value: {
+          $ref: id,
+          ...(section ? { section } : {}),
+          ...(property ? { property } : {}),
+        },
+      }
+    }
   }
-  const mention = container.querySelector('[data-user-id]')
+  const mention = template.content.querySelector('[data-user-id]')
   if (mention) {
     const id = tryUserId(mention.getAttribute('data-user-id'))
     if (id) return { type: 'user', value: { $user: id } }

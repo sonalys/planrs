@@ -68,6 +68,9 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-006** When a cut spans page text and an opaque section's editor
   in the prototype, the system shall copy the selected plain text without
   deleting either section's content.
+- **FR-SECTION-007** When a copy spans an opaque section boundary in the
+  prototype, the system shall copy the selected widget and page text with their
+  visible references intact.
 
 ## Out of scope
 
@@ -94,3 +97,5 @@ the editor-side section nodes. Design: DR-0013.
   on and asserts the page root is gone and each block renders its own editor.
 - `FR-SECTION-006` — `PageSections.selection.browser.test.ts` cuts a range
   across the boundary and asserts the clipboard gets the text without deletion.
+- `FR-SECTION-007` — `PageSections.selection.browser.test.ts` copies a range
+  across a widget and verifies that its reference target stays in the HTML.

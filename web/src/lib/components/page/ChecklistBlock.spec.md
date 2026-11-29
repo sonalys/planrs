@@ -89,6 +89,15 @@ remain references.
   system shall let the press extend a text selection like the rest of the row;
   when the press ends without moving, the system shall run the action under the
   pointer.
+- **FR-CHECK-011** When the writer undoes a checklist paste, the system shall
+  remove the pasted entries and any empty block created solely for that paste
+  without changing existing text or entries.
+- **FR-CHECK-012** When a checklist label is mapped to a document reference,
+  the system shall render and copy it as a reference to the original target,
+  subject to access, and shall keep the mapped value out of inline text editing.
+- **FR-CHECK-013** When a pointer press on a checklist label ends without
+  crossing an editor boundary, the system shall keep that entry in place and
+  place the caret in the label that was pressed.
 
 ## Out of scope
 
@@ -128,3 +137,13 @@ remain references.
 - `FR-CHECK-010` — `ChecklistBlock.test.ts` clicks over the hidden edit and
   remove actions and proves each action runs, while a click after a pointer
   move does not.
+- `FR-CHECK-011` — `checklistClipboard.test.ts` covers insertion after the
+  receiving entry and removal by entry ID; the checklist paste command in
+  `App.svelte` uses those helpers so undo removes only pasted entries, and then
+  drops a checklist block it created only for that paste when it is empty.
+- `FR-CHECK-012` — `checklist.test.ts` covers mapped reference and text values;
+  `ChecklistBlock.clipboard.browser.test.ts` covers copying a mapped reference
+  from the read-only label editor.
+- `FR-CHECK-013` — `PageSections.selection.browser.test.ts` clicks a label in
+  the single page root, asserts the row's top edge does not move, and types into
+  that label.

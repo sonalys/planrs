@@ -1,6 +1,11 @@
 import { sameValue } from '@/lib/utils/equality'
 import type { DocumentId } from './ids'
-import { propertyValueAtPath } from './properties'
+import {
+  propertyEntry,
+  propertyValueAtPath,
+  propertyValueHtml,
+} from './properties'
+import { isReferenceAnnotation } from './types'
 import type { ReferenceAnnotation } from './types'
 
 export interface ChecklistEntryMapping {
@@ -16,6 +21,7 @@ export interface ChecklistItemState {
   values?: Record<string, unknown>
   labelIsProperty: boolean
   label: string
+  labelIsReference?: boolean
   done: boolean
   loaded: boolean
   status: 'connecting' | 'live' | 'error' | 'closed'
@@ -109,6 +115,24 @@ export function checklistEntryPathIsProperty(
   path: string,
 ): boolean {
   return checklistValueIsProperty(item.values, path)
+}
+
+/** A mapped property can supply rich text or a reference as the label. */
+export function checklistLabelValue(
+  label: unknown,
+  documents: ReadonlyArray<{ id: DocumentId; title: string }>,
+): Pick<ChecklistItemState, 'label' | 'labelIsReference'> {
+  const entry = propertyEntry(label)
+  if (isReferenceAnnotation(entry.value)) {
+    return {
+      label: propertyValueHtml(
+        { type: 'reference', value: entry.value },
+        { documents },
+      ),
+      labelIsReference: true,
+    }
+  }
+  return { label: typeof entry.value === 'string' ? entry.value : '' }
 }
 
 /** Whether an inline checklist edit would rewrite the value it already has. */

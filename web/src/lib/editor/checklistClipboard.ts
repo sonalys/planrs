@@ -3,14 +3,38 @@
  * of a selection so a paste can recreate one checklist item per copied entry,
  * while each label stays a rich-text value (its inner references are kept).
  */
-export const CHECKLIST_CLIPBOARD_MIME =
-  'application/x-planrs-checklist+json'
+export const CHECKLIST_CLIPBOARD_MIME = 'application/x-planrs-checklist+json'
 
 const CHECKLIST_CLIPBOARD_VERSION = 1
 
 export interface ChecklistClipboardEntry {
   html: string
   text: string
+}
+
+/**
+ * Insert copied entries after the entry that received the paste. The anchor is
+ * matched by target so a reordered list cannot splice at a stale index.
+ */
+export function insertChecklistEntriesAfter<T extends { $ref: string }>(
+  current: readonly T[],
+  afterTarget: string | null,
+  entries: readonly T[],
+): T[] {
+  const index =
+    afterTarget === null
+      ? -1
+      : current.findIndex((entry) => entry.$ref === afterTarget)
+  const at = index < 0 ? current.length : index + 1
+  return [...current.slice(0, at), ...entries, ...current.slice(at)]
+}
+
+/** Remove the entries a paste created, leaving every other entry untouched. */
+export function removeChecklistEntries<T extends { $ref: string }>(
+  current: readonly T[],
+  removed: ReadonlySet<string>,
+): T[] {
+  return current.filter((entry) => !removed.has(entry.$ref))
 }
 
 interface ChecklistClipboardPayload {

@@ -313,6 +313,11 @@
     offset: number
     editor: Element | null
   } | null = null
+  let bridgeStart: {
+    node: Node
+    offset: number
+    editor: Element
+  } | null = null
 
   function registerFlowSelectionHandle(
     key: string,
@@ -352,16 +357,8 @@
    * nested editors keep their own content and sync their ProseMirror state from
    * the DOM selection.
    */
-  function activatePageSelectionBridge(
-    event: PointerEvent | MouseEvent,
-  ): void {
-    if (event.button > 0 || !pageCanWrite) return
-    const target = eventElement(event)
-    const sourceEditor = target?.closest('.rich-text-content')
-    if (!sourceEditor) return
-    if (usePageRoot && !hasOpaqueSections) return
-    if (usePageRoot && event.type === 'mousedown' && bridgeAnchor) return
-    const start = usePageRoot ? caretRangeAtPoint(event.clientX, event.clientY) : null
+  function openPageSelectionBridge(): void {
+    if (!bridgeStart || selectionBridgeActive) return
     selectionBridgeElement?.setAttribute('contenteditable', 'true')
     selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
     // Opaque NodeViews keep their content behind a non-editable frame so the
@@ -373,14 +370,53 @@
       frame.setAttribute('contenteditable', 'true')
     }
     selectionBridgeActive = true
-    bridgeAnchor = null
-    if (!usePageRoot) return
-    if (start && sourceEditor.contains(start.startContainer)) {
-      bridgeAnchor = {
-        node: start.startContainer,
-        offset: start.startOffset,
-        editor: sourceEditor,
-      }
+    bridgeAnchor = {
+      node: bridgeStart.node,
+      offset: bridgeStart.offset,
+      editor: bridgeStart.editor,
+    }
+  }
+
+  function activatePageSelectionBridge(
+    event: PointerEvent | MouseEvent,
+  ): void {
+    if (event.button > 0 || !pageCanWrite) return
+    const target = eventElement(event)
+    const sourceEditor = target?.closest('.rich-text-content')
+    if (!sourceEditor) return
+    if (usePageRoot && !hasOpaqueSections) return
+    if (usePageRoot && event.type === 'mousedown' && bridgeStart) return
+    const start = caretRangeAtPoint(event.clientX, event.clientY)
+    if (!usePageRoot) {
+      // Legacy per-run editors share one native selection for copy; activate
+      // immediately because there is no single page root to coordinate later.
+      bridgeStart = start
+        ? {
+            node: start.startContainer,
+            offset: start.startOffset,
+            editor: sourceEditor,
+          }
+        : null
+      selectionBridgeElement?.setAttribute('contenteditable', 'true')
+      selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
+      selectionBridgeActive = true
+      return
+    }
+    bridgeStart =
+      start && sourceEditor.contains(start.startContainer)
+        ? {
+            node: start.startContainer,
+            offset: start.startOffset,
+            editor: sourceEditor,
+          }
+        : null
+    // Page text keeps the original bridge behavior so a click in the gap
+    // between sections still places the browser caret. A nested widget must
+    // wait for the gesture to cross editors: making the ancestor editable for a
+    // plain click selects the whole widget and adds invisible line boxes above
+    // its row.
+    if (sourceEditor.closest('[data-section-widget-frame]') === null) {
+      openPageSelectionBridge()
     }
   }
 
@@ -392,8 +428,9 @@
    * the browser for the caret at the pointer position.
    */
   function extendPageSelectionBridge(event: PointerEvent): void {
-    if (!selectionBridgeActive || !bridgeAnchor) return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
+    const start = bridgeStart
+    if (!start) return
     const focus = caretRangeAtPoint(event.clientX, event.clientY)
     if (!focus) return
     const focusElement =
@@ -401,14 +438,17 @@
         ? focus.startContainer
         : (focus.startContainer.parentElement ?? null)
     const focusEditor = focusElement?.closest('.rich-text-content') ?? null
-    if (!focusEditor || focusEditor === bridgeAnchor.editor) return
+    if (!focusEditor || focusEditor === start.editor) return
+    // Open the editable ancestor only once the gesture actually crosses into a
+    // different editor, so clicks and same-editor selections stay native.
+    openPageSelectionBridge()
     if (!selectionBridgeElement?.contains(focus.startContainer)) return
     const selection = window.getSelection()
     if (!selection) return
     try {
       selection.setBaseAndExtent(
-        bridgeAnchor.node,
-        bridgeAnchor.offset,
+        start.node,
+        start.offset,
         focus.startContainer,
         focus.startOffset,
       )
@@ -419,37 +459,99 @@
   }
 
   function releasePageSelectionBridge(event: PointerEvent): void {
-    if (!usePageRoot || !bridgeAnchor || event.pointerType === 'touch') {
+    const showBubble = (): void => {
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
+      // Every editor checks the range; only the one that owns the anchor keeps
+      // it, so the toolbar belongs to where the gesture started.
+      selectionBridgeElement?.dispatchEvent(
+        new CustomEvent('planrs-show-bubble-menu', { bubbles: true }),
+      )
+    }
+    if (!usePageRoot || event.pointerType === 'touch') {
       deactivatePageSelectionBridge()
+      bridgeStart = null
       return
     }
     const anchor = bridgeAnchor
+    if (!selectionBridgeActive || !anchor) {
+      // The gesture never crossed into another editor, so the nested editor
+      // keeps the native click and caret it already has. A cross range that
+      // the browser already finalized still gets its toolbar.
+      deactivatePageSelectionBridge()
+      const settled = window.getSelection()
+      if (settled && opaqueSelectionBoundary(settled)) showBubble()
+      bridgeStart = null
+      return
+    }
     // Finish after the browser applies mouseup's native selection. Firefox
     // can otherwise replace the cross-editor endpoint with the frame edge.
     requestAnimationFrame(() => {
       if (bridgeAnchor !== anchor) return
       extendPageSelectionBridge(event)
       deactivatePageSelectionBridge()
+      showBubble()
     })
+    // Some platforms finalize the native range before the next frame. Show the
+    // toolbar once now and once after the bridge settles.
+    showBubble()
+    bridgeStart = null
   }
 
   function finishPageSelectionClipboard(event: ClipboardEvent): void {
     const selection = window.getSelection()
-    if (usePageRoot && event.type === 'cut' && selection && opaqueSelectionBoundary(selection)) {
-      // The browser must not delete DOM across two independently owned editors.
-      // Preserve the text on the clipboard; each section owns its own cut path.
-      event.clipboardData?.setData('text/plain', selection.toString())
+    if (!selectionBridgeActive && !selectionBridgeElement?.contains(eventElement(event))) return
+    if (usePageRoot && selection && opaqueSelectionBoundary(selection)) {
+      const data = event.clipboardData
+      if (data) {
+        data.setData('text/plain', selection.toString())
+        if (event.type === 'copy') {
+          // The page document can't serialize the contents of its widget atoms.
+          // Use the rendered selection, leaving out editor controls and node IDs.
+          const contents = document.createElement('div')
+          contents.append(selection.getRangeAt(0).cloneContents())
+          for (const control of contents.querySelectorAll(
+            'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, [aria-hidden="true"], .document-reference-tooltip',
+          )) control.remove()
+          for (const element of contents.querySelectorAll(
+            '[data-section-id], [data-section-widget], [data-page-section], [data-focus-key], [contenteditable]',
+          )) {
+            for (const attribute of [
+              'data-section-id',
+              'data-section-widget',
+              'data-page-section',
+              'data-focus-key',
+              'data-section-kind',
+              'contenteditable',
+            ]) {
+              element.removeAttribute(attribute)
+            }
+          }
+          for (const reference of contents.querySelectorAll('.reference-redacted')) {
+            reference.replaceWith(reference.textContent ?? '')
+          }
+          data.setData('text/html', contents.innerHTML)
+        }
+      }
+      // A cut must not delete DOM across independently owned editors.
       event.preventDefault()
       event.stopPropagation()
     }
     // Let the browser finish its default copy/cut with the selection intact,
     // then drop the editable ancestor before the next interaction.
-    setTimeout(() => deactivatePageSelectionBridge(true), 0)
+    const anchor = bridgeAnchor
+    setTimeout(() => {
+      if (bridgeAnchor === anchor) deactivatePageSelectionBridge(true)
+    }, 0)
   }
 
   function protectBridgedSelection(event: InputEvent): void {
+    if (!selectionBridgeActive) return
     const selection = window.getSelection()
-    if (usePageRoot && selectionBridgeActive && selection && opaqueSelectionBoundary(selection)) {
+    if (
+      !eventElement(event)?.closest('.rich-text-content, input, textarea') ||
+      (usePageRoot && selection && opaqueSelectionBoundary(selection))
+    ) {
       event.preventDefault()
     }
   }
@@ -492,6 +594,7 @@
   function deactivatePageSelectionBridge(force: boolean | Event = false): void {
     if (!selectionBridgeActive) return
     bridgeAnchor = null
+    bridgeStart = null
     const forced = force === true
     const selection = window.getSelection()
     if (!forced && selection && !selection.isCollapsed) {
