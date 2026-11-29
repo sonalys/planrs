@@ -58,6 +58,7 @@ function item(
   return {
     key,
     index: 0,
+    indent: 0,
     targetId: documentId(targetId),
     mapping: { label: 'title', done: 'done' },
     values: {},

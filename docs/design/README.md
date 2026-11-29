@@ -17,7 +17,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | Record | Decision | Depends on specs |
 | --- | --- | --- |
 | [DR-0001](0001-local-first-workspace.md) | Shared Rust core compiled natively and to WASM; browser persists a local snapshot | `FR-SYNC`, `NFR-COMPAT` |
-| [DR-0002](0002-crdt-document-model.md) | Yrs CRDT for content; JSONB structural metadata outside the CRDT | `FR-DOC`, `FR-SYNC`, `FR-COLLAB` |
+| [DR-0002](0002-crdt-document-model.md) | Yrs CRDT for content; JSONB structural metadata outside the CRDT (page layout superseded by DR-0014) | `FR-DOC`, `FR-SYNC`, `FR-COLLAB` |
 | [DR-0003](0003-authorization-model.md) | Grant-only ReBAC engine shared by server and browser | `FR-ACCESS`, `FR-AUTH`, `FR-SHARE` |
 | [DR-0004](0004-collaboration-transport.md) | One multiplexed WebSocket with reference-counted subscriptions | `FR-COLLAB`, `FR-DOC` |
 | [DR-0005](0005-offline-consistency.md) | IndexedDB cache, LWW relation outbox, write-gated replay | `FR-SYNC`, `FR-REL`, `FR-COLLAB` |
@@ -28,7 +28,11 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0010](0010-drag-preview-overlay.md) | Drag previews rendered in a fixed overlay instead of the browser drag image | `FR-DRAG`, `FR-SECTION`, `FR-TABLE` |
 | [DR-0011](0011-reference-metadata-resolution.md) | Unknown reference metadata is resolved on demand, not treated as denied | `FR-ACCESS` |
 | [DR-0012](0012-agent-code-navigation.md) | Agent code navigation uses a project-local MCP-to-LSP bridge | — |
-| [DR-0013](0013-single-page-editor-root.md) | One ProseMirror root per page, with opaque section widgets | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-EDITOR`, `FR-COLLAB` |
+| [DR-0013](0013-single-page-editor-root.md) | One ProseMirror root per page, with opaque section widgets (superseded by DR-0014) | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-EDITOR`, `FR-COLLAB` |
+| [DR-0014](0014-sectionless-page-blocks.md) | Page bodies are one ordered `page_blocks` array of opaque values; no section order or arrangement mode | `FR-DOC`, `FR-SECTION`, `FR-SYNC`, `FR-COLLAB` |
+| [DR-0015](0015-tiptap-native-page-content.md) | One authoritative Tiptap page document; native headings and reference-backed checklist rows with explicit unlinking | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-EDITOR`, `FR-COLLAB` |
+| [DR-0016](0016-clone-authorship-and-access.md) | Clones keep the source author and copy direct access grants instead of granting the copier ownership | `FR-ACCESS`, `FR-DOC` |
+| [DR-0017](0017-checklist-row-indent.md) | Checklist rows store a per-arrangement indent depth in a flat reference array; subtree moves clamp to valid levels | `FR-CHECK` |
 
 ## Conventions
 

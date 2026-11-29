@@ -10,13 +10,25 @@ const CHECKLIST_CLIPBOARD_VERSION = 1
 export interface ChecklistClipboardEntry {
   html: string
   text: string
+  /** Nesting depth of the copied row in its checklist. */
+  indent?: number
+  /** Existing item document copied or cut from a checklist block. */
+  reference?: {
+    $ref: string
+    label: string
+    done: string
+  }
 }
 
 /**
- * Insert copied entries after the entry that received the paste. The anchor is
- * matched by target so a reordered list cannot splice at a stale index.
+ * Insert copied entries after the entry that received the paste and after its
+ * indented descendants. The anchor is matched by target so a reordered list
+ * cannot splice at a stale index, and a child of the anchor cannot be
+ * re-parented under the pasted rows.
  */
-export function insertChecklistEntriesAfter<T extends { $ref: string }>(
+export function insertChecklistEntriesAfter<
+  T extends { $ref: string; indent?: number },
+>(
   current: readonly T[],
   afterTarget: string | null,
   entries: readonly T[],
@@ -25,7 +37,11 @@ export function insertChecklistEntriesAfter<T extends { $ref: string }>(
     afterTarget === null
       ? -1
       : current.findIndex((entry) => entry.$ref === afterTarget)
-  const at = index < 0 ? current.length : index + 1
+  let at = index < 0 ? current.length : index + 1
+  if (index >= 0) {
+    const base = current[index]?.indent ?? 0
+    while (at < current.length && (current[at]?.indent ?? 0) > base) at += 1
+  }
   return [...current.slice(0, at), ...entries, ...current.slice(at)]
 }
 
@@ -68,7 +84,31 @@ export function parseChecklistClipboard(
       const html = typeof entry.html === 'string' ? entry.html : ''
       const text = typeof entry.text === 'string' ? entry.text : ''
       if (html === '' && text === '') continue
-      entries.push({ html, text })
+      const indent =
+        typeof entry.indent === 'number' &&
+        Number.isInteger(entry.indent) &&
+        entry.indent >= 0
+          ? entry.indent
+          : undefined
+      const reference = entry.reference
+      const parsedReference =
+        reference &&
+        typeof reference.$ref === 'string' &&
+        reference.$ref !== '' &&
+        typeof reference.label === 'string' &&
+        typeof reference.done === 'string'
+          ? {
+              $ref: reference.$ref,
+              label: reference.label,
+              done: reference.done,
+            }
+          : undefined
+      entries.push({
+        html,
+        text,
+        ...(indent !== undefined ? { indent } : {}),
+        ...(parsedReference ? { reference: parsedReference } : {}),
+      })
     }
     return entries.length > 0 ? entries : null
   } catch {

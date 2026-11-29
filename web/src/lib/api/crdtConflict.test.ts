@@ -99,7 +99,7 @@ function tablePage(
   links: Array<[row: string, column: string, path: string]>,
 ): WasmCrdtDocument {
   const document = new WasmCrdtDocument()
-  document.setPageSections(
+  document.setPageBlocks(
     JSON.stringify([
       tableSection(
         tableRows(rows),
@@ -139,19 +139,29 @@ function propertyOf(document: WasmCrdtDocument, name: string): unknown {
   return snapshotOf(document).properties[name]
 }
 
-function pageSections(document: WasmCrdtDocument): Json[] {
-  return (snapshotOf(document).page_sections ?? []) as unknown as Json[]
+function pageBlocks(document: WasmCrdtDocument): Json[] {
+  return (snapshotOf(document).blocks ?? []) as unknown as Json[]
 }
 
-function pageSectionOf(
+function pageBlockOf(
   document: WasmCrdtDocument,
   id: string,
 ): Json | undefined {
-  return pageSections(document).find((section) => section.id === id)
+  return pageBlocks(document).find((block) => block.id === id)
+}
+
+function setPageBlockById(
+  document: WasmCrdtDocument,
+  id: string,
+  value: Json,
+): void {
+  const index = pageBlocks(document).findIndex((block) => block.id === id)
+  if (index < 0) throw new Error(`page block ${id} is missing`)
+  document.setPageBlock(index, JSON.stringify(value))
 }
 
 function tableConfigOf(document: WasmCrdtDocument): Json {
-  const config = pageSectionOf(document, TABLE_SECTION)?.table
+  const config = pageBlockOf(document, TABLE_SECTION)?.table
   if (!config) throw new Error('table section is missing')
   return config as Json
 }
@@ -192,8 +202,8 @@ function tableSectionWithColumns(
   )
 }
 
-function pageSectionOrder(document: WasmCrdtDocument): string[] {
-  return pageSections(document).map((section) => section.id as string)
+function pageBlockOrder(document: WasmCrdtDocument): string[] {
+  return pageBlocks(document).map((block) => block.id as string)
 }
 
 function expectConverged(
@@ -364,9 +374,10 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const movingRow = cloneReplica(row)
 
     changingCell.setProperty('Status', JSON.stringify('In progress'))
-    movingPage.setPageSection(
+    setPageBlockById(
+      movingPage,
       TABLE_SECTION,
-      JSON.stringify(tableSectionWithRows(movingPage, [ITEM_B, ITEM_A, ITEM_C])),
+      tableSectionWithRows(movingPage, [ITEM_B, ITEM_A, ITEM_C]),
     )
 
     sync(changingPage, movingPage)
@@ -405,14 +416,13 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const movingRow = cloneReplica(row)
 
     changingCell.setProperty('Owner', JSON.stringify('Grace'))
-    movingPage.setPageSection(
+    setPageBlockById(
+      movingPage,
       TABLE_SECTION,
-      JSON.stringify(
-        tableSectionWithColumns(movingPage, [
-          [OWNER_COLUMN, 'Owner'],
-          [STATUS_COLUMN, 'Status'],
-        ]),
-      ),
+      tableSectionWithColumns(movingPage, [
+        [OWNER_COLUMN, 'Owner'],
+        [STATUS_COLUMN, 'Status'],
+      ]),
     )
 
     sync(changingPage, movingPage)
@@ -444,9 +454,10 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const editingPage = cloneReplica(page)
     const editingRow = cloneReplica(row)
 
-    removingPage.setPageSection(
+    setPageBlockById(
+      removingPage,
       TABLE_SECTION,
-      JSON.stringify(tableSectionWithRows(removingPage, [ITEM_A])),
+      tableSectionWithRows(removingPage, [ITEM_A]),
     )
     editingRow.setProperty('Status', JSON.stringify('Done'))
 
@@ -458,9 +469,9 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     expectConverged(editingPage, removingPage)
   })
 
-  it('edits a page section while another client moves it', () => {
+  it('edits one page block while another block changes concurrently', () => {
     const page = new WasmCrdtDocument()
-    page.setPageSections(
+    page.setPageBlocks(
       JSON.stringify([
         textSection(TEXT_SECTION, 'First'),
         textSection(TABLE_SECTION, 'Second'),
@@ -468,28 +479,32 @@ describe('CRDT conflict resolution through the WASM document API', () => {
       ]),
     )
 
-    const editingPage = cloneReplica(page)
-    const movingPage = cloneReplica(page)
+    const editingFirst = cloneReplica(page)
+    const editingLast = cloneReplica(page)
 
-    editingPage.setPageSection(
+    setPageBlockById(
+      editingFirst,
       TEXT_SECTION,
-      JSON.stringify(textSection(TEXT_SECTION, 'Edited first')),
+      textSection(TEXT_SECTION, 'Edited first'),
     )
-    movingPage.movePageSection(SECOND_TEXT_SECTION, 0)
+    setPageBlockById(
+      editingLast,
+      SECOND_TEXT_SECTION,
+      textSection(SECOND_TEXT_SECTION, 'Edited third'),
+    )
 
-    sync(editingPage, movingPage)
+    sync(editingFirst, editingLast)
 
-    const expectedOrder = [SECOND_TEXT_SECTION, TEXT_SECTION, TABLE_SECTION]
-    expect(pageSectionOrder(editingPage)).toEqual(expectedOrder)
-    expect(pageSectionOrder(movingPage)).toEqual(expectedOrder)
-    expect(pageSectionOf(editingPage, TEXT_SECTION)?.value).toBe('Edited first')
-    expect(pageSectionOf(movingPage, TEXT_SECTION)?.value).toBe('Edited first')
-    expectConverged(editingPage, movingPage)
+    expect(pageBlockOf(editingFirst, TEXT_SECTION)?.value).toBe('Edited first')
+    expect(pageBlockOf(editingFirst, SECOND_TEXT_SECTION)?.value).toBe(
+      'Edited third',
+    )
+    expectConverged(editingFirst, editingLast)
   })
 
-  it('keeps both sections when two clients insert at the same index', () => {
+  it('keeps both blocks when two clients insert at the same index', () => {
     const page = new WasmCrdtDocument()
-    page.setPageSections(
+    page.setPageBlocks(
       JSON.stringify([
         textSection(TEXT_SECTION, 'First'),
         textSection(TABLE_SECTION, 'Second'),
@@ -499,19 +514,19 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const left = cloneReplica(page)
     const right = cloneReplica(page)
 
-    left.insertPageSection(
+    left.insertPageBlock(
       1,
       JSON.stringify(textSection(SECOND_TEXT_SECTION, 'Inserted by left')),
     )
-    right.insertPageSection(
+    right.insertPageBlock(
       1,
       JSON.stringify(textSection(THIRD_TEXT_SECTION, 'Inserted by right')),
     )
 
     sync(left, right)
 
-    expect(pageSectionOrder(left)).toHaveLength(4)
-    expect([...pageSectionOrder(left)].sort()).toEqual(
+    expect(pageBlockOrder(left)).toHaveLength(4)
+    expect([...pageBlockOrder(left)].sort()).toEqual(
       [
         TEXT_SECTION,
         TABLE_SECTION,
@@ -519,18 +534,18 @@ describe('CRDT conflict resolution through the WASM document API', () => {
         THIRD_TEXT_SECTION,
       ].sort(),
     )
-    expect(pageSectionOf(left, SECOND_TEXT_SECTION)?.value).toBe(
+    expect(pageBlockOf(left, SECOND_TEXT_SECTION)?.value).toBe(
       'Inserted by left',
     )
-    expect(pageSectionOf(left, THIRD_TEXT_SECTION)?.value).toBe(
+    expect(pageBlockOf(left, THIRD_TEXT_SECTION)?.value).toBe(
       'Inserted by right',
     )
     expectConverged(left, right)
   })
 
-  it('removes a page section even when its content is edited concurrently', () => {
+  it('removes one page block while another block is edited', () => {
     const page = new WasmCrdtDocument()
-    page.setPageSections(
+    page.setPageBlocks(
       JSON.stringify([
         textSection(TEXT_SECTION, 'First'),
         textSection(TABLE_SECTION, 'Second'),
@@ -541,24 +556,19 @@ describe('CRDT conflict resolution through the WASM document API', () => {
     const removingPage = cloneReplica(page)
     const editingPage = cloneReplica(page)
 
-    removingPage.removePageSection(TABLE_SECTION)
-    editingPage.setPageSection(
-      TABLE_SECTION,
-      JSON.stringify(textSection(TABLE_SECTION, 'Edited')),
+    removingPage.removePageBlock(2)
+    setPageBlockById(
+      editingPage,
+      TEXT_SECTION,
+      textSection(TEXT_SECTION, 'Edited'),
     )
 
     sync(removingPage, editingPage)
 
-    expect(pageSectionOrder(removingPage)).toEqual([
-      TEXT_SECTION,
-      SECOND_TEXT_SECTION,
-    ])
-    expect(pageSectionOrder(editingPage)).toEqual([
-      TEXT_SECTION,
-      SECOND_TEXT_SECTION,
-    ])
-    expect(pageSectionOf(removingPage, TABLE_SECTION)).toBeUndefined()
-    expect(pageSectionOf(editingPage, TABLE_SECTION)).toBeUndefined()
+    expect(pageBlockOrder(removingPage)).toEqual([TEXT_SECTION, TABLE_SECTION])
+    expect(pageBlockOrder(editingPage)).toEqual([TEXT_SECTION, TABLE_SECTION])
+    expect(pageBlockOf(removingPage, TEXT_SECTION)?.value).toBe('Edited')
+    expect(pageBlockOf(editingPage, SECOND_TEXT_SECTION)).toBeUndefined()
     expectConverged(removingPage, editingPage)
   })
 

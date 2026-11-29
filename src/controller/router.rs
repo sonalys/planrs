@@ -1595,16 +1595,13 @@ fn service_backend(error: String) -> ServiceError {
     ServiceError::Backend
 }
 
-#[tracing::instrument(name = "workspace.create_document", skip_all)]
-async fn create_document_service(
+/// Validate that the principal may place a new document at the requested
+/// folder, parent, or workspace root. Shared by creation and cloning.
+async fn validate_document_placement(
     state: &AppState,
     principal: &AccessPrincipal,
-    properties: Value,
-) -> Result<DocumentSummary, ServiceError> {
-    // Every document records an owner, so creation requires a real user.
-    if principal.subject_id.user_id().is_none() {
-        return Err(ServiceError::Forbidden);
-    }
+    properties: &Value,
+) -> Result<(), ServiceError> {
     let object = properties
         .as_object()
         .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
@@ -1652,6 +1649,24 @@ async fn create_document_service(
     {
         return Err(ServiceError::Forbidden);
     }
+    Ok(())
+}
+
+#[tracing::instrument(name = "workspace.create_document", skip_all)]
+async fn create_document_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    properties: Value,
+) -> Result<DocumentSummary, ServiceError> {
+    // Every document records an owner, so creation requires a real user.
+    if principal.subject_id.user_id().is_none() {
+        return Err(ServiceError::Forbidden);
+    }
+    validate_document_placement(state, principal, &properties).await?;
+    let content_type = properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let document = state
         .dependencies
         .document_repository
@@ -1700,6 +1715,77 @@ async fn create_document_service(
         "Created document"
     );
     Ok(document)
+}
+
+/// Copy a document's state for the caller while keeping the source author as
+/// the clone's creator and mirroring the source's direct access grants. The
+/// cloning user does not become an owner, so a readable document cannot be
+/// used to mint an owned copy.
+#[tracing::instrument(name = "workspace.clone_document", skip_all)]
+async fn clone_document_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    source_id: DocumentId,
+    properties: Value,
+) -> Result<DocumentSummary, ServiceError> {
+    if principal.subject_id.user_id().is_none() {
+        return Err(ServiceError::Forbidden);
+    }
+    validate_document_placement(state, principal, &properties).await?;
+    let source = state
+        .dependencies
+        .document_repository
+        .get_document_summary(source_id)
+        .await
+        .map_err(service_backend)?
+        .ok_or(ServiceError::NotFound)?;
+    let access = document_access(state, principal, &source)
+        .await
+        .map_err(service_backend)?;
+    if !access.can_read() {
+        return Err(ServiceError::NotFound);
+    }
+    let clone = state
+        .dependencies
+        .document_repository
+        .clone_document(source_id, &properties)
+        .await
+        .map_err(service_backend)?
+        .ok_or(ServiceError::NotFound)?;
+    // Mirror direct grants so the clone is accessible to exactly the people
+    // who could already access the source. Folder-derived grants still apply
+    // to the clone from its placement, as for any new document.
+    let relations = state
+        .dependencies
+        .access_repository
+        .list_object_relations("document", &source_id.to_string())
+        .await
+        .map_err(service_backend)?;
+    for relation in relations {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &relation.subject_id,
+                "document",
+                &clone.id.to_string(),
+                &relation.relation,
+            )
+            .await
+            .map_err(service_backend)?;
+        publish_subject_relations(state, &relation.subject_id)
+            .await
+            .map_err(service_backend)?;
+    }
+    tracing::info!(
+        target: "audit",
+        event = "document.cloned",
+        actor_id = %principal.subject_id,
+        source_id = %source_id,
+        document_id = %clone.id,
+        "Cloned document"
+    );
+    Ok(clone)
 }
 
 #[tracing::instrument(
@@ -2783,6 +2869,19 @@ impl GraphqlMutation {
             .map_err(graphql_service_error)
     }
 
+    async fn clone_document(
+        context: &GraphqlContext,
+        source_id: String,
+        properties_json: String,
+    ) -> FieldResult<crate::local_graphql::Document> {
+        let source = graphql_document_id(&source_id)?;
+        let properties = graphql_json_object(&properties_json)?;
+        clone_document_service(&context.state, &context.principal, source, properties)
+            .await
+            .map(graphql_summary_document)
+            .map_err(graphql_service_error)
+    }
+
     async fn update_document_properties(
         context: &GraphqlContext,
         id: String,
@@ -3525,9 +3624,11 @@ async fn activate_subscription(
         }
     }
     let key = (document_id, mode.clone());
-    if subscriptions.contains_key(&key) {
-        return Ok(());
-    }
+    // A logical subscriber may re-subscribe on the same transport before its
+    // previous unsubscribe is processed. Keep the existing subscription task
+    // but still reply with the acknowledgement and current state: the new
+    // subscriber is waiting for its initial frame.
+    let already_active = subscriptions.contains_key(&key);
     let summary = state
         .dependencies
         .document_repository
@@ -3546,29 +3647,31 @@ async fn activate_subscription(
         .load_document(document_id)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    let updates = subscribe_updates(state, document_id)?;
-    let awareness = subscribe_awareness(state, document_id)?;
-    let access_events = subscribe_access_events(state, access_document_key(document_id))?;
-    let task = spawn_subscription_task(
-        events_tx.clone(),
-        document_id,
-        mode.clone(),
-        updates,
-        awareness,
-        access_events,
-    );
-    subscriptions.insert(
-        key,
-        Subscription {
+    if !already_active {
+        let updates = subscribe_updates(state, document_id)?;
+        let awareness = subscribe_awareness(state, document_id)?;
+        let access_events = subscribe_access_events(state, access_document_key(document_id))?;
+        let task = spawn_subscription_task(
+            events_tx.clone(),
             document_id,
-            mode: mode.clone(),
-            can_write: access.can_write(),
-            deleted,
-            last_access_check: Instant::now(),
-            metas,
-            task,
-        },
-    );
+            mode.clone(),
+            updates,
+            awareness,
+            access_events,
+        );
+        subscriptions.insert(
+            key,
+            Subscription {
+                document_id,
+                mode: mode.clone(),
+                can_write: access.can_write(),
+                deleted,
+                last_access_check: Instant::now(),
+                metas,
+                task,
+            },
+        );
+    }
     send_ws_message(
         socket,
         &WsServerMessage::Subscribed {
@@ -6399,6 +6502,143 @@ mod tests {
         );
     }
 
+    // Requirement: FR-ACCESS — a clone keeps the source author as its creator
+    // and copies the source's direct grants, so a reader cannot mint a copy
+    // they own.
+    #[tokio::test]
+    async fn cloning_preserves_source_author_and_direct_relations() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let author_id = UserId::new();
+        let reader_id = UserId::new();
+        let author = member_principal(author_id);
+        let reader = member_principal(reader_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+
+        let source = create_document_service(
+            &state,
+            &author,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source" }),
+        )
+        .await
+        .unwrap();
+        for request in [
+            json!({
+                "type": "define_shape",
+                "name": "page",
+                "sections": { "scratch": "string" }
+            }),
+            json!({
+                "type": "set_section",
+                "operation": { "section": "scratch", "value": "copied" }
+            }),
+        ] {
+            let message = serde_json::from_value(request).unwrap();
+            process_ws_message(&state, source.id, message, Some(author_id), true)
+                .await
+                .unwrap();
+        }
+
+        // The reader may place a child under a container they can edit, but
+        // cannot read the source yet.
+        let container = create_document_service(
+            &state,
+            &author,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Container" }),
+        )
+        .await
+        .unwrap();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(reader_id),
+                "document",
+                &container.id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            clone_document_service(
+                &state,
+                &reader,
+                source.id,
+                json!({ "content_type": "page", "parent": container.id.to_string() }),
+            )
+            .await,
+            Err(ServiceError::NotFound)
+        ));
+
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(reader_id),
+                "document",
+                &source.id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+        let clone = clone_document_service(
+            &state,
+            &reader,
+            source.id,
+            json!({ "content_type": "page", "parent": container.id.to_string() }),
+        )
+        .await
+        .unwrap();
+
+        let activity = state
+            .dependencies
+            .document_repository
+            .get_document_activity(clone.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(author_id));
+        assert_eq!(activity.last_editor_id, Some(author_id));
+
+        let relations = state
+            .dependencies
+            .access_repository
+            .list_object_relations("document", &clone.id.to_string())
+            .await
+            .unwrap();
+        assert!(relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(author_id) && relation.relation == "owner"
+        }));
+        assert!(relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(reader_id) && relation.relation == "viewer"
+        }));
+        assert!(!relations.iter().any(|relation| {
+            relation.subject_id == SubjectId::user(reader_id) && relation.relation == "owner"
+        }));
+
+        let copied = state
+            .dependencies
+            .document_repository
+            .load_document(clone.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            copied.document.get_section("scratch").unwrap(),
+            Some(json!("copied"))
+        );
+    }
+
     #[tokio::test]
     async fn dynamic_role_relations_apply() {
         let state = test_state();
@@ -6931,6 +7171,34 @@ mod tests {
         );
     }
 
+    // Requirement: FR-COLLAB-011 — re-subscribing to the same document and
+    // mode on one transport still acknowledges the subscription and replays
+    // the current state. A logical socket may re-subscribe after closing a
+    // previous one before the server processes its unsubscribe.
+    #[tokio::test]
+    async fn websocket_duplicate_stream_subscribe_replays_initial_state() {
+        let server = TestServer::start().await;
+        let (_editor_id, token) = server.session("editor", "admin").await;
+        let page = server
+            .document(json!({
+                "content_type": "page",
+                "folder": WORKSPACE_FOLDER,
+                "title": "Repeated subscription"
+            }))
+            .await;
+        let mut socket = server.connect(&token).await;
+        consume_initial_access(&mut socket).await;
+
+        let first = subscribe_stream(&mut socket, page.id).await;
+        assert!(!first.is_empty(), "first subscription state");
+
+        let second = subscribe_stream(&mut socket, page.id).await;
+        assert_eq!(
+            second, first,
+            "a duplicate subscription must replay the full current state"
+        );
+    }
+
     // Requirement: FR-COLLAB-007 — a `document` subscription event carries the
     // actor and server timestamp of the persisted update it announces.
     #[tokio::test]
@@ -7123,7 +7391,7 @@ mod tests {
             )
             .unwrap();
         initial
-            .set_page_sections(json!([text_with_reference(
+            .set_page_blocks(json!([text_with_reference(
                 &section_id,
                 &reference_target,
                 "Cached title"
@@ -7160,7 +7428,7 @@ mod tests {
             let mut replica = CrdtDocument::new();
             replica.apply_update(&bytes[DOCUMENT_ID_BYTES..]).unwrap();
             assert_eq!(
-                replica.snapshot().unwrap().page_sections[0]["value"],
+                replica.snapshot().unwrap().blocks[0]["value"],
                 text_with_reference(&section_id, &reference_target, "Cached title")["value"]
             );
         }
@@ -7168,8 +7436,8 @@ mod tests {
         let mut alice_document = CrdtDocument::new();
         alice_document.apply_update(&initial_state).unwrap();
         alice_document
-            .set_page_section(
-                &section_id,
+            .set_page_block(
+                0,
                 text_with_reference(&section_id, &reference_target, "Resolved title"),
             )
             .unwrap();
@@ -7194,14 +7462,14 @@ mod tests {
             replica.apply_update(&update[DOCUMENT_ID_BYTES..]).unwrap();
             let snapshot = replica.snapshot().unwrap();
             assert_eq!(
-                snapshot.page_sections[0]["value"],
+                snapshot.blocks[0]["value"],
                 text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
             );
         }
 
         let upstream = document_snapshot(&documents, document.id).await;
         assert_eq!(
-            upstream.page_sections[0]["value"],
+            upstream.blocks[0]["value"],
             text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
         );
 

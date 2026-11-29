@@ -2206,9 +2206,56 @@ tr.property-editing td {
   min-height: 1lh;
 }
 
+/* Break a referenced checklist into an owned clone. */
+.checklist-unlink {
+  position: absolute;
+  top: 2px;
+  right: calc(var(--rail-size) + var(--rail-gap));
+  z-index: 3;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.checklist-block:hover .checklist-unlink,
+.checklist-unlink:focus-visible {
+  opacity: 1;
+}
+
+.checklist-unlink:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* A caret placed after the last block: focus it and press Backspace to remove
+   the block without entering its editor. */
+.block-end-caret {
+  position: absolute;
+  top: 0.15em;
+  right: calc(var(--rail-size) + var(--rail-gap));
+  width: 2px;
+  height: 1.3em;
+  padding: 0;
+  border: 0;
+  border-radius: 1px;
+  background: transparent;
+  cursor: text;
+}
+
+.block-end-caret:focus,
+.block-end-caret:hover {
+  background: var(--text);
+  outline: none;
+}
+
 /* Reorder mode reserves matching grip and action lanes on both sides. */
-.page.reordering {
-  padding-left: 52px;
+.page.reordering {  padding-left: 52px;
   padding-right: 52px;
 }
 
@@ -2685,10 +2732,8 @@ tr.property-editing td {
   color: var(--text);
 }
 
-/* Section drag lanes only exist in edit (arrange) mode. */
-.page:not(.reordering) .page-block-drag {
-  display: none;
-}
+/* The grip is visible on hover outside arrangement mode too: every block can
+   be dragged to another position. */
 
 .page-block-drag:hover {
   background: var(--hover);
@@ -3971,6 +4016,28 @@ tr.property-editing td {
   width: 100%;
 }
 
+/* The checklist list is a native Tiptap task list. The editor wrapper only
+   inserts the generated list, so it disappears from layout. The list itself is
+   the flex column that holds the task items and drop slots; task items stay
+   real grid rows whose label cell holds the checkbox. */
+.checklist > .checklist-editor {
+  display: contents;
+}
+
+.checklist .checklist-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checklist .checklist-list > .check-slot {
+  display: block;
+  list-style: none;
+}
+
 .checklist {
   --check-handle-gutter: 26px;
   display: flex;
@@ -4019,12 +4086,75 @@ tr.property-editing td {
 .check-row {
   position: relative;
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) 22px 22px;
+  grid-template-columns: 14px minmax(0, 1fr);
   align-items: center;
   gap: 4px;
   min-height: 26px;
   padding: 0;
   border-radius: 4px;
+}
+
+/* Native Tiptap task item: the label cell owns the checkbox, the content cell
+   hosts the reference-backed label editor and row actions. */
+/* Nesting is a flat row list with an indent depth; each level shifts the grid
+   and draws a guide without restructuring the native task list. */
+.check-row[data-indent='1'] {
+  margin-left: 20px;
+}
+
+.check-row[data-indent='2'] {
+  margin-left: 40px;
+}
+
+.check-row[data-indent='3'] {
+  margin-left: 60px;
+}
+
+.check-row[data-indent]:not([data-indent='0'])::before {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: -10px;
+  width: 1px;
+  background: var(--border);
+  content: '';
+}
+
+.check-row > label {
+  display: flex;
+  grid-column: 1;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+}
+
+.check-row > label > span {
+  display: none;
+}
+
+.check-row > .check-row-content {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.check-row-content > .check-label-editor {
+  flex: 1 1 auto;
+}
+
+.check-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.checklist-row-editor {
+  flex: 1 0 100%;
+  width: 100%;
 }
 
 .check-row:hover {
@@ -4111,7 +4241,7 @@ tr.property-editing td {
   outline: none;
 }
 
-.check-row.done .check-label {
+.check-row[data-checked="true"] .check-label-editor {
   color: var(--muted);
   text-decoration: line-through;
 }

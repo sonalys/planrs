@@ -158,6 +158,16 @@ pub trait SessionRepository: Sync + Send {
 #[async_trait::async_trait]
 pub trait DocumentRepository: Sync + Send {
     async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String>;
+    /// Copy a document's CRDT state under a new id without changing who
+    /// authored it. The first stored event belongs to the source author, so
+    /// `created by` and `updated by` stay with the original author instead of
+    /// the cloning user. `properties` override placement fields; listing
+    /// fields come from the source summary.
+    async fn clone_document(
+        &self,
+        source: DocumentId,
+        properties: &Value,
+    ) -> Result<Option<DocumentSummary>, String>;
     async fn list_documents(
         &self,
         before: Option<DocumentId>,

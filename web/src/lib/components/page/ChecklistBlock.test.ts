@@ -30,6 +30,7 @@ function item(overrides: Partial<ChecklistItemState> = {}): ChecklistItemState {
   return {
     key: `checklist:${targetId}`,
     index: 0,
+    indent: 0,
     targetId,
     mapping: { label: 'label', done: 'done' },
     labelIsProperty: false,
@@ -54,6 +55,7 @@ function setup(
 ) {
   const items = options.items ?? [item()]
   const onToggle = vi.fn()
+  const onIndent = vi.fn()
   const onSaveLabel = vi.fn()
   const onEdit = vi.fn()
   const onRemove = vi.fn()
@@ -61,13 +63,14 @@ function setup(
   const onDraftEnter = vi.fn()
   const onDraftBlur = vi.fn()
   const onDraftNavigate = vi.fn()
+  const onDraftIndent = vi.fn()
   const onReorderKeydown = vi.fn()
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
   const onDragStart = vi.fn()
   const editorPanel = vi.fn()
 
-  render(ChecklistBlock, {
+  const result = render(ChecklistBlock, {
     items,
     draft: options.draft ?? null,
     supported: options.supported ?? true,
@@ -90,6 +93,7 @@ function setup(
     openUser: vi.fn(),
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle,
+    onIndent,
     onSaveLabel,
     onEdit,
     onRemove,
@@ -98,6 +102,7 @@ function setup(
     onDraftLabel: vi.fn(),
     onDraftBlur,
     onDraftNavigate,
+    onDraftIndent,
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),
@@ -111,7 +116,9 @@ function setup(
 
   return {
     items,
+    rerender: result.rerender,
     onToggle,
+    onIndent,
     onSaveLabel,
     onEdit,
     onRemove,
@@ -119,6 +126,7 @@ function setup(
     onDraftEnter,
     onDraftBlur,
     onDraftNavigate,
+    onDraftIndent,
     onReorderKeydown,
     onSlotDragOver,
     onSlotDrop,
@@ -168,6 +176,256 @@ describe('ChecklistBlock', () => {
     ).toBeChecked()
   })
 
+  // FR-CHECK-014
+  it('renders a native Tiptap task list with one task item per entry', () => {
+    setup({ items: [item({ loaded: true }), item({ loaded: true, done: true })] })
+
+    const list = document.querySelector('.checklist-list')
+    expect(list).toHaveAttribute('data-type', 'taskList')
+    const rows = screen.getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveAttribute('data-type', 'taskItem')
+    expect(rows[0]).toHaveAttribute('data-checked', 'false')
+    expect(rows[1]).toHaveAttribute('data-checked', 'true')
+  })
+
+  // The draft row belongs after the entry whose "+"/Enter created it.
+  it('places the draft after the entry it follows', () => {
+    const items = [
+      item({ loaded: true, label: 'First task' }),
+      item({ loaded: true, label: 'Second task' }),
+      item({ loaded: true, label: 'Third task' }),
+    ]
+    setup({
+      items,
+      draft: {
+        key: 'draft:1',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: items[0].targetId,
+        sectionId: 'checklist',
+      },
+    })
+
+    const list = document.querySelector('.checklist-list')
+    const children = [...(list?.children ?? [])].filter(
+      (child) => !child.classList.contains('check-slot'),
+    )
+    expect(children[0]).not.toHaveClass('checklist-draft')
+    expect(children[1]).toHaveClass('checklist-draft')
+    expect(children[2]).not.toHaveClass('checklist-draft')
+  })
+
+  it('places the draft after the anchor subtree', () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const child = item({ loaded: true, label: 'Child task', indent: 1 })
+    const third = item({ loaded: true, label: 'Third task' })
+    setup({
+      items: [first, child, third],
+      draft: {
+        key: 'draft:child',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: first.targetId,
+        sectionId: 'checklist',
+      },
+    })
+
+    const list = document.querySelector('.checklist-list')
+    const rows = [...(list?.children ?? [])].filter(
+      (childElement) =>
+        childElement.classList.contains('check-row') ||
+        childElement.classList.contains('checklist-draft'),
+    )
+    expect(rows[0]).not.toHaveClass('checklist-draft')
+    expect(rows[1]).not.toHaveClass('checklist-draft')
+    expect(rows[2]).toHaveClass('checklist-draft')
+    expect(rows[3]).not.toHaveClass('checklist-draft')
+  })
+
+  it('places an unanchored draft at the end of the checklist', () => {
+    const items = [
+      item({ loaded: true, label: 'First task' }),
+      item({ loaded: true, label: 'Second task' }),
+    ]
+    setup({
+      items,
+      draft: {
+        key: 'draft:end',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: null,
+        sectionId: 'checklist',
+      },
+    })
+
+    const list = document.querySelector('.checklist-list')
+    const children = [...(list?.children ?? [])].filter(
+      (child) => !child.classList.contains('check-slot'),
+    )
+    expect(children.at(-1)).toHaveClass('checklist-draft')
+  })
+
+  it('keeps mounted label editors when another entry is added or removed', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const second = item({ loaded: true, label: 'Second task', index: 1 })
+    const { rerender } = setup({ items: [first, second] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const before = [
+      ...document.querySelectorAll<HTMLElement>(
+        '.check-row .rich-text-content',
+      ),
+    ]
+
+    const third = item({ loaded: true, label: 'Third task' })
+    await rerender({ items: [first, third, second] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(3)
+    })
+    const added = [
+      ...document.querySelectorAll<HTMLElement>(
+        '.check-row .rich-text-content',
+      ),
+    ]
+    expect(added).toContain(before[0])
+    expect(added).toContain(before[1])
+    expect(added[1]).not.toBe(before[0])
+    expect(added[2]).toBe(before[1])
+
+    await rerender({ items: [first, second] })
+    const removed = [
+      ...document.querySelectorAll<HTMLElement>(
+        '.check-row .rich-text-content',
+      ),
+    ]
+    expect(removed).toContain(before[0])
+    expect(removed).toContain(before[1])
+  })
+
+  it('uses the provided label name for the item editor', async () => {
+    setup({ items: [item({ loaded: true, label: 'Write tests' })] })
+
+    await vi.waitFor(() => {
+      expect(
+        screen.getByRole('textbox', { name: 'Checklist item' }),
+      ).toBeInTheDocument()
+    })
+  })
+
+  // FR-CHECK-017
+  it('indents the draft row before it is committed', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const { onDraftIndent } = setup({
+      items: [first],
+      draft: {
+        key: 'draft:indent',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: first.targetId,
+        sectionId: 'checklist',
+      },
+    })
+    const draftRow = document.querySelector('.checklist-draft')
+    if (!(draftRow instanceof HTMLElement)) {
+      throw new Error('draft row missing')
+    }
+    await fireEvent.keyDown(draftRow, { key: 'Tab' })
+    expect(onDraftIndent).toHaveBeenCalledWith(1)
+  })
+
+  it('clamps the draft indent to the row before it', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const child = item({ loaded: true, label: 'Child task', indent: 1 })
+    const { onDraftIndent } = setup({
+      items: [first, child],
+      draft: {
+        key: 'draft:max',
+        label: '',
+        creating: false,
+        indent: 2,
+        afterTargetId: first.targetId,
+        sectionId: 'checklist',
+      },
+    })
+    const draftRow = document.querySelector('.checklist-draft')
+    if (!(draftRow instanceof HTMLElement)) {
+      throw new Error('draft row missing')
+    }
+    await fireEvent.keyDown(draftRow, { key: 'Tab' })
+    expect(onDraftIndent).not.toHaveBeenCalled()
+  })
+
+  // FR-CHECK-017
+  it('indents the focused row with Tab', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const second = item({ loaded: true, label: 'Second task', index: 1 })
+    const { onIndent } = setup({ items: [first, second] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const secondLabel = document.querySelectorAll(
+      '.check-row .rich-text-content',
+    )[1]
+    if (!(secondLabel instanceof HTMLElement)) {
+      throw new Error('second label missing')
+    }
+    await fireEvent.keyDown(secondLabel, { key: 'Tab' })
+    expect(onIndent).toHaveBeenCalledWith(second, 1)
+  })
+
+  it('outdents the focused row with Shift+Tab', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const indented = item({
+      loaded: true,
+      label: 'Indented task',
+      index: 1,
+      indent: 1,
+    })
+    const { onIndent } = setup({ items: [first, indented] })
+    await vi.waitFor(() => {
+      expect(
+        document.querySelectorAll('.check-row .rich-text-content'),
+      ).toHaveLength(2)
+    })
+    const indentedLabel = document.querySelectorAll(
+      '.check-row .rich-text-content',
+    )[1]
+    if (!(indentedLabel instanceof HTMLElement)) {
+      throw new Error('indented label missing')
+    }
+    await fireEvent.keyDown(indentedLabel, {
+      key: 'Tab',
+      shiftKey: true,
+    })
+    expect(onIndent).toHaveBeenCalledWith(indented, -1)
+  })
+
+  // FR-CHECK-017
+  it('renders the stored indent on the native task item', () => {
+    setup({
+      items: [
+        item({ loaded: true, label: 'Top level' }),
+        item({ loaded: true, label: 'Child', indent: 2 }),
+      ],
+    })
+
+    const rows = document.querySelectorAll('.check-row')
+    expect(rows[0]).toHaveAttribute('data-indent', '0')
+    expect(rows[1]).toHaveAttribute('data-indent', '2')
+  })
+
   // FR-LOADING-001
   it('shows a skeleton while a checklist entry is still loading', () => {
     setup({ items: [item({ loaded: false })] })
@@ -180,6 +438,22 @@ describe('ChecklistBlock', () => {
     expect(
       screen.queryByRole('textbox', { name: 'Checklist item' }),
     ).not.toBeInTheDocument()
+  })
+
+  // FR-CHECK-001: a read-only target disables the checkbox and the label.
+  it('keeps both the checkbox and the label read-only without item write access', async () => {
+    setup({ items: [item({ loaded: true })], itemCanWrite: false })
+
+    expect(
+      screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
+    ).toBeDisabled()
+    await vi.waitFor(() => {
+      const editor = document.querySelector(
+        '.check-label-editor .rich-text-content',
+      )
+      expect(editor).toBeInTheDocument()
+      expect(editor).toHaveAttribute('contenteditable', 'false')
+    })
   })
 
   it('toggles an item through its checkbox', async () => {
@@ -237,6 +511,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: null,
         sectionId: 'section-one',
       },
@@ -259,6 +534,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: items[0]?.targetId ?? null,
         sectionId: 'section-one',
       },
@@ -283,6 +559,7 @@ describe('ChecklistBlock', () => {
         key: 'draft:1',
         label: '',
         creating: false,
+        indent: 0,
         afterTargetId: items[0]?.targetId ?? null,
         sectionId: 'section-one',
       },
@@ -447,7 +724,7 @@ describe('ChecklistBlock', () => {
 
   // FR-CHECK-001
   it('disables row controls when an item is read-only', () => {
-    setup({ itemCanWrite: false })
+    setup({ items: [item({ loaded: true })], itemCanWrite: false })
 
     expect(
       screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
@@ -473,10 +750,13 @@ describe('ChecklistBlock', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
     ).toBeDisabled()
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
+    await vi.waitFor(() => {
+      const editor = document.querySelector(
+        '.check-label-editor .rich-text-content',
+      )
+      expect(editor).toBeInTheDocument()
+      expect(editor).toHaveAttribute('contenteditable', 'false')
     })
-    expect(editor).toHaveAttribute('contenteditable', 'false')
   })
 
   it('keeps the label read-only when the target document cannot be written', async () => {
@@ -491,10 +771,13 @@ describe('ChecklistBlock', () => {
     await userEvent.click(checkbox)
     expect(onToggle).not.toHaveBeenCalled()
 
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
+    await vi.waitFor(() => {
+      const editor = document.querySelector(
+        '.check-label-editor .rich-text-content',
+      )
+      expect(editor).toBeInTheDocument()
+      expect(editor).toHaveAttribute('contenteditable', 'false')
     })
-    expect(editor).toHaveAttribute('contenteditable', 'false')
   })
 
   it('renders unreadable references as redacted checklist labels', () => {

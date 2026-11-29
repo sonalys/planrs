@@ -23,6 +23,7 @@
     onDiscardViewDraft?: (sectionId: string) => void
     onRemoveEmptyTextSection?: (sectionId: string) => void
     onActivateTable?: (sectionId: string) => void
+    onRemoveBlockEnd?: (sectionId: string) => void
     checklistItems?: ChecklistItemState[]
     checklistSupported?: boolean
     tableRowDrag?: ComponentProps<typeof PageSections>['tableRowDrag']
@@ -48,6 +49,7 @@
     onDiscardViewDraft,
     onRemoveEmptyTextSection,
     onActivateTable,
+    onRemoveBlockEnd,
     checklistItems = [],
     checklistSupported = false,
     tableRowDrag = null,
@@ -94,7 +96,11 @@
     arrangeSelection: [],
     // svelte-ignore state_referenced_locally
     checklistItems,
+    checklistItemsFor: () => checklistItems,
+    onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
+    onUnlinkChecklist: () => {},
     checklistDraft: null,
+    checklistDraftIndent: () => {},
     // svelte-ignore state_referenced_locally
     checklistSupported,
     checklistLabelName: 'Label',
@@ -103,6 +109,7 @@
     checklistDragSection: null,
     checklistItemCanWrite: () => true,
     checklistPasteEntries: () => {},
+    checklistIndent: () => {},
     checklistPasteSection: (sectionId, entries) =>
       onPasteChecklistSection?.(sectionId, entries),
     checklistSourceCanWrite: () => true,

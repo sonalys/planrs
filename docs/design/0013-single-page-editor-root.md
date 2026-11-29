@@ -1,6 +1,6 @@
 # DR-0013: One ProseMirror root per page, with opaque section widgets
 
-Status: proposed (2026-11-29)
+Status: superseded by DR-0014 (2026-11-29)
 
 The opt-in prototype exercises the editor and widget boundaries without
 opening a new collaboration fragment. Live pages retain their existing flow

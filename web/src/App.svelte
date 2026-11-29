@@ -306,7 +306,7 @@
     readPageState,
     withDocumentSocket,
     withPageSocket,
-    writeTemplatePageSections,
+    writeTemplatePageBlocks,
     writeTemplateProperties,
   } from './lib/api/documentSockets'
   import {
@@ -337,7 +337,6 @@
   import {
     isSameInsertion,
     moveItemByOffset,
-    moveItemToIndex,
     reorderItems,
   } from './lib/drag/reorder'
   import {
@@ -353,6 +352,14 @@
     type ChecklistEntryEditor,
     type ChecklistItemState,
   } from './lib/models/checklist'
+  import {
+    MAX_CHECKLIST_INDENT,
+    checklistIndent,
+    checklistSubtreeEnd,
+    indentChecklistEntries,
+    moveChecklistSubtree,
+    normalizeChecklistIndents,
+  } from './lib/models/checklistIndent'
   import {
     DocumentSocket,
     markTransportOffline,
@@ -796,7 +803,7 @@
   let socket: DocumentSocket | null = null
   let connectToken = 0
   let initialLoaded = $state(false)
-  let snapshot = $state<Snapshot>({ shape: null, sections: {}, properties: {}, page_sections: null })
+  let snapshot = $state<Snapshot>({ shape: null, sections: {}, properties: {}, blocks: null })
   let editorError = $state('')
   let editorNotice = $state('')
   let noticeTone = $state<'success' | 'warning' | 'error'>('success')
@@ -837,6 +844,98 @@
   // command back. Typing or choosing another command clears it.
   let pendingSectionCommandUndo: (() => void) | null = null
   let pendingChecklistPasteUndo: (() => void) | null = null
+  // Indenting happens outside the label editor, so the next undo (and then
+  // redo) in that editor must reach the page history instead of the editor's
+  // own text history. Typing, or any other page action, clears it.
+  let pendingChecklistIndentHistory: 'undo' | 'redo' | null = null
+  /** Page-level history for opaque block and checklist operations. */
+  interface PageHistoryEntry {
+    undo: () => Promise<void> | void
+    redo: () => Promise<void> | void
+  }
+  let pageHistory: PageHistoryEntry[] = []
+  let pageRedoHistory: PageHistoryEntry[] = []
+  let replayingPageHistory = false
+  function pushPageHistory(entry: PageHistoryEntry): void {
+    if (replayingPageHistory) return
+    pageHistory = [...pageHistory.slice(-99), entry]
+    pageRedoHistory = []
+    pendingChecklistIndentHistory = null
+  }
+
+  /**
+   * A cut removes several entries synchronously. Batch those inverse
+   * operations into one history step so a single Ctrl+Z restores the whole cut.
+   */
+  let pendingHistoryBatch: PageHistoryEntry[] = []
+  let historyBatchScheduled = false
+  function pushPageHistoryBatched(entry: PageHistoryEntry): void {
+    if (replayingPageHistory) return
+    pendingHistoryBatch = [...pendingHistoryBatch, entry]
+    if (historyBatchScheduled) return
+    historyBatchScheduled = true
+    queueMicrotask(() => {
+      historyBatchScheduled = false
+      const entries = pendingHistoryBatch
+      pendingHistoryBatch = []
+      if (entries.length === 0) return
+      if (entries.length === 1) {
+        const only = entries[0]
+        if (only) pushPageHistory(only)
+        return
+      }
+      pushPageHistory({
+        undo: async () => {
+          for (const item of [...entries].reverse()) await item.undo()
+        },
+        redo: async () => {
+          for (const item of entries) await item.redo()
+        },
+      })
+    })
+  }
+  async function stepPageHistory(direction: 'undo' | 'redo'): Promise<void> {
+    const stack = direction === 'undo' ? pageHistory : pageRedoHistory
+    const entry = stack.at(-1)
+    if (!entry) return
+    replayingPageHistory = true
+    try {
+      if (direction === 'undo') {
+        pageHistory = pageHistory.slice(0, -1)
+        await entry.undo()
+        pageRedoHistory = [...pageRedoHistory, entry]
+      } else {
+        pageRedoHistory = pageRedoHistory.slice(0, -1)
+        await entry.redo()
+        pageHistory = [...pageHistory, entry]
+      }
+    } finally {
+      replayingPageHistory = false
+    }
+  }
+  function handlePageHistoryShortcut(event: KeyboardEvent): boolean {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return false
+    const key = event.key.toLowerCase()
+    const undo = key === 'z' && !event.shiftKey
+    const redo = (key === 'z' && event.shiftKey) || key === 'y'
+    if (!undo && !redo) return false
+    const target = event.target
+    if (
+      target instanceof Element &&
+      target.closest(
+        '.rich-text-content, textarea, input:not([type="checkbox"])',
+      )
+    ) {
+      return false
+    }
+    if (undo ? pageHistory.length === 0 : pageRedoHistory.length === 0) {
+      return false
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    void stepPageHistory(undo ? 'undo' : 'redo')
+    return true
+  }
   // Bumped when an undo makes the section list authoritative again, so flow
   // editors drop virtual section nodes the command left behind.
   let flowRevision = $state(0)
@@ -1061,7 +1160,7 @@
         }
       : null,
   )
-  let pageSections = $derived(snapshot.page_sections ?? [])
+  let pageSections = $derived(snapshot.blocks ?? [])
   let editorSectionCommands = $derived(SECTION_COMMANDS)
   let checklistSourceRef = $derived.by(() => {
     const value = snapshot.sections.checklist
@@ -1166,7 +1265,11 @@
   )
   let checklistSupported = $derived(
     checklistSection !== null ||
-      snapshot.shape?.sections.checklist === 'array',
+      snapshot.shape?.sections.checklist === 'array' ||
+      pageSections.some(
+        (section) =>
+          section.type === 'view' && section.view?.section === 'checklist',
+      ),
   )
   let checklistLabelName = $derived(
     checklistSection?.sections.label.name ?? 'Label',
@@ -1205,6 +1308,7 @@
       return {
         key,
         index,
+        indent: checklistIndent(annotation),
         targetId: annotation.$ref,
         mapping,
         values,
@@ -1230,6 +1334,7 @@
       return {
         key: `linked:${index}:${annotation.$ref}`,
         index,
+        indent: checklistIndent(annotation),
         targetId: annotation.$ref,
         mapping,
         values,
@@ -1247,6 +1352,200 @@
   let checklistItems = $derived(
     checklistSourceId ? linkedChecklistItems : localChecklistItems,
   )
+  /**
+   * Per-block checklist content for view blocks that point at their own
+   * checklist document. Direct checklist blocks keep using the page-level
+   * source above.
+   */
+  interface BlockChecklistState {
+    sourceId: DocumentId
+    section: string
+    annotations: ReferenceAnnotation[]
+    items: ChecklistItemState[]
+  }
+
+  function blockChecklistKey(sourceId: DocumentId, section: string) {
+    return `${sourceId}|${section}`
+  }
+
+  function blockChecklist(sourceId: DocumentId, section: string) {
+    return blockChecklists[blockChecklistKey(sourceId, section)] ?? null
+  }
+
+  /**
+   * Build the rendered rows for a checklist block from a known annotation
+   * list. Writers use this with the annotations they just wrote, so a block
+   * never has to read back a document that was created moments ago.
+   */
+  async function buildBlockChecklistItems(
+    sectionId: string,
+    annotations: ReferenceAnnotation[],
+  ): Promise<ChecklistItemState[]> {
+    return Promise.all(
+      annotations.map(async (annotation, index) => {
+        const mapping = checklistEntryMapping(annotation)
+        let values: Record<string, unknown> | undefined
+        let redacted = false
+        try {
+          const itemInitial = await readPageState(annotation.$ref)
+          const itemDocument = new WasmCrdtDocument()
+          itemDocument.loadSnapshot(itemInitial)
+          const itemSnapshot = parseSnapshot(itemDocument)
+          values = {
+            ...itemSnapshot.sections,
+            properties: itemSnapshot.properties,
+          }
+        } catch {
+          redacted = true
+        }
+        const label = checklistEntryValue(values, mapping.label)
+        const done = checklistEntryValue(values, mapping.done)
+        return {
+          key: `block:${sectionId}:${index}:${annotation.$ref}`,
+          index,
+          indent: checklistIndent(annotation),
+          targetId: annotation.$ref,
+          mapping,
+          values,
+          labelIsProperty: checklistValueIsProperty(values, mapping.label),
+          ...(redacted
+            ? { label: REDACTED_REFERENCE }
+            : checklistLabelValue(label, propertyDocumentOptions)),
+          done: redacted ? false : done === true,
+          loaded: values !== undefined || redacted,
+          status: values ? ('live' as const) : ('connecting' as const),
+          error: undefined,
+        }
+      }),
+    )
+  }
+
+  function primeBlockChecklist(
+    sourceId: DocumentId,
+    section: string,
+    annotations: ReferenceAnnotation[],
+    items: ChecklistItemState[],
+  ): void {
+    blockChecklists = {
+      ...blockChecklists,
+      [blockChecklistKey(sourceId, section)]: {
+        sourceId,
+        section,
+        annotations,
+        items,
+      },
+    }
+  }
+
+  async function loadBlockChecklist(
+    sectionId: string,
+    sourceId: DocumentId,
+    section: string,
+  ): Promise<void> {
+    const key = `${sourceId}|${section}`
+    if (blockChecklistLoads.has(key)) return
+    blockChecklistLoads.add(key)
+    try {
+      const initial = await readPageState(sourceId)
+      const document = new WasmCrdtDocument()
+      document.loadSnapshot(initial)
+      const source = parseSnapshot(document)
+      const raw = source.sections[section]
+      const annotations = Array.isArray(raw)
+        ? raw.filter(isReferenceAnnotation)
+        : []
+      const items = await buildBlockChecklistItems(sectionId, annotations)
+      primeBlockChecklist(sourceId, section, annotations, items)
+    } catch (error) {
+      editorError = errorText(error)
+    } finally {
+      blockChecklistLoads.delete(key)
+    }
+  }
+
+  function blockChecklistItems(sectionId: string): ChecklistItemState[] {
+    const section = pageSections.find((entry) => entry.id === sectionId)
+    if (section?.type !== 'view' || section.draft) return checklistItems
+    if (section.view?.section !== 'checklist') return checklistItems
+    return blockChecklist(section.view.$ref, 'checklist')?.items ?? []
+  }
+
+  function blockChecklistForSection(
+    sectionId: string,
+  ): BlockChecklistState | null {
+    const section = pageSections.find((entry) => entry.id === sectionId)
+    if (section?.type !== 'view' || section.draft) return null
+    if (section.view?.section !== 'checklist') return null
+    return blockChecklist(section.view.$ref, 'checklist')
+  }
+
+  async function refreshBlockChecklist(sectionId: string): Promise<void> {
+    const state = blockChecklistForSection(sectionId)
+    if (!state) return
+    const key = blockChecklistKey(state.sourceId, state.section)
+    const next = { ...blockChecklists }
+    delete next[key]
+    blockChecklists = next
+    await loadBlockChecklist(sectionId, state.sourceId, state.section)
+  }
+
+  function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
+    const block = sectionId ? blockChecklistForSection(sectionId) : null
+    if (block) return block.annotations
+    if (checklistSourceId) return linkedChecklistAnnotations
+    return checklistRefs.map((entry) => entry.annotation)
+  }
+
+  async function setChecklistList(
+    sectionId: string | undefined,
+    next: ReferenceAnnotation[],
+  ): Promise<boolean> {
+    // Every write to a checklist array goes through here or through the
+    // paste/draft paths, so normalize once to keep removed parents from
+    // leaving orphaned indents.
+    const normalized = normalizeChecklistIndents(next)
+    if (sectionId && blockChecklistForSection(sectionId)) {
+      return updateBlockChecklistArray(sectionId, () => normalized)
+    }
+    if (checklistSourceId) {
+      await updateLinkedChecklistArray(normalized)
+      return true
+    }
+    applySectionValues([['checklist', normalized]])
+    return true
+  }
+
+  async function updateBlockChecklistArray(
+    sectionId: string,
+    change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
+  ): Promise<boolean> {
+    const state = blockChecklistForSection(sectionId)
+    if (!state) return false
+    const next = change(state.annotations)
+    try {
+      await withDocumentSocket(
+        state.sourceId,
+        (document, socket) => {
+          const update = document.setSection(
+            state.section,
+            JSON.stringify(next),
+          )
+          if (update.length > 0) socket.sendUpdate(update)
+        },
+        'properties',
+      )
+      const key = blockChecklistKey(state.sourceId, state.section)
+      blockChecklists = {
+        ...blockChecklists,
+        [key]: { ...state, annotations: next },
+      }
+      await refreshBlockChecklist(sectionId)
+      return true
+    } catch (error) {
+      editorError = errorText(error)
+      return false
+    }
+  }
   let checklistEntryPageOptions = $derived.by(() => {
     const editor = checklistEntryEditor
     if (!editor) return []
@@ -1664,6 +1963,21 @@
     savedAt: number
   }
 
+  let blockChecklists = $state<Record<string, BlockChecklistState>>({})
+  const blockChecklistLoads = new Set<string>()
+
+  function checklistAccessTargets(): DocumentId[] {
+    const ids = new Set<DocumentId>()
+    for (const { annotation } of checklistRefs) ids.add(annotation.$ref)
+    for (const annotation of linkedChecklistAnnotations) {
+      ids.add(annotation.$ref)
+    }
+    for (const state of Object.values(blockChecklists)) {
+      for (const annotation of state.annotations) ids.add(annotation.$ref)
+    }
+    return [...ids]
+  }
+
   function accessDocumentMetas(
     source: DocumentSummary[] = documents,
     extra: DocumentMetaJson[] = [],
@@ -1681,10 +1995,10 @@
         documentMeta(selectedDocument.id, selectedDocument.properties),
       )
     }
-    for (const item of checklistItems) {
+    for (const id of checklistAccessTargets()) {
       metas.set(
-        item.targetId,
-        documentMeta(item.targetId, {
+        id,
+        documentMeta(id, {
           content_type: PAGE_CONTENT_TYPE,
           parent: checklistSourceId || selectedId || undefined,
         }),
@@ -3626,7 +3940,7 @@
     const focus = focusedSectionKey
     if (
       focus &&
-      Array.isArray(snapshot.page_sections) &&
+      Array.isArray(snapshot.blocks) &&
       !isFocusKeyAllowed(focus)
     ) {
       focusedSectionKey = null
@@ -4098,7 +4412,7 @@
     }
     crdt = null
     initialLoaded = false
-    snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
+    snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
     watchedSections = {}
     deltaCount = 0
     documentEventCount = 0
@@ -4182,7 +4496,7 @@
       snapshotRefreshFrame = null
     }
     if (!crdt) {
-      snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
+      snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
       return
     }
     try {
@@ -4594,6 +4908,28 @@
   }
 
   $effect(() => {
+    const page = selectedId
+    if (!page) return
+    const wanted = new Set<string>()
+    for (const section of pageSections) {
+      if (section.type !== 'view' || section.draft) continue
+      if (section.view?.section !== 'checklist') continue
+      const key = blockChecklistKey(section.view.$ref, 'checklist')
+      wanted.add(key)
+      if (blockChecklists[key]) continue
+      void loadBlockChecklist(section.id, section.view.$ref, 'checklist')
+    }
+    const stale = Object.keys(blockChecklists).filter(
+      (key) => !wanted.has(key),
+    )
+    if (stale.length > 0) {
+      const next = { ...blockChecklists }
+      for (const key of stale) delete next[key]
+      blockChecklists = next
+    }
+  })
+
+  $effect(() => {
     const source = checklistSourceId
     const sourceSection = checklistSourceSection
     const page = selectedId
@@ -4732,6 +5068,7 @@
     item: ChecklistItemState,
     path: string,
     value: unknown,
+    force = false,
   ): Promise<boolean> {
     if (path === '') return false
     if (!checklistItemCanWrite(item)) {
@@ -4742,7 +5079,7 @@
     const next = isProperty
       ? checklistPropertyValue(item, path, value)
       : value
-    if (checklistValueMatches(item, path, next)) return true
+    if (!force && checklistValueMatches(item, path, next)) return true
     const resolver = isProperty ? undefined : resolvers.get(item.key)
     if (resolver && item.status === 'live') {
       try {
@@ -4787,7 +5124,7 @@
     item: ChecklistItemState,
     sectionId: string,
   ): void {
-    beginChecklistDraft(item.targetId, sectionId)
+    beginChecklistDraft(item.targetId, sectionId, item.indent)
   }
 
   async function createPastedChecklistEntries(
@@ -4799,7 +5136,26 @@
       const rich = entry.html.trim() !== '' ? entry.html : entry.text
       const plain = richTextToPlainText(rich)
       if (plain.trim() === '') continue
-      created.push(await createChecklistDocument(plain, false, parentId, rich))
+      const indent = entry.indent ?? 0
+      const indentFields = indent > 0 ? { indent } : {}
+      const referenceId = entry.reference
+        ? tryDocumentId(entry.reference.$ref)
+        : null
+      if (entry.reference && referenceId && canReadReference(referenceId)) {
+        created.push({
+          $ref: referenceId,
+          properties: {
+            label: entry.reference.label,
+            done: entry.reference.done,
+          },
+          ...indentFields,
+        })
+        continue
+      }
+      created.push({
+        ...(await createChecklistDocument(plain, false, parentId, rich)),
+        ...indentFields,
+      })
     }
     return created
   }
@@ -4812,25 +5168,191 @@
   function pasteChecklistEntries(
     item: ChecklistItemState,
     entries: ChecklistClipboardEntry[],
+    sectionId?: string,
   ): void {
-    pasteChecklist(entries, { afterItem: item.targetId })
+    pasteChecklist(entries, { afterItem: item.targetId, sectionId })
+  }
+
+  async function createChecklistSourceDocument(
+    entries: ChecklistClipboardEntry[],
+    parentId?: DocumentId,
+  ): Promise<{
+    id: DocumentId
+    annotations: ReferenceAnnotation[]
+  } | null> {
+    const document = await workspace.createDocument({
+      content_type: PAGE_CONTENT_TYPE,
+      ...(parentId ? { parent: parentId } : {}),
+    })
+    const annotations = normalizeChecklistIndents(
+      await createPastedChecklistEntries(entries, document.id),
+    )
+    if (annotations.length === 0) {
+      await workspace.deleteDocument(document.id).catch(() => undefined)
+      return null
+    }
+    await withPageSocket(
+      document.id,
+      (checklistDocument, checklistSocket) => {
+        definePageTemplate(checklistDocument, checklistSocket)
+        writeTemplateProperties(checklistDocument, checklistSocket, {
+          title: '📋 Copied checklist',
+        })
+        writeTemplateSection(
+          checklistDocument,
+          checklistSocket,
+          'checklist',
+          annotations,
+        )
+      },
+      'checklist',
+    )
+    documents = [
+      {
+        ...document,
+        properties: {
+          ...document.properties,
+          title: '📋 Copied checklist',
+        },
+      },
+      ...documents.filter((entry) => entry.id !== document.id),
+    ]
+    pageTitles = {
+      ...pageTitles,
+      [document.id]: '📋 Copied checklist',
+    }
+    return { id: document.id, annotations }
   }
 
   /**
-   * Pasting copied checklist entries into a text section creates the checklist
-   * block that holds them. If the page already renders a checklist, the new
-   * entries join that list instead of duplicating the whole block.
+   * Pasting copied checklist entries always creates a new checklist block. Its
+   * content lives in a checklist document of its own, so the copied rows are
+   * independent of the page's existing checklist or linked view.
    */
   function pasteChecklistSection(
     sectionId: PageSectionKey,
     entries: ChecklistClipboardEntry[],
   ): void {
-    pasteChecklist(entries, { afterSection: sectionId })
+    if (!requirePageWrite()) return
+    if (!requireOnline('Pasting checklist items')) return
+    if (!isTemplatePage) return
+    const pageId = selectedId
+    const work = (async () => {
+      const createdSource = await createChecklistSourceDocument(
+        entries,
+        pageId ?? undefined,
+      )
+      if (!createdSource) return null
+      if (selectedId !== pageId) return null
+      const index = pageSectionIndex(sectionId)
+      const block: PageSectionEntry = {
+        id: newSectionId(),
+        type: 'view',
+        view: { $ref: createdSource.id, section: 'checklist' },
+      }
+      const inserted = await insertPageSection(index + 1, block)
+      if (!inserted) return null
+      // Seed the block from the annotations just written. Reading the new
+      // document back over a fresh socket can race the server persistence.
+      const items = await buildBlockChecklistItems(block.id, createdSource.annotations)
+      primeBlockChecklist(createdSource.id, 'checklist', createdSource.annotations, items)
+      return block
+    })()
+    void work.then((block) => {
+      if (!block) return
+      pushPageHistory({
+        undo: async () => {
+          if (selectedId !== pageId) return
+          const current = findPageSection(block.id)
+          if (current) await removeSection(current)
+        },
+        redo: async () => {
+          if (selectedId !== pageId) return
+          const index = pageSectionIndex(sectionId)
+          await insertPageSection(index + 1, block)
+          const source = block.view?.$ref
+          if (source) void loadBlockChecklist(block.id, source, 'checklist')
+        },
+      })
+    }).catch((error) => {
+      editorError = errorText(error)
+    })
+  }
+
+  /**
+   * Break a checklist block's source reference by cloning the referenced list
+   * and its item documents. The original source and every other block that
+   * references it stay untouched.
+   */
+  async function unlinkChecklistBlock(sectionId: PageSectionKey): Promise<void> {
+    const section = findPageSection(sectionId)
+    if (section?.type !== 'view' || !section.view) return
+    if (section.view.section !== 'checklist') return
+    if (!requirePageWrite()) return
+    if (!requireOnline('Unlinking a checklist')) return
+    const oldView = section.view
+    if (!canWriteReference(oldView.$ref)) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
+    try {
+      const annotations = blockChecklistForSection(sectionId)?.annotations ?? []
+      // Clone through the server so every copy keeps its source author and
+      // direct access grants. The cloning user never becomes the creator.
+      const clone = await workspace.cloneDocument(oldView.$ref, {
+        content_type: PAGE_CONTENT_TYPE,
+        ...(selectedId ? { parent: selectedId } : {}),
+      })
+      const cloned: ReferenceAnnotation[] = []
+      for (const annotation of annotations) {
+        const item = await workspace.cloneDocument(annotation.$ref, {
+          content_type: PAGE_CONTENT_TYPE,
+          parent: clone.id,
+        })
+        // Keep the original mapping paths; only the target document changes.
+        cloned.push({ ...annotation, $ref: item.id })
+      }
+      await withPageSocket(
+        clone.id,
+        (checklistDocument, checklistSocket) => {
+          writeTemplateSection(
+            checklistDocument,
+            checklistSocket,
+            oldView.section,
+            cloned,
+          )
+        },
+        oldView.section,
+      )
+      const newView = { $ref: clone.id, section: oldView.section }
+      const clonedItems = await buildBlockChecklistItems(sectionId, cloned)
+      primeBlockChecklist(clone.id, oldView.section, cloned, clonedItems)
+      const saved = await savePageSection({ ...section, view: newView })
+      if (!saved) return
+      pushPageHistory({
+        undo: async () => {
+          const current = findPageSection(sectionId)
+          if (current) {
+            await savePageSection({ ...current, view: oldView })
+          }
+        },
+        redo: async () => {
+          const current = findPageSection(sectionId)
+          if (current) {
+            await savePageSection({ ...current, view: newView })
+          }
+        },
+      })
+    } catch (error) {
+      editorError = errorText(error)
+    }
   }
 
   function pasteChecklist(
     entries: ChecklistClipboardEntry[],
-    target: { afterItem: DocumentId } | { afterSection: PageSectionKey },
+    target:
+      | { afterItem: DocumentId; sectionId?: string }
+      | { afterSection: PageSectionKey },
   ): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
@@ -4842,6 +5364,11 @@
     const pageId = selectedId
     const sourceId = checklistSourceId
     const sourceSection = checklistSourceSection
+    const blockSectionId =
+      'afterItem' in target ? target.sectionId : undefined
+    const blockState = blockSectionId
+      ? blockChecklistForSection(blockSectionId)
+      : null
     const sameChecklist = () =>
       selectedId === pageId && checklistSourceId === sourceId &&
       checklistSourceSection === sourceSection
@@ -4851,8 +5378,15 @@
     async function updateEntries(
       change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
     ): Promise<void> {
-      if (sourceId) await updateLinkedChecklistArray(change)
-      else applySectionValues([['checklist', change(checklistRefs.map((entry) => entry.annotation))]])
+      if (blockState && blockSectionId) {
+        await updateBlockChecklistArray(blockSectionId, change)
+      } else if (sourceId) {
+        await updateLinkedChecklistArray(change)
+      } else {
+        applySectionValues([
+          ['checklist', change(checklistRefs.map((entry) => entry.annotation))],
+        ])
+      }
     }
 
     const work = (async () => {
@@ -4869,10 +5403,12 @@
       }
       if (undone || !sameChecklist()) return []
       await updateEntries((current) =>
-        insertChecklistEntriesAfter(
-          current,
-          'afterItem' in target ? target.afterItem : null,
-          created,
+        normalizeChecklistIndents(
+          insertChecklistEntriesAfter(
+            current,
+            'afterItem' in target ? target.afterItem : null,
+            created,
+          ),
         ),
       )
       return created
@@ -4884,9 +5420,14 @@
       void work.then(async (created) => {
         if (!sameChecklist() || !requirePageWrite() || !checklistSourceCanWrite()) return
         if (!requireOnline('Undoing a checklist paste')) return
-        let empty = sourceId
-          ? linkedChecklistAnnotations.length === 0
-          : checklistRefs.length === 0
+        const blockNow = blockSectionId
+          ? blockChecklistForSection(blockSectionId)
+          : null
+        let empty = blockNow
+          ? blockNow.annotations.length === 0
+          : sourceId
+            ? linkedChecklistAnnotations.length === 0
+            : checklistRefs.length === 0
         if (created.length > 0) {
           const ids = new Set(created.map((entry) => entry.$ref))
           await updateEntries((current) => {
@@ -4923,9 +5464,31 @@
     if (isLast) void addSectionAfter(sectionId)
   }
 
+  function indentChecklistDraft(direction: -1 | 1): void {
+    const draft = checklistDraft
+    if (!draft) return
+    const list = checklistListFor(draft.sectionId)
+    const anchor = draft.afterTargetId
+      ? list.findIndex((annotation) => annotation.$ref === draft.afterTargetId)
+      : -1
+    const previousIndex =
+      anchor >= 0 ? checklistSubtreeEnd(list, anchor) - 1 : list.length - 1
+    const previous = list[previousIndex]
+    const max = Math.min(
+      (previous ? checklistIndent(previous) : -1) + 1,
+      MAX_CHECKLIST_INDENT,
+    )
+    const next = Math.max(
+      0,
+      Math.min(draft.indent + direction, max),
+    )
+    if (next !== draft.indent) draft.indent = next
+  }
+
   function beginChecklistDraft(
     afterTargetId: DocumentId | null,
     sectionId: string,
+    indent = 0,
   ): void {
     if (!requirePageWrite()) return
     if (!checklistSourceCanWrite()) {
@@ -4945,6 +5508,7 @@
       label: '',
       creating: false,
       afterTargetId,
+      indent,
       sectionId,
     }
   }
@@ -4955,7 +5519,11 @@
     const label = isRichTextEmpty(html) ? '' : html
     const plain = richTextToPlainText(label)
     if (plain.trim() === '') {
-      checklistDraft = null
+      // A blur can fire while the draft row is being mounted or moved during a
+      // render. Defer the clear so it does not mutate state in that phase.
+      queueMicrotask(() => {
+        if (checklistDraft === draft) checklistDraft = null
+      })
       return
     }
     draft.creating = true
@@ -4973,18 +5541,24 @@
             )
           : -1
         annotations.splice(
-          index >= 0 ? index + 1 : annotations.length,
+          index >= 0 ? checklistSubtreeEnd(annotations, index) : annotations.length,
           0,
-          reference,
+          { ...reference, indent: draft.indent },
         )
-        await updateLinkedChecklistArray(annotations)
+        await updateLinkedChecklistArray(
+          normalizeChecklistIndents(annotations),
+        )
       } else {
         const items = checklistRefs.map((item) => item.annotation)
         const index = draft.afterTargetId
           ? items.findIndex((item) => item.$ref === draft.afterTargetId)
           : -1
-        items.splice(index >= 0 ? index + 1 : items.length, 0, reference)
-        applySectionValues([['checklist', items]])
+        items.splice(
+          index >= 0 ? checklistSubtreeEnd(items, index) : items.length,
+          0,
+          { ...reference, indent: draft.indent },
+        )
+        applySectionValues([['checklist', normalizeChecklistIndents(items)]])
       }
       if (checklistDraft === draft) checklistDraft = null
     } catch (error) {
@@ -5194,16 +5768,43 @@
     }
   }
 
-  async function toggleChecklist(item: ChecklistItemState): Promise<void> {
+  async function toggleChecklist(
+    item: ChecklistItemState,
+    sectionId?: string,
+  ): Promise<void> {
     if (item.mapping.done === '') return
-    await updateChecklistValue(item, item.mapping.done, !item.done)
+    const path = item.mapping.done
+    if (await updateChecklistValue(item, path, !item.done)) {
+      if (sectionId) await refreshBlockChecklist(sectionId)
+      pushPageHistory({
+        undo: async () => {
+          await updateChecklistValue(item, path, item.done, true)
+          if (sectionId) await refreshBlockChecklist(sectionId)
+        },
+        redo: async () => {
+          await updateChecklistValue(item, path, !item.done, true)
+          if (sectionId) await refreshBlockChecklist(sectionId)
+        },
+      })
+    }
   }
 
   async function saveChecklistLabel(
     item: ChecklistItemState,
     value: string,
+    sectionId?: string,
   ): Promise<void> {
     if (item.mapping.label === '' || item.label === value) return
+    // A cut removes the entry and then blurs its label editor. Do not save a
+    // label for an entry that is no longer in the list; that would push a late
+    // history entry and become the target of the next Ctrl+Z.
+    if (
+      !checklistListFor(sectionId).some(
+        (annotation) => annotation.$ref === item.targetId,
+      )
+    ) {
+      return
+    }
     const isProperty = checklistEntryPathIsProperty(
       item,
       item.mapping.label,
@@ -5212,7 +5813,24 @@
       isProperty && item.mapping.label !== 'checklist_label'
         ? richTextToPlainText(value)
         : value
+    const previous = item.values
+      ? checklistEntryValue(item.values, item.mapping.label)
+      : undefined
     if (!(await updateChecklistValue(item, item.mapping.label, next))) return
+    if (sectionId) await refreshBlockChecklist(sectionId)
+    if (previous !== undefined) {
+      const path = item.mapping.label
+      pushPageHistory({
+        undo: async () => {
+          await updateChecklistValue(item, path, previous, true)
+          if (sectionId) await refreshBlockChecklist(sectionId)
+        },
+        redo: async () => {
+          await updateChecklistValue(item, path, next, true)
+          if (sectionId) await refreshBlockChecklist(sectionId)
+        },
+      })
+    }
     if (isProperty && item.mapping.label === 'title') {
       const title = typeof next === 'string' ? next : ''
       pageTitles = { ...pageTitles, [item.targetId]: title }
@@ -5968,7 +6586,7 @@
     if (!document) return
     try {
       const snapshot = parseSnapshot(document)
-      const sections = snapshot.page_sections ?? []
+      const sections = snapshot.blocks ?? []
       const table = sections.find(
         (section) => section.type === 'table' && section.table,
       )
@@ -6068,7 +6686,7 @@
       const initial = await socket.waitForInitial(15_000)
       const document = new WasmCrdtDocument()
       document.loadSnapshot(initial)
-      return parseSnapshot(document).page_sections ?? []
+      return parseSnapshot(document).blocks ?? []
     } finally {
       socket.close()
     }
@@ -6839,53 +7457,56 @@
 
   async function removeChecklistItem(
     item: ChecklistItemState,
+    sectionId?: string,
   ): Promise<void> {
     if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
       showWarning('You have read-only access to this checklist.')
       return
     }
     if (!requireOnline('Removing a checklist item')) return
-    if (checklistSourceId) {
-      await updateLinkedChecklistArray(
-        linkedChecklistAnnotations.filter(
-          (annotation) => annotation.$ref !== item.targetId,
-        ),
-      )
-    } else {
-      const items = checklistRefs
-        .filter((entry) => entry.key !== item.key)
-        .map((entry) => entry.annotation)
-      applySectionValues([['checklist', items]])
-    }
+    const current = checklistListFor(sectionId)
+    const removedAt = current.findIndex(
+      (annotation) => annotation.$ref === item.targetId,
+    )
+    if (removedAt < 0) return
+    const removed = current[removedAt]
+    if (!removed) return
+    const next = current.filter(
+      (annotation) => annotation.$ref !== item.targetId,
+    )
+    if (!await setChecklistList(sectionId, next)) return
     removeRichTextReferences(`checklist:${item.targetId}`)
+    if (!replayingPageHistory) {
+      pushPageHistoryBatched({
+        undo: async () => {
+          const list = checklistListFor(sectionId).filter(
+            (annotation) => annotation.$ref !== removed.$ref,
+          )
+          const at = Math.min(removedAt, list.length)
+          const restored = [
+            ...list.slice(0, at),
+            removed,
+            ...list.slice(at),
+          ]
+          await setChecklistList(sectionId, restored)
+        },
+        redo: async () => {
+          const list = checklistListFor(sectionId)
+          await setChecklistList(
+            sectionId,
+            list.filter((annotation) => annotation.$ref !== removed.$ref),
+          )
+        },
+      })
+    }
     if (
       checklistEntryEditor?.mode === 'edit' &&
       checklistEntryEditor.key === item.key
     ) {
       closeChecklistEntryEditor()
     }
-    const properties = item.values?.properties as
-      | Record<string, unknown>
-      | undefined
-    const ownsPage =
-      ownedChecklistPages.has(item.targetId) ||
-      properties?.checklist_created === true ||
-      properties?.content_type === 'checklist'
-    if (!ownsPage) return
-    try {
-      await workspace.deleteDocument(item.targetId)
-      ownedChecklistPages.delete(item.targetId)
-      documents = documents.filter(
-        (document) => document.id !== item.targetId,
-      )
-      const titles = { ...pageTitles }
-      delete titles[item.targetId]
-      pageTitles = titles
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404)) {
-        editorError = errorText(error)
-      }
-    }
+    // Keep the item document so undo can restore the reference without
+    // recreating its label and checked state.
   }
 
   function reorderChecklist(sourceKey: string, insertIndex: number): void {
@@ -6898,14 +7519,16 @@
         (annotation, index) => `linked:${index}:${annotation.$ref}` === sourceKey,
       )
       const moved = linkedChecklistAnnotations[sourceIndex]
-      const items = moveItemToIndex(
+      const items = moveChecklistSubtree(
         linkedChecklistAnnotations,
         sourceIndex,
         insertIndex,
       )
       if (!items || moved === undefined) return
       void updateLinkedChecklistArray(items)
-      const newIndex = items.indexOf(moved)
+      const newIndex = items.findIndex(
+        (annotation) => annotation.$ref === moved.$ref,
+      )
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
           targetId: moved.$ref,
@@ -6918,19 +7541,52 @@
       (item) => item.key === sourceKey,
     )
     const moved = checklistRefs[sourceIndex]?.annotation
-    const items = moveItemToIndex(
+    const items = moveChecklistSubtree(
       checklistRefs.map((item) => item.annotation),
       sourceIndex,
       insertIndex,
     )
     if (!items || moved === undefined) return
     applySectionValues([['checklist', items]])
-    const newIndex = items.indexOf(moved)
+    const newIndex = items.findIndex(
+      (annotation) => annotation.$ref === moved.$ref,
+    )
     if (newIndex >= 0) {
       pendingChecklistReorderFocus = {
         targetId: moved.$ref,
         key: referenceKey('checklist', newIndex, moved),
       }
+    }
+  }
+
+  async function indentChecklistItem(
+    item: ChecklistItemState,
+    direction: -1 | 1,
+    sectionId?: string,
+  ): Promise<void> {
+    if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
+    if (!requireOnline('Indenting a checklist item')) return
+    const current = checklistListFor(sectionId)
+    const index =
+      current[item.index]?.$ref === item.targetId
+        ? item.index
+        : current.findIndex((annotation) => annotation.$ref === item.targetId)
+    const next = indentChecklistEntries(current, index, direction)
+    if (!next) return
+    if (!await setChecklistList(sectionId, next)) return
+    if (!replayingPageHistory) {
+      pushPageHistory({
+        undo: async () => {
+          await setChecklistList(sectionId, current)
+        },
+        redo: async () => {
+          await setChecklistList(sectionId, next)
+        },
+      })
+      pendingChecklistIndentHistory = 'undo'
     }
   }
 
@@ -7543,12 +8199,14 @@
   }
 
   function savePageSection(section: PageSectionEntry): Promise<boolean> {
-    const current = findPageSection(section.id)
+    const index = pageSectionIndex(section.id)
+    if (index < 0) return Promise.resolve(false)
+    const current = pageSections[index]
     if (current && sameValue(current, section)) {
       return Promise.resolve(true)
     }
     return applyPageSectionUpdate((document) =>
-      document.setPageSection(section.id, JSON.stringify(section)),
+      document.setPageBlock(index, JSON.stringify(section)),
     )
   }
 
@@ -7557,17 +8215,35 @@
     section: PageSectionEntry,
   ): Promise<boolean> {
     return applyPageSectionUpdate((document) =>
-      document.insertPageSection(index, JSON.stringify(section)),
+      document.insertPageBlock(index, JSON.stringify(section)),
     )
   }
 
   function removePageSection(id: string): Promise<boolean> {
-    return applyPageSectionUpdate((document) => document.removePageSection(id))
+    const index = pageSectionIndex(id)
+    if (index < 0) return Promise.resolve(false)
+    return applyPageSectionUpdate((document) =>
+      document.removePageBlock(index),
+    )
   }
 
+  /**
+   * Legacy arrange helper kept for the dormant keyboard path. The product no
+   * longer exposes section reordering; if it is ever called it rewrites the
+   * ordered block array in one update.
+   */
   function movePageSectionTo(id: string, index: number): Promise<boolean> {
+    const from = pageSectionIndex(id)
+    if (from < 0) return Promise.resolve(false)
+    const next = [...pageSections]
+    const [moved] = next.splice(from, 1)
+    if (!moved) return Promise.resolve(false)
+    next.splice(Math.min(index, next.length), 0, moved)
+    // Reordering is not in the page history: applying a whole-array snapshot
+    // would rebuild the editor document and move the caret. Drag remains a
+    // direct operation.
     return applyPageSectionUpdate((document) =>
-      document.movePageSection(id, index),
+      document.setPageBlocks(JSON.stringify(next)),
     )
   }
 
@@ -7594,27 +8270,6 @@
     if (!command) return
     if (command.type === 'text') {
       await addSectionAfter(afterKey)
-      return
-    }
-    if (command.type === 'heading') {
-      const index = pageSectionIndex(afterKey)
-      const sectionId = newSectionId()
-      const saved = await insertPageSection(
-        index >= 0 ? index + 1 : pageSections.length,
-        {
-          id: sectionId,
-          type: 'heading',
-          level: 'level' in command ? command.level : 2,
-          value: '',
-        },
-      )
-      if (!saved) return
-      await tick()
-      document
-        .querySelector<HTMLElement>(
-          `[data-page-section="${CSS.escape(sectionId)}"] .heading-input`,
-        )
-        ?.focus()
       return
     }
     if (command.type === 'view') {
@@ -8325,6 +8980,29 @@
       // blank block behind.
       flowRevision += 1
     }
+  }
+
+  async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
+    const section = findPageSection(id)
+    if (!section) return
+    const index = pageSectionIndex(id)
+    await removeSection(section)
+    pushPageHistory({
+      undo: async () => {
+        const inserted = await insertPageSection(index, section)
+        if (!inserted) return
+        await tick()
+        document
+          .querySelector<HTMLElement>(
+            `[data-page-block-handle="${CSS.escape(id)}"]`,
+          )
+          ?.focus({ preventScroll: true })
+      },
+      redo: async () => {
+        const current = findPageSection(id)
+        if (current) await removeSection(current)
+      },
+    })
   }
 
   function confirmRemoveSection(id: PageSectionKey): void {
@@ -9441,7 +10119,7 @@
     initialLoaded = false
     pageActivity = null
     pageCanWrite = true
-    snapshot = { shape: null, sections: {}, properties: {}, page_sections: null }
+    snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
     titleDraft.value = ''
     watchedSections = {}
     sectionDrafts.value = {}
@@ -11553,17 +12231,18 @@
       copyTitle = sourceTitle
       titleDelta = null
     }
-    const copy = await workspace.createDocument({
-      ...source.properties,
+    // Clone through the server so the copy keeps the source author as its
+    // creator and mirrors the source's access grants instead of making the
+    // duplicating user an owner.
+    const copy = await workspace.cloneDocument(id, {
       ...(propertiesOverride ?? {}),
     })
     try {
-      await withPageSocket(copy.id, (_document, pageSocket) => {
-        pageSocket.sendUpdate(state)
-        if (titleDelta && titleDelta.length > 0) {
+      if (titleDelta && titleDelta.length > 0) {
+        await withPageSocket(copy.id, (_document, pageSocket) => {
           pageSocket.sendUpdate(titleDelta)
-        }
-      })
+        })
+      }
       pageTitles = { ...pageTitles, [copy.id]: copyTitle || '📄 Untitled' }
     } catch (error) {
       try {
@@ -11932,11 +12611,11 @@
     const name = pageNameWithIcon(options.title, options.icon)
     const pageSections: PageSectionEntry[] = []
     if (options.introHeading) {
+      const level = options.introHeadingLevel ?? 2
       pageSections.push({
         id: newSectionId(),
-        type: 'heading',
-        level: options.introHeadingLevel ?? 2,
-        value: options.introHeading,
+        type: 'text',
+        value: `<h${level}>${options.introHeading}</h${level}>`,
       })
     }
     pageSections.push({
@@ -11946,11 +12625,11 @@
     })
     for (const section of options.extraText ?? []) {
       if (section.heading) {
+        const level = section.level ?? 2
         pageSections.push({
           id: newSectionId(),
-          type: 'heading',
-          level: section.level ?? 2,
-          value: section.heading,
+          type: 'text',
+          value: `<h${level}>${section.heading}</h${level}>`,
         })
       }
       pageSections.push({
@@ -11961,11 +12640,11 @@
     }
     if (options.table) {
       if (options.tableHeading) {
+        const level = options.tableHeadingLevel ?? 2
         pageSections.push({
           id: newSectionId(),
-          type: 'heading',
-          level: options.tableHeadingLevel ?? 2,
-          value: options.tableHeading,
+          type: 'text',
+          value: `<h${level}>${options.tableHeading}</h${level}>`,
         })
       }
       pageSections.push({
@@ -11987,7 +12666,7 @@
         title: name,
         ...(options.userProperties ?? {}),
       })
-      writeTemplatePageSections(document, pageSocket, pageSections)
+      writeTemplatePageBlocks(document, pageSocket, pageSections)
       if (options.includeChecklist === false) return
       if (options.linkedChecklist) {
         writeTemplateSection(document, pageSocket, 'checklist', [
@@ -13213,9 +13892,9 @@
         draggable="true"
         data-touch-drag="immediate"
         data-page-block-handle={key}
-        tabindex={pageReorderMode ? 0 : -1}
-        title={`Reorder ${pageSectionLabel(key)} (Alt+↑/↓)`}
-        aria-label={`Reorder ${pageSectionLabel(key)}`}
+        tabindex={0}
+        title={`Move ${pageSectionLabel(key)}`}
+        aria-label={`Move ${pageSectionLabel(key)}`}
         ondragstart={(event) => beginPageSectionDrag(event, key)}
         ondragend={endPageSectionDrag}
         onkeydown={(event) => handlePageSectionHandleKeydown(event, key)}
@@ -13256,10 +13935,40 @@
     // Typing is a newer edit than a section command or a checklist paste.
     pendingSectionCommandUndo = null
     pendingChecklistPasteUndo = null
+    pendingChecklistIndentHistory = null
   }}
   onpastecapture={() => { pendingChecklistPasteUndo = null }}
   onkeydowncapture={(event) => {
-    if (!pendingChecklistPasteUndo || event.defaultPrevented) return
+    if (event.defaultPrevented) return
+    const pendingIndentHistory = pendingChecklistIndentHistory
+    if (pendingIndentHistory) {
+      const target = event.target
+      const insideLabel =
+        target instanceof Element &&
+        target.closest('.checklist .rich-text-content') !== null
+      const key = event.key.toLowerCase()
+      const undo =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        key === 'z'
+      const redo =
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        (key === 'y' || (key === 'z' && event.shiftKey))
+      if (
+        insideLabel &&
+        ((undo && pendingIndentHistory === 'undo') ||
+          (redo && pendingIndentHistory === 'redo'))
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        pendingChecklistIndentHistory = undo ? 'redo' : 'undo'
+        void stepPageHistory(undo ? 'undo' : 'redo')
+        return
+      }
+    }
+    if (!pendingChecklistPasteUndo) return
     const undoShortcut = (event.metaKey || event.ctrlKey) && !event.altKey &&
       !event.shiftKey && event.key.toLowerCase() === 'z'
     const target = event.target
@@ -13275,6 +13984,7 @@
     if (contextMenu) closeContextMenu()
   }}
   onkeydown={(event) => {
+    if (handlePageHistoryShortcut(event)) return
     if (pendingSectionCommandUndo) {
       const commandUndo = pendingSectionCommandUndo
       const undoShortcut =
@@ -13746,7 +14456,9 @@
               {pageCanWrite}
               {pageReorderMode}
               {checklistItems}
+              checklistItemsFor={blockChecklistItems}
               {checklistDraft}
+              checklistDraftIndent={indentChecklistDraft}
               {checklistSupported}
               {checklistLabelName}
               {checklistDragKey}
@@ -13754,6 +14466,8 @@
               {checklistDragSection}
               {checklistItemCanWrite}
               checklistPasteEntries={pasteChecklistEntries}
+              checklistIndent={(item, direction, sectionId) =>
+                void indentChecklistItem(item, direction, sectionId)}
               checklistPasteSection={pasteChecklistSection}
               {checklistSourceCanWrite}
               {collaborationFor}
@@ -13831,6 +14545,8 @@
               {openEditChecklistEntryEditor}
               {pageSectionLabel}
               {removeChecklistItem}
+              onRemoveBlockEnd={removeBlockAtEnd}
+              onUnlinkChecklist={unlinkChecklistBlock}
               {saveChecklistLabel}
               {saveHeadingSection}
               {saveSection}

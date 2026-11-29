@@ -119,9 +119,10 @@ members or public links.
 - **FR-DOC-002** The workspace shall support `page`, `checklist`, and
   `workspace-index` content types; a page is the ordinary user-authored
   document.
-- **FR-DOC-003** A page shall keep layout in a `page_sections` map plus a
-  `page_section_order` array, while its title and user properties live in the
-  CRDT `properties` map.
+- **FR-DOC-003** A page shall keep its body in one ordered `page_blocks` array
+  of opaque block values, while its title and user properties live in the CRDT
+  `properties` map. The page shall not keep a separate block map or order
+  index, and block order shall be array order.
 - **FR-DOC-004** Creating a document shall require create access to the target
   folder; moving, updating, deleting, or restoring it shall require write access
   to the document and, for moves, the target folder.
@@ -171,6 +172,9 @@ members or public links.
   demand while online and render it once the server confirms read access, rather
   than treating the missing metadata as a denial; the value shall stay hidden
   until access is resolved.
+- **FR-ACCESS-008** A cloned document shall keep the source author as its
+  creator and updated-by author at creation, and shall copy the source's direct
+  access relations; the cloning user shall not become its owner.
 
 ## Real-time collaboration
 
@@ -197,6 +201,9 @@ members or public links.
   opens and again after the subscription reconnects or reports a resync.
 - **FR-COLLAB-010** The client shall request document history only while the
   history view is open.
+- **FR-COLLAB-011** A repeated subscription for the same document and mode on
+  one transport shall be acknowledged and shall replay the current state even
+  when the server still holds the previous subscription.
 
 ## Offline and synchronization
 
@@ -215,8 +222,8 @@ members or public links.
 - **FR-SYNC-005** The local GraphQL schema shall match the server shape for
   every operation the offline client supports.
 - **FR-SYNC-006** Concurrent edits shall converge through the CRDT; a
-  same-section rewrite performed concurrently shall resolve to one complete
-  value without duplicates.
+  same-block rewrite performed concurrently shall resolve to one complete value
+  without duplicates.
 - **FR-SYNC-007** Cached arrays shall be validated before use; a missing or
   non-array cached value shall be treated as an empty array rather than
   reaching a component as malformed data.

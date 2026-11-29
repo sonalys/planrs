@@ -208,8 +208,10 @@ export interface Snapshot {
   shape: Shape | null
   sections: Record<string, unknown>
   properties: Record<string, unknown>
-  page_sections?: PageSectionEntry[] | null
+  blocks?: PageSectionEntry[] | null
 }
+
+export const MAX_REFERENCE_INDENT = 3
 
 export interface ReferenceAnnotation {
   $ref: DocumentId
@@ -217,6 +219,8 @@ export interface ReferenceAnnotation {
   sections?: string[]
   property?: string
   properties?: string[] | Record<string, string>
+  /** Checklist row depth; omitted for top-level rows and other references. */
+  indent?: number
 }
 
 export const SIMPLE_SECTION_TYPES: SimpleSectionType[] = [
@@ -241,14 +245,43 @@ export const SECTION_TYPES: SectionType[] = [
   },
 ]
 
+const REFERENCE_ANNOTATION_KEYS = new Set([
+  '$ref',
+  'section',
+  'sections',
+  'property',
+  'properties',
+  'indent',
+])
+
 export function isReferenceAnnotation(
   value: unknown,
 ): value is ReferenceAnnotation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
   if (typeof record.$ref !== 'string' || record.$ref.trim() === '') return false
-  if (Object.keys(record).length === 1) return true
-  if (Object.keys(record).length !== 2) return false
+  const keys = Object.keys(record)
+  if (keys.some((key) => !REFERENCE_ANNOTATION_KEYS.has(key))) return false
+  if (record.indent !== undefined) {
+    if (
+      typeof record.indent !== 'number' ||
+      !Number.isInteger(record.indent) ||
+      record.indent < 0 ||
+      record.indent > MAX_REFERENCE_INDENT
+    ) {
+      return false
+    }
+    if (
+      record.section !== undefined ||
+      record.sections !== undefined ||
+      record.property !== undefined
+    ) {
+      return false
+    }
+  }
+  const mapping = keys.filter((key) => key !== '$ref' && key !== 'indent')
+  if (mapping.length === 0) return true
+  if (mapping.length !== 1) return false
   if (record.section !== undefined) {
     return typeof record.section === 'string' && record.section.trim() !== ''
   }

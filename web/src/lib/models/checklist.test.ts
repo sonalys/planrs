@@ -18,6 +18,7 @@ function item(values?: Record<string, unknown>): ChecklistItemState {
   return {
     key: `checklist:${targetId}`,
     index: 0,
+    indent: 0,
     targetId,
     mapping: { label: 'label', done: 'done' },
     values,

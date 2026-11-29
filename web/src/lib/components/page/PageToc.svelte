@@ -112,8 +112,9 @@
       return
     }
     const next: TocHeading[] = []
+    const headingIndex = new Map<string, number>()
     for (const element of page.querySelectorAll<HTMLElement>(
-      '.page-block.heading-block .heading-input',
+      '.page-block.heading-block .heading-input, .page-block.flow-section .rich-text-content h1, .page-block.flow-section .rich-text-content h2, .page-block.flow-section .rich-text-content h3',
     )) {
       const text = (
         element instanceof HTMLInputElement
@@ -126,11 +127,22 @@
       const sectionId =
         element.closest<HTMLElement>('[data-page-section]')?.dataset
           .pageSection ?? ''
+      const tag = element.tagName
+      const level =
+        tag === 'H1'
+          ? 1
+          : tag === 'H3'
+            ? 3
+            : tag === 'H2'
+              ? 2
+              : Number(element.dataset.headingLevel) || 2
+      const index = headingIndex.get(sectionId) ?? 0
+      headingIndex.set(sectionId, index + 1)
       next.push({
         element,
         text,
-        level: Number(element.dataset.headingLevel) || 2,
-        focusKey: sectionId,
+        level,
+        focusKey: sectionId ? `toc:${sectionId}:${index}` : '',
       })
     }
     const previous = headings

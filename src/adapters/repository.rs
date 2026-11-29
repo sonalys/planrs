@@ -536,6 +536,74 @@ impl DocumentRepository for InMemoryDocumentRepository {
         })
     }
 
+    async fn clone_document(
+        &self,
+        source: DocumentId,
+        properties: &Value,
+    ) -> Result<Option<DocumentSummary>, String> {
+        let (state, author, source_properties) = {
+            let documents = self.documents.lock().await;
+            let Some(document) = documents.get(&source) else {
+                return Ok(None);
+            };
+            (
+                document.snapshot.clone(),
+                document.events.first().map(|event| event.actor_id),
+                document.properties.clone(),
+            )
+        };
+        let mut merged = source_properties;
+        let requested_placement =
+            properties.get("folder").is_some() || properties.get("parent").is_some();
+        if let Some(target) = merged.as_object_mut() {
+            if requested_placement {
+                target.remove("folder");
+                target.remove("parent");
+            }
+            if let Some(overrides) = properties.as_object() {
+                for (key, value) in overrides {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let id = DocumentId::new();
+        let now = Utc::now();
+        let event = if let Some(author) = author {
+            let mut next_event_id = self.next_event_id.lock().await;
+            *next_event_id += 1;
+            Some(DocumentUpdate {
+                id: *next_event_id,
+                actor_id: author,
+                created_at: now,
+                update: state.clone(),
+                section_changes: Vec::new(),
+            })
+        } else {
+            None
+        };
+        self.documents.lock().await.insert(
+            id,
+            MemoryDocument {
+                snapshot: state,
+                snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
+                events: event.into_iter().collect(),
+                created_at: now,
+                updated_at: now,
+                deleted_at: None,
+                deleted_by: None,
+                properties: merged.clone(),
+            },
+        );
+        Ok(Some(DocumentSummary {
+            id,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+            deleted_by: None,
+            properties: merged,
+        }))
+    }
+
     async fn list_documents(
         &self,
         before: Option<DocumentId>,
@@ -1055,7 +1123,7 @@ mod tests {
         let intro_id = planrs_api::PageSectionId::new().to_string();
         let checklist_id = planrs_api::PageSectionId::new().to_string();
         client
-            .set_page_sections(json!([
+            .set_page_blocks(json!([
                 {"id": intro_id, "type": "intro"},
                 {"id": checklist_id, "type": "checklist"}
             ]))
@@ -1081,12 +1149,12 @@ mod tests {
             updated.properties["folder"],
             json!("0190a000-0000-7000-8000-000000000001")
         );
-        assert!(updated.properties.get("page_sections").is_none());
+        assert!(updated.properties.get("blocks").is_none());
 
         let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
         let snapshot = loaded.document.snapshot().unwrap();
         assert_eq!(
-            snapshot.page_sections,
+            snapshot.blocks,
             vec![
                 json!({"id": intro_id, "type": "intro"}),
                 json!({"id": checklist_id, "type": "checklist"})

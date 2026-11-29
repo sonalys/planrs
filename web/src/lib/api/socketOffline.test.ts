@@ -37,7 +37,7 @@ async function cachedTitle(id: ReturnType<typeof documentId>, title: string) {
   )
   document.setSection('title', JSON.stringify(title))
   document.setSection('done', JSON.stringify(false))
-  document.setPageSections(
+  document.setPageBlocks(
     JSON.stringify([{ id: newSectionId(), type: 'text', value: '<p>Body</p>' }]),
   )
   await cacheDocumentInitial(id, document.encodeState())

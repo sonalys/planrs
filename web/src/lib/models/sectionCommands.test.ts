@@ -3,8 +3,8 @@ import { filterSectionCommands, SECTION_COMMANDS } from './sectionCommands'
 
 /*
  * Requirements: a page uses an immutable shape plus a generic section layout.
- * Page layout lives outside the `properties` map: a `page_sections` map keyed by
- * section id and a `page_section_order` array whose index is the visual
+ * Page layout lives outside the `properties` map: a `page_blocks` map keyed by
+ * section id and a `page_blocks order` array whose index is the visual
  * position. Editing a section updates one map entry; reordering moves an id in
  * the order array; adding or removing a section updates both. Section ids are
  * client-generated UUIDv7 values, and user/document/section/column/local-row
@@ -32,10 +32,10 @@ describe('section commands', () => {
 
   it('matches labels and aliases case-insensitively', () => {
     expect(
-      filterSectionCommands(SECTION_COMMANDS, 'H1').map(
+      filterSectionCommands(SECTION_COMMANDS, 'paragraph').map(
         (command) => command.command,
       ),
-    ).toEqual(['heading1'])
+    ).toEqual(['text'])
     expect(
       filterSectionCommands(SECTION_COMMANDS, 'todo').map(
         (command) => command.command,

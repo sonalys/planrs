@@ -29,35 +29,17 @@ pub const PROPERTIES_SECTION: &str = "properties";
 /// `properties` section.
 pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "parent"];
 
-/// Page sections are edited by id in a reserved root map. The visible order is
-/// a separate array of ids, so content updates and reordering are independent
-/// CRDT operations and snapshots still expose a plain vector.
-pub const PAGE_SECTIONS_ROOT: &str = "page_sections";
-pub const PAGE_SECTION_ORDER_ROOT: &str = "page_section_order";
+/// A page body is one ordered array of opaque JSON blocks. The server never
+/// interprets a block: text HTML, headings, checklists, tables, and views are
+/// all just values in the same array. Block order is array order, so there is
+/// no separate section map or order index to keep in sync.
+pub const PAGE_BLOCKS_ROOT: &str = "page_blocks";
 
-fn validate_page_section(section: &Value) -> Result<String, CrdtError> {
-    let object = section
-        .as_object()
-        .ok_or_else(|| CrdtError::InvalidSnapshot("page sections must be objects".into()))?;
-    let id = object
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| CrdtError::InvalidSnapshot("page section id is required".into()))?;
-    planrs_api::PageSectionId::parse(id)
-        .map(|id| id.to_string())
-        .map_err(|_| CrdtError::InvalidSnapshot(format!("invalid page section id '{id}'")))
-}
-
-fn validate_page_sections(sections: &[Value]) -> Result<(), CrdtError> {
-    let mut ids = std::collections::BTreeSet::new();
-    for section in sections {
-        let id = validate_page_section(section)?;
-        if !ids.insert(id.clone()) {
-            return Err(CrdtError::InvalidSnapshot(format!(
-                "duplicate page section id '{id}'"
-            )));
-        }
+fn validate_page_blocks(blocks: &[Value]) -> Result<(), CrdtError> {
+    if blocks.iter().any(|block| !block.is_object()) {
+        return Err(CrdtError::InvalidSnapshot(
+            "page blocks must be objects".into(),
+        ));
     }
     Ok(())
 }
@@ -233,6 +215,7 @@ impl<'de> Deserialize<'de> for SectionType {
 }
 
 fn is_reference_annotation(value: &Value) -> bool {
+    const MAX_INDENT: u64 = 3;
     let Some(annotation) = value.as_object() else {
         return false;
     };
@@ -242,10 +225,42 @@ fn is_reference_annotation(value: &Value) -> bool {
     if reference.trim().is_empty() {
         return false;
     }
-    if annotation.len() == 1 {
+    let allowed = [
+        "$ref",
+        "section",
+        "sections",
+        "property",
+        "properties",
+        "indent",
+    ];
+    if annotation
+        .keys()
+        .any(|key| !allowed.contains(&key.as_str()))
+    {
+        return false;
+    }
+    if let Some(indent) = annotation.get("indent") {
+        let Some(indent) = indent.as_u64() else {
+            return false;
+        };
+        if indent > MAX_INDENT {
+            return false;
+        }
+        if annotation.contains_key("section")
+            || annotation.contains_key("sections")
+            || annotation.contains_key("property")
+        {
+            return false;
+        }
+    }
+    let mapping: Vec<&String> = annotation
+        .keys()
+        .filter(|key| key.as_str() != "$ref" && key.as_str() != "indent")
+        .collect();
+    if mapping.is_empty() {
         return true;
     }
-    if annotation.len() != 2 {
+    if mapping.len() != 1 {
         return false;
     }
     if let Some(Value::String(section)) = annotation.get("section") {
@@ -285,6 +300,7 @@ fn is_view_reference_annotation(value: &Value) -> bool {
     is_reference_annotation(value)
         && value.get("section").is_none()
         && value.get("property").is_none()
+        && value.get("indent").is_none()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +316,7 @@ pub struct CrdtSnapshot {
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
     #[serde(default)]
-    pub page_sections: Vec<Value>,
+    pub blocks: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,8 +355,7 @@ pub struct CrdtDocument {
     shape: MapRef,
     sections: MapRef,
     properties: MapRef,
-    page_sections: MapRef,
-    page_section_order: ArrayRef,
+    page_blocks: ArrayRef,
     /// Set whenever a structural root (shape, sections, properties, page
     /// layout) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
@@ -362,8 +377,7 @@ impl CrdtDocument {
         let shape = doc.get_or_insert_map("shape");
         let sections = doc.get_or_insert_map("sections");
         let properties = doc.get_or_insert_map(PROPERTIES_SECTION);
-        let page_sections = doc.get_or_insert_map(PAGE_SECTIONS_ROOT);
-        let page_section_order = doc.get_or_insert_array(PAGE_SECTION_ORDER_ROOT);
+        let page_blocks = doc.get_or_insert_array(PAGE_BLOCKS_ROOT);
         let structure_changed = Arc::new(AtomicBool::new(false));
         let observed_structure = structure_changed.clone();
         shape.observe_deep("shape_changes", move |_txn, events| {
@@ -384,13 +398,7 @@ impl CrdtDocument {
             }
         });
         let observed_structure = structure_changed.clone();
-        page_sections.observe_deep("page_section_structure", move |_txn, events| {
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                observed_structure.store(true, Ordering::Relaxed);
-            }
-        });
-        let observed_structure = structure_changed.clone();
-        page_section_order.observe("page_section_order_structure", move |_txn, _event| {
+        page_blocks.observe("page_blocks_structure", move |_txn, _event| {
             observed_structure.store(true, Ordering::Relaxed);
         });
         #[cfg(not(target_arch = "wasm32"))]
@@ -425,8 +433,7 @@ impl CrdtDocument {
             shape,
             sections,
             properties,
-            page_sections,
-            page_section_order,
+            page_blocks,
             structure_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
@@ -573,148 +580,103 @@ impl CrdtDocument {
         Ok(value.as_object().cloned().unwrap_or_default())
     }
 
-    fn page_section_order_ids<T: ReadTxn>(&self, txn: &T) -> Result<Vec<String>, CrdtError> {
-        let len = self.page_section_order.len(txn);
-        let mut ids = Vec::with_capacity(len as usize);
+    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Result<Vec<Value>, CrdtError> {
+        let len = self.page_blocks.len(txn);
+        let mut blocks = Vec::with_capacity(len as usize);
         for index in 0..len {
             let value = self
-                .page_section_order
+                .page_blocks
                 .get(txn, index)
-                .ok_or_else(|| CrdtError::InvalidSnapshot("missing page section id".into()))?;
+                .ok_or_else(|| CrdtError::InvalidSnapshot("missing page block".into()))?;
             let value = any_to_json(value.to_json(txn))?;
-            let id = value.as_str().ok_or_else(|| {
-                CrdtError::InvalidSnapshot("page section ids must be strings".into())
-            })?;
-            ids.push(id.to_string());
-        }
-        Ok(ids)
-    }
-
-    /// Returns the ordered page section vector. Section data is stored by id;
-    /// order lives in a separate CRDT array.
-    #[cfg_attr(
-        not(target_arch = "wasm32"),
-        tracing::instrument(name = "crdt.get_page_sections", skip_all)
-    )]
-    pub fn get_page_sections(&self) -> Result<Vec<Value>, CrdtError> {
-        let txn = self.doc.transact();
-        let ids = self.page_section_order_ids(&txn)?;
-        let mut sections = Vec::with_capacity(ids.len());
-        for id in ids {
-            let value = self.page_sections.get(&txn, &id).ok_or_else(|| {
-                CrdtError::InvalidSnapshot(format!("page section '{id}' is missing"))
-            })?;
-            let value = any_to_json(value.to_json(&txn))?;
             let text = value.as_str().ok_or_else(|| {
-                CrdtError::InvalidSnapshot("page section entries must be JSON strings".into())
+                CrdtError::InvalidSnapshot("page blocks must be JSON strings".into())
             })?;
             let value = serde_json::from_str(text)
                 .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
-            sections.push(value);
+            blocks.push(value);
         }
-        validate_page_sections(&sections)?;
-        Ok(sections)
+        Ok(blocks)
     }
 
-    fn encoded_page_section(value: &Value) -> Result<(String, String), CrdtError> {
-        let id = validate_page_section(value)?;
-        let json = serde_json::to_string(value)
-            .map_err(|error| CrdtError::Serialization(error.to_string()))?;
-        Ok((id, json))
-    }
-
-    /// Updates a section in place without touching order.
-    pub fn set_page_section(&mut self, id: &str, value: Value) -> Result<(), CrdtError> {
-        let (value_id, json) = Self::encoded_page_section(&value)?;
-        if value_id != id {
-            return Err(CrdtError::InvalidSnapshot(
-                "page section id does not match its value".into(),
-            ));
-        }
-        self.page_sections
-            .insert(&mut self.doc.transact_mut(), id.to_string(), In::from(json));
-        Ok(())
-    }
-
-    /// Inserts a new section at the requested position.
-    pub fn insert_page_section(&mut self, index: u32, value: Value) -> Result<(), CrdtError> {
-        let (id, json) = Self::encoded_page_section(&value)?;
-        let mut txn = self.doc.transact_mut();
-        let ids = self.page_section_order_ids(&txn)?;
-        if let Some(existing) = ids.iter().position(|existing| existing == &id) {
-            self.page_section_order.remove(&mut txn, existing as u32);
-        }
-        self.page_sections
-            .insert(&mut txn, id.clone(), In::from(json));
-        let len = self.page_section_order.len(&txn);
-        self.page_section_order
-            .insert(&mut txn, index.min(len), In::from(id));
-        Ok(())
-    }
-
-    pub fn remove_page_section(&mut self, id: &str) -> Result<(), CrdtError> {
-        let mut txn = self.doc.transact_mut();
-        let ids = self.page_section_order_ids(&txn)?;
-        if let Some(index) = ids.iter().position(|existing| existing == id) {
-            if ids.len() <= 1 {
-                return Err(CrdtError::InvalidSnapshot(
-                    "a page must keep at least one section".into(),
-                ));
-            }
-            self.page_sections.remove(&mut txn, id);
-            self.page_section_order.remove(&mut txn, index as u32);
-            return Ok(());
-        }
-        self.page_sections.remove(&mut txn, id);
-        Ok(())
-    }
-
-    pub fn move_page_section(&mut self, id: &str, index: u32) -> Result<(), CrdtError> {
-        let mut txn = self.doc.transact_mut();
-        let ids = self.page_section_order_ids(&txn)?;
-        let Some(current) = ids.iter().position(|existing| existing == id) else {
-            return Err(CrdtError::InvalidSnapshot(format!(
-                "page section '{id}' is not in the order"
-            )));
-        };
-        self.page_section_order.remove(&mut txn, current as u32);
-        let len = self.page_section_order.len(&txn);
-        self.page_section_order
-            .insert(&mut txn, index.min(len), In::from(id.to_string()));
-        Ok(())
-    }
-
-    /// Replaces the whole vector in one update. This is used only to seed a new
-    /// page; normal edits use the per-id operations above.
+    /// Returns the ordered page body as one vector of opaque blocks.
     #[cfg_attr(
         not(target_arch = "wasm32"),
-        tracing::instrument(name = "crdt.set_page_sections", skip_all)
+        tracing::instrument(name = "crdt.get_page_blocks", skip_all)
     )]
-    pub fn set_page_sections(&mut self, sections: Value) -> Result<(), CrdtError> {
-        let sections = sections.as_array().cloned().ok_or_else(|| {
-            CrdtError::InvalidSnapshot("page sections must be an array".to_string())
-        })?;
-        if sections.is_empty() {
+    pub fn get_page_blocks(&self) -> Result<Vec<Value>, CrdtError> {
+        let txn = self.doc.transact();
+        let blocks = self.page_blocks_value(&txn)?;
+        validate_page_blocks(&blocks)?;
+        Ok(blocks)
+    }
+
+    fn encoded_page_block(value: &Value) -> Result<String, CrdtError> {
+        if !value.is_object() {
             return Err(CrdtError::InvalidSnapshot(
-                "a page must keep at least one section".to_string(),
+                "page blocks must be objects".into(),
             ));
         }
-        validate_page_sections(&sections)?;
+        serde_json::to_string(value).map_err(|error| CrdtError::Serialization(error.to_string()))
+    }
+
+    /// Replaces one block in place. No id lookup and no separate order index:
+    /// the array position is the block position.
+    pub fn set_page_block(&mut self, index: u32, value: Value) -> Result<(), CrdtError> {
+        let json = Self::encoded_page_block(&value)?;
         let mut txn = self.doc.transact_mut();
-        let ids = self.page_section_order_ids(&txn)?;
-        for id in ids {
-            self.page_sections.remove(&mut txn, &id);
+        if index >= self.page_blocks.len(&txn) {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "page block index {index} is out of range"
+            )));
         }
-        let len = self.page_section_order.len(&txn);
+        self.page_blocks.remove(&mut txn, index);
+        self.page_blocks.insert(&mut txn, index, In::from(json));
+        Ok(())
+    }
+
+    /// Inserts a block at the requested position.
+    pub fn insert_page_block(&mut self, index: u32, value: Value) -> Result<(), CrdtError> {
+        let json = Self::encoded_page_block(&value)?;
+        let mut txn = self.doc.transact_mut();
+        let len = self.page_blocks.len(&txn);
+        self.page_blocks
+            .insert(&mut txn, index.min(len), In::from(json));
+        Ok(())
+    }
+
+    pub fn remove_page_block(&mut self, index: u32) -> Result<(), CrdtError> {
+        let mut txn = self.doc.transact_mut();
+        let len = self.page_blocks.len(&txn);
+        if index >= len {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "page block index {index} is out of range"
+            )));
+        }
+        self.page_blocks.remove(&mut txn, index);
+        Ok(())
+    }
+
+    /// Replaces the whole page body in one update. Used to seed a new page and
+    /// by the prototype when the editor document is authoritative.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        tracing::instrument(name = "crdt.set_page_blocks", skip_all)
+    )]
+    pub fn set_page_blocks(&mut self, blocks: Value) -> Result<(), CrdtError> {
+        let blocks = blocks.as_array().cloned().ok_or_else(|| {
+            CrdtError::InvalidSnapshot("page blocks must be an array".to_string())
+        })?;
+        validate_page_blocks(&blocks)?;
+        let mut txn = self.doc.transact_mut();
+        let len = self.page_blocks.len(&txn);
         if len > 0 {
-            self.page_section_order.remove_range(&mut txn, 0, len);
+            self.page_blocks.remove_range(&mut txn, 0, len);
         }
-        for (index, section) in sections.iter().enumerate() {
-            let (id, json) = Self::encoded_page_section(section)?;
-            self.page_sections
-                .insert(&mut txn, id.clone(), In::from(json));
-            self.page_section_order
-                .insert(&mut txn, index as u32, In::from(id));
+        for (index, block) in blocks.iter().enumerate() {
+            let json = Self::encoded_page_block(block)?;
+            self.page_blocks
+                .insert(&mut txn, index as u32, In::from(json));
         }
         Ok(())
     }
@@ -760,12 +722,12 @@ impl CrdtDocument {
             .cloned()
             .ok_or_else(|| CrdtError::InvalidSnapshot("properties must be a map".to_string()))?;
         drop(txn);
-        let page_sections = self.get_page_sections()?;
+        let blocks = self.get_page_blocks()?;
         Ok(CrdtSnapshot {
             shape,
             sections,
             properties,
-            page_sections,
+            blocks,
         })
     }
 
@@ -894,8 +856,8 @@ impl CrdtSnapshot {
                 return Err(CrdtError::StructuralProperty(key.clone()));
             }
         }
-        if !self.page_sections.is_empty() {
-            validate_page_sections(&self.page_sections)?;
+        if !self.blocks.is_empty() {
+            validate_page_blocks(&self.blocks)?;
         }
         let Some(shape) = &self.shape else {
             if self.sections.is_empty() {
@@ -1004,45 +966,37 @@ mod wasm {
             Ok(self.take_update())
         }
 
-        #[wasm_bindgen(js_name = setPageSections)]
-        pub fn set_page_sections(&mut self, sections_json: &str) -> Result<Vec<u8>, JsValue> {
+        #[wasm_bindgen(js_name = setPageBlocks)]
+        pub fn set_page_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
-                .set_page_sections(serde_json::from_str(sections_json).map_err(js_error)?)
+                .set_page_blocks(serde_json::from_str(blocks_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
 
-        #[wasm_bindgen(js_name = setPageSection)]
-        pub fn set_page_section(&mut self, id: &str, value_json: &str) -> Result<Vec<u8>, JsValue> {
+        #[wasm_bindgen(js_name = setPageBlock)]
+        pub fn set_page_block(&mut self, index: u32, value_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
-                .set_page_section(id, serde_json::from_str(value_json).map_err(js_error)?)
+                .set_page_block(index, serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
 
-        #[wasm_bindgen(js_name = insertPageSection)]
-        pub fn insert_page_section(
+        #[wasm_bindgen(js_name = insertPageBlock)]
+        pub fn insert_page_block(
             &mut self,
             index: u32,
             value_json: &str,
         ) -> Result<Vec<u8>, JsValue> {
             self.document
-                .insert_page_section(index, serde_json::from_str(value_json).map_err(js_error)?)
+                .insert_page_block(index, serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
 
-        #[wasm_bindgen(js_name = removePageSection)]
-        pub fn remove_page_section(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_page_section(id).map_err(js_error)?;
-            Ok(self.take_update())
-        }
-
-        #[wasm_bindgen(js_name = movePageSection)]
-        pub fn move_page_section(&mut self, id: &str, index: u32) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .move_page_section(id, index)
-                .map_err(js_error)?;
+        #[wasm_bindgen(js_name = removePageBlock)]
+        pub fn remove_page_block(&mut self, index: u32) -> Result<Vec<u8>, JsValue> {
+            self.document.remove_page_block(index).map_err(js_error)?;
             Ok(self.take_update())
         }
 
@@ -1092,14 +1046,14 @@ mod tests {
     //!   concurrent/offline edits merge per key. Structural keys
     //!   (`content_type`, `folder`, `parent`) are rejected and never enter the
     //!   CRDT.
-    //! - Page layout is a `page_sections` map keyed by section id and a
-    //!   `page_section_order` array of ids. Snapshots expose the combined
-    //!   ordered vector. A page always keeps at least one section.
+    //! - A page body is one ordered array of opaque blocks. Snapshot order is
+    //!   array order. The server does not interpret block contents.
     //! - Section types are `string`, `number`, `boolean`, `array`, `reference`,
     //!   `date`, `datetime_tz`, and `view`; `null` is not a type. Dates use
     //!   `YYYY-MM-DD`, timezone-aware datetimes use RFC 3339.
     //! - References use `{"$ref":"<document-uuid>"}` with an optional
-    //!   `section`/`sections`; the latest state is always referenced. Arrays
+    //!   `section`/`sections`; the latest state is always referenced. A
+    //!   checklist annotation may also carry a small `indent` depth. Arrays
     //!   contain scalars or reference annotations, not nested objects/arrays.
     //!   Shape definitions are immutable.
     //! - A `view` section declares a content type and the child sections it
@@ -1174,23 +1128,23 @@ mod tests {
             )
             .unwrap();
         source
-            .set_page_sections(Value::Array(vec![reference_section("Cached title")]))
+            .set_page_blocks(Value::Array(vec![reference_section("Cached title")]))
             .unwrap();
 
         let mut upstream = CrdtDocument::new();
         upstream.apply_update(&source.encode_state()).unwrap();
 
         source
-            .set_page_section(&section_id, reference_section("Resolved title"))
+            .set_page_block(0, reference_section("Resolved title"))
             .unwrap();
 
         let snapshot = source.snapshot().unwrap();
         assert_eq!(
-            snapshot.page_sections[0]["value"],
+            snapshot.blocks[0]["value"],
             reference_section("Resolved title")["value"]
         );
         assert!(
-            snapshot.page_sections[0]["value"]
+            snapshot.blocks[0]["value"]
                 .as_str()
                 .unwrap()
                 .contains("Resolved title")
@@ -1199,12 +1153,12 @@ mod tests {
         upstream.apply_update(&source.encode_state()).unwrap();
         let upstream_snapshot = upstream.snapshot().unwrap();
         assert_eq!(
-            upstream_snapshot.page_sections[0]["value"],
+            upstream_snapshot.blocks[0]["value"],
             reference_section("Resolved title")["value"]
         );
         assert_eq!(
-            upstream_snapshot.page_sections[0]["value"],
-            snapshot.page_sections[0]["value"]
+            upstream_snapshot.blocks[0]["value"],
+            snapshot.blocks[0]["value"]
         );
     }
 
@@ -1371,6 +1325,25 @@ mod tests {
                 }),
             })
             .unwrap();
+        document
+            .set_section(&SetSection {
+                section: "related".into(),
+                value: serde_json::json!({
+                    "$ref": "document-uuid",
+                    "properties": {"label": "title", "done": "completed"},
+                    "indent": 2
+                }),
+            })
+            .unwrap();
+        document
+            .set_section(&SetSection {
+                section: "related".into(),
+                value: serde_json::json!({
+                    "$ref": "document-uuid",
+                    "indent": 0
+                }),
+            })
+            .unwrap();
 
         for value in [
             serde_json::json!({}),
@@ -1390,6 +1363,12 @@ mod tests {
             serde_json::json!({"$ref": "document-uuid", "object_id": "old-model"}),
             serde_json::json!({"$ref": "document-uuid", "version": 1}),
             serde_json::json!({"$ref": "document-uuid", "section": "name", "extra": true}),
+            serde_json::json!({"$ref": "document-uuid", "indent": -1}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 1.5}),
+            serde_json::json!({"$ref": "document-uuid", "indent": "2"}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 4}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 1, "section": "name"}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 1, "extra": true}),
         ] {
             let result = document.set_section(&SetSection {
                 section: "related".into(),
@@ -1579,24 +1558,34 @@ mod tests {
     }
 
     #[test]
-    fn page_sections_never_become_empty() {
+    fn page_blocks_keep_array_order_and_allow_an_empty_page() {
         let mut document = CrdtDocument::new();
 
-        assert!(matches!(
-            document.set_page_sections(Value::Array(Vec::new())),
-            Err(CrdtError::InvalidSnapshot(_))
-        ));
-        assert!(document.get_page_sections().unwrap().is_empty());
+        document.set_page_blocks(Value::Array(Vec::new())).unwrap();
+        assert!(document.get_page_blocks().unwrap().is_empty());
 
-        let id = planrs_api::PageSectionId::new().to_string();
         document
-            .set_page_sections(json!([{ "id": id.clone(), "type": "text", "value": "" }]))
+            .set_page_blocks(json!([
+                { "id": "a", "type": "text", "value": "first" },
+                { "id": "b", "type": "checklist" }
+            ]))
+            .unwrap();
+        assert_eq!(document.get_page_blocks().unwrap().len(), 2);
+
+        document.remove_page_block(1).unwrap();
+        document
+            .insert_page_block(1, json!({ "id": "c", "type": "text", "value": "third" }))
+            .unwrap();
+        document
+            .set_page_block(0, json!({ "id": "a", "type": "text", "value": "edited" }))
             .unwrap();
 
+        let blocks = document.get_page_blocks().unwrap();
+        assert_eq!(blocks[0]["value"], json!("edited"));
+        assert_eq!(blocks[1]["id"], json!("c"));
         assert!(matches!(
-            document.remove_page_section(&id),
+            document.remove_page_block(9),
             Err(CrdtError::InvalidSnapshot(_))
         ));
-        assert_eq!(document.get_page_sections().unwrap().len(), 1);
     }
 }

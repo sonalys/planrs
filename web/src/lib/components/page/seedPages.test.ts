@@ -48,6 +48,7 @@ function checklistItem(
   return {
     key: `checklist:${targetId}`,
     index: 0,
+    indent: 0,
     targetId,
     mapping: { label: 'label', done: 'done' },
     labelIsProperty: false,
@@ -224,6 +225,7 @@ describe('seed page rendering', () => {
       openUser: vi.fn(),
       loadReferenceTarget: async () => ({ properties: [], sections: [] }),
       onToggle: vi.fn(),
+      onIndent: vi.fn(),
       onSaveLabel: vi.fn(),
       onEdit: vi.fn(),
       onRemove: vi.fn(),
@@ -232,6 +234,7 @@ describe('seed page rendering', () => {
       onDraftLabel: vi.fn(),
       onDraftBlur: vi.fn(),
       onDraftNavigate: vi.fn(),
+      onDraftIndent: vi.fn(),
       onReferencesChange: vi.fn(),
       onPasteEntries: vi.fn(),
       onFocusAdjacent: vi.fn(),

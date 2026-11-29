@@ -14,6 +14,7 @@ function item(label: string, key: string): ChecklistItemState {
   return {
     key,
     index: 0,
+    indent: 0,
     targetId: newDocumentId(),
     mapping: { label: 'label', done: 'done' },
     labelIsProperty: false,
@@ -51,6 +52,7 @@ function setup() {
     openUser: vi.fn(),
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle: vi.fn(),
+    onIndent: vi.fn(),
     onSaveLabel: vi.fn(),
     onEdit: vi.fn(),
     onRemove: vi.fn(),
@@ -59,6 +61,7 @@ function setup() {
     onDraftLabel: vi.fn(),
     onDraftBlur: vi.fn(),
     onDraftNavigate: vi.fn(),
+    onDraftIndent: vi.fn(),
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),

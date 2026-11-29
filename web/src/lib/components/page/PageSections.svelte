@@ -9,7 +9,6 @@
   import type { Draft } from '@/lib/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
-  import { trySectionId } from '@/lib/models/ids'
   import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
@@ -35,7 +34,7 @@
 
   interface Props {
     singlePageRoot?: boolean
-    pageSections: NonNullable<Snapshot['page_sections']>
+    pageSections: NonNullable<Snapshot['blocks']>
     flowRevision: number
     viewTableConfigs: Record<string, TableSectionConfig>
     viewTableStatuses: Record<
@@ -56,14 +55,25 @@
     arrangeActiveEntry: PageSectionEntry | null
     arrangeSelection: string[]
     checklistItems: ChecklistProps['items']
+    checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
+    checklistDraftIndent: (direction: -1 | 1) => void
     checklistSupported: ChecklistProps['supported']
     checklistLabelName: string
     checklistDragKey: string | null
     checklistDrop: { index: number } | null
     checklistDragSection: string | null
     checklistItemCanWrite: ChecklistProps['itemCanWrite']
-    checklistPasteEntries: ChecklistProps['onPasteEntries']
+    checklistPasteEntries: (
+      item: ChecklistItemState,
+      entries: ChecklistClipboardEntry[],
+      sectionId?: string,
+    ) => void
+    checklistIndent: (
+      item: ChecklistItemState,
+      direction: -1 | 1,
+      sectionId?: string,
+    ) => void
     checklistPasteSection: (
       sectionId: PageSectionKey,
       entries: ChecklistClipboardEntry[],
@@ -163,10 +173,16 @@
     handleNewSectionKeydown: (event: KeyboardEvent) => void
     openEditChecklistEntryEditor: (item: ChecklistItemState) => void
     pageSectionLabel: (section: PageSectionEntry | PageSectionKey) => string
-    removeChecklistItem: (item: ChecklistItemState) => Promise<void>
+    removeChecklistItem: (
+      item: ChecklistItemState,
+      sectionId?: string,
+    ) => Promise<void>
+    onRemoveBlockEnd: (id: PageSectionKey) => void
+    onUnlinkChecklist: (id: PageSectionKey) => void
     saveChecklistLabel: (
       item: ChecklistItemState,
       value: string,
+      sectionId?: string,
     ) => Promise<void>
     saveHeadingSection: (id: string, value: string) => void
     saveSection: (id: string, html: string) => void
@@ -176,7 +192,10 @@
       section: PageSectionEntry,
       level: HeadingLevel,
     ) => Promise<void>
-    toggleChecklist: (item: ChecklistItemState) => Promise<void>
+    toggleChecklist: (
+      item: ChecklistItemState,
+      sectionId?: string,
+    ) => Promise<void>
     togglePageReorderMode: () => void
     openViewSourceEditor: (id: SectionId) => void
     confirmRemoveSection: (key: string) => void
@@ -201,10 +220,10 @@
     pageCanWrite,
     pageReorderMode,
     arrangeActiveSection,
-    arrangeActiveEntry,
     arrangeSelection,
-    checklistItems,
+    checklistItemsFor,
     checklistDraft,
+    checklistDraftIndent,
     checklistSupported,
     checklistLabelName,
     checklistDragKey,
@@ -212,6 +231,7 @@
     checklistDragSection,
     checklistItemCanWrite,
     checklistPasteEntries,
+    checklistIndent,
     checklistPasteSection,
     checklistSourceCanWrite,
     collaborationFor,
@@ -282,6 +302,8 @@
     openEditChecklistEntryEditor,
     pageSectionLabel,
     removeChecklistItem,
+    onRemoveBlockEnd,
+    onUnlinkChecklist,
     saveChecklistLabel,
     saveHeadingSection,
     saveSection,
@@ -289,7 +311,6 @@
     scheduleSectionSave,
     setHeadingLevel,
     toggleChecklist,
-    togglePageReorderMode,
     openViewSourceEditor,
     confirmRemoveSection,
     dragOverPageSectionBody,
@@ -862,11 +883,11 @@
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
-      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
-      ondragstart={pageReorderMode
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
         ? (event) => startSectionDrag(event, section.id)
         : undefined}
-      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -879,7 +900,7 @@
         inert={pageReorderMode}
       >
         <ChecklistBlock
-          items={checklistItems}
+          items={checklistItemsFor(section.id)}
           draft={checklistDraft?.sectionId === section.id
             ? checklistDraft
             : null}
@@ -892,7 +913,10 @@
           canWriteSource={() =>
             pageCanWrite && checklistSourceCanWrite()}
           itemCanWrite={checklistItemCanWrite}
-          onPasteEntries={checklistPasteEntries}
+          onPasteEntries={(item, entries) =>
+            checklistPasteEntries(item, entries, section.id)}
+          onIndent={(item, direction) =>
+            checklistIndent(item, direction, section.id)}
           collaborationFor={collaborationFor}
           remoteSelections={remoteSelections}
           linkOptions={linkOptions}
@@ -904,11 +928,12 @@
           openDocumentReference={openDocumentReference}
           openUser={openUserProfile}
           loadReferenceTarget={loadReferenceTarget}
-          onToggle={(item) => void toggleChecklist(item)}
+          onToggle={(item) => void toggleChecklist(item, section.id)}
           onSaveLabel={(item, html) =>
-            void saveChecklistLabel(item, html)}
+            void saveChecklistLabel(item, html, section.id)}
           onEdit={openEditChecklistEntryEditor}
-          onRemove={(item) => void removeChecklistItem(item)}
+          onRemove={(item) =>
+            void removeChecklistItem(item, section.id)}
           onEnterItem={(item) =>
             addChecklistItemAfter(item, section.id)}
           onDraftEnter={(html) =>
@@ -917,6 +942,7 @@
             if (checklistDraft) checklistDraft.label = html
           }}
           onDraftBlur={(html) => void commitChecklistDraft(html)}
+          onDraftIndent={checklistDraftIndent}
           onDraftNavigate={(direction) =>
             navigateChecklistDraft(direction, section.id)}
           onReferencesChange={(item, ids) =>
@@ -938,7 +964,18 @@
           editorPanel={checklistEntryEditorPanel}
         />
       </div>
+      {#if pageCanWrite && section.type === 'view' && section.view?.section === 'checklist'}
+        <button
+          type="button"
+          class="checklist-unlink"
+          title="Unlink this checklist and clone its entries"
+          onclick={() => onUnlinkChecklist(section.id)}
+        >
+          Unlink
+        </button>
+      {/if}
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
     </section>
   {:else if section.type === 'view'}
     {@const link = section.view}
@@ -949,11 +986,11 @@
         arrangeActiveSection === section.id}
       data-page-section={section.id}
       data-view-link={section.id}
-      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
-      ondragstart={pageReorderMode
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
         ? (event) => startSectionDrag(event, section.id)
         : undefined}
-      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -1004,6 +1041,7 @@
         {/if}
       </div>
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
     </section>
   {:else}
     <section
@@ -1012,11 +1050,11 @@
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
-      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
-      ondragstart={pageReorderMode
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
         ? (event) => startSectionDrag(event, section.id)
         : undefined}
-      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -1059,7 +1097,26 @@
         />
       </div>
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
     </section>
+  {/if}
+{/snippet}
+
+{#snippet blockEndCaret(sectionId: PageSectionKey)}
+  {#if pageCanWrite}
+    <button
+      type="button"
+      class="block-end-caret"
+      data-block-end={sectionId}
+      aria-label="Place caret after block"
+      title="Press Backspace to delete this block"
+      onkeydown={(event) => {
+        if (event.key !== 'Backspace' && event.key !== 'Delete') return
+        event.preventDefault()
+        event.stopPropagation()
+        onRemoveBlockEnd(sectionId)
+      }}
+    ></button>
   {/if}
 {/snippet}
 
@@ -1069,61 +1126,6 @@
     {@render sectionBlock(section, sectionIndex(sectionId))}
   {/if}
 {/snippet}
-
-{#if pageCanWrite && pageSections.length > 0}
-  {#if pageReorderMode}
-    <div
-      class="page-reorder-bar"
-      role="region"
-      aria-label="Section arrangement"
-    >
-      <span class="page-reorder-hint">
-        <span class="page-reorder-mark">
-          <Icon name="grip" />
-        </span>
-        <span>Drag a grip to reorder.</span>
-        <span class="muted page-reorder-keys">
-          ↑/↓ selects a section, Alt+↑/↓ moves it.
-        </span>
-      </span>
-      <div class="page-reorder-actions">
-        {#if arrangeActiveEntry?.type === 'view'}
-          <button
-            type="button"
-            class="page-reorder-action"
-            title="Change linked source"
-            aria-label="Change linked source"
-            onclick={() => {
-              if (!arrangeActiveSection) return
-              const id = trySectionId(arrangeActiveSection)
-              if (id) openViewSourceEditor(id)
-            }}
-          >
-            <Icon name="clip" />
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="secondary small page-reorder-done"
-          onclick={togglePageReorderMode}
-        >
-          Done
-        </button>
-      </div>
-    </div>
-  {:else}
-    <div class="page-arrange-row">
-      <button
-        type="button"
-        class="page-reorder-toggle"
-        onclick={togglePageReorderMode}
-      >
-        <Icon name="grip" />
-        <span>Rearrange sections</span>
-      </button>
-    </div>
-  {/if}
-{/if}
 
 {#snippet flowEditor(key: string, inputs: FlowSectionInput[], pageRoot: boolean)}
   <section
@@ -1154,12 +1156,14 @@
           onOpenUser={openUserProfile}
           loadReferenceTarget={loadReferenceTarget}
           referenceValues={referenceValues}
-          sectionContext={pageRoot ? {
+          sectionContext={{
             widget: sectionWidget,
             dropzone,
             draft: sectionDraft,
+            rail,
+            caret: blockEndCaret,
             indexOf: sectionIndex,
-          } : null}
+          }}
           onFlowSectionsChange={handleFlowChange}
           onFlowBlur={handleFlowBlur}
           onDiscardEmptySection={(id) => saveSection(id, '')}
@@ -1221,11 +1225,11 @@
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
-      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
-      ondragstart={pageReorderMode
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
         ? (event) => startSectionDrag(event, section.id)
         : undefined}
-      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -1356,6 +1360,7 @@
         </div>
       </div>
     {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
     </section>
   {:else}
     <section
@@ -1364,11 +1369,11 @@
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
-      data-touch-drag={pageReorderMode && pageCanWrite ? 'hold' : undefined}
-      ondragstart={pageReorderMode
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
         ? (event) => startSectionDrag(event, section.id)
         : undefined}
-      ondragend={pageReorderMode ? endPageSectionDrag : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
       role="group"
       aria-label={pageSectionLabel(section)}
       ondragover={(event) => dragOverPageSectionBody(event, index)}
@@ -1430,6 +1435,7 @@
       </div>
       </div>
     {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
     </section>
   {/if}
       {#if !pageReorderMode}{@render sectionDraft(section.id)}{/if}

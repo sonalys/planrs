@@ -4,11 +4,12 @@ Status: implemented (2026-11-29)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: how a page renders its sections, the single rich-text root that owns the
-authored text flow, and the drag preview that follows the pointer while a writer
-arranges sections. Section content editing, slash commands, and the per-kind
-editors (checklist, table, view) are out of scope here and stay in their own
-specs.
+Scope: how a page renders its ordered blocks, the single rich-text root that
+owns the authored text flow, and the drag preview used by other block drags.
+Blocks are opaque values in one ordered array; the page has no separate block
+map, order index, or section-arrangement mode. Block content editing, slash
+commands, and the per-kind editors (checklist, table, view) are out of scope
+here and stay in their own specs.
 
 Implemented by: `PageSections.svelte`, the page section drag handlers in
 `App.svelte`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
@@ -24,78 +25,110 @@ the editor-side section nodes. Design: DR-0013.
 
 ## Actors
 
-- **Writer** — a member with write access to the page; may arrange sections and
-  edit their content.
-- **Reader** — a member without write access; sees the same section order and
+- **Writer** — a member with write access to the page; may edit block content.
+- **Reader** — a member without write access; sees the same block order and
   opaque widgets with disabled controls.
 
 ## Definitions
 
 - **Page root** — the single ProseMirror document that renders the page's
   authored flow in the opt-in prototype.
-- **Opaque section** — a checklist, table, or view section. The page root stores
-  only its identity and kind; the section keeps its own content, editors,
+- **Block** — one opaque value in the page's ordered `page_blocks` array. Text,
+  heading, checklist, table, and view are all block values; the page layout
+  does not interpret a block's content.
+- **Opaque widget** — a checklist, table, or view block. The page root stores
+  only its identity and kind; the widget keeps its own content, editors,
   collaboration, and access checks.
-- **Arrangement mode** — the section reorder UI; it renders each section as its
-  own block with arrange controls.
-- **Section drag** — a drag that starts from a page section's arrange grip.
-- **Drag preview** — the rendered surface of the dragged section shown under
-  the pointer.
+- **Flow run** — a maximal contiguous run of text and heading blocks rendered
+  by one parser. Flow runs are a rendering detail, not an order container.
 
 ## Functional requirements
-
-### Drag preview
-
-- **FR-SECTION-001** When a writer starts dragging a page section from its
-  arrange grip, the system shall show a preview of that section that follows the
-  pointer for the duration of the drag.
 
 ### Page root
 
 - **FR-SECTION-002** When the page-root prototype renders outside arrangement
-  mode, the system shall render its sections inside one rich-text root in page
+  mode, the system shall render its blocks inside one rich-text root in page
   order.
-- **FR-SECTION-003** When a section is a checklist, table, or view, the system
-  shall render it as an opaque widget whose content stays in that section; the
+- **FR-SECTION-003** When a block is a checklist, table, or view, the system
+  shall render it as an opaque widget whose content stays in that block; the
   page document shall not store or mirror that content, and the widget shall
   stay outside the page editor's own editing and keyboard handling.
 - **FR-SECTION-004** When a pointer selects text across the boundary between
-  page text and an opaque section's own editor, the system shall keep one
+  page text and an opaque block's own editor, the system shall keep one
   browser selection that covers both sides, in either direction.
-- **FR-SECTION-005** When arrangement mode is active, the system shall render
-  every section as its own block outside the page root so the arrangement
-  controls keep working independently of the editor.
-- **FR-SECTION-006** When a cut spans page text and an opaque section's editor
+- **FR-SECTION-006** When a cut spans page text and an opaque block's editor
   in the prototype, the system shall copy the selected plain text without
-  deleting either section's content.
-- **FR-SECTION-007** When a copy spans an opaque section boundary in the
+  deleting either block's content.
+- **FR-SECTION-007** When a copy spans an opaque block boundary in the
   prototype, the system shall copy the selected widget and page text with their
   visible references intact.
+- **FR-SECTION-008** The page shall render blocks in `page_blocks` array order
+  and shall not offer a separate block or section reordering mode.
+- **FR-SECTION-009** When a writer drags a block by its grip, the system shall
+  move that block to the drop position for text, heading, checklist, table, and
+  view blocks alike.
+- **FR-SECTION-010** When a writer places the caret after a block and presses
+  Backspace or Delete, the system shall remove that block.
+- **FR-SECTION-011** When a writer toggles a checklist entry or moves, inserts,
+  or removes a block, the system shall undo and redo that operation from the
+  page history with the editor's usual keyboard shortcuts.
+- **FR-SECTION-012** When a writer pastes copied or cut checklist entries into
+  a page, the system shall create a new checklist block that references the
+  same item documents as the copied or cut entries.
+- **FR-SECTION-013** A heading shall be a native rich-text heading inside a
+  text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
+  from the page document.
+- **FR-SECTION-014** When a writer unlinks a reference-backed checklist block,
+  the system shall clone the referenced checklist and item documents, keep the
+  source author as creator and copy the source access grants, and point only
+  that block at the clone. A writer without write access to the source shall
+  not unlink it.
+
+### Withdrawn requirements
+
+- `FR-SECTION-001` (section drag preview from an arrangement grip) and
+  `FR-SECTION-005` (arrangement mode renders every section as its own block)
+  were withdrawn with the section-arrangement UI. DR-0014 supersedes the
+  layout decision. Grip drag previews remain covered by `FR-DRAG` for
+  checklist rows, table rows, and table columns.
 
 ## Out of scope
 
-- Where a dropped section lands and how the drop slots are rendered.
-- Section content editing, slash commands, and the per-kind section editors.
+- Where a dropped block lands and how the drop slots are rendered.
+- Block content editing, slash commands, and the per-kind block editors.
 - Making checklist labels or table cells part of the page document; DR-0013
   keeps them as opaque widgets.
 
 ## Acceptance criteria
 
-- `FR-SECTION-001` — `dragImage.test.ts` covers the preview helper with a
-  section element and the pointer anchor; `beginPageSectionDrag` in
-  `App.svelte` resolves the dragged section by `data-page-section` and passes
-  it to the helper; `dragPreview.test.ts` and `touchDrag.test.ts` cover the
-  floating preview, its anchor, and its clipping for tall sections.
 - `FR-SECTION-002` — `PageSections.flow.browser.test.ts` asserts that text,
   headings, and a checklist render in one `[data-flow-editor]` in page order.
 - `FR-SECTION-003` — `PageSections.flow.browser.test.ts` asserts the checklist
   widget sits behind a non-editable frame and that updating a label in the
   widget leaves the page editor document untouched.
 - `FR-SECTION-004` — `PageSections.selection.browser.test.ts` selects from a
-  text section into checklist labels and back out to a later text section.
-- `FR-SECTION-005` — `PageSections.flow.browser.test.ts` turns arrangement mode
-  on and asserts the page root is gone and each block renders its own editor.
+  text block into checklist labels and back out to a later text block.
 - `FR-SECTION-006` — `PageSections.selection.browser.test.ts` cuts a range
   across the boundary and asserts the clipboard gets the text without deletion.
 - `FR-SECTION-007` — `PageSections.selection.browser.test.ts` copies a range
   across a widget and verifies that its reference target stays in the HTML.
+- `FR-SECTION-008` — `PageSections.test.ts` asserts the page renders no
+  arrangement entry point; `crdtConflict.test.ts` and `tests/crdt_conflicts.rs`
+  assert block order is array order and concurrent block edits converge.
+- `FR-SECTION-009` — `PageSections.navigation.browser.test.ts` asserts text,
+  heading, and widget blocks expose a drag grip; a manual browser run drags a
+  text block and a checklist block to new positions.
+- `FR-SECTION-010` — `PageSections.test.ts` focuses the trailing caret and
+  presses Backspace, asserting the block handler runs; the live app removes the
+  block and focuses the previous handle.
+- `FR-SECTION-011` — the live app toggles a checklist entry and uses
+  `Ctrl+Z`/`Ctrl+Shift+Z`; the same history covers block moves and deletes.
+- `FR-SECTION-012` — the checklist clipboard test and the live app paste
+  entries carrying item references; toggling one block updates the shared item
+  document seen by the other block.
+- `FR-SECTION-013` — `PageToc.test.ts` covers heading levels and section focus
+  keys; seeded pages store headings as `<h1>`–`<h3>` inside text blocks.
+- `FR-SECTION-014` — the live app unlinks a copied checklist block, toggles the
+  clone, and the original block keeps its previous checked value; the server
+  test `cloning_preserves_source_author_and_direct_relations` covers authorship
+  and grant copying.

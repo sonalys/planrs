@@ -70,7 +70,8 @@ remain references.
   and keep the entry.
 - **FR-CHECK-005** When a user pastes a copied checklist selection into an
   entry, the system shall recreate one checklist entry per copied label after
-  that entry, using each copied label as the new entry's value.
+  that entry and its indented descendants, using each copied label as the new
+  entry's value.
 - **FR-CHECK-006** When a user pastes a copied checklist selection into a typed
   table cell, the system shall paste a value: one label may contribute its
   nested reference or user to a typed column, while several labels become one
@@ -98,6 +99,30 @@ remain references.
 - **FR-CHECK-013** When a pointer press on a checklist label ends without
   crossing an editor boundary, the system shall keep that entry in place and
   place the caret in the label that was pressed.
+- **FR-CHECK-014** A checklist shall render as one native Tiptap task list whose
+  task items carry the entry reference and checked value; the label editor and
+  row actions shall mount inside each task item's content instead of the
+  checklist hand-rendering the list rows.
+- **FR-CHECK-015** When a user starts a new checklist entry from an existing
+  entry, the system shall place the entry's editor after that entry and its
+  indented descendants, and at the end of the checklist when it starts without
+  an anchor.
+- **FR-CHECK-016** When another entry is added, removed, or reordered, the
+  system shall keep the remaining entries' mounted label editors and their
+  in-progress edits.
+
+### Indentation
+
+- **FR-CHECK-017** When a user presses Tab on a writable checklist row, the
+  system shall move that row and its indented descendants one level deeper
+  under the preceding row, up to an indent depth of three; Shift+Tab shall
+  move them one level out, and the depth shall persist with that checklist's entry order.
+- **FR-CHECK-018** When a user drags or moves a row with the keyboard, the
+  system shall move its indented descendants with it and shall clamp the moved
+  subtree so no row is deeper than the row before it plus one.
+- **FR-CHECK-019** When a user presses Tab or Shift+Tab while editing a new
+  checklist entry, the system shall adjust that draft's level within the same
+  limits, and the committed entry shall keep the chosen level.
 
 ## Out of scope
 
@@ -147,3 +172,21 @@ remain references.
 - `FR-CHECK-013` — `PageSections.selection.browser.test.ts` clicks a label in
   the single page root, asserts the row's top edge does not move, and types into
   that label.
+- `FR-CHECK-014` — `ChecklistBlock.test.ts` asserts the rendered list is a
+  Tiptap `taskList`, each row is a `taskItem`, and `data-checked` follows the
+  item's done value.
+- `FR-CHECK-015` — `ChecklistBlock.test.ts` starts a draft after a middle
+  entry and asserts its row appears between the surrounding entries, starts one
+  after an entry with an indented child and asserts it follows the whole
+  subtree, and starts one without an anchor and asserts it appears last.
+- `FR-CHECK-016` — `ChecklistBlock.test.ts` adds and removes an entry and
+  asserts the other rows keep the same mounted label editors.
+- `FR-CHECK-017` — `ChecklistBlock.test.ts` dispatches Tab and Shift+Tab on a
+  focused label and asserts the indent direction handed to the page;
+  `checklistIndent.test.ts` covers the level cap and subtree shift.
+- `FR-CHECK-018` — `checklistIndent.test.ts` moves a subtree, clamps it to the
+  destination level, and rejects dropping a row inside its own descendants.
+- `FR-CHECK-019` — `ChecklistBlock.test.ts` presses Tab on a mounted draft row
+  and asserts the draft indentation callback, and presses Tab at the limit to
+  assert it is clamped; the live app shows the draft row shifting and the
+  committed entry retaining its depth.

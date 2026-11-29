@@ -1043,7 +1043,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let pendingFlowValue: FlowSectionInput[] | null = null
   // Set while a slash-command undo is removing a section this editor inserted.
   // A normal external update may not prune section nodes (a remote insertion
-  // can arrive in the document before its page_sections entry), but undoing
+  // can arrive in the document before its page_blocks entry), but undoing
   // our own command is authoritative.
   let allowFlowPrune = false
   let lastFlowRevision = 0
@@ -3524,7 +3524,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         })
       },
       onTransaction: () => {
-        if (!syncing) revision += 1
+        // A blur can dispatch a transaction while Svelte is rendering. Defer
+        // the revision bump so toolbar reactivity never mutates state inside a
+        // derived or template update.
+        if (!syncing) queueMicrotask(() => { revision += 1 })
       },
     })
     const openLink = (event: MouseEvent) => {
@@ -3846,6 +3849,12 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         pendingFlowValue = null
         return
       }
+      if (collaboration && editor.state.doc.childCount === 0) {
+        // Wait for the Yjs fragment before applying an App-driven structure.
+        // Writing the seed here races the initial fragment sync and duplicates
+        // or deletes nodes, and the deletion is then persisted.
+        return
+      }
       if (sectionContext && !sameFlowStructure(next, current)) {
         pendingFlowValue = null
         updatePageStructure(next)
@@ -3853,18 +3862,15 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       }
       if (collaboration) {
         // Values arrive through the Yjs fragment. Only App-driven structural
-        // additions/reorders are written back into the fragment. Before the
-        // fragment loads the editor doc is empty; seeding owns that path so
-        // two clients do not both insert the legacy sections. Never delete a
-        // section node that the map has not seen yet: it may be a remote
-        // insertion whose page_sections update is still in flight.
-        if (editor.state.doc.childCount === 0) return
+        // additions/reorders are written back into the fragment. Never delete
+        // a section node that the map has not seen yet: it may be a remote
+        // insertion whose page_blocks update is still in flight.
         const incomingIds = new Set(next.map((section) => section.id))
         const extra = current.filter(
           (section) => !incomingIds.has(section.id),
         )
         if (extra.length > 0) {
-          // A remote insertion may reach the fragment before its page_sections
+          // A remote insertion may reach the fragment before its page_blocks
           // entry. Keep unknown non-empty nodes until the app says the list is
           // authoritative, but always drop unknown empty nodes: an undo can
           // leave them behind as blank space, and the next sync recreates any
