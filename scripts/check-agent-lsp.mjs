@@ -106,7 +106,9 @@ async function outline(language, relativePath) {
     if (Array.isArray(symbols) && symbols.length > 0) {
       return symbols.length;
     }
-    if (Date.now() < deadline && isIndexing(response)) {
+    // An empty outline can be a server that is still loading the file even
+    // when it does not flag indexing; retry before treating it as a failure.
+    if (Date.now() < deadline && (isIndexing(response) || Array.isArray(symbols))) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       continue;
     }
