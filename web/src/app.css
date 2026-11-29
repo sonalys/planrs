@@ -1336,7 +1336,9 @@ button.folder-icon {
 }
 
 .page-selection-bridge:focus,
-.page-selection-bridge:focus-visible {
+.page-selection-bridge:focus-visible,
+.page-selection-bridge:focus-within,
+.page-selection-bridge:active {
   outline: none;
 }
 
@@ -3964,7 +3966,12 @@ tr.property-editing td {
 }
 
 .checklist:focus,
-.checklist:focus-visible {
+.checklist:focus-visible,
+.checklist:focus-within,
+.checklist:active,
+.check-row:active,
+.check-row:active:focus,
+.check-row:active:focus-visible {
   outline: none;
 }
 

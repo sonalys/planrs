@@ -64,6 +64,7 @@ function setup(
   const onReorderKeydown = vi.fn()
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
+  const onDragStart = vi.fn()
   const editorPanel = vi.fn()
 
   render(ChecklistBlock, {
@@ -100,7 +101,7 @@ function setup(
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),
-    onDragStart: vi.fn(),
+    onDragStart,
     onDragEnd: vi.fn(),
     onSlotDragOver,
     onSlotDrop,
@@ -121,6 +122,7 @@ function setup(
     onReorderKeydown,
     onSlotDragOver,
     onSlotDrop,
+    onDragStart,
     editorPanel,
   }
 }
@@ -293,6 +295,37 @@ describe('ChecklistBlock', () => {
     await userEvent.keyboard('{ArrowDown}')
 
     await vi.waitFor(() => expect(onDraftNavigate).toHaveBeenCalledWith(1))
+  })
+
+  // FR-CHECK-008
+  it('only starts a reorder drag from the grip or the touch row', async () => {
+    const { items, onDragStart } = setup({
+      items: [item({ loaded: true })],
+    })
+    const row = screen.getByRole('listitem')
+    const handle = screen.getByRole('button', {
+      name: 'Reorder checklist item',
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await fireEvent.dragStart(editor)
+    expect(onDragStart).not.toHaveBeenCalled()
+
+    await fireEvent.dragStart(handle)
+    expect(onDragStart).toHaveBeenCalledOnce()
+    expect(onDragStart).toHaveBeenCalledWith(
+      expect.anything(),
+      items[0].key,
+    )
+
+    onDragStart.mockClear()
+    await fireEvent.dragStart(row)
+    expect(onDragStart).toHaveBeenCalledWith(
+      expect.anything(),
+      items[0].key,
+    )
   })
 
   it('reorders from the gutter grip or the row with Alt+Arrow', async () => {
