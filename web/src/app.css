@@ -4016,9 +4016,16 @@ tr.property-editing td {
   background: var(--hover);
 }
 
+/* Firefox focuses the row itself while the pointer is down, and draws the
+   default focus ring around it. Keyboard focus stays visible as a background
+   change instead of an accent outline. */
+.check-row:focus,
 .check-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
+}
+
+.check-row:focus-visible {
+  background: var(--hover);
 }
 
 .check-drag {
@@ -4120,6 +4127,15 @@ tr.property-editing td {
 
 .check-row:hover .row-action {
   opacity: 1;
+}
+
+/* Desktop has a precise pointer, so a press in the hidden action area should
+   start a text selection instead of hitting an invisible button. The row
+   routes non-drag clicks back to the action under the pointer. */
+@media (hover: hover) and (pointer: fine) {
+  .check-row .row-action {
+    pointer-events: none;
+  }
 }
 
 .row-action:hover {

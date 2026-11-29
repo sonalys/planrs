@@ -28,6 +28,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0010](0010-drag-preview-overlay.md) | Drag previews rendered in a fixed overlay instead of the browser drag image | `FR-DRAG`, `FR-SECTION`, `FR-TABLE` |
 | [DR-0011](0011-reference-metadata-resolution.md) | Unknown reference metadata is resolved on demand, not treated as denied | `FR-ACCESS` |
 | [DR-0012](0012-agent-code-navigation.md) | Agent code navigation uses a project-local MCP-to-LSP bridge | — |
+| [DR-0013](0013-single-page-editor-root.md) | One ProseMirror root per page, with opaque section widgets | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-EDITOR`, `FR-COLLAB` |
 
 ## Conventions
 

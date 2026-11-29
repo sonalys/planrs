@@ -143,6 +143,60 @@ describe('RichTextEditor checklist label toolbar', () => {
 })
 
 describe('RichTextEditor bubble menu', () => {
+  // FR-EDITOR-006
+  it('places the toolbar above a selection that crosses editors', async () => {
+    const top = render(RichTextEditor, {
+      value: '<p>alpha beta gamma</p>',
+      onchange: () => {},
+    })
+    const bottom = render(RichTextEditor, {
+      value: '<p>delta epsilon zeta</p>',
+      onchange: () => {},
+    })
+    const topEditor = top.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    const bottomEditor = bottom.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!topEditor || !bottomEditor) throw new Error('editors missing')
+    await waitFor(() => {
+      expect(topEditor.textContent).toContain('alpha')
+      expect(bottomEditor.textContent).toContain('delta')
+    })
+
+    // A selection inside the bottom editor shows its toolbar first.
+    bottomEditor.focus()
+    const bottomText = bottomEditor.querySelector('p')?.firstChild
+    if (!bottomText) throw new Error('bottom text missing')
+    selectText(bottomText, 0, 5)
+    await waitFor(() => expect(attachedToolbars()).toHaveLength(1))
+    const toolbar = attachedToolbars()[0]
+    if (!toolbar) throw new Error('toolbar missing')
+    await waitFor(() => expect(toolbar.style.visibility).toBe('visible'))
+
+    // Grow the selection upward into the editor above. ProseMirror gets no
+    // transaction for the part outside the bottom editor, so the visible
+    // toolbar must follow the DOM range instead of staying at the bottom.
+    const topText = topEditor.querySelector('p')?.firstChild
+    if (!topText) throw new Error('top text missing')
+    const range = document.createRange()
+    range.setStart(topText, 0)
+    range.setEnd(bottomText, 5)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    const selectionRect = range.getBoundingClientRect()
+    await waitFor(() => {
+      const rect = toolbar.getBoundingClientRect()
+      expect(rect.bottom).toBeLessThanOrEqual(selectionRect.top + 1)
+      expect(rect.left).toBeGreaterThanOrEqual(selectionRect.left - rect.width)
+      expect(rect.right).toBeLessThanOrEqual(selectionRect.right + rect.width)
+    })
+  })
+
   it('positions the toolbar for the current selection after a paused drag', async () => {
     const paragraphs = Array.from(
       { length: 8 },

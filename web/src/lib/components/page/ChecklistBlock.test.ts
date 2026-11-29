@@ -310,10 +310,12 @@ describe('ChecklistBlock', () => {
       name: 'Checklist item',
     })
 
-    await fireEvent.dragStart(editor)
+    const labelDrag = await fireEvent.dragStart(editor)
+    expect(labelDrag).toBe(false)
     expect(onDragStart).not.toHaveBeenCalled()
 
-    await fireEvent.dragStart(handle)
+    const gripDrag = await fireEvent.dragStart(handle)
+    expect(gripDrag).toBe(true)
     expect(onDragStart).toHaveBeenCalledOnce()
     expect(onDragStart).toHaveBeenCalledWith(
       expect.anything(),
@@ -321,11 +323,62 @@ describe('ChecklistBlock', () => {
     )
 
     onDragStart.mockClear()
-    await fireEvent.dragStart(row)
+    const rowDrag = await fireEvent.dragStart(row)
+    expect(rowDrag).toBe(true)
     expect(onDragStart).toHaveBeenCalledWith(
       expect.anything(),
       items[0].key,
     )
+  })
+
+  // FR-CHECK-010
+  it('routes a click in the hidden action area to the action under it', async () => {
+    const { onEdit, onRemove } = setup({
+      items: [item({ loaded: true })],
+    })
+    const row = screen.getByRole('listitem')
+    const edit = screen.getByRole('button', { name: 'Edit entry' })
+    const remove = screen.getByRole('button', {
+      name: 'Remove checklist item',
+    })
+    const rect = (
+      left: number,
+      right: number,
+      top: number,
+      bottom: number,
+    ): DOMRect =>
+      ({
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+        top,
+        right,
+        bottom,
+        left,
+        toJSON: () => ({}),
+      }) as DOMRect
+    vi.spyOn(edit, 'getBoundingClientRect').mockReturnValue(
+      rect(100, 122, 0, 22),
+    )
+    vi.spyOn(remove, 'getBoundingClientRect').mockReturnValue(
+      rect(122, 144, 0, 22),
+    )
+
+    await fireEvent.click(row, { clientX: 110, clientY: 10, detail: 1 })
+    expect(onEdit).toHaveBeenCalledOnce()
+    await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
+    expect(onRemove).toHaveBeenCalledOnce()
+
+    // A drag that starts on the action area must not run the action on release.
+    await fireEvent.pointerDown(row, {
+      button: 0,
+      pointerId: 1,
+      clientX: 110,
+      clientY: 10,
+    })
+    await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
+    expect(onRemove).toHaveBeenCalledOnce()
   })
 
   it('reorders from the gutter grip or the row with Alt+Arrow', async () => {

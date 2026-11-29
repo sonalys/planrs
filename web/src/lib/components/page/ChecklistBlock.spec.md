@@ -79,9 +79,16 @@ remain references.
   section, the system shall add the copied labels to the page as checklist
   entries and shall ensure the page renders a checklist block that contains
   them.
-- **FR-CHECK-008** When a user drags selected label text, the system shall keep
-  the native text drag and shall not start a checklist reorder; a reorder drag
-  shall start only from the row's touch gesturing or the gutter grip.
+- **FR-CHECK-008** When a user presses on selected label text and moves the
+  pointer with a mouse, the system shall keep the selection stable instead of
+  starting a text drag or a checklist reorder; a reorder drag shall start only
+  from the row's touch gesturing or the gutter grip.
+- **FR-CHECK-009** When a checklist entry receives focus from a pointer press,
+  the system shall not draw an accent outline around the entry.
+- **FR-CHECK-010** When a pointer press starts in an entry's action area, the
+  system shall let the press extend a text selection like the rest of the row;
+  when the press ends without moving, the system shall run the action under the
+  pointer.
 
 ## Out of scope
 
@@ -114,5 +121,10 @@ remain references.
   payload into a text section and proves the app receives the target section and
   one entry per copied label.
 - `FR-CHECK-008` — `ChecklistBlock.test.ts` dispatches a drag from the label
-  editor and proves it does not start a reorder, while the grip and touch row
-  still do.
+  editor and proves the browser drag is cancelled and no reorder starts, while
+  the grip and touch row still start one.
+- `FR-CHECK-009` — `ChecklistBlock.focus.browser.test.ts` focuses an entry's
+  row and asserts the row has no outline.
+- `FR-CHECK-010` — `ChecklistBlock.test.ts` clicks over the hidden edit and
+  remove actions and proves each action runs, while a click after a pointer
+  move does not.

@@ -1992,6 +1992,31 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     return found
   }
 
+  /**
+   * A native selection can leave this editor and end in a neighboring section
+   * or checklist label. Its ProseMirror selection rect would then point at
+   * this editor alone, which places the toolbar at the wrong end (for example
+   * at the checklist entry when the user selected upward into a text section).
+   * The DOM range spans both endpoints, so use its rect for cross-editor
+   * selections and keep ProseMirror's own rect for selections inside here.
+   */
+  function crossEditorSelectionRect(): DOMRect | null {
+    if (!editorElement) return null
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return null
+    }
+    const range = selection.getRangeAt(0)
+    const inEditor = (node: Range['startContainer']): boolean =>
+      editorElement?.contains(node) ?? false
+    const startInside = inEditor(range.startContainer)
+    const endInside = inEditor(range.endContainer)
+    if (startInside === endInside) return null
+    const rect = range.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) return null
+    return rect
+  }
+
   function shouldShowBubbleMenu(
     state: EditorState,
     editable: boolean,
@@ -2660,6 +2685,15 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         BubbleMenu.configure({
           element: toolbarElement,
           pluginKey: BUBBLE_MENU_KEY,
+          getReferencedVirtualElement: () => {
+            const rect = crossEditorSelectionRect()
+            return rect
+              ? {
+                  getBoundingClientRect: () => rect,
+                  getClientRects: () => [rect],
+                }
+              : null
+          },
           // Selection changes must reposition right away. The default 250ms
           // debounce leaves a re-shown menu at its previous coordinates.
           updateDelay: 0,
@@ -3433,10 +3467,24 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const handleBubblePointerCancel = (): void => {
       bubblePointerDown = false
     }
+    const repositionCrossEditorBubbleMenu = (): void => {
+      // A visible toolbar follows the same selection while it grows into a
+      // neighboring editor. ProseMirror gets no transaction for that part, so
+      // ask the bubble menu to recompute against the DOM range.
+      if (!editor || !bubbleMenuVisible) return
+      if (!crossEditorSelectionRect()) return
+      editor.view.dispatch(
+        editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
+      )
+    }
     document.addEventListener('pointerdown', handleBubblePointerDown, true)
     document.addEventListener('pointerup', handleBubblePointerUp, true)
     document.addEventListener('pointercancel', handleBubblePointerCancel, true)
     document.addEventListener('selectionchange', syncNativeSelectionToView)
+    document.addEventListener(
+      'selectionchange',
+      repositionCrossEditorBubbleMenu,
+    )
     window.addEventListener('blur', handleBubblePointerCancel)
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
@@ -3471,6 +3519,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         true,
       )
       document.removeEventListener('selectionchange', syncNativeSelectionToView)
+      document.removeEventListener(
+        'selectionchange',
+        repositionCrossEditorBubbleMenu,
+      )
       window.removeEventListener('blur', handleBubblePointerCancel)
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
