@@ -46,6 +46,7 @@ members or public links.
 | Offline reads and queued writes | `FR-SYNC`, `FR-REL` | this spec; [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
 | Table row drag ordering | `FR-TABLE` | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
+| Loading placeholders | `FR-LOADING` | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | implemented |
 | Editor, block content, properties | — | no requirement-ID spec yet | gap |
 | Search and mentions | — | no requirement-ID spec yet | gap |
 | API and deployment | `FR-API` | this spec; [`README.md`](../../README.md) | accepted |

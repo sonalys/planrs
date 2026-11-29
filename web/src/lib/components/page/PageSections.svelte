@@ -526,7 +526,7 @@
       >
         <div class="page-block-content">
           {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-            <div class="rich-text-loading" aria-hidden="true"></div>
+            <div class="rich-text-loading skeleton" aria-hidden="true"></div>
           {:then { default: RichTextEditor }}
             <RichTextEditor
               value=""
@@ -938,7 +938,7 @@
         data-page-section={section.id}
       >
         {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-          <div class="rich-text-loading" aria-hidden="true"></div>
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {:then { default: RichTextEditor }}
           <RichTextEditor
             value={sectionDrafts.value[section.id] ?? section.value ?? ''}

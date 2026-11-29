@@ -127,7 +127,7 @@
           <input type="checkbox" disabled aria-label={labelName} />
           <div class="check-label-editor">
             {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-              <div class="rich-text-loading" aria-hidden="true"></div>
+              <div class="rich-text-loading skeleton" aria-hidden="true"></div>
             {:then { default: RichTextEditor }}
               <RichTextEditor
                 value={draft.label}
@@ -231,7 +231,7 @@
             </div>
           {:else if item.loaded}
             {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-              <div class="rich-text-loading" aria-hidden="true"></div>
+              <div class="rich-text-loading skeleton" aria-hidden="true"></div>
             {:then { default: RichTextEditor }}
               <RichTextEditor
                 value={item.label}
@@ -267,7 +267,7 @@
               />
             {/await}
           {:else}
-            <div class="rich-text-loading" aria-hidden="true"></div>
+            <div class="rich-text-loading skeleton" aria-hidden="true"></div>
           {/if}
         </div>
         {#if itemCanWrite(item) && canWriteSource()}

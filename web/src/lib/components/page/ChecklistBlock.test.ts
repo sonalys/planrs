@@ -165,6 +165,20 @@ describe('ChecklistBlock', () => {
     ).toBeChecked()
   })
 
+  // FR-LOADING-001
+  it('shows a skeleton while a checklist entry is still loading', () => {
+    setup({ items: [item({ loaded: false })] })
+
+    const skeleton = document.querySelector(
+      '.check-row .check-label-editor .rich-text-loading',
+    )
+    expect(skeleton).toBeInTheDocument()
+    expect(skeleton).toHaveClass('skeleton')
+    expect(
+      screen.queryByRole('textbox', { name: 'Checklist item' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('toggles an item through its checkbox', async () => {
     const { items, onToggle } = setup()
     await userEvent.click(

@@ -17,6 +17,8 @@
   --bad: #b42318;
   --bad-bg: #fde8e7;
   --shadow: 0 10px 30px rgba(15, 15, 15, 0.12);
+  --skeleton: rgba(55, 53, 47, 0.1);
+  --skeleton-shine: rgba(255, 255, 255, 0.7);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -45,6 +47,8 @@
     --bad: #ff9b91;
     --bad-bg: #3a1511;
     --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --skeleton: rgba(255, 255, 255, 0.08);
+    --skeleton-shine: rgba(255, 255, 255, 0.14);
   }
 }
 
@@ -66,6 +70,42 @@ body.touch-dragging *,
 body.touch-dragging * {
   -webkit-touch-callout: none;
   cursor: grabbing;
+}
+
+/* Loading placeholders: a quiet grey surface with a highlight that sweeps
+   across it. Keep the same box for every placeholder so loading rows do not
+   jump when their content arrives. */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--skeleton);
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--skeleton-shine),
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after {
+    animation: none;
+  }
 }
 
 /* The drag preview is a clone of the dragged surface. The frame clips tall
@@ -3087,9 +3127,14 @@ tr.property-editing td {
   font-size: 10px;
 }
 
-.rich-text-editor,
-.rich-text-loading {
+.rich-text-editor {
   min-height: 0;
+}
+
+.rich-text-loading {
+  width: 100%;
+  height: 1.5em;
+  min-height: 18px;
 }
 
 .rich-text-section.compact {
@@ -3508,6 +3553,30 @@ tr.property-editing td {
   padding: 8px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.reference-picker-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 0;
+}
+
+.reference-picker-skeleton-row {
+  padding: 7px 6px;
+}
+
+.reference-picker-skeleton-row .skeleton {
+  height: 10px;
+}
+
+.reference-picker-skeleton-row .skeleton:nth-child(2) {
+  width: 72%;
+}
+
+.reference-picker-skeleton-row .skeleton:nth-child(3) {
+  width: 84%;
+  justify-self: end;
 }
 
 .reference-picker-error {
