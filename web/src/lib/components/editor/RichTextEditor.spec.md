@@ -72,6 +72,9 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
   of drag direction or proximity to the top of the viewport.
 - **FR-EDITOR-011** When the selected content contains no non-whitespace text,
   the system shall not show the floating formatting toolbar.
+- **FR-EDITOR-012** When a text selection contains a reference or mention, the
+  system shall show the floating formatting toolbar and apply formatting marks
+  only to the selected text, leaving the reference or mention unchanged.
 
 ### Opaque sections in the page root
 
@@ -123,6 +126,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   an upward multi-entry checklist selection.
 - `FR-EDITOR-011` — `ChecklistBlock.toolbar.browser.test.ts` double-clicks the
   empty tail of a checklist label and asserts no floating toolbar is attached.
+- `FR-EDITOR-012` — `PageSections.selection.browser.test.ts` selects a
+  checklist label containing a reference, applies bold, and asserts the text is
+  marked while the reference keeps its target and no mark.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

@@ -149,6 +149,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     atom: true,
     selectable: true,
     draggable: false,
+    marks: '',
     addAttributes() {
       return {
         docId: {
@@ -526,6 +527,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       ...(flow ? [FlowSectionNode] : []),
       DocumentReference,
       UserMention,
+      OpaqueInlineMarks,
       LinkWithTitle.configure({
         openOnClick: false,
         autolink: true,
@@ -582,6 +584,44 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             decorations(state) {
               return key.getState(state) ?? null
             },
+          },
+        }),
+      ]
+    },
+  })
+
+  /**
+   * Reference and mention atoms keep their own content and attributes.
+   * Formatting a range that includes one only marks the text around it, so
+   * strip any mark that a mark command attaches to the atom itself.
+   */
+  const OpaqueInlineMarks = Extension.create({
+    name: 'opaqueInlineMarks',
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          appendTransaction: (transactions, _oldState, newState) => {
+            if (!transactions.some((transaction) => transaction.docChanged)) {
+              return null
+            }
+            const positions: number[] = []
+            newState.doc.descendants((node, position) => {
+              if (
+                node.marks.length > 0 &&
+                (node.type.name === 'documentReference' ||
+                  node.type.name === 'userMention')
+              ) {
+                positions.push(position)
+              }
+            })
+            if (positions.length === 0) return null
+            const transaction = newState.tr
+            for (const position of positions) {
+              const node = newState.doc.nodeAt(position)
+              if (!node) continue
+              transaction.setNodeMarkup(position, null, node.attrs, [])
+            }
+            return transaction
           },
         }),
       ]
@@ -2066,17 +2106,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     ].filter((type) => type !== undefined)
     if (atomTypes.length === 0) return false
     let found = false
-    state.doc.nodesBetween(
-      from,
-      to,
-      (node) => {
-        if (atomTypes.includes(node.type)) {
-          found = true
-          return false
-        }
-        return undefined
-      },
-    )
+    state.doc.nodesBetween(from, to, (node) => {
+      if (atomTypes.includes(node.type)) {
+        found = true
+        return false
+      }
+      return undefined
+    })
     return found
   }
 
@@ -2119,10 +2155,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     start.setStart(range.startContainer, range.startOffset)
     start.collapse(true)
     const startRect = start.getBoundingClientRect()
-    const bounds = selectionLineBounds(
-      [...range.getClientRects()],
-      startRect.height > 0 ? startRect.top : rect.top,
-    )
+    const bounds = selectionLineBounds([...range.getClientRects()], startRect)
     if (!bounds) return rect
     return new DOMRect(
       bounds.left,
@@ -2157,7 +2190,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       // nothing to format; keep the toolbar hidden.
       if (crossEditorRange.toString().trim() === '') return false
       const positions = rangePositions(editor.view, crossEditorRange)
-      return positions !== null && !selectionTouchesReference(state, positions)
+      return positions !== null
     }
     const selectedText = state.selection.empty
       ? ''
@@ -2165,7 +2198,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     return (
       !state.selection.empty &&
       selectedText !== '' &&
-      !selectionTouchesReference(state) &&
       // The menu is appended to the body, so the extension's own
       // "related target is a child of the menu parent" check is always true
       // and it never hides on blur. Require focus here, or an interaction
@@ -2814,6 +2846,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         HardBreakFill,
         DocumentReference,
         UserMention,
+        OpaqueInlineMarks,
         LinkWithTitle.configure({
           openOnClick: false,
           autolink: true,

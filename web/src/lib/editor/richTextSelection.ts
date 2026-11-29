@@ -32,16 +32,25 @@ export interface SelectionLineBounds {
  */
 export function selectionLineBounds(
   rects: readonly SelectionLineRect[],
-  startCaretTop: number,
+  startCaret: SelectionLineRect,
 ): SelectionLineBounds | null {
   const lines = rects.filter(
-    (rect) => rect.width > 0 && rect.height > 0 && rect.bottom > startCaretTop,
+    (rect) => rect.width > 0 && rect.height > 0 && rect.bottom > startCaret.top,
   )
   if (lines.length === 0) return null
+  // Anchor the horizontal position on the caret's own line so a row container
+  // or its action buttons cannot pull the toolbar to the right of the pointer.
+  const caretLine = lines.filter(
+    (rect) =>
+      rect.top <= startCaret.top + 2 &&
+      rect.bottom >= startCaret.bottom - 2 &&
+      Math.abs(rect.height - startCaret.height) <= 2,
+  )
+  const horizontal = caretLine.length > 0 ? caretLine : lines
   return {
-    left: Math.min(...lines.map((rect) => rect.left)),
+    left: Math.min(...horizontal.map((rect) => rect.left)),
     top: Math.min(...lines.map((rect) => rect.top)),
-    right: Math.max(...lines.map((rect) => rect.right)),
+    right: Math.max(...horizontal.map((rect) => rect.right)),
     bottom: Math.max(...lines.map((rect) => rect.bottom)),
   }
 }

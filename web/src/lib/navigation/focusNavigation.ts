@@ -65,6 +65,22 @@ export function focusKeyFromSelection(): string | null {
 }
 
 /**
+ * Focus key to store in the URL. A checklist entry points at its containing
+ * page section, so moving between entries does not rewrite the deep link.
+ */
+export function routeFocusKeyFromTarget(
+  target: EventTarget | null,
+): string | null {
+  const key = focusKeyFromTarget(target)
+  if (key === null || !key.startsWith('checklist:')) return key
+  if (!(target instanceof Element)) return key
+  const section = target.closest<HTMLElement>(
+    '[data-page-section], [data-section-id]',
+  )
+  return section?.dataset.pageSection ?? section?.dataset.sectionId ?? key
+}
+
+/**
  * Resolve the table cell behind a focus target. The identity is built from
  * the row and column UUIDs, never their current order, so deep links and
  * awareness markers follow the logical cell when the table is reordered.
@@ -95,13 +111,22 @@ export function cellFocusKeyFromTarget(
   return position ? tableCellKey(position.rowRef, position.columnId) : null
 }
 
-export function keepsSectionFocus(target: EventTarget | null): boolean {
+function keepsSectionFocus(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   return Boolean(
     target.closest(
       '[data-focus-key], [data-flow-editor], .floating, .tiptap-bubble-menu, .rich-text-toolbar, .rich-text-link-panel, .rich-text-colors',
     ),
   )
+}
+
+/**
+ * Whether leaving a control should drop the section from the URL. A section
+ * control that re-renders itself can leave focus on the body; the user is still
+ * working in the same section, so keep its anchor instead of stripping it.
+ */
+export function shouldClearSectionFocus(target: EventTarget | null): boolean {
+  return !keepsSectionFocus(target) && target !== document.body
 }
 
 export function focusElementForKey(key: string): HTMLElement | null {

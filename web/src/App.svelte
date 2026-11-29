@@ -261,7 +261,8 @@
     focusTableCellEditor,
     focusTextSection,
     isTextEntryTarget,
-    keepsSectionFocus,
+    routeFocusKeyFromTarget,
+    shouldClearSectionFocus,
     scrollToTarget,
     tableCellPositionFromTarget,
   } from './lib/navigation/focusNavigation'
@@ -3384,7 +3385,7 @@
       key = focusKeyFromSelection()
     }
     if (key !== null) {
-      focusedSectionKey = key
+      focusedSectionKey = routeFocusKeyFromTarget(active) ?? key
       publishCollabFocus(key)
     }
     publishCollabCellFocus(cellFocusKeyFromTarget(active))
@@ -3400,14 +3401,15 @@
     ) {
       key = focusKeyFromSelection()
     }
+    const routeKey = routeFocusKeyFromTarget(event.target) ?? key
     const cellPosition = tableCellPositionFromTarget(event.target, true)
     if (cellPosition) {
       focusedSectionKey = tableCellFocusKey(
         cellPosition.rowRef,
         cellPosition.columnId,
       )
-    } else if (key !== null) {
-      focusedSectionKey = key
+    } else if (routeKey !== null) {
+      focusedSectionKey = routeKey
     }
     if (key !== null) publishCollabFocus(key)
     publishCollabCellFocus(cellFocusKeyFromTarget(event.target))
@@ -3432,7 +3434,10 @@
     window.setTimeout(() => {
       if (Date.now() < suppressFocusClearUntil) return
       const active = document.activeElement
-      if (!keepsSectionFocus(active)) {
+      // A checklist toggle or another section control can re-render itself and
+      // leave focus on the body. Keep the section anchor while the user is
+      // still working in that section instead of stripping it from the URL.
+      if (shouldClearSectionFocus(active)) {
         focusedSectionKey = null
         publishCollabFocus(null)
       }

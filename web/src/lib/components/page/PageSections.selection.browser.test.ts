@@ -313,6 +313,39 @@ describe('PageSections selection bridge', () => {
     })
   })
 
+  // FR-EDITOR-012
+  it('formats text around a reference without changing the reference', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const label = labels[1]
+    if (!label) throw new Error('Label missing')
+    label.focus()
+    const range = document.createRange()
+    range.selectNodeContents(label)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    const bold = await waitFor(() => {
+      const button = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-toolbar button[aria-label="Bold"]',
+      )
+      if (!button) throw new Error('bold button missing')
+      return button
+    })
+    await userEvent.click(bold)
+
+    await waitFor(() => {
+      const reference = label.querySelector<HTMLElement>('[data-doc-ref]')
+      expect(reference?.getAttribute('data-doc-ref')).toBe(firstItem)
+      expect(reference?.closest('strong')).toBeNull()
+      expect(label.querySelector('strong')?.textContent).toContain(
+        'second checklist label',
+      )
+    })
+  })
+
   // FR-CHECK-013
   it('keeps a clicked checklist entry in place and places its caret', async () => {
     const container = setup()
