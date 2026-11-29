@@ -183,6 +183,8 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - [ ] `docs/specs/README.md` and link targets updated.
 - [ ] `make spec-check` passes.
 - [ ] Touched code files report no new `lsp.get_diagnostics` errors or warnings.
+- [ ] Frontend changes were exercised in a running app and the browser console
+      has no new errors or Svelte warnings.
 - [ ] Narrow behavior tests pass; `make check` passes before merge.
 
 ## Repository notes
