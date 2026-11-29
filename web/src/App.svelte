@@ -7155,13 +7155,6 @@
     )
   }
 
-  function startNewSectionAfter(afterKey: PageSectionKey): void {
-    if (!requirePageWrite()) return
-    newSectionAfterKey = afterKey
-    newSectionDraft.value = ''
-    newSectionMenuIndex = 0
-  }
-
   function cancelNewSection(): void {
     newSectionAfterKey = null
     newSectionDraft.value = ''
@@ -12331,8 +12324,6 @@
 
 {#snippet gripIcon()}<Icon name="grip" />{/snippet}
 
-{#snippet plusIcon()}<Icon name="plus" />{/snippet}
-
 {#snippet checklistEntryEditorPanel()}
   {#if checklistEntryEditor}
     <ChecklistEntryEditorPanel
@@ -12745,7 +12736,6 @@
 {#snippet clipIcon()}<Icon name="clip" />{/snippet}
 
 {#snippet pageSectionRail(key: PageSectionKey)}
-  {@const section = findPageSection(key)}
   {#if pageCanWrite}
     <div class="page-block-rail">
       <button
@@ -12763,22 +12753,6 @@
       >
         {@render gripIcon()}
       </button>
-      {#if section &&
-      section.type !== 'text' &&
-      section.type !== 'heading' &&
-      section.type !== 'checklist' &&
-      section.type !== 'table' &&
-      section.view?.section !== 'checklist'}
-        <button
-          type="button"
-          class="page-block-add"
-          title="Add section below"
-          aria-label="Add section below"
-          onclick={() => startNewSectionAfter(key)}
-        >
-          {@render plusIcon()}
-        </button>
-      {/if}
     </div>
   {/if}
 {/snippet}

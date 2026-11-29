@@ -2586,8 +2586,7 @@ tr.property-editing td {
   background: var(--sidebar);
 }
 
-.page-block-drag,
-.page-block-add {
+.page-block-drag {
   display: grid;
   place-items: center;
   width: var(--rail-size);
@@ -2612,19 +2611,8 @@ tr.property-editing td {
   cursor: grab;
 }
 
-.page-block-add {
-  position: absolute;
-  bottom: 8px;
-  left: 0;
-  justify-items: center;
-  align-items: center;
-  cursor: pointer;
-}
-
 .page-block:hover .page-block-drag,
-.page-block:hover .page-block-add,
-.page-block-drag:focus-visible,
-.page-block-add:focus-visible {
+.page-block-drag:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
@@ -2648,20 +2636,6 @@ tr.property-editing td {
 /* Section drag lanes only exist in edit (arrange) mode. */
 .page:not(.reordering) .page-block-drag {
   display: none;
-}
-
-.page.reordering .page-block-add {
-  display: none;
-}
-
-.page-block-add:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.page-block-add:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .page-block-drag:hover {
