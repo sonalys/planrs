@@ -6,33 +6,6 @@ function rect(element: Element): DOMRect {
 }
 
 describe('Page block rails', () => {
-  it('hides section grips on touch in and out of reorder mode', async () => {
-    await page.viewport(414, 896)
-    const pageElement = document.createElement('div')
-    pageElement.className = 'page'
-    const block = document.createElement('div')
-    block.className = 'page-block'
-    const rail = document.createElement('div')
-    rail.className = 'page-block-rail'
-    const grip = document.createElement('button')
-    grip.className = 'page-block-drag'
-    rail.append(grip)
-    block.append(rail)
-    pageElement.append(block)
-    document.body.append(pageElement)
-
-    // Touch drags sections by holding them, so the grip stays out of the way.
-    expect(getComputedStyle(grip).display).toBe('none')
-    expect(rect(rail).left).toBeGreaterThanOrEqual(rect(pageElement).left)
-
-    pageElement.classList.add('reordering')
-
-    expect(getComputedStyle(grip).display).toBe('none')
-    expect(rect(rail).left).toBeGreaterThanOrEqual(rect(pageElement).left)
-
-    pageElement.remove()
-  })
-
   // FR-TABLE-002
   it('hides the ProseMirror drop cursor during an internal reorder drag', async () => {
     await page.viewport(1024, 768)

@@ -9463,16 +9463,6 @@
     handle?.focus()
   }
 
-  function handlePageSectionHandleKeydown(
-    event: KeyboardEvent,
-    key: PageSectionKey,
-  ): void {
-    const offset = arrangeMoveOffset(event)
-    if (offset === null) return
-    event.preventDefault()
-    void movePageSection(key, offset)
-  }
-
   function setSection(): void {
     if (!crdt || !snapshot.shape || !selectedSection) return
     if (!requireLocalWrite()) return
@@ -13883,28 +13873,6 @@
 
 {#snippet clipIcon()}<Icon name="clip" />{/snippet}
 
-{#snippet pageSectionRail(key: PageSectionKey)}
-  {#if pageCanWrite}
-    <div class="page-block-rail">
-      <button
-        type="button"
-        class="page-block-drag"
-        draggable="true"
-        data-touch-drag="immediate"
-        data-page-block-handle={key}
-        tabindex={0}
-        title={`Move ${pageSectionLabel(key)}`}
-        aria-label={`Move ${pageSectionLabel(key)}`}
-        ondragstart={(event) => beginPageSectionDrag(event, key)}
-        ondragend={endPageSectionDrag}
-        onkeydown={(event) => handlePageSectionHandleKeydown(event, key)}
-      >
-        {@render gripIcon()}
-      </button>
-    </div>
-  {/if}
-{/snippet}
-
 {#snippet pageSectionDropzone(index: number)}
   <div
     class="page-section-dropzone"
@@ -14510,7 +14478,6 @@
               {confirmRemoveSection}
               {dragOverPageSectionBody}
               {dropPageSectionBody}
-              rail={pageSectionRail}
               dropzone={pageSectionDropzone}
               tableColumnEditor={tableColumnEditorPanel}
               tableCellSetup={tableCellSetupPanel}

@@ -116,7 +116,6 @@
     collabDoc: Y.Doc | null
     editorSectionCommands: readonly SectionCommand[]
     availableNewSectionCommands: () => SectionCommand[]
-    rail: Snippet<[string]>
     dropzone: Snippet<[number]>
     tableColumnEditor: Snippet<[]>
     tableCellSetup: Snippet<[]>
@@ -267,7 +266,6 @@
     collabDoc,
     editorSectionCommands,
     availableNewSectionCommands,
-    rail,
     dropzone,
     tableColumnEditor,
     tableCellSetup,
@@ -322,9 +320,6 @@
   let selectionBridgeActive = $state(false)
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>()
   const usePageRoot = $derived(singlePageRoot && !pageReorderMode && !collabDoc)
-  const hasOpaqueSections = $derived(pageSections.some(
-    (section) => section.type !== 'text' && section.type !== 'heading',
-  ))
   // Anchor captured on pointer-down. A native drag can be re-seated by the
   // browser when the gesture crosses into a nested editor, so the bridge keeps
   // the true anchor and extends the range itself once the pointer enters a
@@ -405,24 +400,12 @@
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
     if (!sourceEditor) return
-    if (usePageRoot && !hasOpaqueSections) return
     if (usePageRoot && event.type === 'mousedown' && bridgeStart) return
     const start = caretRangeAtPoint(event.clientX, event.clientY)
-    if (!usePageRoot) {
-      // Legacy per-run editors share one native selection for copy; activate
-      // immediately because there is no single page root to coordinate later.
-      bridgeStart = start
-        ? {
-            node: start.startContainer,
-            offset: start.startOffset,
-            editor: sourceEditor,
-          }
-        : null
-      selectionBridgeElement?.setAttribute('contenteditable', 'true')
-      selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
-      selectionBridgeActive = true
-      return
-    }
+    // Remember where the gesture started, but leave the native editors alone
+    // until the pointer actually crosses into a different one. Making an
+    // ancestor editable on a plain press stops Firefox from selecting the word
+    // a double click targets.
     bridgeStart =
       start && sourceEditor.contains(start.startContainer)
         ? {
@@ -431,14 +414,6 @@
             editor: sourceEditor,
           }
         : null
-    // Page text keeps the original bridge behavior so a click in the gap
-    // between sections still places the browser caret. A nested widget must
-    // wait for the gesture to cross editors: making the ancestor editable for a
-    // plain click selects the whole widget and adds invisible line boxes above
-    // its row.
-    if (sourceEditor.closest('[data-section-widget-frame]') === null) {
-      openPageSelectionBridge()
-    }
   }
 
   /**
@@ -893,7 +868,6 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      {@render rail(section.id)}
       <div
         class="page-block-content"
         data-focus-key={section.id}
@@ -996,7 +970,6 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      {@render rail(section.id)}
       <div
         class="page-block-content"
         data-focus-key={section.id}
@@ -1060,7 +1033,6 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      {@render rail(section.id)}
       <div
         class="page-block-content"
         data-focus-key={section.id}
@@ -1160,7 +1132,6 @@
             widget: sectionWidget,
             dropzone,
             draft: sectionDraft,
-            rail,
             caret: blockEndCaret,
             indexOf: sectionIndex,
           }}
@@ -1235,7 +1206,6 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      {@render rail(section.id)}
       <div class="page-block-content" inert={pageReorderMode}>
         <div class="heading-editor" data-focus-key={section.id}>
           <div
@@ -1379,7 +1349,6 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      {@render rail(section.id)}
       <div class="page-block-content" inert={pageReorderMode}>
       <div
         class="section-editor"

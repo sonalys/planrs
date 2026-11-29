@@ -504,9 +504,6 @@ describe('RichTextEditor flow mode', () => {
           keys: '[MouseLeft>]',
         },
       ])
-      // Let the tap caret guard expire so this asserts where the click itself
-      // places the caret, not the guard's later correction.
-      await new Promise((resolve) => setTimeout(resolve, 2100))
       await userEvent.pointer([{ keys: '[/MouseLeft]' }])
     } finally {
       if (original) doc.caretRangeFromPoint = original

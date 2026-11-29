@@ -76,6 +76,15 @@ describe('PageSections command menu binding', () => {
     expect(onRemoveBlockEnd).toHaveBeenCalledWith(heading.id)
   })
 
+  // FR-SECTION-015
+  it('renders no drag handle beside a page block', async () => {
+    renderHarness(0)
+    await waitFor(() =>
+      expect(document.querySelector('[data-page-block-handle]')).toBeNull(),
+    )
+    expect(document.querySelector('.page-block-rail')).toBeNull()
+  })
+
   it('renders an empty draft for a view without a source', async () => {
     renderHarness(0, {
       sections: [

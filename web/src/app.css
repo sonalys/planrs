@@ -2264,11 +2264,6 @@ tr.property-editing td {
   --rail-gap: 8px;
 }
 
-.page.reordering .page-block-rail {
-  z-index: 4;
-  width: calc(var(--rail-size) + var(--rail-gap));
-}
-
 /* Arrange mode reorders whole sections, so the inner checklist and table
    grips do not need their reserved gutters. */
 .page.reordering .checklist,
@@ -2381,19 +2376,6 @@ tr.property-editing td {
   background: var(--hover);
   color: var(--text);
   outline: none;
-}
-
-.page-block-rail {
-  position: absolute;
-  top: 0;
-  right: auto;
-  bottom: 0;
-  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  width: var(--rail-size);
 }
 
 .page-block-content {
@@ -2685,88 +2667,10 @@ tr.property-editing td {
   background: var(--sidebar);
 }
 
-.page-block-drag {
-  display: grid;
-  place-items: center;
-  width: var(--rail-size);
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.page-block-drag {
-  flex: 1 1 auto;
-  width: 100%;
-  height: auto;
-  min-height: 24px;
-  /* The whole lane beside a section is draggable, with the grip centered in
-     it. */
-  background: transparent;
-  cursor: grab;
-}
-
-.page-block:hover .page-block-drag,
-.page-block-drag:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Reorder mode is the only place section grips are permanently visible, so
-   reading and writing keep the document width. */
-.page.reordering .page-block-drag {
-  opacity: 1;
-  /* Match the section frame exactly instead of overflowing it on short
-     sections; the grip lane is already the full block height. */
-  min-height: 0;
-  pointer-events: auto;
-}
-
-.page.reordering .page-block-drag:hover {
-  /* No separate box around the grip: only the dots react. */
-  background: transparent;
-  color: var(--text);
-}
-
-/* The grip is visible on hover outside arrangement mode too: every block can
-   be dragged to another position. */
-
-.page-block-drag:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.page-block-drag:active {
-  cursor: grabbing;
-}
-
-.page-block-drag:focus-visible {
-  /* The section frame marks the active card, so tint the grip instead of
-     drawing a second box around the drag lane. */
-  outline: none;
-  color: var(--accent);
-}
-
 @media (max-width: 720px) {
   .page-block {
     --rail-size: 18px;
     --rail-gap: 4px;
-  }
-}
-
-@media (max-width: 720px),
-(hover: none),
-(pointer: coarse) {
-
-  /* Arrange mode already draws a card around the section; let the grip lane
-     fill it so short headings still get a tall touch target. */
-  .page.reordering .page-block-rail {
-    top: -8px;
-    bottom: -8px;
   }
 }
 
@@ -4786,7 +4690,6 @@ tr.property-editing td {
   outline-offset: 1px;
 }
 
-.page-block-drag,
 .table-column-drag,
 .table-row-drag {
   touch-action: none;
@@ -4804,7 +4707,6 @@ tr.property-editing td {
     padding-right: 0;
   }
 
-  .page-block-drag,
   .check-drag,
   .table-column-drag,
   .table-row-drag,
@@ -5041,15 +4943,6 @@ tr.property-editing td {
 
 .link-block>.page-block-content {
   padding-top: 10px;
-}
-
-.link-block .page-block-rail {
-  padding-top: 10px;
-}
-
-.intro-block:has(.rich-text-content > h1:first-child) .page-block-rail,
-.text-block:has(.rich-text-content > h1:first-child) .page-block-rail {
-  padding-top: 2px;
 }
 
 .linked-page-row {

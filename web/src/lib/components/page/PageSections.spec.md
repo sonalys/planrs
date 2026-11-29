@@ -64,9 +64,6 @@ the editor-side section nodes. Design: DR-0013.
   visible references intact.
 - **FR-SECTION-008** The page shall render blocks in `page_blocks` array order
   and shall not offer a separate block or section reordering mode.
-- **FR-SECTION-009** When a writer drags a block by its grip, the system shall
-  move that block to the drop position for text, heading, checklist, table, and
-  view blocks alike.
 - **FR-SECTION-010** When a writer places the caret after a block and presses
   Backspace or Delete, the system shall remove that block.
 - **FR-SECTION-011** When a writer toggles a checklist entry or moves, inserts,
@@ -83,6 +80,8 @@ the editor-side section nodes. Design: DR-0013.
   source author as creator and copy the source access grants, and point only
   that block at the clone. A writer without write access to the source shall
   not unlink it.
+- **FR-SECTION-015** The page shall not render a drag handle in the gutter
+  beside a page block.
 
 ### Withdrawn requirements
 
@@ -91,6 +90,8 @@ the editor-side section nodes. Design: DR-0013.
   were withdrawn with the section-arrangement UI. DR-0014 supersedes the
   layout decision. Grip drag previews remain covered by `FR-DRAG` for
   checklist rows, table rows, and table columns.
+- `FR-SECTION-009` (move a block by its left-gutter grip) was withdrawn with
+  the section grip. Touch drags still use the shared hold path in `FR-DRAG`.
 
 ## Out of scope
 
@@ -115,12 +116,9 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-008` — `PageSections.test.ts` asserts the page renders no
   arrangement entry point; `crdtConflict.test.ts` and `tests/crdt_conflicts.rs`
   assert block order is array order and concurrent block edits converge.
-- `FR-SECTION-009` — `PageSections.navigation.browser.test.ts` asserts text,
-  heading, and widget blocks expose a drag grip; a manual browser run drags a
-  text block and a checklist block to new positions.
 - `FR-SECTION-010` — `PageSections.test.ts` focuses the trailing caret and
   presses Backspace, asserting the block handler runs; the live app removes the
-  block and focuses the previous handle.
+  block and places focus back in the previous block.
 - `FR-SECTION-011` — the live app toggles a checklist entry and uses
   `Ctrl+Z`/`Ctrl+Shift+Z`; the same history covers block moves and deletes.
 - `FR-SECTION-012` — the checklist clipboard test and the live app paste
@@ -132,3 +130,5 @@ the editor-side section nodes. Design: DR-0013.
   clone, and the original block keeps its previous checked value; the server
   test `cloning_preserves_source_author_and_direct_relations` covers authorship
   and grant copying.
+- `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
+  `[data-page-block-handle]` and no left drag rail.

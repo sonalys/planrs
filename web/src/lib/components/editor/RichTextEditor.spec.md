@@ -75,6 +75,12 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
 - **FR-EDITOR-012** When a text selection contains a reference or mention, the
   system shall show the floating formatting toolbar and apply formatting marks
   only to the selected text, leaving the reference or mention unchanged.
+- **FR-EDITOR-013** When a writer double-clicks a word in a page text block, the
+  system shall leave word selection to the browser, so the word is selected
+  instead of being replaced by a collapsed caret.
+- **FR-EDITOR-014** When a writer selects text in a page text block, the
+  floating formatting toolbar shall offer Heading 1, Heading 2, and Heading 3,
+  and applying one shall format that block as the chosen heading level.
 
 ### Opaque sections in the page root
 
@@ -129,6 +135,13 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-012` — `PageSections.selection.browser.test.ts` selects a
   checklist label containing a reference, applies bold, and asserts the text is
   marked while the reference keeps its target and no mark.
+- `FR-EDITOR-013` — `PageSections.selection.browser.test.ts` presses inside one
+  page text editor and asserts the page selection bridge stays non-editable; a
+  manual Firefox run double-clicks a word in page text and reads the selected
+  word from `window.getSelection()`.
+- `FR-EDITOR-014` — `RichTextEditor.browser.test.ts` selects text in a flow
+  section, presses Heading 1 in the floating toolbar, and asserts the section
+  becomes an `h1`.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.
