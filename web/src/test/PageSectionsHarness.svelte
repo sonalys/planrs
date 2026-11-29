@@ -31,6 +31,9 @@
       typeof PageSections
     >['tableRowDragSection']
     tableRowDrop?: ComponentProps<typeof PageSections>['tableRowDrop']
+    collabDoc?: ComponentProps<typeof PageSections>['collabDoc']
+    onScheduleSectionSave?: (id: string, html: string) => void
+    onScheduleHeadingSave?: (id: string, value: string) => void
     onPasteChecklistSection?: (
       sectionId: string,
       entries: ChecklistClipboardEntry[],
@@ -55,6 +58,9 @@
     tableRowDrag = null,
     tableRowDragSection = null,
     tableRowDrop = null,
+    collabDoc = null,
+    onScheduleSectionSave,
+    onScheduleHeadingSave,
     onPasteChecklistSection,
   }: Props = $props()
 
@@ -148,7 +154,8 @@
     endPageSectionDrag: () => {},
     sectionDrafts,
     headingDrafts,
-    collabDoc: null,
+    // svelte-ignore state_referenced_locally
+    collabDoc,
     editorSectionCommands: [],
     availableNewSectionCommands: () => commands,
     checklistEntryEditor: null,
@@ -193,8 +200,8 @@
     saveChecklistLabel: async () => {},
     saveHeadingSection: () => {},
     saveSection: () => {},
-    scheduleHeadingSave: () => {},
-    scheduleSectionSave: () => {},
+    scheduleHeadingSave: (id, value) => onScheduleHeadingSave?.(id, value),
+    scheduleSectionSave: (id, html) => onScheduleSectionSave?.(id, html),
     setHeadingLevel: async () => {},
     toggleChecklist: async () => {},
     // svelte-ignore state_referenced_locally
