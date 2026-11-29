@@ -168,6 +168,17 @@ describe('ChecklistBlock', () => {
     ).toBeChecked()
   })
 
+  // FR-CHECK-014
+  it('renders a native Tiptap task list with one task item per entry', () => {
+    setup({ items: [item({ loaded: true }), item({ loaded: true, done: true })] })
+
+    const list = document.querySelector('.checklist-list')
+    expect(list).toHaveAttribute('data-type', 'taskList')
+    const rows = screen.getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveAttribute('data-type', 'taskItem')
+  })
+
   // FR-LOADING-001
   it('shows a skeleton while a checklist entry is still loading', () => {
     setup({ items: [item({ loaded: false })] })
@@ -180,6 +191,22 @@ describe('ChecklistBlock', () => {
     expect(
       screen.queryByRole('textbox', { name: 'Checklist item' }),
     ).not.toBeInTheDocument()
+  })
+
+  // FR-CHECK-001: a read-only target disables the checkbox and the label.
+  it('keeps both the checkbox and the label read-only without item write access', async () => {
+    setup({ items: [item({ loaded: true })], itemCanWrite: false })
+
+    expect(
+      screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
+    ).toBeDisabled()
+    await vi.waitFor(() => {
+      const editor = document.querySelector(
+        '.check-label-editor .rich-text-content',
+      )
+      expect(editor).toBeInTheDocument()
+      expect(editor).toHaveAttribute('contenteditable', 'false')
+    })
   })
 
   it('toggles an item through its checkbox', async () => {
@@ -447,7 +474,7 @@ describe('ChecklistBlock', () => {
 
   // FR-CHECK-001
   it('disables row controls when an item is read-only', () => {
-    setup({ itemCanWrite: false })
+    setup({ items: [item({ loaded: true })], itemCanWrite: false })
 
     expect(
       screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
@@ -473,10 +500,13 @@ describe('ChecklistBlock', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Mark Write tests complete' }),
     ).toBeDisabled()
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
+    await vi.waitFor(() => {
+      const editor = document.querySelector(
+        '.check-label-editor .rich-text-content',
+      )
+      expect(editor).toBeInTheDocument()
+      expect(editor).toHaveAttribute('contenteditable', 'false')
     })
-    expect(editor).toHaveAttribute('contenteditable', 'false')
   })
 
   it('keeps the label read-only when the target document cannot be written', async () => {
@@ -491,10 +521,13 @@ describe('ChecklistBlock', () => {
     await userEvent.click(checkbox)
     expect(onToggle).not.toHaveBeenCalled()
 
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
+    await vi.waitFor(() => {
+      const editor = document.querySelector(
+        '.check-label-editor .rich-text-content',
+      )
+      expect(editor).toBeInTheDocument()
+      expect(editor).toHaveAttribute('contenteditable', 'false')
     })
-    expect(editor).toHaveAttribute('contenteditable', 'false')
   })
 
   it('renders unreadable references as redacted checklist labels', () => {

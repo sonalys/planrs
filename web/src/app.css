@@ -4016,6 +4016,16 @@ tr.property-editing td {
   width: 100%;
 }
 
+/* The checklist list is a native Tiptap task list. Flatten the editor, list,
+   and item wrappers so rows and their drop slots stay direct flex children of
+   the checklist, matching the previous layout. */
+.checklist > .checklist-editor,
+.checklist > .checklist-editor > *,
+.checklist .checklist-list,
+.checklist .checklist-list > li {
+  display: contents;
+}
+
 .checklist {
   --check-handle-gutter: 26px;
   display: flex;
@@ -4064,12 +4074,51 @@ tr.property-editing td {
 .check-row {
   position: relative;
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) 22px 22px;
+  grid-template-columns: 14px minmax(0, 1fr);
   align-items: center;
   gap: 4px;
   min-height: 26px;
   padding: 0;
   border-radius: 4px;
+}
+
+/* Native Tiptap task item: the label cell owns the checkbox, the content cell
+   hosts the reference-backed label editor and row actions. */
+.check-row > label {
+  display: flex;
+  grid-column: 1;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+}
+
+.check-row > label > span {
+  display: none;
+}
+
+.check-row > .check-row-content {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.check-row-content > .check-label-editor {
+  flex: 1 1 auto;
+}
+
+.check-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.checklist-row-editor {
+  flex: 1 0 100%;
+  width: 100%;
 }
 
 .check-row:hover {

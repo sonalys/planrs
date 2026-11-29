@@ -1,8 +1,13 @@
 <script lang="ts">
-  import type { ComponentProps, Snippet } from 'svelte'
+  import {
+    mount,
+    unmount,
+    untrack,
+    type ComponentProps,
+    type Snippet,
+  } from 'svelte'
   import type { AwarenessSelection } from '@/lib/collab/awareness'
-  import { remoteSelectionRects } from '@/lib/collab/textSelection'
-  import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
+  import { richTextToPlainText } from '@/lib/editor/richText'
   import type {
     ChecklistDraft,
     ChecklistEntryEditor,
@@ -16,8 +21,14 @@
   } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import { checklistListHTML } from '@/lib/editor/checklistList'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+  import ChecklistRowContent from './ChecklistRowContent.svelte'
+  import {
+    createChecklistRowState,
+    type ChecklistRowState,
+  } from './checklistRowState.svelte'
+  import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
 
@@ -119,13 +130,8 @@
     editorPanel,
   }: Props = $props()
 
-  let draftAnchored = $derived(
-    draft?.afterTargetId
-      ? items.some((entry) => entry.targetId === draft?.afterTargetId)
-      : false,
-  )
-
   let checklistElement = $state<HTMLDivElement | null>(null)
+  let listRoot = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
   let selectionBridgeAvailable = $derived(
     canWriteSource() && items.some((item) => itemCanWrite(item)),
@@ -134,6 +140,312 @@
     selectionBridgeActive && selectionBridgeAvailable,
   )
   const selectionHandles = new Map<string, RichTextSelectionHandle>()
+  const rowStates = new Map<string, ChecklistRowState>()
+  const rowInstances = new Map<string, unknown>()
+  const rowElements = new Map<string, HTMLLIElement>()
+  let slots: Array<{ element: HTMLLIElement; index: number }> = []
+  let renderedKeys = ''
+  let bridgeAnchor: { node: Node; offset: number; editor: Element } | null =
+    null
+
+  interface LatestRows {
+    items: ChecklistItemState[]
+    canWriteSource: boolean
+    itemCanWrite: (item: ChecklistItemState) => boolean
+    remoteSelections: Record<string, AwarenessSelection[]>
+    referenceValues: Record<string, string>
+    dragKey: string | null
+    drop: { index: number } | null
+    dropActive: boolean
+    editor: ChecklistEntryEditor | null
+  }
+
+  let latest: LatestRows = {
+    items: [],
+    canWriteSource: false,
+    itemCanWrite: () => false,
+    remoteSelections: {},
+    referenceValues: {},
+    dragKey: null,
+    drop: null,
+    dropActive: false,
+    editor: null,
+  }
+
+  function refreshLatest(): void {
+    latest = {
+      items,
+      canWriteSource: canWriteSource(),
+      itemCanWrite,
+      remoteSelections,
+      referenceValues: referenceValues ?? {},
+      dragKey,
+      drop,
+      dropActive,
+      editor,
+    }
+  }
+
+  function itemForKey(key: string): ChecklistItemState | null {
+    return latest.items.find((entry) => entry.key === key) ?? null
+  }
+
+  function itemEditable(item: ChecklistItemState): boolean {
+    return canWriteSource() && itemCanWrite(item)
+  }
+
+  function isRedacted(item: ChecklistItemState): boolean {
+    return item.label === REDACTED_REFERENCE
+  }
+
+  function rowProps(item: ChecklistItemState) {
+    return {
+      row: rowStates.get(item.key) as ChecklistRowState,
+      collaborationFor,
+      linkOptions,
+      currentUser,
+      users,
+      resolveReferenceValue,
+      resolveReferencePropertyValue,
+      openDocumentReference,
+      openUser,
+      loadReferenceTarget,
+      onSaveLabel,
+      onEdit,
+      onRemove,
+      onEnterItem,
+      onReferencesChange,
+      onPasteEntries,
+      onFocusAdjacent,
+      onRegisterSelectionHandle: registerSelectionHandle,
+      editorPanel,
+    }
+  }
+
+  function createSlot(index: number): HTMLLIElement {
+    const slot = document.createElement('li')
+    slot.className = 'check-slot'
+    slot.setAttribute('role', 'presentation')
+    slot.setAttribute('aria-hidden', 'true')
+    slot.dataset.dropProxy = ''
+    slot.addEventListener('dragover', (event) => onSlotDragOver(event, index))
+    slot.addEventListener('drop', (event) => onSlotDrop(event, index))
+    slots.push({ element: slot, index })
+    return slot
+  }
+
+  function configureRow(
+    li: HTMLLIElement,
+    item: ChecklistItemState,
+    index: number,
+  ): void {
+    const writable = itemEditable(item)
+    li.className = 'check-row'
+    li.setAttribute('role', 'listitem')
+    li.tabIndex = -1
+    li.dataset.checklistKey = item.key
+    li.dataset.checklistTarget = item.targetId
+    if (writable) li.dataset.touchDrag = 'hold'
+    li.classList.toggle('done', item.done)
+    li.classList.toggle('redacted', isRedacted(item))
+    li.classList.toggle('dragging', dragKey === item.key)
+    li.title = isRedacted(item)
+      ? REDACTED_REASON
+      : item.error ?? ''
+
+    const checkbox = li.querySelector<HTMLInputElement>(
+      ':scope > label > input[type="checkbox"]',
+    )
+    if (checkbox) {
+      checkbox.checked = item.done
+      checkbox.disabled = !writable
+      checkbox.setAttribute(
+        'aria-label',
+        `Mark ${richTextToPlainText(item.label) || labelName} complete`,
+      )
+      checkbox.addEventListener('change', () => {
+        const current = itemForKey(item.key) ?? item
+        onToggle(current)
+      })
+    }
+
+    const content = li.querySelector<HTMLElement>(':scope > div')
+    if (content) {
+      content.replaceChildren()
+      content.className = 'check-row-content'
+      const state = createChecklistRowState({
+        item,
+        index,
+        canWriteSource: latest.canWriteSource,
+        itemCanWrite: latest.itemCanWrite(item),
+        dragKey: latest.dragKey,
+        drop: latest.drop,
+        dropActive: latest.dropActive,
+        editor: latest.editor,
+        remoteSelections: latest.remoteSelections,
+        referenceValues: latest.referenceValues,
+      })
+      rowStates.set(item.key, state)
+      rowInstances.set(
+        item.key,
+        mount(ChecklistRowContent, {
+          target: content,
+          props: rowProps(item),
+        }),
+      )
+    }
+
+    rowElements.set(item.key, li)
+    li.addEventListener('dragstart', (event) => {
+      const target = event.target
+      if (
+        target instanceof Element &&
+        target !== li &&
+        !target.closest('[data-checklist-handle]')
+      ) {
+        event.preventDefault()
+        return
+      }
+      onDragStart(event, item.key)
+    })
+    li.addEventListener('dragend', () => onDragEnd())
+    li.addEventListener('pointerdown', handleRowPointerDown)
+    li.addEventListener('click', (event) => {
+      const current = itemForKey(item.key) ?? item
+      handleRowClick(event, current)
+    })
+    li.addEventListener('keydown', (event) => {
+      if (
+        !event.altKey ||
+        (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      onReorderKeydown(event, item.key)
+    })
+  }
+
+  function updateRowElement(li: HTMLLIElement, item: ChecklistItemState): void {
+    const writable = itemEditable(item)
+    li.dataset.checklistTarget = item.targetId
+    if (writable) li.dataset.touchDrag = 'hold'
+    else delete li.dataset.touchDrag
+    li.classList.toggle('done', item.done)
+    li.classList.toggle('redacted', isRedacted(item))
+    li.classList.toggle('dragging', dragKey === item.key)
+    li.title = isRedacted(item) ? REDACTED_REASON : item.error ?? ''
+    const checkbox = li.querySelector<HTMLInputElement>(
+      ':scope > label > input[type="checkbox"]',
+    )
+    if (checkbox) {
+      checkbox.checked = item.done
+      checkbox.disabled = !writable
+      checkbox.setAttribute(
+        'aria-label',
+        `Mark ${richTextToPlainText(item.label) || labelName} complete`,
+      )
+    }
+  }
+
+  function updateRowState(state: ChecklistRowState, item: ChecklistItemState) {
+    if (state.item !== item) state.item = item
+    const index = latest.items.indexOf(item)
+    if (state.index !== index) state.index = index
+    if (state.canWriteSource !== latest.canWriteSource) {
+      state.canWriteSource = latest.canWriteSource
+    }
+    const writable = latest.itemCanWrite(item)
+    if (state.itemCanWrite !== writable) state.itemCanWrite = writable
+    if (state.remoteSelections !== latest.remoteSelections) {
+      state.remoteSelections = latest.remoteSelections
+    }
+    if (state.referenceValues !== latest.referenceValues) {
+      state.referenceValues = latest.referenceValues
+    }
+    if (state.dragKey !== latest.dragKey) state.dragKey = latest.dragKey
+    if (state.drop !== latest.drop) state.drop = latest.drop
+    if (state.dropActive !== latest.dropActive) {
+      state.dropActive = latest.dropActive
+    }
+    if (state.editor !== latest.editor) state.editor = latest.editor
+  }
+
+  function updateSlots(): void {
+    for (const { element, index } of slots) {
+      element.classList.toggle('available', latest.dropActive)
+      element.classList.toggle('active', latest.drop?.index === index)
+    }
+  }
+
+  function destroyRows(): void {
+    for (const instance of rowInstances.values()) {
+      void unmount(instance as Parameters<typeof unmount>[0])
+    }
+    rowInstances.clear()
+    rowStates.clear()
+    rowElements.clear()
+    slots = []
+    listRoot?.replaceChildren()
+  }
+
+  function renderRows(): void {
+    if (!listRoot) return
+    destroyRows()
+    const html = checklistListHTML(items)
+    if (html === '') {
+      renderedKeys = ''
+      return
+    }
+    const template = document.createElement('template')
+    template.innerHTML = html.trim()
+    const list = template.content.querySelector('ul')
+    if (!list) return
+    const generated = [
+      ...list.querySelectorAll<HTMLLIElement>(':scope > li[data-type="taskItem"]'),
+    ]
+    list.replaceChildren()
+    items.forEach((item, index) => {
+      list.append(createSlot(index))
+      const li = generated[index] ?? document.createElement('li')
+      configureRow(li, item, index)
+      list.append(li)
+    })
+    list.append(createSlot(items.length))
+    listRoot.append(list)
+    renderedKeys = items.map((item) => item.key).join('|')
+    updateSlots()
+  }
+
+  function syncRows(): void {
+    for (const item of items) {
+      const li = rowElements.get(item.key)
+      if (li) updateRowElement(li, item)
+      const state = rowStates.get(item.key)
+      if (state) updateRowState(state, item)
+    }
+    updateSlots()
+  }
+
+  $effect(() => {
+    refreshLatest()
+    if (!listRoot) return
+    const keys = items.map((item) => item.key).join('|')
+    if (keys !== renderedKeys) {
+      renderRows()
+      return
+    }
+    untrack(() => syncRows())
+  })
+
+  function registerSelectionHandle(
+    key: string,
+    handle: RichTextSelectionHandle | null,
+  ): void {
+    if (handle) selectionHandles.set(key, handle)
+    else selectionHandles.delete(key)
+  }
 
   interface SelectedLabelPart {
     key: string
@@ -142,14 +454,6 @@
     range: Range
     full: boolean
     writable: boolean
-  }
-
-  function registerSelectionHandle(
-    key: string,
-    handle: RichTextSelectionHandle | null,
-  ): void {
-    if (handle) selectionHandles.set(key, handle)
-    else selectionHandles.delete(key)
   }
 
   // Desktop row actions ignore the pointer so a press in their area starts a
@@ -308,8 +612,6 @@
         })),
       ),
     )
-    // One label keeps the lossless rich-text flavour. A multi-entry copy uses
-    // the HTML value so each entry stays a separate labelled value.
     if (values.length === 1) {
       const value = values[0]?.value
       if (value) data.setData(PLANRS_CLIPBOARD_MIME, value.planrs)
@@ -358,8 +660,6 @@
   }
 
   function preventUnlabelledInput(event: InputEvent): void {
-    // The editable ancestor exists only to bridge one selection across the
-    // label editors. Its own gaps are not editable content.
     if (caretInsideLabel()) return
     event.preventDefault()
   }
@@ -369,21 +669,71 @@
     event.preventDefault()
   }
 
+  function setListEditable(editable: boolean): void {
+    const list = checklistElement?.querySelector<HTMLElement>('.checklist-list')
+    if (!list) return
+    list.setAttribute('contenteditable', editable ? 'true' : 'false')
+    for (const item of list.querySelectorAll<HTMLElement>('li')) {
+      item.setAttribute('contenteditable', editable ? 'true' : 'false')
+    }
+  }
+
+  function openSelectionBridge(): void {
+    if (selectionBridgeActive) return
+    checklistElement?.setAttribute('contenteditable', 'true')
+    setListEditable(true)
+    selectionBridgeActive = true
+  }
+
   function activateSelectionBridge(event: PointerEvent | MouseEvent): void {
     if (event.button > 0 || !selectionBridgeAvailable) return
-    if (!eventElement(event)?.closest('.rich-text-editor')) return
-    // The editable ancestor is only needed for the gesture that selects across
-    // labels. Keeping it off otherwise preserves ProseMirror keyboard focus.
-    checklistElement?.setAttribute('contenteditable', 'true')
-    selectionBridgeActive = true
+    const sourceEditor = eventElement(event)?.closest('.rich-text-content')
+    if (!sourceEditor) return
+    const start = caretRangeAtPoint(event.clientX, event.clientY)
+    bridgeAnchor = start
+      ? {
+          node: start.startContainer,
+          offset: start.startOffset,
+          editor: sourceEditor,
+        }
+      : null
+  }
+
+  /**
+   * ProseMirror keeps a native drag inside the editor that owns the anchor, so
+   * once the pointer enters another label the bridge owns the range and asks
+   * the browser for the caret at the pointer position.
+   */
+  function extendChecklistSelection(event: PointerEvent): void {
+    if (!bridgeAnchor) return
+    if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
+    const focus = caretRangeAtPoint(event.clientX, event.clientY)
+    if (!focus) return
+    const focusElement =
+      focus.startContainer instanceof Element
+        ? focus.startContainer
+        : (focus.startContainer.parentElement ?? null)
+    const focusEditor = focusElement?.closest('.rich-text-content')
+    if (!focusEditor || focusEditor === bridgeAnchor.editor) return
+    openSelectionBridge()
+    const selection = window.getSelection()
+    if (!selection) return
+    try {
+      selection.setBaseAndExtent(
+        bridgeAnchor.node,
+        bridgeAnchor.offset,
+        focus.startContainer,
+        focus.startOffset,
+      )
+    } catch {
+      return
+    }
   }
 
   function deactivateSelectionBridge(force: boolean | Event = false): void {
     if (!selectionBridgeActive) return
     const forced = force === true
     const selection = window.getSelection()
-    // Keep the bridge while a cross-label selection exists; removing the
-    // editable ancestor would clamp it back into one label before copy/cut.
     if (!forced && selection && !selection.isCollapsed) {
       if (document.activeElement === checklistElement) {
         checklistElement?.blur()
@@ -391,7 +741,9 @@
       return
     }
     selectionBridgeActive = false
+    bridgeAnchor = null
     checklistElement?.removeAttribute('contenteditable')
+    setListEditable(false)
     if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
       return
     }
@@ -399,14 +751,21 @@
       selection.anchorNode instanceof Element
         ? selection.anchorNode
         : selection.anchorNode?.parentElement
-    const editor = anchor?.closest<HTMLElement>('.rich-text-content')
-    if (!editor) return
+    const editorElement = anchor?.closest<HTMLElement>('.rich-text-content')
+    if (!editorElement) return
     const handle = [...selectionHandles.values()].find(
-      (entry) => entry.dom === editor,
+      (entry) => entry.dom === editorElement,
     )
     if (handle?.focusRange(selection.getRangeAt(0).cloneRange())) return
-    if (document.activeElement !== editor) editor.focus({ preventScroll: true })
+    if (document.activeElement !== editorElement) {
+      editorElement.focus({ preventScroll: true })
+    }
   }
+
+  $effect(() => {
+    // Keep the list alive across route changes and drop mounted editors.
+    return () => destroyRows()
+  })
 </script>
 
 <svelte:window
@@ -417,250 +776,55 @@
 {#if supported}
   <div
     class="checklist"
-    role="list"
     bind:this={checklistElement}
     contenteditable={selectionBridge ? 'true' : undefined}
     onpointerdowncapture={activateSelectionBridge}
+    onpointermovecapture={extendChecklistSelection}
     onmousedowncapture={activateSelectionBridge}
     oncopycapture={handleChecklistCopy}
     oncutcapture={handleChecklistCut}
     onpastecapture={preventUnlabelledPaste}
     onbeforeinput={preventUnlabelledInput}
   >
-    {#snippet draftRow()}
-      {#if draft && canWriteSource()}
-        <div
-          class="check-row checklist-draft"
-          role="listitem"
-          data-checklist-key={draft.key}
-          data-focus-key="checklist:draft"
-        >
-          <input type="checkbox" disabled aria-label={labelName} />
-          <div class="check-label-editor">
-            {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-              <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-            {:then { default: RichTextEditor }}
-              <RichTextEditor
-                value={draft.label}
-                collaboration={null}
-                compact
-                inlineOnly
-                singleLine
-                placeholder={labelName}
-                ariaLabel={labelName}
-                referenceOptions={linkOptions}
-                users={users}
-                currentUser={currentUser}
-                referenceValueResolver={resolveReferenceValue}
-                referencePropertyValueResolver={resolveReferencePropertyValue}
-                onOpenReference={openDocumentReference}
-                onOpenUser={openUser}
-                loadReferenceTarget={loadReferenceTarget}
-                referenceValues={referenceValues}
-                onchange={onDraftLabel}
-                onEnter={onDraftEnter}
-                onblur={onDraftBlur}
-                onNavigateSection={(direction) =>
-                  onDraftNavigate(direction === 'previous' ? -1 : 1)}
-              />
-            {/await}
-          </div>
-        </div>
-      {/if}
-    {/snippet}
-    {#snippet dropSlot(index: number)}
+    <div class="checklist-editor" bind:this={listRoot}></div>
+    {#if draft && canWriteSource()}
       <div
-        class="check-slot"
-        class:available={dropActive}
-        class:active={drop?.index === index}
-        data-drop-proxy
-        aria-hidden="true"
-        ondragover={(event) => onSlotDragOver(event, index)}
-        ondrop={(event) => onSlotDrop(event, index)}
-      ></div>
-    {/snippet}
-    {#each items as item, index (item.key)}
-      {@render dropSlot(index)}
-      {@const itemLabel = richTextToPlainText(item.label)}
-      {@const selectionKey = item.labelIsProperty
-        ? `checklist:${item.targetId}`
-        : null}
-      {@const rowSelections =
-        selectionKey && item.label !== REDACTED_REFERENCE
-          ? (remoteSelections[selectionKey] ?? [])
-          : []}
-      <!-- The row is a touch-only drag source so desktop text selection stays
-           native; desktop reorders with Alt+↑/↓. It is also a focus fallback
-           after a keyboard reorder; the editor inside stays the primary focus
-           target. -->
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div
-        class="check-row"
+        class="check-row checklist-draft"
         role="listitem"
-        data-checklist-key={item.key}
-        data-checklist-target={item.targetId}
-        data-touch-drag={itemCanWrite(item) && canWriteSource()
-          ? 'hold'
-          : undefined}
-        tabindex="-1"
-        class:done={item.done}
-        class:redacted={item.label === REDACTED_REFERENCE}
-        class:dragging={dragKey === item.key}
-        title={item.label === REDACTED_REFERENCE ? REDACTED_REASON : item.error}
-        ondragstart={(event) => {
-          // A text selection drag starts inside the label editor. Only the
-          // touch row (target is the row) and the gutter grip (target is the
-          // handle) may start a checklist reorder.
-          const target = event.target
-          if (
-            target instanceof Element &&
-            target !== event.currentTarget &&
-            !target.closest('[data-checklist-handle]')
-          ) {
-            event.preventDefault()
-            return
-          }
-          onDragStart(event, item.key)
-        }}
-        ondragend={onDragEnd}
-        onpointerdown={handleRowPointerDown}
-        onclick={(event) => handleRowClick(event, item)}
-        onkeydown={(event) => {
-          if (
-            !event.altKey ||
-            (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
-          ) {
-            return
-          }
-          event.preventDefault()
-          event.stopPropagation()
-          onReorderKeydown(event, item.key)
-        }}
+        data-checklist-key={draft.key}
+        data-focus-key="checklist:draft"
       >
-        <input
-          type="checkbox"
-          checked={item.done}
-          disabled={!itemCanWrite(item) || !canWriteSource()}
-          aria-label={`Mark ${itemLabel || labelName} complete`}
-          onchange={() => onToggle(item)}
-        />
-        <div
-          class="check-label-editor"
-          data-focus-key={`checklist:${item.targetId}`}
-          data-selection-key={selectionKey ?? undefined}
-          data-selection-private={selectionKey ? 'true' : undefined}
-          use:remoteSelectionRects={rowSelections}
-          ondragstartcapture={(event) => {
-            // Firefox starts an HTML5 text drag when the pointer moves on
-            // selected label text, which moves the text and can reach the row
-            // reorder handler. Selection already marks the drag start, so
-            // cancel the drag here and leave reordering to the grip and the
-            // touch row.
-            event.preventDefault()
-            event.stopPropagation()
-          }}
-        >
-          {#if item.label === REDACTED_REFERENCE}
-            <div class="redacted-checklist-label" title={REDACTED_REASON}>
-              {REDACTED_REFERENCE}
-            </div>
-          {:else if item.loaded}
-            {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-              <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-            {:then { default: RichTextEditor }}
-              <RichTextEditor
-                value={item.label}
-                collaboration={item.labelIsProperty
-                  ? null
-                  : collaborationFor(`checklist:${item.targetId}`)}
-                readOnly={item.labelIsReference || !itemCanWrite(item) || !canWriteSource()}
-                nativeSelection
-                compact
-                inlineOnly
-                singleLine
-                placeholder={labelName}
-                ariaLabel={labelName}
-                referenceOptions={linkOptions}
-                users={users}
-                currentUser={currentUser}
-                referenceValueResolver={resolveReferenceValue}
-                referencePropertyValueResolver={resolveReferencePropertyValue}
-                onOpenReference={openDocumentReference}
-                onOpenUser={openUser}
-                loadReferenceTarget={loadReferenceTarget}
-                referenceValues={referenceValues}
-                onreferenceschange={(ids) =>
-                  onReferencesChange(item, ids)}
-                onpastechecklist={(entries) => onPasteEntries(item, entries)}
-                onselectionhandle={(handle) =>
-                  registerSelectionHandle(item.key, handle)}
-                onNavigateSection={(direction) =>
-                  onFocusAdjacent(
-                    item,
-                    direction === 'previous' ? -1 : 1,
-                  )}
-                onchange={() => {}}
-                onEnter={() => onEnterItem(item)}
-                onblur={(html) => {
-                  if (!item.labelIsReference) {
-                    onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
-                  }
-                }}
-              />
-            {/await}
-          {:else}
+        <input type="checkbox" disabled aria-label={labelName} />
+        <div class="check-label-editor">
+          {#await import('@/lib/components/editor/RichTextEditor.svelte')}
             <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-          {/if}
+          {:then { default: RichTextEditor }}
+            <RichTextEditor
+              value={draft.label}
+              collaboration={null}
+              compact
+              inlineOnly
+              singleLine
+              placeholder={labelName}
+              ariaLabel={labelName}
+              referenceOptions={linkOptions}
+              users={users}
+              currentUser={currentUser}
+              referenceValueResolver={resolveReferenceValue}
+              referencePropertyValueResolver={resolveReferencePropertyValue}
+              onOpenReference={openDocumentReference}
+              onOpenUser={openUser}
+              loadReferenceTarget={loadReferenceTarget}
+              referenceValues={referenceValues}
+              onchange={onDraftLabel}
+              onEnter={onDraftEnter}
+              onblur={onDraftBlur}
+              onNavigateSection={(direction) =>
+                onDraftNavigate(direction === 'previous' ? -1 : 1)}
+            />
+          {/await}
         </div>
-        {#if itemCanWrite(item) && canWriteSource()}
-          <button
-            type="button"
-            class="row-action check-entry-props"
-            class:active={editor?.mode === 'edit' && editor.key === item.key}
-            data-touch-drag-ignore
-            data-row-action="edit"
-            title="Edit entry"
-            aria-label="Edit entry"
-            onclick={() => onEdit(item)}
-          >
-            <Icon name="pencil" />
-          </button>
-          <button
-            class="row-action"
-            data-touch-drag-ignore
-            data-row-action="remove"
-            title="Remove item"
-            aria-label="Remove checklist item"
-            onclick={() => onRemove(item)}
-          >
-            <Icon name="trash" />
-          </button>
-        {/if}
-        {#if itemCanWrite(item) && canWriteSource()}
-          <button
-            type="button"
-            class="check-drag"
-            draggable="true"
-            data-touch-drag="immediate"
-            data-checklist-handle={item.targetId}
-            title="Drag to reorder (Alt+↑/↓)"
-            aria-label="Reorder checklist item"
-          >
-            <Icon name="grip" />
-          </button>
-        {/if}
       </div>
-      {#if editor?.mode === 'edit' && editor.key === item.key}
-        {@render editorPanel()}
-      {/if}
-      {#if draft && draft.afterTargetId === item.targetId}
-        {@render draftRow()}
-      {/if}
-    {/each}
-    {@render dropSlot(items.length)}
-    {#if draft && !draftAnchored}
-      {@render draftRow()}
     {/if}
   </div>
 {:else}

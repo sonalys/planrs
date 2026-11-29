@@ -98,6 +98,10 @@ remain references.
 - **FR-CHECK-013** When a pointer press on a checklist label ends without
   crossing an editor boundary, the system shall keep that entry in place and
   place the caret in the label that was pressed.
+- **FR-CHECK-014** A checklist shall render as one native Tiptap task list whose
+  task items carry the entry reference and checked value; the label editor and
+  row actions shall mount inside each task item's content instead of the
+  checklist hand-rendering the list rows.
 
 ## Out of scope
 
@@ -147,3 +151,6 @@ remain references.
 - `FR-CHECK-013` — `PageSections.selection.browser.test.ts` clicks a label in
   the single page root, asserts the row's top edge does not move, and types into
   that label.
+- `FR-CHECK-014` — `ChecklistBlock.test.ts` asserts the rendered list is a
+  Tiptap `taskList` and each row is a `taskItem`; the live app shows the same
+  markup with one reference-backed label editor per item.

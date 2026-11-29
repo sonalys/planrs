@@ -220,6 +220,10 @@ describe('PageSections selection bridge', () => {
   // FR-SECTION-004, FR-EDITOR-006
   it('keeps an upward drag anchored in the checklist with the toolbar above the entire range', async () => {
     const container = setup()
+    // Leave room above the page so the floating toolbar can sit above the
+    // whole range. Without it the range starts at the viewport edge and the
+    // toolbar correctly flips below.
+    container.style.paddingTop = '80px'
     const { labels } = await flowAndLabels(container)
     const label = labels[0]?.querySelector('p')
     const above = container.querySelector(`[data-page-section="${textA}"] p`)
