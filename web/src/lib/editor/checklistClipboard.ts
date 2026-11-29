@@ -21,10 +21,14 @@ export interface ChecklistClipboardEntry {
 }
 
 /**
- * Insert copied entries after the entry that received the paste. The anchor is
- * matched by target so a reordered list cannot splice at a stale index.
+ * Insert copied entries after the entry that received the paste and after its
+ * indented descendants. The anchor is matched by target so a reordered list
+ * cannot splice at a stale index, and a child of the anchor cannot be
+ * re-parented under the pasted rows.
  */
-export function insertChecklistEntriesAfter<T extends { $ref: string }>(
+export function insertChecklistEntriesAfter<
+  T extends { $ref: string; indent?: number },
+>(
   current: readonly T[],
   afterTarget: string | null,
   entries: readonly T[],
@@ -33,7 +37,11 @@ export function insertChecklistEntriesAfter<T extends { $ref: string }>(
     afterTarget === null
       ? -1
       : current.findIndex((entry) => entry.$ref === afterTarget)
-  const at = index < 0 ? current.length : index + 1
+  let at = index < 0 ? current.length : index + 1
+  if (index >= 0) {
+    const base = current[index]?.indent ?? 0
+    while (at < current.length && (current[at]?.indent ?? 0) > base) at += 1
+  }
   return [...current.slice(0, at), ...entries, ...current.slice(at)]
 }
 

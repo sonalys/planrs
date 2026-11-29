@@ -211,6 +211,8 @@ export interface Snapshot {
   blocks?: PageSectionEntry[] | null
 }
 
+export const MAX_REFERENCE_INDENT = 3
+
 export interface ReferenceAnnotation {
   $ref: DocumentId
   section?: string
@@ -265,7 +267,7 @@ export function isReferenceAnnotation(
       typeof record.indent !== 'number' ||
       !Number.isInteger(record.indent) ||
       record.indent < 0 ||
-      record.indent > 8
+      record.indent > MAX_REFERENCE_INDENT
     ) {
       return false
     }

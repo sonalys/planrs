@@ -810,10 +810,8 @@
     if (row.classList.contains('checklist-draft')) {
       if (!draft) return
       const direction: -1 | 1 = event.shiftKey ? -1 : 1
-      const anchor = draft.afterTargetId
-        ? items.findIndex((item) => item.targetId === draft.afterTargetId)
-        : -1
-      const previous = anchor >= 0 ? items[anchor] : items.at(-1)
+      const previousIndex = draftAfterIndex()
+      const previous = previousIndex >= 0 ? items[previousIndex] : items.at(-1)
       const max = Math.min(
         (previous?.indent ?? -1) + 1,
         MAX_CHECKLIST_INDENT,

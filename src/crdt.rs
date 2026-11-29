@@ -215,7 +215,7 @@ impl<'de> Deserialize<'de> for SectionType {
 }
 
 fn is_reference_annotation(value: &Value) -> bool {
-    const MAX_INDENT: u64 = 8;
+    const MAX_INDENT: u64 = 3;
     let Some(annotation) = value.as_object() else {
         return false;
     };
@@ -1366,7 +1366,7 @@ mod tests {
             serde_json::json!({"$ref": "document-uuid", "indent": -1}),
             serde_json::json!({"$ref": "document-uuid", "indent": 1.5}),
             serde_json::json!({"$ref": "document-uuid", "indent": "2"}),
-            serde_json::json!({"$ref": "document-uuid", "indent": 9}),
+            serde_json::json!({"$ref": "document-uuid", "indent": 4}),
             serde_json::json!({"$ref": "document-uuid", "indent": 1, "section": "name"}),
             serde_json::json!({"$ref": "document-uuid", "indent": 1, "extra": true}),
         ] {

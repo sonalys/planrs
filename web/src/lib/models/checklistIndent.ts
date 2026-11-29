@@ -1,11 +1,11 @@
-import type { ReferenceAnnotation } from './types'
+import { MAX_REFERENCE_INDENT, type ReferenceAnnotation } from './types'
 
 /**
  * Maximum visual nesting depth for one checklist row. The data model stores a
  * flat annotation array with a per-entry indent, so a cap keeps the page
  * readable and the drag/drop targets predictable.
  */
-export const MAX_CHECKLIST_INDENT = 3
+export const MAX_CHECKLIST_INDENT = MAX_REFERENCE_INDENT
 
 /** Read the stored indent, treating missing or invalid values as top level. */
 export function checklistIndent(value: ReferenceAnnotation): number {

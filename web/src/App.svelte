@@ -844,10 +844,10 @@
   // command back. Typing or choosing another command clears it.
   let pendingSectionCommandUndo: (() => void) | null = null
   let pendingChecklistPasteUndo: (() => void) | null = null
-  // Indenting happens outside the label editor, so the next history shortcut
-  // in that editor must reach the page history instead of the editor's own
-  // text undo stack. Typing clears it.
-  let pendingChecklistIndentHistory = false
+  // Indenting happens outside the label editor, so the next undo (and then
+  // redo) in that editor must reach the page history instead of the editor's
+  // own text history. Typing, or any other page action, clears it.
+  let pendingChecklistIndentHistory: 'undo' | 'redo' | null = null
   /** Page-level history for opaque block and checklist operations. */
   interface PageHistoryEntry {
     undo: () => Promise<void> | void
@@ -860,7 +860,7 @@
     if (replayingPageHistory) return
     pageHistory = [...pageHistory.slice(-99), entry]
     pageRedoHistory = []
-    pendingChecklistIndentHistory = false
+    pendingChecklistIndentHistory = null
   }
 
   /**
@@ -5467,9 +5467,20 @@
   function indentChecklistDraft(direction: -1 | 1): void {
     const draft = checklistDraft
     if (!draft) return
+    const list = checklistListFor(draft.sectionId)
+    const anchor = draft.afterTargetId
+      ? list.findIndex((annotation) => annotation.$ref === draft.afterTargetId)
+      : -1
+    const previousIndex =
+      anchor >= 0 ? checklistSubtreeEnd(list, anchor) - 1 : list.length - 1
+    const previous = list[previousIndex]
+    const max = Math.min(
+      (previous ? checklistIndent(previous) : -1) + 1,
+      MAX_CHECKLIST_INDENT,
+    )
     const next = Math.max(
       0,
-      Math.min(draft.indent + direction, MAX_CHECKLIST_INDENT),
+      Math.min(draft.indent + direction, max),
     )
     if (next !== draft.indent) draft.indent = next
   }
@@ -7575,7 +7586,7 @@
           await setChecklistList(sectionId, next)
         },
       })
-      pendingChecklistIndentHistory = true
+      pendingChecklistIndentHistory = 'undo'
     }
   }
 
@@ -13924,12 +13935,13 @@
     // Typing is a newer edit than a section command or a checklist paste.
     pendingSectionCommandUndo = null
     pendingChecklistPasteUndo = null
-    pendingChecklistIndentHistory = false
+    pendingChecklistIndentHistory = null
   }}
   onpastecapture={() => { pendingChecklistPasteUndo = null }}
   onkeydowncapture={(event) => {
     if (event.defaultPrevented) return
-    if (pendingChecklistIndentHistory) {
+    const pendingIndentHistory = pendingChecklistIndentHistory
+    if (pendingIndentHistory) {
       const target = event.target
       const insideLabel =
         target instanceof Element &&
@@ -13944,9 +13956,14 @@
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
         (key === 'y' || (key === 'z' && event.shiftKey))
-      if (insideLabel && (undo || redo)) {
+      if (
+        insideLabel &&
+        ((undo && pendingIndentHistory === 'undo') ||
+          (redo && pendingIndentHistory === 'redo'))
+      ) {
         event.preventDefault()
         event.stopPropagation()
+        pendingChecklistIndentHistory = undo ? 'redo' : 'undo'
         void stepPageHistory(undo ? 'undo' : 'redo')
         return
       }

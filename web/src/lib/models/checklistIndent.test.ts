@@ -109,6 +109,12 @@ describe('checklist annotation validation', () => {
       isReferenceAnnotation({ $ref: newDocumentId(), indent: 1.5 }),
     ).toBe(false)
     expect(
+      isReferenceAnnotation({
+        $ref: newDocumentId(),
+        indent: MAX_CHECKLIST_INDENT + 1,
+      }),
+    ).toBe(false)
+    expect(
       isReferenceAnnotation({ $ref: newDocumentId(), indent: 1, extra: true }),
     ).toBe(false)
   })

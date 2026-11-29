@@ -70,7 +70,8 @@ remain references.
   and keep the entry.
 - **FR-CHECK-005** When a user pastes a copied checklist selection into an
   entry, the system shall recreate one checklist entry per copied label after
-  that entry, using each copied label as the new entry's value.
+  that entry and its indented descendants, using each copied label as the new
+  entry's value.
 - **FR-CHECK-006** When a user pastes a copied checklist selection into a typed
   table cell, the system shall paste a value: one label may contribute its
   nested reference or user to a typed column, while several labels become one
@@ -186,5 +187,6 @@ remain references.
 - `FR-CHECK-018` — `checklistIndent.test.ts` moves a subtree, clamps it to the
   destination level, and rejects dropping a row inside its own descendants.
 - `FR-CHECK-019` — `ChecklistBlock.test.ts` presses Tab on a mounted draft row
-  and asserts the draft indentation callback; the live app shows the draft row
-  shifting and the committed entry retaining its depth.
+  and asserts the draft indentation callback, and presses Tab at the limit to
+  assert it is clamped; the live app shows the draft row shifting and the
+  committed entry retaining its depth.

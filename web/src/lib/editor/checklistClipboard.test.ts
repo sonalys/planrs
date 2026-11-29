@@ -20,6 +20,22 @@ describe('checklist paste order', () => {
     ).toEqual([entry('a'), entry('b'), entry('x'), entry('y'), entry('c')])
   })
 
+  it('inserts after the receiving entry and its indented descendants', () => {
+    const current = [
+      { $ref: 'a', indent: 0 },
+      { $ref: 'b', indent: 1 },
+      { $ref: 'c', indent: 0 },
+    ]
+    expect(
+      insertChecklistEntriesAfter(current, 'a', [{ $ref: 'x', indent: 0 }]),
+    ).toEqual([
+      { $ref: 'a', indent: 0 },
+      { $ref: 'b', indent: 1 },
+      { $ref: 'x', indent: 0 },
+      { $ref: 'c', indent: 0 },
+    ])
+  })
+
   it('falls back to the end when the receiving entry is gone', () => {
     expect(
       insertChecklistEntriesAfter([entry('a')], 'gone', [entry('x')]),

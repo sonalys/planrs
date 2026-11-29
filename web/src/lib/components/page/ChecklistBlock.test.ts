@@ -343,6 +343,28 @@ describe('ChecklistBlock', () => {
     expect(onDraftIndent).toHaveBeenCalledWith(1)
   })
 
+  it('clamps the draft indent to the row before it', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const child = item({ loaded: true, label: 'Child task', indent: 1 })
+    const { onDraftIndent } = setup({
+      items: [first, child],
+      draft: {
+        key: 'draft:max',
+        label: '',
+        creating: false,
+        indent: 2,
+        afterTargetId: first.targetId,
+        sectionId: 'checklist',
+      },
+    })
+    const draftRow = document.querySelector('.checklist-draft')
+    if (!(draftRow instanceof HTMLElement)) {
+      throw new Error('draft row missing')
+    }
+    await fireEvent.keyDown(draftRow, { key: 'Tab' })
+    expect(onDraftIndent).not.toHaveBeenCalled()
+  })
+
   // FR-CHECK-017
   it('indents the focused row with Tab', async () => {
     const first = item({ loaded: true, label: 'First task' })
