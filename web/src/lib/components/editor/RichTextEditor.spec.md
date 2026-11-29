@@ -70,6 +70,8 @@ requirement `FR-DOC-003` and the section spec for the surrounding page model.
   neighboring section or checklist label, the system shall place that editor's
   floating formatting toolbar above the top of the whole selection, regardless
   of drag direction or proximity to the top of the viewport.
+- **FR-EDITOR-011** When the selected content contains no non-whitespace text,
+  the system shall not show the floating formatting toolbar.
 
 ### Opaque sections in the page root
 
@@ -119,6 +121,8 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   above the whole selection. `PageSections.selection.browser.test.ts` covers an
   upward drag from a checklist into page text near the top of the viewport and
   an upward multi-entry checklist selection.
+- `FR-EDITOR-011` — `ChecklistBlock.toolbar.browser.test.ts` double-clicks the
+  empty tail of a checklist label and asserts no floating toolbar is attached.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

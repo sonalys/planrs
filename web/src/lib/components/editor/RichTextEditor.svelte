@@ -2153,11 +2153,18 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (!editable || bubblePointerDown || referenceOpen || mentionOpen || slashOpen) return false
     const crossEditorRange = crossEditorSelectionRange()
     if (crossEditorRange && editor) {
+      // A range that only covers line breaks or the empty tail of a label has
+      // nothing to format; keep the toolbar hidden.
+      if (crossEditorRange.toString().trim() === '') return false
       const positions = rangePositions(editor.view, crossEditorRange)
       return positions !== null && !selectionTouchesReference(state, positions)
     }
+    const selectedText = state.selection.empty
+      ? ''
+      : state.doc.textBetween(state.selection.from, state.selection.to).trim()
     return (
       !state.selection.empty &&
+      selectedText !== '' &&
       !selectionTouchesReference(state) &&
       // The menu is appended to the body, so the extension's own
       // "related target is a child of the menu parent" check is always true

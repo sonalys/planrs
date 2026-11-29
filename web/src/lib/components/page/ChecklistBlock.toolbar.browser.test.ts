@@ -1,5 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
@@ -72,8 +73,9 @@ function setup() {
     onReorderKeydown: vi.fn(),
     editorPanel: vi.fn(),
   })
-  const editors = () =>
-    [...result.container.querySelectorAll<HTMLElement>('.rich-text-content')]
+  const editors = () => [
+    ...result.container.querySelectorAll<HTMLElement>('.rich-text-content'),
+  ]
   return { editors }
 }
 
@@ -141,4 +143,25 @@ describe('ChecklistBlock rich text toolbar', () => {
     await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
     outside.remove()
   })
+  // FR-EDITOR-011
+  // Firefox extends a double click in a label's empty tail to the whole label,
+  // so that gesture never creates an empty selection there.
+  it.skipIf(navigator.userAgent.includes('Firefox'))(
+    'does not show a toolbar for an empty label selection',
+    async () => {
+      const { editors } = setup()
+      await waitFor(() => expect(editors()).toHaveLength(2))
+      for (const toolbar of attachedToolbars()) toolbar.remove()
+      const [first] = editors()
+      const paragraph = first?.querySelector('p')
+      if (!paragraph) throw new Error('missing label paragraph')
+      const rect = paragraph.getBoundingClientRect()
+
+      await userEvent.dblClick(paragraph, {
+        position: { x: rect.width - 8, y: rect.height / 2 },
+      })
+
+      await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
+    },
+  )
 })
