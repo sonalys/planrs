@@ -2483,8 +2483,13 @@
   function invalidateReferenceAccess(): void {
     referenceAccessCache.clear()
     // Render paths memoize decisions through this cache; the generation makes
-    // them re-evaluate after the authorization inputs change.
-    referenceAccessVersion += 1
+    // them re-evaluate after the authorization inputs change. Bump it untracked:
+    // this function runs inside the effect that watches the authorization
+    // inputs, and a tracked read of the generation would make that effect
+    // retrigger itself forever.
+    untrack(() => {
+      referenceAccessVersion += 1
+    })
   }
 
   /**
