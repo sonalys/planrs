@@ -1,4 +1,7 @@
 /target
 
+# Project-local agent tooling installed by scripts/setup-agent-lsp.sh
+/.opencode/tools/
+
 # Generated wasm-bindgen output (build with `bun run build:wasm`)
 web/src/wasm/

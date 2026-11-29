@@ -1,0 +1,49 @@
+# Language servers behind the agent MCP bridge (scripts/agent-lsp.sh).
+#
+# The bridge is launched with the checkout or worktree as its working
+# directory, so this file must stay free of absolute paths. Project markers
+# keep each server dormant in workspaces where it does not apply.
+
+[workspace]
+# Keep at most this many documents open in the language servers. The least
+# recently used unlocked document is closed first.
+max_documents = 200
+# Whole-workspace queries wait this long for indexing after the server
+# reports that indexing is in progress.
+indexing_ready_timeout_seconds = 45
+
+[[lsp_servers]]
+name = "rust"
+language_id = "rust"
+command = "rust-analyzer"
+file_patterns = ["**/*.rs"]
+request_timeout_seconds = 60
+[lsp_servers.heuristics]
+project_markers = ["Cargo.toml", "rust-toolchain.toml"]
+
+[[lsp_servers]]
+name = "typescript"
+language_id = "typescript"
+command = "typescript-language-server"
+args = ["--stdio"]
+file_patterns = [
+  "**/*.ts",
+  "**/*.tsx",
+  "**/*.mts",
+  "**/*.cts",
+  "**/*.js",
+  "**/*.jsx",
+  "**/*.mjs",
+  "**/*.cjs",
+]
+[lsp_servers.heuristics]
+project_markers = ["package.json", "tsconfig.json", "jsconfig.json"]
+
+[[lsp_servers]]
+name = "svelte"
+language_id = "svelte"
+command = "svelteserver"
+args = ["--stdio"]
+file_patterns = ["**/*.svelte"]
+[lsp_servers.heuristics]
+project_markers = ["svelte.config.js", "svelte.config.ts"]

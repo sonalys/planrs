@@ -12,7 +12,7 @@ DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/nul
 
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
-	web-browser-test web-storybook web-cache check verify
+	web-browser-test web-storybook web-cache check verify lsp-check
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -89,5 +89,9 @@ web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
 
 check: spec-check fmt-check clippy machete test web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
+
+lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
+	bash scripts/setup-agent-lsp.sh
+	node scripts/check-agent-lsp.mjs
 
 verify: check web-build web-browser-test web-storybook ## Run CI checks, builds, and browser tests

@@ -41,8 +41,9 @@ move them into `docs/`; the index links to them.
 
 ## Token-efficient questions
 
-Use the index before opening documents. Prefer `rg` with line numbers and read
-only the matching section, not the whole file.
+Use the index before opening documents. Use the LSP tools for code symbols and
+`rg` with line numbers for documents and exact text; read only the matching
+section, not the whole file.
 
 ```sh
 # What specs exist, and which one owns an area?
@@ -72,6 +73,46 @@ Rules of thumb:
   current contract, then write the spec as part of the change.
 - If two specs conflict or the product intent is genuinely ambiguous, stop and
   ask; record the answer in the owning spec instead of choosing silently.
+
+## Code navigation: LSP first
+
+OpenCode has no built-in LSP client. This repository registers an MCP bridge
+(`mcpls`) that exposes language-server tools for Rust, TypeScript, and Svelte.
+Use them for code symbols instead of guessing from text search:
+
+| Need | Tool |
+| --- | --- |
+| Definition of a symbol | `lsp.get_definition` |
+| Every use of a symbol | `lsp.get_references` |
+| Type or docs at a position | `lsp.get_hover` |
+| Outline of one file | `lsp.get_document_symbols` |
+| Symbol anywhere in the workspace | `lsp.workspace_symbol_search` |
+| Compiler or type errors | `lsp.get_diagnostics` |
+| Callers or callees of a function | `lsp.get_incoming_calls` / `lsp.get_outgoing_calls` |
+
+The tools are available through Code Mode under `tools.lsp`. Rules:
+
+- For `.rs`, `.ts`, `.tsx`, `.js`, and `.svelte`, start with LSP. Use `rg`,
+  `glob`, and `read` for specs, design records, config, docs, exact strings,
+  and any file without an LSP server.
+- Use paths under the current checkout or worktree root. The bridge indexes the
+  directory OpenCode launched it from; do not point it at the main checkout.
+- Positions are 1-based and `character` counts UTF-16 code units. Prefer
+  `symbol_name` when it is unique. If the tool reports an ambiguous symbol, add
+  `symbol_kind` or `container`, or pass `line`/`character`.
+- A first call may report that a server is still initializing. Wait and retry;
+  do not replace the answer with grep. `indexing_in_progress` means the result
+  may be partial.
+- `get_definition` returns locations, not file bodies. Read the returned file
+  and range before editing.
+- Before changing a shared symbol, run `get_references` (and
+  `get_incoming_calls` for a function). After edits, run `get_diagnostics` on
+  each touched code file, then the narrow test target.
+- LSP answers *where* and *what type*; the spec workflow still decides *what
+  should change*.
+- If the tools are missing or report no server, run
+  `bash scripts/setup-agent-lsp.sh`, verify with `make lsp-check`, and start a
+  new session. Configuration lives in `.opencode/`; see DR-0012.
 
 ## Top-down: intent to code
 
@@ -115,6 +156,8 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 | What exactly must this feature do? | Owning `*.spec.md` | Acceptance criteria → tests |
 | Why was this built this way? | `docs/design/README.md` | Matching design record |
 | What breaks if I change this file? | Code anchor map | Owning spec + cited tests |
+| Where is this symbol defined? | `lsp.get_definition` | `rg` only for text, not semantics |
+| What uses this symbol? | `lsp.get_references` / `lsp.get_incoming_calls` | Read the call sites before editing |
 | Is this behavior specified at all? | Gap register | Nearest test; write the missing spec |
 | Can I add a permission/relation? | `FR-ACCESS` in product spec | DR-0003; `crates/planrs-auth/tests/rebac.rs` |
 | How do I verify? | Spec acceptance criteria | `make spec-check`; narrow test target |
@@ -126,6 +169,8 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   behavior before implementing; do not infer product intent from code alone.
 - Decide whether a design record is required; if yes, draft it first.
 - Note the tests that will prove the change and how to run them.
+- Use `lsp.get_references` to enumerate call sites before changing a shared
+  symbol, and plan a `lsp.get_diagnostics` pass on each touched code file.
 - Confirm the current behavior by reading the test, not by guessing from a
   README summary.
 
@@ -137,6 +182,7 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - [ ] Design record added or superseded if a cross-cutting decision changed.
 - [ ] `docs/specs/README.md` and link targets updated.
 - [ ] `make spec-check` passes.
+- [ ] Touched code files report no new `lsp.get_diagnostics` errors or warnings.
 - [ ] Narrow behavior tests pass; `make check` passes before merge.
 
 ## Repository notes
@@ -148,4 +194,7 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   imports and relative imports within a directory.
 - Behavior changes usually need both server and local/WASM parity. Check the
   owning spec's compatibility requirements before changing one side.
+- Agent LSP tooling: `bash scripts/setup-agent-lsp.sh` installs it under
+  `.opencode/tools/`; `make lsp-check` verifies Rust, TypeScript, and Svelte.
+  See DR-0012.
 - Run commands from the repository root unless a spec says otherwise.

@@ -21,6 +21,7 @@ mapfile -t specs < <(
   find . -name '*.spec.md' \
     -not -path './.git/*' \
     -not -path './target/*' \
+    -not -path './.opencode/tools/*' \
     -not -path './web/node_modules/*' \
     -not -path './web/dist/*' \
     -not -path './web/storybook-static/*' \
@@ -145,6 +146,7 @@ done < <(
   find . -name '*.md' \
     -not -path './.git/*' \
     -not -path './target/*' \
+    -not -path './.opencode/tools/*' \
     -not -path './web/node_modules/*' \
     -not -path './web/dist/*' \
     -not -path './web/storybook-static/*' \
