@@ -3,6 +3,7 @@
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
+  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import type {
     FlowSectionInput,
     SerializedFlowSection,
@@ -297,6 +298,15 @@
 
   let selectionBridgeElement = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
+  const flowSelectionHandles = new Map<string, RichTextSelectionHandle>()
+
+  function registerFlowSelectionHandle(
+    key: string,
+    handle: RichTextSelectionHandle | null,
+  ): void {
+    if (handle) flowSelectionHandles.set(key, handle)
+    else flowSelectionHandles.delete(key)
+  }
 
   function eventElement(event: Event): Element | null {
     const target = event.target
@@ -332,7 +342,15 @@
     if (!selectionBridgeActive) return
     const forced = force === true
     const selection = window.getSelection()
-    if (!forced && selection && !selection.isCollapsed) return
+    if (!forced && selection && !selection.isCollapsed) {
+      // Keep the bridge alive for copy/cut, but do not leave the editable
+      // ancestor focused: its focus ring would stay on the page after a
+      // cross-section selection.
+      if (document.activeElement === selectionBridgeElement) {
+        selectionBridgeElement?.blur()
+      }
+      return
+    }
     selectionBridgeActive = false
     selectionBridgeElement?.removeAttribute('contenteditable')
     selectionBridgeElement?.removeAttribute('data-selection-bridge')
@@ -346,6 +364,10 @@
     const editor = anchor?.closest<HTMLElement>('.rich-text-content')
     if (!editor) return
     const range = selection.getRangeAt(0).cloneRange()
+    const handle = [...flowSelectionHandles.values()].find(
+      (entry) => entry.dom === editor,
+    )
+    if (handle?.focusRange(range)) return
     if (document.activeElement !== editor) {
       editor.focus({ preventScroll: true })
     }
@@ -656,6 +678,8 @@
               onNavigateSection={handleFlowNavigate}
               onpastechecklist={(entries, sectionId) =>
                 checklistPasteSection(sectionId ?? section.id, entries)}
+              onselectionhandle={(handle) =>
+                registerFlowSelectionHandle(flowRun.key, handle)}
               onchange={() => {}}
             />
           {/await}

@@ -79,6 +79,9 @@ remain references.
   section, the system shall add the copied labels to the page as checklist
   entries and shall ensure the page renders a checklist block that contains
   them.
+- **FR-CHECK-008** When a user drags selected label text, the system shall keep
+  the native text drag and shall not start a checklist reorder; a reorder drag
+  shall start only from the row's touch gesturing or the gutter grip.
 
 ## Out of scope
 
@@ -110,3 +113,6 @@ remain references.
 - `FR-CHECK-007` — `PageSections.selection.browser.test.ts` pastes a checklist
   payload into a text section and proves the app receives the target section and
   one entry per copied label.
+- `FR-CHECK-008` — `ChecklistBlock.test.ts` dispatches a drag from the label
+  editor and proves it does not start a reorder, while the grip and touch row
+  still do.

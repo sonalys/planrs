@@ -314,7 +314,12 @@
     const selection = window.getSelection()
     // Keep the bridge while a cross-label selection exists; removing the
     // editable ancestor would clamp it back into one label before copy/cut.
-    if (!forced && selection && !selection.isCollapsed) return
+    if (!forced && selection && !selection.isCollapsed) {
+      if (document.activeElement === checklistElement) {
+        checklistElement?.blur()
+      }
+      return
+    }
     selectionBridgeActive = false
     checklistElement?.removeAttribute('contenteditable')
     if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
@@ -433,7 +438,20 @@
         class:redacted={item.label === REDACTED_REFERENCE}
         class:dragging={dragKey === item.key}
         title={item.label === REDACTED_REFERENCE ? REDACTED_REASON : item.error}
-        ondragstart={(event) => onDragStart(event, item.key)}
+        ondragstart={(event) => {
+          // A text selection drag starts inside the label editor. Only the
+          // touch row (target is the row) and the gutter grip (target is the
+          // handle) may start a checklist reorder.
+          const target = event.target
+          if (
+            target instanceof Element &&
+            target !== event.currentTarget &&
+            !target.closest('[data-checklist-handle]')
+          ) {
+            return
+          }
+          onDragStart(event, item.key)
+        }}
         ondragend={onDragEnd}
         onkeydown={(event) => {
           if (
