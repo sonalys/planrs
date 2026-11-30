@@ -52,6 +52,7 @@
     readCachedRoute,
     routeHash,
     settingsRouteHash,
+    tabTitle,
     type AppRoute,
     type SettingsTab,
   } from './lib/navigation/router'
@@ -1959,6 +1960,10 @@
       items.push({ id: 'pages', label: 'Pages' })
     }
     return items
+  })
+  $effect(() => {
+    // FR-NAV-004
+    document.title = tabTitle(authMode ? null : breadcrumbItems.at(-1)?.label)
   })
   let isAdmin = $derived(accessControl?.isAdmin() ?? false)
   let isGuest = $derived(publicMode && !session)

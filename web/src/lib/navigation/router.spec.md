@@ -1,11 +1,11 @@
 # Router Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
-Scope: the hash route shape and the focused place the URL names while the user
-works in a page. Breadcrumb and folder navigation behavior is still a gap (see
+Scope: the hash route shape, the focused place the URL names while the user
+works in a page, and the browser tab title. Breadcrumb and folder navigation behavior is still a gap (see
 the gap register); this spec covers the route itself.
 
 Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect in
@@ -38,6 +38,12 @@ Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect in
   section, the system shall keep that section's anchor in the URL, including
   when a control re-render leaves focus on the document body.
 
+## Tab title
+
+- **FR-NAV-004** When the place the app shows changes, the system shall set the
+  browser tab title to that place's name followed by the product name, and to
+  the product name alone on the signed-out screens.
+
 ## Implementation notes
 
 Canonical shapes:
@@ -65,3 +71,5 @@ key to the containing `[data-page-section]` for the URL.
 - `FR-NAV-003` — `focusNavigation.browser.test.ts` asserts focus retention for a
   body target and for focus-keyed controls, and clearing for an unrelated
   control outside the section.
+- `FR-NAV-004` — `router.test.ts` asserts `tabTitle` for a named place and for
+  no place; the effect in `App.svelte` passes the last breadcrumb label.

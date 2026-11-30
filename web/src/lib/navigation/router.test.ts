@@ -7,6 +7,7 @@ import {
   routeHash,
   SETTINGS_TABS,
   settingsRouteHash,
+  tabTitle,
 } from './router'
 
 describe('invitation routes', () => {
@@ -75,5 +76,17 @@ describe('page routes', () => {
     expect(routeHash(WORKSPACE_FOLDER_KEY, null, 'section')).toBe(
       '#/w/0190a000-0000-7000-8000-000000000001',
     )
+  })
+})
+
+describe('tab title', () => {
+  // FR-NAV-004
+  it('names the place before the product', () => {
+    expect(tabTitle('Release tracker')).toBe('Release tracker · planrs')
+  })
+
+  it('falls back to the product name without a place', () => {
+    expect(tabTitle(null)).toBe('planrs')
+    expect(tabTitle('  ')).toBe('planrs')
   })
 })
