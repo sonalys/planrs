@@ -298,6 +298,7 @@
     tableDocValuesAfterSave,
     tableOwnedPageIds,
     tableRowBinding,
+    tableRowStoredTitle,
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
@@ -6215,9 +6216,9 @@
 
   function tableRowLabel(ref: TableRowKey): string {
     if (isDocumentId(ref) && tableDocRedacted[ref]) return REDACTED_REFERENCE
-    const values = isDocumentId(ref) ? (tableDocValues[ref] ?? {}) : {}
-    const title = propertyValueAtPath(values, 'title')
-    const text = typeof title === 'string' ? richTextToPlainText(title) : ''
+    const text = isDocumentId(ref)
+      ? tableRowStoredTitle(tableDocValues[ref])
+      : ''
     if (text.trim() !== '') return text
     return isDocumentId(ref) ? pageTitle(ref) : 'New row'
   }
@@ -6267,7 +6268,12 @@
   ): unknown {
     const cell = tableCellConfig(rowRef, column)
     if (cell?.path === 'title') {
-      return { type: 'string', value: tableRowLabel(rowRef) }
+      // The "Untitled" label is only how an empty title is displayed. Editing
+      // starts from what is stored, so typing does not append to the label.
+      return {
+        type: 'string',
+        value: tableRowStoredTitle(tableDocValues[cell.$ref]),
+      }
     }
     const value = tableCellValue(rowRef, column)
     return value === undefined

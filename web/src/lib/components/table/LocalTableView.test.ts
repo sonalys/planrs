@@ -39,4 +39,28 @@ describe('LocalTableView', () => {
     rendered.rerender({ config: config(), pageCanWrite: true })
     expect(screen.getByText('tools')).toBeInTheDocument()
   })
+
+  // FR-TABLE-012
+  it('keeps a row element when the rows are reordered', async () => {
+    const table = config()
+    const rendered = render(LocalTableViewHarness, { config: table })
+    const before = rendered.container.querySelectorAll('tbody tr')
+    expect(before).toHaveLength(2)
+
+    await rendered.rerender({
+      config: { ...table, rows: [table.rows[1], table.rows[0]] },
+    })
+
+    const after = rendered.container.querySelectorAll('tbody tr')
+    expect(after[0]).toBe(before[1])
+    expect(after[1]).toBe(before[0])
+  })
+
+  it('renders a document that repeats a row instead of failing', () => {
+    const table = config()
+    const rendered = render(LocalTableViewHarness, {
+      config: { ...table, rows: [table.rows[0], table.rows[0]] },
+    })
+    expect(rendered.container.querySelectorAll('tbody tr')).toHaveLength(2)
+  })
 })

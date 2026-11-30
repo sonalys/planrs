@@ -5,11 +5,12 @@ Status: implemented (2026-11-30)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: dragging and reordering rows in a local table block, focusing a cell
-for inline editing, and preserving reference targets in table cells and linked
-table views.
+and editing it inline, and preserving reference targets in table cells and
+linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`, and the table row
-drag handlers in `App.svelte`. `ViewTableCell.svelte` supplies the focusable
+drag and cell editing handlers in `App.svelte`. `virtualSections.ts` mounts the
+block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
 paste.
@@ -90,6 +91,18 @@ therefore has to be scoped to the table where the drag started.
   system shall let that cell fill the row height so the blank part of the cell
   still accepts a press.
 
+### Cell editing
+
+- **FR-TABLE-012** When a writer commits the first cell edit of a newly added
+  row, the system shall close the cell editor, show the saved value, and keep
+  the table responding to further input.
+- **FR-TABLE-013** When a cell editor opens, the system shall place keyboard
+  focus in its field, with the caret after any existing text, including when
+  opening it first creates the row's page.
+- **FR-TABLE-014** When a writer edits the title cell of a row, the system shall
+  start the editor from the stored title, which is empty for an untitled row,
+  so the placeholder label is never saved as part of the title.
+
 ## Out of scope
 
 - Column reordering and column headers.
@@ -134,3 +147,15 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-011` — `ViewTableCell.browser.test.ts` renders a row with a short
   and a tall cell and asserts the short cell matches the row height and receives
   a hit at its bottom edge.
+- `FR-TABLE-012` — `virtualSections.hosts.test.ts` creates section node views
+  from inside an effect, runs that effect again, and asserts every mounted
+  block still follows a state change that only it reads; `LocalTableView.test.ts`
+  asserts a row keeps its element when the table is reordered; the live app
+  types into the first cell of a new table, presses Enter, and edits again.
+- `FR-TABLE-013` — `focusNavigation.browser.test.ts` mounts a cell editor and
+  asserts its field is the active element with the caret after its text, and
+  that a field without a caret is focused without an error; the live app
+  clicks the first cell of a new row and types immediately.
+- `FR-TABLE-014` — `tableCells.test.ts` covers the stored title of an untitled
+  and a titled row; the live app types into an untitled row's title cell and
+  the saved title is exactly the typed text.

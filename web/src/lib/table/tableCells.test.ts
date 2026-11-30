@@ -23,6 +23,7 @@ import {
   tableDocValuesAfterSave,
   tableOwnedPageIds,
   tableRowBinding,
+  tableRowStoredTitle,
 } from './tableCells'
 import {
   newColumnId,
@@ -721,5 +722,24 @@ describe('table cell clipboard value', () => {
         'user',
       ),
     ).toBeUndefined()
+  })
+})
+
+describe('tableRowStoredTitle', () => {
+  // FR-TABLE-014
+  it('is empty for an untitled row so the editor does not start from a label', () => {
+    expect(tableRowStoredTitle(undefined)).toBe('')
+    expect(tableRowStoredTitle({ title: '' })).toBe('')
+    expect(tableRowStoredTitle({ table_created: true })).toBe('')
+  })
+
+  it('returns the stored title as plain text', () => {
+    expect(tableRowStoredTitle({ title: 'Ship v1' })).toBe('Ship v1')
+    expect(tableRowStoredTitle({ title: '<p>Ship <b>v1</b></p>' })).toBe(
+      'Ship v1',
+    )
+    expect(
+      tableRowStoredTitle({ title: { type: 'string', value: 'Typed' } }),
+    ).toBe('Typed')
   })
 })

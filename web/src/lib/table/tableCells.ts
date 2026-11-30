@@ -1,3 +1,4 @@
+import { richTextToPlainText } from '@/lib/editor/richText'
 import { sameValue } from '@/lib/utils/equality'
 import {
   tryColumnId,
@@ -39,6 +40,19 @@ export function tableCellConfig(
   column: TableColumnConfig,
 ): TableCellConfig | null {
   return config.cells[tableCellKey(rowRef, column.id)] ?? null
+}
+
+/**
+ * The title stored on a row page, as plain text. It is empty while the row is
+ * untitled: the "Untitled" label is how that is displayed, never a value, so
+ * an editor that starts from this text does not prepend the label to what the
+ * writer types.
+ */
+export function tableRowStoredTitle(
+  properties: Record<string, unknown> | undefined,
+): string {
+  const title = propertyEntry(properties?.title).value
+  return typeof title === 'string' ? richTextToPlainText(title) : ''
 }
 
 export type TableCellDirection = 'up' | 'down' | 'left' | 'right'

@@ -5,6 +5,7 @@ import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import { fieldCaretX } from './caretColumn'
 import {
   focusSectionTarget,
+  focusTableCellEditorOnMount,
   routeFocusKeyFromTarget,
   shouldClearSectionFocus,
 } from './focusNavigation'
@@ -192,5 +193,36 @@ describe('section focus retention', () => {
     document.body.append(sidebar)
 
     expect(shouldClearSectionFocus(sidebar)).toBe(true)
+  })
+})
+
+describe('table cell editor focus', () => {
+  function editorWithField(field: HTMLElement): HTMLElement {
+    const editor = document.createElement('div')
+    editor.className = 'table-cell-editor'
+    editor.append(field)
+    document.body.append(editor)
+    return editor
+  }
+
+  // FR-TABLE-013
+  it('focuses the text field with the caret after its text', () => {
+    const field = document.createElement('textarea')
+    field.value = 'Ship v1'
+    focusTableCellEditorOnMount(editorWithField(field))
+
+    expect(document.activeElement).toBe(field)
+    expect(field.selectionStart).toBe(7)
+    expect(field.selectionEnd).toBe(7)
+  })
+
+  // FR-TABLE-013
+  it('focuses a field that has no caret without failing', () => {
+    const field = document.createElement('input')
+    field.type = 'checkbox'
+    expect(() =>
+      focusTableCellEditorOnMount(editorWithField(field)),
+    ).not.toThrow()
+    expect(document.activeElement).toBe(field)
   })
 })
