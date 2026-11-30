@@ -1407,6 +1407,15 @@
    * checklist document. Direct checklist blocks keep using the page-level
    * source above.
    */
+  // Lists whose own content marks them as made by a paste or an unlink
+  // (`checklist_list_created`), read when the list is loaded.
+  let createdChecklistLists = $state<Record<string, true>>({})
+
+  function noteCreatedChecklistList(id: DocumentId): void {
+    if (createdChecklistLists[id]) return
+    createdChecklistLists = { ...createdChecklistLists, [id]: true }
+  }
+
   interface BlockChecklistState {
     sourceId: DocumentId
     section: string
@@ -1697,6 +1706,9 @@
       const document = new WasmCrdtDocument()
       document.loadSnapshot(initial)
       const source = parseSnapshot(document)
+      if (source.properties.checklist_list_created === true) {
+        noteCreatedChecklistList(sourceId)
+      }
       const raw = source.sections[section]
       const annotations = Array.isArray(raw)
         ? raw.filter(isReferenceAnnotation)
@@ -3459,8 +3471,16 @@
   function ownsChecklistView(section: PageSectionEntry): boolean {
     if (section.type !== 'view' || section.draft) return false
     if (section.view?.section !== 'checklist') return false
-    const parent = documentSummary(section.view.$ref)?.properties.parent
-    return selectedId !== null && parent === selectedId
+    const summary = documentSummary(section.view.$ref)
+    if (summary) {
+      return selectedId !== null && summary.properties.parent === selectedId
+    }
+    // The document list does not hold every list: it is cut down to the
+    // offline set, and a list another session pasted moments ago is not in it
+    // yet. A list made by a paste or an unlink says so in its own content.
+    // Without this the page's own checklist would be shown as a view, and a
+    // view is read-only (FR-CHECK-046).
+    return createdChecklistLists[section.view.$ref] === true
   }
 
   /**
@@ -5625,6 +5645,7 @@
     }
     adoptBatchDocuments(created, [[listId, title], ...planned.titles])
     ownedChecklistPages.delete(listId)
+    noteCreatedChecklistList(listId)
     return { id: listId, annotations: planned.annotations }
   }
 
@@ -5749,6 +5770,7 @@
         ...documents.filter((document) => !createdIds.has(document.id)),
       ]
       const clone = { id: listId }
+      noteCreatedChecklistList(listId)
       const newView = { $ref: clone.id, section: oldView.section }
       const clonedItems = await buildBlockChecklistItems(
         sectionId,

@@ -631,3 +631,111 @@ describe('PageSections selection bridge', () => {
     expect(flow.textContent).not.toContain('Buy milk')
   })
 })
+
+describe('PageSections keyboard selection from a checklist', () => {
+  const selected = (): string =>
+    (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()
+
+  function focusBlock(): Element | null {
+    const node = window.getSelection()?.focusNode ?? null
+    const element = node instanceof Element ? node : node?.parentElement
+    return (
+      element?.closest('.check-row .rich-text-content') ??
+      element?.closest('p') ??
+      null
+    )
+  }
+
+  async function caretAtEnd(label: HTMLElement): Promise<void> {
+    await userEvent.click(label)
+    await userEvent.keyboard('{End}')
+    await waitFor(() => {
+      expect(window.getSelection()?.isCollapsed).toBe(true)
+      expect(label.contains(window.getSelection()?.focusNode ?? null)).toBe(
+        true,
+      )
+    })
+  }
+
+  // FR-CHECK-048
+  it('extends a selection out of an entry with Shift+ArrowUp and back', async () => {
+    const container = setup()
+    const { flow, labels } = await flowAndLabels(container)
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    await caretAtEnd(second)
+
+    // Inside the entry it is an ordinary keyboard selection. The entry ends
+    // with a reference, which is taken as one character.
+    await userEvent.keyboard('{Shift>}{ArrowLeft}')
+    await waitFor(() => expect(selected()).toBe('Related page'))
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}')
+    await waitFor(() => expect(selected()).toBe('l Related page'))
+
+    // One line up: the entry above.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(focusBlock()).toBe(first))
+    expect(selected()).toContain('second checklist label')
+    expect(selected()).not.toContain('alpha')
+
+    // Another line up: the page text above the checklist.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() =>
+      expect(focusBlock()?.textContent).toBe('alpha beta gamma delta'),
+    )
+    expect(selected()).toContain('first checklist label')
+    expect(selected()).toContain('second checklist label')
+
+    // And back down the same way, entry by entry.
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(focusBlock()).toBe(first))
+    expect(selected()).not.toContain('alpha')
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(focusBlock()).toBe(second))
+    expect(selected()).not.toContain('first checklist label')
+
+    await userEvent.keyboard('{/Shift}')
+    // The page text was never edited by the selection keys.
+    expect(flow.textContent).toContain('alpha beta gamma delta')
+    expect(first.textContent).toContain('first checklist label')
+  })
+
+  // FR-CHECK-048
+  it('extends a selection past the last entry with Shift+ArrowRight and Shift+ArrowDown', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    await caretAtEnd(first)
+
+    // The first step takes the line break, the next ones the entry below.
+    await userEvent.keyboard('{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}')
+    await waitFor(() => expect(selected()).toBe('se'))
+    expect(focusBlock()).toBe(second)
+
+    // One line down from the last entry: the text after the checklist.
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() =>
+      expect(focusBlock()?.textContent).toBe('tail text after checklist'),
+    )
+    expect(selected()).toContain('second checklist label')
+
+    // Shrinking it back to nothing returns the caret to the entry, where the
+    // next key is an ordinary selection key again.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(focusBlock()).toBe(second))
+    // Step back over what is left of the entry below and the line break.
+    for (
+      let step = 0;
+      step < 8 && !window.getSelection()?.isCollapsed;
+      step += 1
+    ) {
+      await userEvent.keyboard('{ArrowLeft}')
+    }
+    expect(window.getSelection()?.isCollapsed).toBe(true)
+    expect(focusBlock()).toBe(first)
+    await userEvent.keyboard('{ArrowLeft}{/Shift}')
+    await waitFor(() => expect(selected()).toBe('l'))
+    expect(document.activeElement).toBe(first)
+  })
+})

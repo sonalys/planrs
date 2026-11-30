@@ -25,6 +25,13 @@
   import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
+  import {
+    lineSelectionPoint,
+    resolveSelectionPoint,
+    selectionStops,
+    stepSelectionPoint,
+    type SelectionPoint,
+  } from '@/lib/navigation/selectionStops'
   import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
   import type {
     PageSectionEntry,
@@ -39,6 +46,16 @@
   import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
+
+  const KEYBOARD_SELECTION_STEPS: Record<
+    string,
+    { direction: 'backward' | 'forward'; granularity: 'character' | 'line' }
+  > = {
+    ArrowLeft: { direction: 'backward', granularity: 'character' },
+    ArrowRight: { direction: 'forward', granularity: 'character' },
+    ArrowUp: { direction: 'backward', granularity: 'line' },
+    ArrowDown: { direction: 'forward', granularity: 'line' },
+  }
   type HeadingLevel = 1 | 2 | 3
   const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
 
@@ -406,6 +423,8 @@
   let bridgeBlank: Range | null = null
   /** The current gesture has crossed an opaque widget and the bridge owns it. */
   let bridgeCrossedWidget = false
+  /** The column a run of Shift+ArrowUp/Down steps keeps. */
+  let keyboardSelectionColumn: number | null = null
   /**
    * The browser can clamp a cross-editor range once the editable ancestor
    * appears: the anchor snaps to the widget boundary and the visible selection
@@ -729,6 +748,136 @@
     bridgeFocus = { node: settled.startContainer, offset: settled.startOffset }
     bridgePoint = { x: event.clientX, y: event.clientY }
     document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+  }
+
+  /**
+   * FR-CHECK-048: Shift+Arrow grows a selection out of a checklist entry.
+   *
+   * A label is its own editing host, so the browser stops a keyboard
+   * selection at the label's edge. Move the selection's focus by one
+   * character or line over the page's text blocks and labels instead, and
+   * open the editable ancestor a pointer drag uses once it leaves its editor.
+   */
+  function extendSelectionWithKeyboard(event: KeyboardEvent): void {
+    const step = event.shiftKey
+      ? KEYBOARD_SELECTION_STEPS[event.key]
+      : undefined
+    if (!step || event.ctrlKey || event.metaKey || event.altKey) {
+      // Any other key ends a run of vertical steps.
+      if (event.key !== 'Shift') keyboardSelectionColumn = null
+      return
+    }
+    if (!usePageRoot) return
+    const selection = window.getSelection()
+    const bridge = selectionBridgeElement
+    if (!selection || selection.rangeCount === 0 || !bridge) return
+    const { anchorNode, focusNode } = selection
+    if (!anchorNode || !focusNode) return
+    if (!bridge.contains(anchorNode) || !bridge.contains(focusNode)) return
+    // Once a selection has left its editor, focus rests on the page, so the
+    // key arrives with no editor as its target. A key typed into a field
+    // elsewhere is not about this selection.
+    const keyTarget = event.target
+    if (
+      keyTarget instanceof Element &&
+      keyTarget !== document.body &&
+      !bridge.contains(keyTarget)
+    ) {
+      return
+    }
+    const editorOf = (node: Node): Element | null =>
+      (node instanceof Element ? node : node.parentElement)?.closest(
+        '.rich-text-content',
+      ) ?? null
+    const anchorEditor = editorOf(anchorNode)
+    const focusEditor = editorOf(focusNode)
+    const inLabel = (editor: Element | null): boolean =>
+      editor?.closest('[data-section-widget-frame] .check-row') != null
+    const crossed = anchorEditor !== focusEditor
+    // Page text, table cells, and a selection that never left its label keep
+    // their own key handling until it reaches the label's edge.
+    if (!crossed && !inLabel(focusEditor)) return
+    if (crossed && !inLabel(anchorEditor) && !inLabel(focusEditor)) return
+    const { anchorOffset, focusOffset } = selection
+    const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
+    if (!anchorEditor || !pageEditor) return
+    // The key is spent either way: the nested editors must not also move.
+    event.preventDefault()
+    event.stopPropagation()
+    const stops = selectionStops(pageEditor)
+    // A caret handed back by the browser can rest on a row instead of in its
+    // label.
+    const focus = resolveSelectionPoint(stops, {
+      node: focusNode,
+      offset: focusOffset,
+    })
+    if (!focus) return
+    let target: SelectionPoint | null
+    if (step.granularity === 'line') {
+      // Keep one column while the selection walks up or down several lines.
+      keyboardSelectionColumn ??= caretRangeRect(focus)?.left ?? null
+      target = lineSelectionPoint(
+        stops,
+        focus,
+        step.direction,
+        keyboardSelectionColumn ?? undefined,
+      )
+    } else {
+      keyboardSelectionColumn = null
+      target = stepSelectionPoint(stops, focus, step.direction)
+    }
+    if (!target) return
+    if (editorOf(target.node) === anchorEditor) {
+      // The whole selection is in one editor (again): that editor owns it, so
+      // the next key is its own. The editable ancestor must be gone first, or
+      // the browser treats the page as one field.
+      deactivatePageSelectionBridge(true)
+      if (
+        anchorEditor instanceof HTMLElement &&
+        document.activeElement !== anchorEditor
+      ) {
+        anchorEditor.focus({ preventScroll: true })
+      }
+      try {
+        selection.setBaseAndExtent(
+          anchorNode,
+          anchorOffset,
+          target.node,
+          target.offset,
+        )
+      } catch {
+        // The nodes were replaced under the key; the editor keeps its caret.
+      }
+      return
+    }
+    bridgeStart = { node: anchorNode, offset: anchorOffset, editor: anchorEditor }
+    openPageSelectionBridge(target.node)
+    try {
+      selection.setBaseAndExtent(
+        anchorNode,
+        anchorOffset,
+        target.node,
+        target.offset,
+      )
+    } catch {
+      deactivatePageSelectionBridge(true)
+      return
+    }
+    bridgeFocus = target
+    document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    // Like a finished drag: the range stays for copy and cut.
+    deactivatePageSelectionBridge()
+  }
+
+  function caretRangeRect(point: SelectionPoint): DOMRect | null {
+    const range = document.createRange()
+    try {
+      range.setStart(point.node, point.offset)
+      range.collapse(true)
+    } catch {
+      return null
+    }
+    return range.getClientRects()[0] ?? null
   }
 
   function releasePageSelectionBridge(event: PointerEvent): void {
@@ -1743,6 +1892,7 @@
   onpointercancel={deactivatePageSelectionBridge}
   oncopycapture={finishPageSelectionClipboard}
   oncutcapture={finishPageSelectionClipboard}
+  onkeydowncapture={extendSelectionWithKeyboard}
 />
 
 <div

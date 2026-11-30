@@ -1,0 +1,302 @@
+import { caretRangeAtPoint } from './caretColumn'
+
+/**
+ * Keyboard selection across editors.
+ *
+ * A page is one editor for its text plus one small editor per checklist
+ * label. The browser extends a keyboard selection only inside the editor that
+ * holds the caret, so Shift+Arrow stops at the edge of a label. These helpers
+ * move a selection's focus over the page's "stops" instead: its text blocks
+ * and checklist labels, in page order. Tables are not stops; their cells are
+ * not text a selection can end in.
+ */
+
+export interface SelectionPoint {
+  node: Node
+  offset: number
+}
+
+type StepDirection = 'backward' | 'forward'
+
+const STOP_SELECTOR = [
+  ':scope > .flow-section :is(p, h1, h2, h3, h4, h5, h6, pre)',
+  ':scope > [data-section-widget-frame] .check-row .rich-text-content',
+].join(', ')
+
+/** A reference or mention: one unit of text that a selection never splits. */
+const ATOM_SELECTOR = '[data-doc-ref], [data-user-id]'
+
+/** Chrome inside a stop that holds no selectable text of its own. */
+const CHROME_SELECTOR =
+  '[aria-hidden="true"], button, .rich-text-toolbar, .remote-selection-rects'
+
+/** The places a keyboard selection can rest inside the page editor. */
+export function selectionStops(pageEditor: HTMLElement): HTMLElement[] {
+  return [...pageEditor.querySelectorAll<HTMLElement>(STOP_SELECTOR)]
+}
+
+function stopIndex(stops: readonly HTMLElement[], node: Node): number {
+  return stops.findIndex((stop) => stop.contains(node))
+}
+
+function textNodes(stop: HTMLElement): Text[] {
+  const nodes: Text[] = []
+  const walker = document.createTreeWalker(stop, NodeFilter.SHOW_TEXT)
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node.parentElement?.closest(CHROME_SELECTOR)) continue
+    nodes.push(node)
+  }
+  return nodes
+}
+
+function startOf(stop: HTMLElement): SelectionPoint {
+  const first = textNodes(stop)[0]
+  return first ? { node: first, offset: 0 } : { node: stop, offset: 0 }
+}
+
+function endOf(stop: HTMLElement): SelectionPoint {
+  const last = textNodes(stop).at(-1)
+  return last ? { node: last, offset: last.length } : { node: stop, offset: 0 }
+}
+
+/**
+ * Bring a point that rests on page chrome (a row, a gap between blocks) to
+ * the stop it belongs to: the label of its own checklist row, or else the
+ * stop before it. Returns null when the page has no stop at all.
+ */
+export function resolveSelectionPoint(
+  stops: readonly HTMLElement[],
+  point: SelectionPoint,
+): SelectionPoint | null {
+  if (stopIndex(stops, point.node) >= 0) return point
+  const side = (stop: HTMLElement): number => {
+    const range = document.createRange()
+    range.selectNodeContents(stop)
+    try {
+      return range.comparePoint(point.node, point.offset)
+    } catch {
+      return 1
+    }
+  }
+  const element =
+    point.node instanceof Element ? point.node : point.node.parentElement
+  const row = element?.closest('.check-row')
+  const label = row ? stops.find((stop) => row.contains(stop)) : undefined
+  if (label) return side(label) < 0 ? startOf(label) : endOf(label)
+  const after = stops.findIndex((stop) => side(stop) < 0)
+  const before = after < 0 ? stops.at(-1) : stops[after - 1]
+  if (before) return endOf(before)
+  const next = stops[after]
+  return next ? startOf(next) : null
+}
+
+/** Characters of the stop's text that lie before `point`. */
+function offsetWithin(
+  stop: HTMLElement,
+  nodes: readonly Text[],
+  point: SelectionPoint,
+): number {
+  const range = document.createRange()
+  range.setStart(stop, 0)
+  try {
+    range.setEnd(point.node, point.offset)
+  } catch {
+    return 0
+  }
+  let total = 0
+  for (const node of nodes) {
+    if (node === point.node) return total + point.offset
+    // A node the range ends before contributes nothing.
+    if (range.comparePoint(node, 0) > 0) break
+    total += node.length
+  }
+  return total
+}
+
+function pointAt(
+  stop: HTMLElement,
+  nodes: readonly Text[],
+  offset: number,
+): SelectionPoint {
+  let passed = 0
+  for (const node of nodes) {
+    if (offset <= passed + node.length) {
+      return { node, offset: offset - passed }
+    }
+    passed += node.length
+  }
+  return endOf(stop)
+}
+
+const graphemes =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+
+/**
+ * Length of the character before or after `offset`, as a user sees it: an
+ * emoji made of several code points is one character.
+ */
+function characterLength(
+  text: string,
+  offset: number,
+  direction: StepDirection,
+): number {
+  const at = direction === 'backward' ? offset - 1 : offset
+  const segment = graphemes?.segment(text).containing(at)
+  if (segment) {
+    return direction === 'backward'
+      ? offset - segment.index
+      : segment.index + segment.segment.length - offset
+  }
+  const lead = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
+  const trail = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
+  if (direction === 'backward') {
+    return offset >= 2 &&
+      trail(text.charCodeAt(offset - 1)) &&
+      lead(text.charCodeAt(offset - 2))
+      ? 2
+      : 1
+  }
+  return offset + 1 < text.length &&
+    lead(text.charCodeAt(offset)) &&
+    trail(text.charCodeAt(offset + 1))
+    ? 2
+    : 1
+}
+
+/** Move a point that fell inside a reference or mention to its far edge. */
+function pastAtom(
+  stop: HTMLElement,
+  point: SelectionPoint,
+  direction: StepDirection,
+): SelectionPoint {
+  const element =
+    point.node instanceof Element ? point.node : point.node.parentElement
+  let atom = element?.closest(ATOM_SELECTOR) ?? null
+  // Take the outermost one inside the stop.
+  for (
+    let outer = atom?.parentElement?.closest(ATOM_SELECTOR);
+    outer && stop.contains(outer);
+    outer = outer.parentElement?.closest(ATOM_SELECTOR)
+  ) {
+    atom = outer
+  }
+  const parent = atom?.parentNode
+  if (!atom || !parent || !stop.contains(atom)) return point
+  const index = [...parent.childNodes].indexOf(atom)
+  return { node: parent, offset: direction === 'backward' ? index : index + 1 }
+}
+
+/**
+ * Move a selection focus by one character; a reference or mention counts as
+ * one. At the edge of a stop it moves to the end of the stop before it or the
+ * start of the stop after it; at either end of the page it stays where it is
+ * and null is returned.
+ */
+export function stepSelectionPoint(
+  stops: readonly HTMLElement[],
+  point: SelectionPoint,
+  direction: StepDirection,
+): SelectionPoint | null {
+  const index = stopIndex(stops, point.node)
+  const stop = stops[index]
+  if (!stop) return null
+  const nodes = textNodes(stop)
+  const text = nodes.map((node) => node.data).join('')
+  const offset = offsetWithin(stop, nodes, point)
+  if (direction === 'backward') {
+    if (offset > 0) {
+      // The character stepped over decides: `pointAt` names the node that
+      // holds it, so a step into a reference lands inside the reference.
+      const length = characterLength(text, offset, direction)
+      const inside = pointAt(stop, nodes, offset - length + 1)
+      const moved = pastAtom(stop, inside, direction)
+      return moved === inside ? pointAt(stop, nodes, offset - length) : moved
+    }
+    const previous = stops[index - 1]
+    return previous ? endOf(previous) : null
+  }
+  if (offset < text.length) {
+    const length = characterLength(text, offset, direction)
+    const target = pointAt(stop, nodes, offset + length)
+    return pastAtom(stop, target, direction)
+  }
+  const next = stops[index + 1]
+  return next ? startOf(next) : null
+}
+
+function caretRect(point: SelectionPoint): DOMRect {
+  const range = document.createRange()
+  try {
+    range.setStart(point.node, point.offset)
+    range.collapse(true)
+    const rect = range.getClientRects()[0]
+    if (rect && rect.height > 0) return rect
+  } catch {
+    // Fall through to the element's own box.
+  }
+  const element =
+    point.node instanceof Element ? point.node : point.node.parentElement
+  const box = element?.getBoundingClientRect() ?? new DOMRect()
+  return new DOMRect(box.left, box.top, 0, box.height)
+}
+
+function lineHeightOf(element: Element, fallback: number): number {
+  const value = Number.parseFloat(getComputedStyle(element).lineHeight)
+  return Number.isFinite(value) && value > 0 ? value : fallback || 20
+}
+
+/**
+ * Move a selection focus by one line, keeping the horizontal position
+ * `column` (the caret's own when omitted). Within a stop that wraps it moves
+ * to the line above or below; from its first or last line it moves into the
+ * neighboring stop. With no stop in that direction it moves to the start or
+ * end of the current one, as a text field does.
+ *
+ * This reads layout, so it only works for rendered content.
+ */
+export function lineSelectionPoint(
+  stops: readonly HTMLElement[],
+  point: SelectionPoint,
+  direction: StepDirection,
+  column?: number,
+): SelectionPoint | null {
+  const index = stopIndex(stops, point.node)
+  const stop = stops[index]
+  if (!stop) return null
+  const up = direction === 'backward'
+  const caret = caretRect(point)
+  const x = column ?? caret.left
+  const lineHeight = lineHeightOf(stop, caret.height)
+  const box = stop.getBoundingClientRect()
+  const within = up
+    ? caret.top - lineHeight / 2
+    : caret.bottom + lineHeight / 2
+  if (within > box.top && within < box.bottom) {
+    const range = caretRangeAtPoint(
+      Math.min(Math.max(x, box.left + 1), box.right - 1),
+      within,
+    )
+    if (range && stop.contains(range.startContainer)) {
+      const found = { node: range.startContainer, offset: range.startOffset }
+      // A hit on the same line (a tall inline box) is not a line move.
+      if (Math.abs(caretRect(found).top - caret.top) > 2) return found
+    }
+  }
+  const neighbor = stops[index + (up ? -1 : 1)]
+  if (!neighbor) return up ? startOf(stop) : endOf(stop)
+  // The hit test below only answers for what is on screen.
+  neighbor.scrollIntoView({ block: 'nearest' })
+  const target = neighbor.getBoundingClientRect()
+  const inset = Math.min(lineHeightOf(neighbor, lineHeight), target.height) / 2
+  const range = caretRangeAtPoint(
+    Math.min(Math.max(x, target.left + 1), target.right - 1),
+    up ? target.bottom - inset : target.top + inset,
+  )
+  if (range && neighbor.contains(range.startContainer)) {
+    return { node: range.startContainer, offset: range.startOffset }
+  }
+  return up ? endOf(neighbor) : startOf(neighbor)
+}

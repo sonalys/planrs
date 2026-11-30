@@ -63,6 +63,13 @@ remain references.
 - **FR-CHECK-002** In write mode, the system shall allow one native text
   selection to cross between checklist labels and neighboring text sections in
   either direction, while a click still places the caret for editing.
+- **FR-CHECK-048** When a user presses Shift with an arrow key in a checklist
+  entry, the system shall extend the selection by one character or one line
+  and, at the edge of the entry, continue into the neighboring entry or text
+  block instead of stopping; the opposite key shall shrink it the same way,
+  and a selection shrunk to nothing shall leave the caret in the entry it
+  started in. A reference or mention counts as one character, and a table is
+  passed over.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -292,6 +299,16 @@ remain references.
   same mounted label editors when another entry is added or removed. `App.svelte`
   listens to the source section and each item page so an open view follows the
   source without a reload.
+- `FR-CHECK-048` — `selectionStops.test.ts` walks a selection focus backward
+  and forward over text blocks and labels, asserting the order, that a table is
+  skipped, that an emoji of several code points and a reference each count as
+  one character, and that the page's ends stop it.
+  `PageSections.selection.browser.test.ts` holds Shift in a checklist entry
+  and presses real arrow keys: up through the entry above into the page text
+  and back down, and right and down past the last entry into the text after
+  the checklist, then back until the caret is in the entry again
+  (`extendSelectionWithKeyboard` in `PageSections.svelte`). Verified in the
+  running app on the "All features" page, including a paragraph that wraps.
 - `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
   "All features" structure and pastes it: the page's checklist comes back as an
   editable checklist block after the same paragraph with its three entries and
@@ -371,8 +388,11 @@ remain references.
   and `Thr`, and editing and toggling them leaves the source entries unchanged
   after a reload.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
-  `Checklist` label, no view bar, and no unlink control, before and after a
-  reload (`ownsChecklistView` in `App.svelte`).
+  `Checklist` label, no view bar, and no source control, before and after a
+  reload (`ownsChecklistView` in `App.svelte`). When the document list does
+  not hold the pasted list (an offline set, a list another session made
+  moments ago), the list's own `checklist_list_created` mark decides, so the
+  page's checklist is not mistaken for a read-only view.
 - `FR-CHECK-042` — verified in the running app on a pasted four-entry
   checklist: Alt+ArrowUp twice moves the entry two places and typing continues
   in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
