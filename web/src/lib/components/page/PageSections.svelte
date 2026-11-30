@@ -529,6 +529,12 @@
           }
         : null
     bridgeBlank = null
+    // A press inside an opaque widget belongs to that widget. Opening the
+    // bridge here would make the widget frame editable and release would move
+    // focus back to the page editor, so widget controls such as table cells
+    // could never keep focus for their own click handling.
+    const widgetFrame = target?.closest('[data-section-widget-frame]')
+    if (widgetFrame && !widgetFrame.contains(sourceEditor)) return
     // A press on a text block belongs to its own editor; the browser must keep
     // owning that caret so a double click can select the word. A press in the
     // blank space between blocks needs the editable ancestor to place a native

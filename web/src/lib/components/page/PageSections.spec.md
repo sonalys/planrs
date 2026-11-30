@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -97,6 +97,9 @@ the editor-side section nodes. Design: DR-0013.
   collapse to the widget's first entry while the gesture moves.
 - **FR-SECTION-020** A checklist view's unlink control shall be a chain icon in
   the page gutter, outside the checklist content and its row grips.
+- **FR-SECTION-021** When a writer presses inside an opaque widget, the system
+  shall leave the widget frame non-editable and shall not move focus or the
+  caret to the page editor.
 
 ### Withdrawn requirements
 
@@ -163,3 +166,6 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the unlink control is a chain icon with no label text, and
   checks its right edge stays outside the block content.
+- `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
+  table widget and asserts the page selection bridge stays non-editable and the
+  page editor is not focused.
