@@ -159,7 +159,7 @@
   }: Props = $props()
 
   const settingsUsers = $derived(
-    [...managedUsers].sort((left, right) => {
+    managedUsers.toSorted((left, right) => {
       const leftSelf = left.id === session?.user_id
       const rightSelf = right.id === session?.user_id
       if (leftSelf !== rightSelf) return leftSelf ? -1 : 1

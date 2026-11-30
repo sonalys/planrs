@@ -199,7 +199,7 @@ function modeKey(mode: SubscriptionMode): string {
     case 'document':
       return 'document'
     case 'sections':
-      return `sections:${[...mode.sections].sort().join(',')}`
+      return `sections:${mode.sections.toSorted().join(',')}`
   }
 }
 

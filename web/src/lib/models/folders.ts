@@ -340,7 +340,7 @@ export function topLevelFolderIds(ids: string[]): string[] {
 
 /** Sort dotted folder paths deepest-first so deletions can walk children. */
 export function sortPathsDescending(ids: string[]): string[] {
-  return [...ids].sort((left, right) => {
+  return ids.toSorted((left, right) => {
     const a = left.split('.').map(Number)
     const b = right.split('.').map(Number)
     const length = Math.max(a.length, b.length)
