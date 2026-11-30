@@ -17,6 +17,7 @@
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
+    PAGE_CUT_EVENT,
     serializeChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
@@ -71,6 +72,14 @@
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
+    /**
+     * A cut removed whole entries and trimmed other labels. The page applies
+     * both as one step so one undo restores the cut.
+     */
+    onCutSelection?: (
+      removed: ChecklistItemState[],
+      trimmed: Array<{ item: ChecklistItemState; html: string }>,
+    ) => void
     onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
     onDraftEnter: (html: string) => 'clear' | undefined
     onDraftLabel: (html: string, key: string) => void
@@ -128,6 +137,7 @@
     onSaveLabel,
     onEdit,
     onRemove,
+    onCutSelection,
     onEnterItem,
     onDraftEnter,
     onDraftLabel,
@@ -794,11 +804,47 @@
     if (!writeChecklistClipboard(event, parts)) return
     event.preventDefault()
     event.stopPropagation()
-    for (const part of writable) {
-      if (part.item && part.full) onRemove(part.item)
-      else part.handle.deleteRange(part.range)
-    }
+    removeCutParts(writable)
     deactivateSelectionBridge(true)
+  }
+
+  function removeCutParts(parts: SelectedLabelPart[]): void {
+    // A cut inside one label is an ordinary text edit in that label's editor.
+    const only = parts.length === 1 ? parts[0] : undefined
+    if (!onCutSelection || (only && !only.full)) {
+      for (const part of parts) {
+        if (part.item && part.full) onRemove(part.item)
+        else part.handle.deleteRange(part.range)
+      }
+      return
+    }
+    const removed: ChecklistItemState[] = []
+    const trimmed: Array<{ item: ChecklistItemState; html: string }> = []
+    for (const part of parts) {
+      if (part.item && part.full) {
+        removed.push(part.item)
+      } else if (part.handle.deleteRange(part.range) && part.item) {
+        // Removing an entry re-renders the rows after it from their stored
+        // labels, so the trimmed text has to be saved with the cut.
+        trimmed.push({
+          item: part.item,
+          html: part.handle.isEmpty() ? '' : part.handle.html(),
+        })
+      }
+    }
+    onCutSelection(removed, trimmed)
+  }
+
+  /** The page cuts a selection that reaches beyond this checklist. */
+  function handlePageCut(event: Event): void {
+    const range = (event as CustomEvent<{ range?: Range }>).detail?.range
+    if (!range) return
+    removeCutParts(
+      selectedLabelParts(range).filter(
+        (part) =>
+          part.writable && (part.full || !part.item?.labelIsReference),
+      ),
+    )
   }
 
   function eventElement(event: Event): Element | null {
@@ -895,6 +941,9 @@
 
   function activateSelectionBridge(event: PointerEvent | MouseEvent): void {
     if (event.button > 0 || !selectionBridgeAvailable) return
+    // A touch that goes down may become a scroll, which must leave the
+    // selection alone; a tap still arrives as the browser's mousedown.
+    if ('pointerType' in event && event.pointerType === 'touch') return
     const sourceEditor = eventElement(event)?.closest('.rich-text-content')
     if (!sourceEditor) return
     const start = caretRangeAtPoint(event.clientX, event.clientY)
@@ -914,6 +963,8 @@
    */
   function extendChecklistSelection(event: PointerEvent): void {
     if (!bridgeAnchor) return
+    // Moving a finger scrolls; touch selections grow by their native handles.
+    if (event.pointerType === 'touch') return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
     const focus = caretRangeAtPoint(event.clientX, event.clientY)
     if (!focus) return
@@ -976,6 +1027,13 @@
     const handler = (event: KeyboardEvent) => handleChecklistKeydown(event)
     element.addEventListener('keydown', handler, true)
     return () => element.removeEventListener('keydown', handler, true)
+  })
+
+  $effect(() => {
+    const element = checklistElement
+    if (!element) return
+    element.addEventListener(PAGE_CUT_EVENT, handlePageCut)
+    return () => element.removeEventListener(PAGE_CUT_EVENT, handlePageCut)
   })
 
   $effect(() => {

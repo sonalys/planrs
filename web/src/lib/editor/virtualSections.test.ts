@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   type FlowSectionInput,
   FlowSectionNode,
+  deleteTextAcrossSections,
   flowDocumentJSON,
   replaceAcrossSections,
   SectionWidgetNode,
@@ -339,6 +340,91 @@ describe('replaceAcrossSections', () => {
     ).toBeNull()
     expect(
       replaceAcrossSections(transaction, 0, doc.content.size),
+    ).toBeNull()
+    expect(transaction.docChanged).toBe(false)
+  })
+})
+
+describe('deleteTextAcrossSections', () => {
+  const sections: FlowSectionInput[] = [
+    { id: 'a', type: 'text', value: '<p>Alpha one two</p>' },
+    { id: 'w', type: 'widget', widget: 'table' },
+    { id: 'h', type: 'heading', value: 'Heading here', level: 2 },
+    { id: 'v', type: 'widget', widget: 'view' },
+    { id: 'b', type: 'text', value: '<p>Beta five</p><p>six seven</p>' },
+  ]
+  const doc = documentFrom(sections)
+
+  function at(needle: string, after = false): number {
+    let found = -1
+    doc.descendants((node, position) => {
+      if (found >= 0 || !node.isText) return
+      const index = (node.text ?? '').indexOf(needle)
+      if (index >= 0) found = position + index + (after ? needle.length : 0)
+    })
+    if (found < 0) throw new Error(`missing ${needle}`)
+    return found
+  }
+
+  function values(node: ProseMirrorNode): string[] {
+    return serializeFlowSections(node).map(
+      (section) => `${section.id}:${section.type}:${section.value}`,
+    )
+  }
+
+  function guard(): Plugin | undefined {
+    return (
+      FlowSectionNode.config
+        .addProseMirrorPlugins as unknown as (this: unknown) => Plugin[]
+    )
+      .call({ options: { context: {} } })
+      .find((entry) => entry.spec.filterTransaction)
+  }
+
+  // FR-SECTION-030, FR-SECTION-032
+  it('trims the end sections, reports covered text, and keeps widgets', () => {
+    const state = EditorState.create({ schema, doc })
+    const from = at('two')
+    const transaction = state.tr
+    const result = deleteTextAcrossSections(transaction, from, at('six', true))
+    expect(result).toEqual({ covered: ['h'] })
+    expect(values(transaction.doc)).toEqual([
+      'a:text:<p>Alpha one </p>',
+      'w:widget:',
+      'h:heading:Heading here',
+      'v:widget:',
+      'b:text:<p> seven</p>',
+    ])
+    expect(transaction.selection.empty).toBe(true)
+    expect(transaction.selection.from).toBe(from)
+    expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
+  })
+
+  // FR-SECTION-030
+  it('trims only page text when the range starts at a widget edge', () => {
+    const state = EditorState.create({ schema, doc })
+    const table = sectionRange(doc, 'w')
+    const transaction = state.tr
+    const result = deleteTextAcrossSections(
+      transaction,
+      table?.to ?? 0,
+      at('Heading', true),
+    )
+    expect(result).toEqual({ covered: [] })
+    expect(values(transaction.doc)[2]).toBe('h:heading: here')
+  })
+
+  // FR-SECTION-032
+  it('declines a range that holds no page text', () => {
+    const state = EditorState.create({ schema, doc })
+    const table = sectionRange(doc, 'w')
+    const transaction = state.tr
+    expect(
+      deleteTextAcrossSections(
+        transaction,
+        table?.from ?? 0,
+        table?.to ?? 0,
+      ),
     ).toBeNull()
     expect(transaction.docChanged).toBe(false)
   })

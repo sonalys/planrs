@@ -26,6 +26,11 @@
     onRemoveCoveredSections?: ComponentProps<
       typeof PageSections
     >['removeCoveredSections']
+    onCutChecklistSelection?: (
+      removed: ChecklistItemState[],
+      trimmed: Array<{ item: ChecklistItemState; html: string }>,
+    ) => void
+    onRegisterPageCutUndo?: (undo: () => void) => void
     onActivateTable?: (sectionId: string) => void
     onRemoveBlockEnd?: (sectionId: string) => void
     onAddSectionAfter?: (sectionId: string) => void
@@ -59,6 +64,8 @@
     onDiscardViewDraft,
     onRemoveEmptyTextSection,
     onRemoveCoveredSections,
+    onCutChecklistSelection,
+    onRegisterPageCutUndo,
     onActivateTable,
     onRemoveBlockEnd,
     onAddSectionAfter,
@@ -211,6 +218,9 @@
     pageSectionLabel: (section) =>
       typeof section === 'string' ? section : section.id,
     removeChecklistItem: async () => {},
+    cutChecklistSelection: (removed, trimmed) =>
+      onCutChecklistSelection?.(removed, trimmed),
+    registerPageCutUndo: (undo) => onRegisterPageCutUndo?.(undo),
     saveChecklistLabel: async () => {},
     saveHeadingSection: () => {},
     saveSection: () => {},
