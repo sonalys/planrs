@@ -305,6 +305,7 @@
     tableCellIsColumnBinding,
     tableCellValueForColumn,
     tableColumnNameConflict,
+    tableColumnPathHolder,
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
@@ -6459,7 +6460,16 @@
       return
     }
     const current = propertyEntry(tableCellEditorValue(target, column))
-    if (current.type === 'boolean') {
+    const targetCell = tableCellConfig(target, column)
+    // FR-TABLE-030: a stored value the column cannot read stays until the
+    // writer replaces it on purpose, so do not flip it from a key press.
+    const unreadable =
+      targetCell !== null &&
+      targetCell !== undefined &&
+      tableCellIsColumnBinding(targetCell, target, column) &&
+      tableCellValueForColumn(tableCellValue(target, column), column.type)
+        .mismatch
+    if (current.type === 'boolean' && !unreadable) {
       // A checkbox has no draft to type, so activating the cell flips it
       // instead of opening a second checkbox on top of the first. A row that
       // was only just created keeps its default; the press that created it
@@ -6559,6 +6569,25 @@
       event.metaKey
     ) {
       return
+    }
+    // An editor can hold several controls (list items, dictionary entries, a
+    // date picker, the link action). Tab walks those first and moves to the
+    // next cell only from the editor's edge.
+    const editor = event.currentTarget
+    if (editor instanceof HTMLElement) {
+      const stops = [
+        ...editor.querySelectorAll<HTMLElement>(
+          'input, select, textarea, button, [contenteditable="true"], [tabindex]',
+        ),
+      ].filter(
+        (element) =>
+          element.tabIndex >= 0 &&
+          !(element as HTMLInputElement).disabled &&
+          element.getClientRects().length > 0,
+      )
+      const edge = event.shiftKey ? stops[0] : stops.at(-1)
+      const active = document.activeElement
+      if (edge && active !== edge && editor.contains(active)) return
     }
     const sectionId = tableCellEdit?.sectionId ?? tableSection?.id
     const next = tabAdjacentTableCell(
@@ -7567,6 +7596,16 @@
       existing?.name === name
         ? null
         : tableColumnNameConflict(tableConfig.columns, name, editor.columnId)
+    // A renamed column keeps reading the property it was created with, so a
+    // new column must not claim that property either.
+    const holder =
+      conflict || existing?.name === name
+        ? null
+        : tableColumnPathHolder(tableConfig, name, editor.columnId)
+    if (holder) {
+      editor.error = `"${name}" would show the same value as the "${holder.name}" column. Choose another name.`
+      return
+    }
     if (conflict) {
       editor.error =
         conflict.name.toLowerCase() === name.toLowerCase()

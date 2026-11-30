@@ -446,6 +446,30 @@ export function tableColumnNameConflict(
 }
 
 /**
+ * The column whose cells already read the property a column called `name`
+ * would use. A renamed column keeps the property it was created with, so its
+ * current name alone does not show the clash.
+ */
+export function tableColumnPathHolder(
+  config: TableSectionConfig,
+  name: string,
+  exceptId: ColumnId | null = null,
+): TableColumnConfig | null {
+  const path = tableColumnPropertyPath({ id: '' as ColumnId, name, type: '' })
+  if (path === null) return null
+  return (
+    config.columns.find(
+      (column) =>
+        column.id !== exceptId &&
+        config.rows.some((row) => {
+          const cell = config.cells[tableCellKey(row.$ref, column.id)]
+          return cell?.$ref === row.$ref && cell.path === path
+        }),
+    ) ?? null
+  )
+}
+
+/**
  * Whether a cell is the column's own link to the row page, as created with the
  * row or the column. A cell linked by hand can point at any property of any
  * page; its stored type is that property's business, not the column's.

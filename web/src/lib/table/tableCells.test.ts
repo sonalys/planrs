@@ -27,6 +27,7 @@ import {
   tableCellIsColumnBinding,
   tableCellValueForColumn,
   tableColumnNameConflict,
+  tableColumnPathHolder,
   tableRowStoredTitle,
   tabAdjacentTableCell,
 } from './tableCells'
@@ -792,6 +793,23 @@ describe('tabAdjacentTableCell', () => {
     expect(tabAdjacentTableCell(config, bottom, second, 1)).toBeNull()
     expect(tabAdjacentTableCell(config, top, first, -1)).toBeNull()
     expect(tabAdjacentTableCell(config, newDocumentId(), first, 1)).toBeNull()
+  })
+})
+
+describe('tableColumnPathHolder', () => {
+  // FR-TABLE-021
+  it('finds a renamed column that still reads the property a new name would use', () => {
+    const renamed = { id: newColumnId(), name: 'State', type: 'string' }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [renamed],
+      rows: [{ $ref: row }],
+      cells: { [tableCellKey(row, renamed.id)]: { $ref: row, path: 'Status' } },
+    }
+
+    expect(tableColumnPathHolder(config, 'Status')).toBe(renamed)
+    expect(tableColumnPathHolder(config, 'Status', renamed.id)).toBeNull()
+    expect(tableColumnPathHolder(config, 'Owner')).toBeNull()
   })
 })
 

@@ -438,6 +438,7 @@ export const SectionWidgetNode = Node.create<SectionChromeOptions>({
           dropzoneHost?.destroy()
           widgetHost?.destroy()
           draftHost?.destroy()
+          caretHost?.destroy()
         },
       }
     }
