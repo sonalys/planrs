@@ -248,6 +248,21 @@ members or public links.
 - **FR-SYNC-008** Concurrent text and heading edits shall merge as operations
   within the page's `page-body` fragment; a burst of keystrokes shall be
   persisted as merged updates rather than as a whole-block replacement.
+- **FR-SYNC-009** The server shall create or clone a document under a UUIDv7
+  id supplied by the client, shall return the existing document when the same
+  caller repeats the request, and shall refuse an id that names a document the
+  caller does not own (for a creation) or cannot read (for a clone).
+- **FR-SYNC-010** While offline, creating a document, or cloning one whose
+  state is cached, shall produce a document that is usable at once on that
+  device.
+- **FR-SYNC-011** When the connection returns, the client shall replay queued
+  creations in the order they were made, before queued property patches and
+  content updates, and shall then send the content written to each document
+  meanwhile.
+- **FR-SYNC-012** When the server refuses a queued creation, the client shall
+  remove that document's local copy and tell the user.
+- **FR-SYNC-013** A document that is queued for creation shall not be
+  subscribed on the server, and its sockets shall serve the local copy.
 
 ## API and deployment
 
@@ -288,6 +303,7 @@ evidence is concentrated in these suites:
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
+| Offline document creation (`FR-SYNC-009`–`013`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` in [`src/controller/router.rs`](../../src/controller/router.rs); the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

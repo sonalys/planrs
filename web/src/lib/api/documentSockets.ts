@@ -1,4 +1,5 @@
 import type { DocumentId } from '@/lib/models/ids'
+import { readPendingUpdates } from './offline'
 import { DocumentSocket } from './socket'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { WasmCrdtDocument } from './wasm'
@@ -64,4 +65,25 @@ export async function withPageSocket(
   barrierSection = 'properties',
 ): Promise<void> {
   await withDocumentSocket(id, action, barrierSection)
+}
+
+/**
+ * Send what was written to a document while the server did not know it. A
+ * document's pending updates are replayed by a stream socket when it receives
+ * the server state; nothing else may have one open for this document.
+ */
+export async function syncPendingUpdates(id: DocumentId): Promise<void> {
+  if ((await readPendingUpdates(id)).length === 0) return
+  const socket = new DocumentSocket(id, { kind: 'stream' }, {})
+  socket.connect()
+  try {
+    await socket.waitForInitial(15_000)
+    if (!await socket.replayPendingWhenSubscribed()) return
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if ((await readPendingUpdates(id)).length === 0) return
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  } finally {
+    socket.close()
+  }
 }

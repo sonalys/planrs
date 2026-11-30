@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId } from '@/lib/models/ids'
-import { DocumentSocket, subscribeConnectionStatus } from './socket'
+import {
+  DocumentSocket,
+  documentSynced,
+  subscribeConnectionStatus,
+} from './socket'
 import { referenceSection, type PageReference } from '@/lib/models/references'
 import {
+  cacheDocumentInitial,
   cacheLocalUpdate,
   newUpdateKey,
+  queueDocumentMutation,
+  removeDocumentMutation,
   readPendingUpdates,
   snapshotFromState,
 } from './offline'
@@ -485,6 +492,38 @@ describe('document sockets', () => {
         update: 'BQYH',
       })
     })
+  })
+
+  // FR-SYNC-013
+  it('serves a document that is queued for creation locally and subscribes once it is synced', async () => {
+    const known = documentId('0190a000-0000-7000-8000-000000000220')
+    const local = documentId('0190a000-0000-7000-8000-000000000221')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    await cacheDocumentInitial(local, rename.initial)
+    queueDocumentMutation({ kind: 'create', id: local, properties: {} })
+    const initial = vi.fn()
+
+    open(new DocumentSocket(known, { kind: 'stream' }, {}))
+    const socket = open(
+      new DocumentSocket(local, { kind: 'stream' }, { onInitial: initial }),
+    )
+    const transport = await openedSocket()
+    const subscribedIds = async () =>
+      (await subscriptions(transport)).map((message) => message.document_id)
+
+    await vi.waitFor(() => expect(initial).toHaveBeenCalled())
+    expect(await subscribedIds()).toEqual([known])
+    // Written while the server does not know the document: kept, not sent.
+    socket.sendUpdate(rename.update)
+    await vi.waitFor(async () =>
+      expect(await readPendingUpdates(local)).toHaveLength(1),
+    )
+    expect(transport.binaryFrames()).toHaveLength(0)
+
+    removeDocumentMutation(local)
+    documentSynced(local)
+
+    expect(await subscribedIds()).toEqual([known, local])
   })
 
   it('replays a pending offline update when write access is still present', async () => {

@@ -780,6 +780,69 @@ export async function pruneSyncedOfflineDocuments(
   return removed
 }
 
+/**
+ * A document created or cloned on this device that the server has not been
+ * told about yet (DR-0022). The id was chosen here and is the one the server
+ * will use, so everything written against it meanwhile stays valid.
+ */
+export interface DocumentMutation {
+  kind: 'create' | 'clone'
+  id: DocumentId
+  /** The document a clone copies. */
+  sourceId?: DocumentId
+  properties: Record<string, unknown>
+  queuedAt: number
+}
+
+const DOCUMENT_MUTATIONS_KEY = 'documentMutations'
+let unsyncedDocuments: Set<string> | null = null
+
+function unsyncedDocumentSet(): Set<string> {
+  unsyncedDocuments ??= new Set(
+    readJsonArray<DocumentMutation>(DOCUMENT_MUTATIONS_KEY).map(
+      (entry) => entry.id,
+    ),
+  )
+  return unsyncedDocuments
+}
+
+/** Queued in creation order, so a parent is always replayed before a child. */
+export function queueDocumentMutation(
+  mutation: Omit<DocumentMutation, 'queuedAt'>,
+): void {
+  const queued = readJsonArray<DocumentMutation>(DOCUMENT_MUTATIONS_KEY)
+  if (queued.some((entry) => entry.id === mutation.id)) return
+  queued.push({ ...mutation, queuedAt: Date.now() })
+  cacheJson(DOCUMENT_MUTATIONS_KEY, queued)
+  unsyncedDocumentSet().add(mutation.id)
+}
+
+export function readDocumentMutations(): DocumentMutation[] {
+  return readJsonArray<DocumentMutation>(DOCUMENT_MUTATIONS_KEY)
+}
+
+export function removeDocumentMutation(id: string): void {
+  cacheJson(
+    DOCUMENT_MUTATIONS_KEY,
+    readDocumentMutations().filter((entry) => entry.id !== id),
+  )
+  unsyncedDocumentSet().delete(id)
+}
+
+/** Whether the server does not know this document yet. */
+export function isUnsyncedDocument(id: string): boolean {
+  return unsyncedDocumentSet().has(id)
+}
+
+export function unsyncedDocumentIds(): string[] {
+  return [...unsyncedDocumentSet()]
+}
+
+/** For tests and for a workspace reset: forget the in-memory view. */
+export function resetUnsyncedDocuments(): void {
+  unsyncedDocuments = null
+}
+
 export function queuePropertyPatch(
   id: DocumentId,
   properties: Record<string, unknown>,

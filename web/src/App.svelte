@@ -27,7 +27,9 @@
     readOfflineDocumentLimit,
     readOfflineDocumentUsage,
     readOfflinePagePolicies,
+    forgetDocument,
     readPropertyPatches,
+    unsyncedDocumentIds,
     readRecentOfflineDocuments,
     removePropertyPatch,
     resetWorkspaceCaches,
@@ -325,6 +327,7 @@
   import { activeSelectionReport } from './lib/collab/textSelectionState'
   import {
     readPageState,
+    syncPendingUpdates,
     withDocumentSocket,
     withPageSocket,
     writeTemplatePageBlocks,
@@ -652,6 +655,20 @@
     onMutationRejected: (error) => {
       showError(`Access change rejected: ${errorText(error)}`)
       void refreshAccessRelations(true)
+    },
+    // DR-0022: a document made offline is now on the server. Send what was
+    // written to it meanwhile, whether or not it is on screen.
+    onDocumentSynced: (id) => {
+      void syncPendingUpdates(id).catch(() => undefined)
+    },
+    onDocumentRejected: (id, error) => {
+      // The server will never hold this document, so its local copy and the
+      // edits queued for it cannot be kept.
+      documents = documents.filter((document) => document.id !== id)
+      void forgetDocument(id)
+      showError(
+        `Something created offline could not be saved to the server and was removed: ${errorText(error)}`,
+      )
     },
   })
 
@@ -5741,7 +5758,6 @@
     entries: ChecklistClipboardEntry[],
   ): void {
     if (!requirePageWrite()) return
-    if (!requireOnline('Pasting checklist items')) return
     if (!isTemplatePage) return
     const pageId = selectedId
     const work = (async () => {
@@ -5886,7 +5902,6 @@
       showWarning('You have read-only access to this checklist.')
       return
     }
-    if (!requireOnline('Pasting checklist items')) return
     if (!isTemplatePage) return
     const pageId = selectedId
     const sourceId = checklistSourceId
@@ -5946,7 +5961,6 @@
       undone = true
       void work.then(async (created) => {
         if (!sameChecklist() || !requirePageWrite() || !checklistSourceCanWrite()) return
-        if (!requireOnline('Undoing a checklist paste')) return
         const blockNow = blockSectionId
           ? blockChecklistForSection(blockSectionId)
           : null
@@ -6032,7 +6046,6 @@
       showWarning('You have read-only access to this checklist.')
       return
     }
-    if (!requireOnline('Adding a checklist item')) return
     if (!isTemplatePage) return
     if (checklistDraft) {
       void tick().then(() =>
@@ -7492,7 +7505,6 @@
     rowRef: LocalRowId,
   ): Promise<DocumentId | null> {
     if (!requirePageWrite()) return null
-    if (!requireOnline('Creating a row page')) return null
     try {
       const { id, properties } = await createTableRowDocument(
         selectedId ?? undefined,
@@ -8332,7 +8344,6 @@
       showWarning('You have read-only access to this checklist.')
       return
     }
-    if (!requireOnline('Removing a checklist item')) return
     const current = checklistListFor(sectionId)
     const removedAt = current.findIndex(
       (annotation) => annotation.$ref === item.targetId,
@@ -8600,7 +8611,6 @@
       showWarning('You have read-only access to this checklist.')
       return
     }
-    if (!requireOnline('Indenting a checklist item')) return
     const current = checklistListFor(sectionId)
     const index =
       current[item.index]?.$ref === item.targetId
@@ -8829,6 +8839,9 @@
 
   async function flushQueuedProperties(): Promise<boolean> {
     if (flushingProperties || !networkOnline) return false
+    // DR-0022: documents made offline go first; property patches and content
+    // updates may be addressed to them.
+    await workspace.flushDocumentMutations()
     const patches = readPropertyPatches()
     if (patches.length === 0) return false
     flushingProperties = true
@@ -13970,6 +13983,8 @@
       }
       if (indexId) keepDocumentIds.add(indexId)
       if (selectedId) keepDocumentIds.add(selectedId)
+      // Not on the server yet, so absent from its list; they are not stale.
+      for (const id of unsyncedDocumentIds()) keepDocumentIds.add(id)
       const folderKeys = new Set(collectFolderKeys(indexTree.nodes))
       await pruneWorkspaceCaches({ keepDocumentIds, folderKeys })
       refreshLocalWorkspaceState(keepDocumentIds, folderKeys)

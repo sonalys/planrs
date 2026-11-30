@@ -1653,6 +1653,7 @@ async fn validate_document_placement(
 }
 
 #[tracing::instrument(name = "workspace.create_document", skip_all)]
+#[cfg(test)]
 async fn create_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -1722,7 +1723,7 @@ async fn create_document_with_id_service(
     let document = state
         .dependencies
         .document_repository
-        .create_document_with_id(requested_id.unwrap_or_else(DocumentId::new), &properties)
+        .create_document_with_id(requested_id.unwrap_or_default(), &properties)
         .await
         .map_err(service_backend)?;
     // Record ownership for authenticated creators. Ownership is a relation
@@ -1774,6 +1775,7 @@ async fn create_document_with_id_service(
 /// cloning user does not become an owner, so a readable document cannot be
 /// used to mint an owned copy.
 #[tracing::instrument(name = "workspace.clone_document", skip_all)]
+#[cfg(test)]
 async fn clone_document_service(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -1833,11 +1835,7 @@ async fn clone_document_with_id_service(
     let clone = state
         .dependencies
         .document_repository
-        .clone_document_with_id(
-            source_id,
-            requested_id.unwrap_or_else(DocumentId::new),
-            &properties,
-        )
+        .clone_document_with_id(source_id, requested_id.unwrap_or_default(), &properties)
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
