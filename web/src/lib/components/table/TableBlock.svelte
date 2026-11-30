@@ -102,6 +102,7 @@
 <div
   class="data-table-wrap"
   class:resizing={resize.active !== null}
+  use:resize.requests
   onkeydowncapture={(event) =>
       resize.key(event, (columnId) => columnNames[columnId] ?? 'Column')}
 >

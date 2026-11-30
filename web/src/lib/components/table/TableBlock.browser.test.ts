@@ -2,6 +2,7 @@ import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import TableBlockHarness from '@/test/TableBlockHarness.svelte'
 import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
@@ -187,6 +188,33 @@ describe('TableBlock column widths', () => {
       localStorage.getItem('planrs:offline:tableColumnWidths:table-a') ?? '{}',
     ) as Record<string, number>
     expect(Object.keys(stored)).toHaveLength(2)
+  })
+
+  // FR-TABLE-043, FR-TABLE-056
+  it('forgets one width, then all of them, when a control in the block asks', async () => {
+    renderTable(host, wideConfig(3), 'table-a')
+    await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
+    dragEdge(resizer(host, 'Column 1'), 60)
+    await waitFor(() => expect(localStorage.length).toBe(1))
+    const headers = [...host.querySelectorAll<HTMLElement>('thead th')]
+    const stored = () =>
+      Object.keys(
+        JSON.parse(
+          localStorage.getItem('planrs:offline:tableColumnWidths:table-a') ??
+            '{}',
+        ) as Record<string, number>,
+      )
+
+    requestColumnWidthReset(
+      headers[1] as HTMLElement,
+      headers[1]?.dataset.columnId ?? '',
+    )
+    await waitFor(() => expect(stored()).toHaveLength(2))
+    expect(stored()).not.toContain(headers[1]?.dataset.columnId)
+
+    requestColumnWidthReset(headers[0] as HTMLElement, null)
+    await waitFor(() => expect(localStorage.length).toBe(0))
+    expect(host.querySelector('table')).not.toHaveClass('fixed-columns')
   })
 
   // FR-TABLE-048

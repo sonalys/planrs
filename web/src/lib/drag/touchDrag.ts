@@ -117,7 +117,8 @@ function nearestDropProxy(x: number, y: number): Element | null {
  * Give HTML5 drag handlers a touch path. Dedicated drag handles opt in with
  * `data-touch-drag="immediate"`; other draggable rows start after a long press
  * so a normal swipe still scrolls the page. Every non-mouse pointer gets the
- * long-press gesture; a mouse keeps the browser's native drag.
+ * long-press gesture; a mouse keeps the browser's native drag, except on a
+ * source that opts into `data-mouse-drag-fallback`.
  */
 export function installTouchDrag(): () => void {
   let candidate: DragCandidate | null = null
@@ -271,8 +272,9 @@ export function installTouchDrag(): () => void {
       )
       if (!handle) return
       // Native HTML5 drag is unreliable for a handle positioned in a table's
-      // scroll gutter. Take over the mouse gesture and emit the same drag
-      // events the native path would.
+      // scroll gutter, and does not start from a button in every browser, as
+      // a table column header is. Take over the mouse gesture and emit the
+      // same drag events the native path would.
       event.preventDefault()
       candidate = {
         handle,

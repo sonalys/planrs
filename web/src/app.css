@@ -4939,85 +4939,6 @@ tr.property-editing td {
   position: relative;
 }
 
-.table-column-drag {
-  position: absolute;
-  top: 50%;
-  left: 2px;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  cursor: grab;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.data-table thead th:hover .table-column-drag,
-.table-column-drag:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.table-column-drag:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.table-column-drag:active {
-  cursor: grabbing;
-}
-
-.table-column-drag:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.table-column-drag+.table-column-button {
-  padding-left: 22px;
-}
-
-.table-column-handle {
-  position: absolute;
-  top: 50%;
-  right: -10px;
-  z-index: 4;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: var(--page);
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0;
-  pointer-events: none;
-  cursor: pointer;
-  transform: translateY(-50%);
-  transition: opacity 0.12s ease;
-}
-
-.data-table thead th:hover .table-column-handle,
-.data-table thead th:focus-within .table-column-handle {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.table-column-handle:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
 .table-column-button {
   display: flex;
   flex-direction: column;
@@ -5038,6 +4959,11 @@ tr.property-editing td {
   color: var(--text);
 }
 
+.table-column-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .table-column-name {
   font-weight: 600;
 }
@@ -5048,6 +4974,85 @@ tr.property-editing td {
   font-weight: 400;
   letter-spacing: 0.03em;
   text-transform: uppercase;
+}
+
+/* The type line of a writer's header ends in the mark of the column's menu
+   (FR-TABLE-049). It is always shown, so the menu can be found without a
+   pointer to hover with, and it fits a column at its narrowest. */
+.table-column-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.table-column-meta-row .table-column-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-column-more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.table-column-button:hover .table-column-more,
+.table-column-button[aria-expanded="true"] .table-column-more {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-column-button[aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.table-column-menu .hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.table-column-menu button:focus-visible {
+  outline: none;
+  background: var(--hover);
+}
+
+.table-column-menu button.danger:focus-visible {
+  background: var(--bad-bg);
+}
+
+.table-column-menu:focus {
+  outline: none;
+}
+
+/* The highlight above is a background, which forced colors drop. */
+@media (forced-colors: active) {
+  .table-column-menu button:focus-visible {
+    outline: 2px solid;
+    outline-offset: -2px;
+  }
+}
+
+/* A header that is not a control does not look like one. */
+div.table-column-button {
+  cursor: default;
+}
+
+div.table-column-button:hover {
+  background: transparent;
 }
 
 .table-cell {
@@ -5318,7 +5323,6 @@ tr.property-editing td {
   outline-offset: 1px;
 }
 
-.table-column-drag,
 .table-row-drag {
   touch-action: none;
 }
@@ -5336,15 +5340,9 @@ tr.property-editing td {
   }
 
   .check-drag,
-  .table-column-drag,
   .table-row-drag,
   .table-row-drag-outside {
     display: none;
-  }
-
-  /* The hidden column grip no longer needs its reserved header inset. */
-  .table-column-drag+.table-column-button {
-    padding-left: 0;
   }
 }
 

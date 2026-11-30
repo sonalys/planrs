@@ -6,8 +6,9 @@ Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: dragging and reordering rows in a local table block, focusing a cell
 and editing it inline, the editor surface that gives a narrow cell room to be
-edited, column widths remembered on the device, and preserving reference
-targets in table cells and linked table views.
+edited, column widths remembered on the device, the column header and its
+menu of column actions, and preserving reference targets in table cells and
+linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
@@ -15,7 +16,9 @@ column handlers in `App.svelte`. `cellEditorSurface.ts` sizes and places the
 open cell editor, and `cellEditSaves.svelte.ts` orders the saves made from it.
 `ColumnResizer.svelte`, `columnResize.svelte.ts`, and
 `columnWidths.ts` resize columns and remember their widths, for local tables
-and, through `ViewTableBlock.svelte`, for linked table views. `virtualSections.ts` mounts the
+and, through `ViewTableBlock.svelte`, for linked table views.
+`TableColumnMenu.svelte` is the menu a column header opens; the header itself
+is the `tableHeaderSnippet` in `App.svelte`. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -191,8 +194,9 @@ reader can arrange a table they cannot edit.
   position.
 - **FR-TABLE-025** When a writer saves the column dialog, the system shall move
   focus to that column's header control.
-- **FR-TABLE-031** The row and column reorder grips shall not be Tab stops;
-  keyboard reordering stays available from a focused cell (FR-TABLE-024).
+- **FR-TABLE-031** The row reorder grip shall not be a Tab stop; keyboard
+  reordering stays available from a focused cell (FR-TABLE-024). A column has
+  no reorder grip (FR-TABLE-054).
 - **FR-TABLE-032** While a linked cell is being edited, its `Change linked
   property` control shall be a Tab stop after the cell's own fields; it shall
   not be shown or focusable while the cell is not being edited.
@@ -200,6 +204,38 @@ reader can arrange a table they cannot edit.
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
   inside the block.
+
+### Column header and menu
+
+- **FR-TABLE-049** When a writer activates a column header, the system shall
+  open a menu of that column's actions: edit its name and type, insert a
+  column to its left or to its right, move it left or right, reset its width
+  while it has one, reset all widths while any column has one, and delete it.
+- **FR-TABLE-050** When the menu opens, the system shall move focus into it:
+  to its first action when it was opened from the keyboard, and to the menu
+  itself otherwise; the Up and Down arrows shall move through the actions and
+  wrap at the ends, and Home and End shall move to the first and the last.
+- **FR-TABLE-051** When a writer chooses an action from the menu, the system
+  shall close the menu and perform the action; moving a column past the
+  table's first or last position shall not be offered.
+- **FR-TABLE-052** When a writer presses Escape in the menu or activates the
+  header again, the system shall close it and return focus to the column
+  header; pressing Tab, pressing outside the menu, starting to drag a column,
+  or the column being removed by someone else shall close it as well.
+- **FR-TABLE-057** When a writer cancels the column dialog, the system shall
+  return focus to the control it was opened from; when a writer confirms
+  deleting a column, the system shall move focus to the header of the column
+  that takes its place.
+- **FR-TABLE-053** When a writer presses a column header and drags it, or on
+  touch holds it and then drags, the system shall move the column to where it
+  is dropped and shall not open the menu.
+- **FR-TABLE-054** A column header shall show no reorder grip and no control
+  on its border for inserting a column; its right edge shall only resize the
+  column.
+- **FR-TABLE-055** A reader's column header shall offer no menu.
+- **FR-TABLE-056** When a writer chooses to reset all widths from a column
+  menu, the system shall forget every remembered width of that table block,
+  so the table sizes its own columns again.
 
 ### Column widths
 
@@ -240,8 +276,7 @@ reader can arrange a table they cannot edit.
 
 ## Out of scope
 
-- Reordering columns by dragging a header, and the column type list, which
-  belongs to `FR-PROP`.
+- The column type list, which belongs to `FR-PROP`.
 - The rules that decide whether a value is valid for a type and the wording of
   the reason, which belong to `FR-PROP`; this spec only covers how a cell
   reacts. Rewriting every stored value of a column when its type changes;
@@ -380,6 +415,34 @@ reader can arrange a table they cannot edit.
 - `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
   120px cell and asserts each value stays on one line and the cell stays a few
   lines tall; the live app shows the demo table's dictionary column.
+- `FR-TABLE-049`–`FR-TABLE-052` — `TableColumnMenu.test.ts` covers the listed
+  actions, the width actions appearing only while there is a width, focus on
+  the first action for a keyboard open and on the menu for a pointer open, the
+  arrow, Home, and End keys, each action being reported, the move actions
+  being unavailable at the table's ends, and Escape, Tab, an outside press,
+  and focus moving elsewhere asking to close. Closing the menu before an
+  action runs, a second press on the header, and a drag closing it are wired
+  in `App.svelte` (`runTableColumnMenuAction`, `toggleTableColumnMenu`,
+  `beginTableColumnDrag`) and verified in the running app, which opens the
+  menu with the mouse and the keyboard and runs every action in Chromium and
+  Firefox.
+- `FR-TABLE-057` — verified in the running app: Escape in the column dialog
+  opened from the menu focuses the header, and a confirmed delete focuses the
+  neighboring header.
+- `FR-TABLE-053` — verified in the running app: a header is dragged onto
+  another with the mouse in Chromium and Firefox and held then dragged on
+  touch, and the column moves without the menu opening; `touchDrag.test.ts`
+  and `touchDrag.browser.test.ts` cover the drag paths the header uses
+  (`FR-DRAG-001`, `FR-DRAG-005`).
+- `FR-TABLE-054` — `pageBlocks.browser.test.ts` lays out a header in an 80px
+  column and asserts its menu mark stays inside it; the live app finds no grip
+  and no insert control in a header and resizes from the edge.
+- `FR-TABLE-055` — `TableBlock.test.ts` covers the read-only table having no
+  drag sources; the live app, opened as a guest through the public link,
+  shows headers that are plain text with no menu mark.
+- `FR-TABLE-056` — `TableBlock.browser.test.ts` asks a resized table to reset
+  one width and then all of them and asserts the stored widths and the
+  automatic layout.
 - `FR-TABLE-041` — `columnWidths.test.ts` covers the width limits and the
   table layout for no, some, and all remembered widths;
   `TableBlock.browser.test.ts` drags a column's edge wider and narrower and
