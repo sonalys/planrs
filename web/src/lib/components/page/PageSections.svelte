@@ -543,10 +543,18 @@
     return fallback
   }
 
+  function isTouchPointer(event: PointerEvent | MouseEvent): boolean {
+    return 'pointerType' in event && event.pointerType === 'touch'
+  }
+
   function activatePageSelectionBridge(
     event: PointerEvent | MouseEvent,
   ): void {
     if (event.button > 0 || !pageCanWrite) return
+    // A touch that goes down may become a scroll, which must leave the
+    // selection alone. A tap still arrives here as the mousedown the browser
+    // sends once the finger lifts without scrolling.
+    if (isTouchPointer(event)) return
     bridgeCrossedWidget = false
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
@@ -621,6 +629,8 @@
    * the browser for the caret at the pointer position.
    */
   function extendPageSelectionBridge(event: PointerEvent): void {
+    // Moving a finger scrolls; touch selections grow by their native handles.
+    if (isTouchPointer(event)) return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
     const start = bridgeStart
     if (!start) return

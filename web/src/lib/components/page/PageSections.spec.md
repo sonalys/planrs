@@ -142,6 +142,14 @@ the editor-side section nodes. Design: DR-0013.
   in page text and spans opaque blocks, it shall place one collapsed caret
   where the selection started.
 
+### Touch scrolling
+
+- **FR-SECTION-035** When a touch on the page moves before it lifts, the
+  system shall leave the current text selection and keyboard focus unchanged,
+  wherever on the page the touch started.
+- **FR-SECTION-036** When a touch on page text or a checklist label lifts
+  without moving, the system shall place the caret at the touched position.
+
 ### Withdrawn requirements
 
 - `FR-SECTION-001` (section drag preview from an arrangement grip) and
@@ -249,3 +257,13 @@ the editor-side section nodes. Design: DR-0013.
   checklist into text, across a whole checklist, and several entries inside
   one checklist (`cutChecklistSelection` and `registerPageCutUndo` in
   `App.svelte`, `cutBridgedSelection` in `PageSections.svelte`).
+- `FR-SECTION-035` — `PageSections.touchScroll.browser.test.ts` selects text,
+  sends a real touch swipe through the browser's input pipeline, and asserts
+  the selection range is unchanged: once with the selection in a checklist
+  label and the swipe starting on page text, and once with the selection in
+  page text and the swipe starting on a checklist entry. The running app, in
+  touch-emulated Chromium, repeats it with selections in page text, in a
+  label, and across both, swiping from text, a heading, and a checklist entry.
+- `FR-SECTION-036` — verified in the running app in touch-emulated Chromium: a
+  tap on a checklist label and a tap on page text each leave one caret at the
+  tapped position.

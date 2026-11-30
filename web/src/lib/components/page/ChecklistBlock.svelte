@@ -941,6 +941,9 @@
 
   function activateSelectionBridge(event: PointerEvent | MouseEvent): void {
     if (event.button > 0 || !selectionBridgeAvailable) return
+    // A touch that goes down may become a scroll, which must leave the
+    // selection alone; a tap still arrives as the browser's mousedown.
+    if ('pointerType' in event && event.pointerType === 'touch') return
     const sourceEditor = eventElement(event)?.closest('.rich-text-content')
     if (!sourceEditor) return
     const start = caretRangeAtPoint(event.clientX, event.clientY)
@@ -960,6 +963,8 @@
    */
   function extendChecklistSelection(event: PointerEvent): void {
     if (!bridgeAnchor) return
+    // Moving a finger scrolls; touch selections grow by their native handles.
+    if (event.pointerType === 'touch') return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
     const focus = caretRangeAtPoint(event.clientX, event.clientY)
     if (!focus) return
