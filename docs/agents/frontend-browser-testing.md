@@ -219,6 +219,33 @@ renders the legacy path. To verify root-only behavior in the real app:
 The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 `singlePageRoot` to `true`; that is the only place the root is on by default.
 
+## Efficiency lessons
+
+- Reuse the running app tab through the in-app browser tool. A new
+  `chromium.launch(...)` per probe is slow, loses the signed-in session, and
+  hides the check from the user. Keep Playwright for checked-in tests.
+- Instrument the failing transition before patching. For a selection or drag
+  bug, log `selectionchange`, `setBaseAndExtent`, the active drag target, and the
+  relevant `contenteditable` mutations for one gesture; then change one thing.
+  Several blind fixes to the selection bridge cost more than one instrumented
+  reproduction.
+- In flow-editor browser tests, re-query section nodes **after** `waitFor`.
+  Capturing `[data-section-id]` before the editor finishes rendering leaves a
+  stale reference whose `outerHTML` is empty even though the live editor has the
+  content.
+- Before fixing a failing browser test, run it at `HEAD` in a temporary worktree
+  with `web/node_modules` symlinked in. If it also fails there, decide
+  explicitly whether it belongs to the task instead of assuming the current
+  diff caused it.
+- Run the narrow browser test file after each behavior change; run the whole
+  `bun run test:browser` suite and `make check` once near the end. Repeated full
+  gates dominate the session time.
+- Destructive drag, delete, and reorder probes dirty the preview database.
+  Use a session-owned database for them, or reset the preview and recreate the
+  admin before the final screenshots.
+- Before committing, run `git diff --check` and search the diff for `DBG`,
+  `TEMP`, and stray `console.log` calls.
+
 ## Before you say "verified"
 
 - No new console errors or Svelte warnings in the running app
