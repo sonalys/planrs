@@ -53,6 +53,7 @@ const WS_CHUNK_SIZE: usize = 256 * 1024;
 const WS_CHUNK_HEADER_SIZE: usize = 40;
 const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
 const WS_CHUNK_MAGIC: &[u8; 8] = b"YRSCHNK1";
+const MAX_DOCUMENT_BATCH_OPERATIONS: usize = 500;
 
 pub struct Dependencies {
     pub user_repository: Arc<dyn ports::repository::UserRepository>,
@@ -61,6 +62,8 @@ pub struct Dependencies {
     pub access_repository: Arc<dyn ports::repository::AccessRepository>,
     pub onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
     pub invitation_repository: Arc<dyn ports::repository::InvitationRepository>,
+    /// Writes documents and their access relations as one unit (DR-0022).
+    pub document_batch_writer: Arc<dyn ports::repository::DocumentBatchWriter>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -1347,12 +1350,8 @@ async fn workspace_admin_capability(
         })
 }
 
-/// Grants every admin role editor access to a newly created system document.
-async fn grant_admin_editor(
-    state: &AppState,
-    object_type: &str,
-    object_id: &str,
-) -> Result<(), String> {
+/// Every role that administers the workspace, as relation subjects.
+async fn admin_role_subjects(state: &AppState) -> Result<Vec<SubjectId>, String> {
     let mut subjects = vec![SubjectId::role("admin")];
     for role in state
         .dependencies
@@ -1364,7 +1363,16 @@ async fn grant_admin_editor(
     {
         subjects.push(SubjectId::role(&role.name));
     }
-    for subject in subjects {
+    Ok(subjects)
+}
+
+/// Grants every admin role editor access to a newly created system document.
+async fn grant_admin_editor(
+    state: &AppState,
+    object_type: &str,
+    object_id: &str,
+) -> Result<(), String> {
+    for subject in admin_role_subjects(state).await? {
         state
             .dependencies
             .access_repository
@@ -1602,6 +1610,19 @@ async fn validate_document_placement(
     principal: &AccessPrincipal,
     properties: &Value,
 ) -> Result<(), ServiceError> {
+    validate_document_placement_among(state, principal, properties, &HashMap::new()).await
+}
+
+/// `validate_document_placement` for a document that is created together with
+/// others. `pending` maps each document created earlier in the same request to
+/// whether the principal will be able to write it; such a document is a valid
+/// parent although it is not stored yet.
+async fn validate_document_placement_among(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    properties: &Value,
+    pending: &HashMap<DocumentId, bool>,
+) -> Result<(), ServiceError> {
     let object = properties
         .as_object()
         .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
@@ -1637,6 +1658,13 @@ async fn validate_document_placement(
         // parent is the creation grant for that path.
         let parent_id = DocumentId::parse(parent)
             .map_err(|_| ServiceError::BadRequest("Invalid parent".to_string()))?;
+        if let Some(writable) = pending.get(&parent_id) {
+            return if *writable {
+                Ok(())
+            } else {
+                Err(ServiceError::Forbidden)
+            };
+        }
         match document_access_by_id(state, principal, parent_id).await {
             Ok(Some(access)) if access.can_write() => {}
             Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
@@ -1873,6 +1901,252 @@ async fn clone_document_with_id_service(
         "Cloned document"
     );
     Ok(clone)
+}
+
+/// One operation of `applyDocumentBatch`, with its arguments parsed.
+struct DocumentBatchOperation {
+    id: DocumentId,
+    /// `Some` clones that document; `None` creates an empty one.
+    source_id: Option<DocumentId>,
+    properties: Value,
+    update: Option<Vec<u8>>,
+}
+
+fn validate_document_batch_size(operations: usize) -> Result<(), ServiceError> {
+    if operations > MAX_DOCUMENT_BATCH_OPERATIONS {
+        return Err(ServiceError::BadRequest(format!(
+            "A document batch is limited to {MAX_DOCUMENT_BATCH_OPERATIONS} operations"
+        )));
+    }
+    Ok(())
+}
+
+async fn is_document_owner(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+) -> Result<bool, String> {
+    Ok(state
+        .dependencies
+        .access_repository
+        .get_relation(&principal.subject_id, "document", &document_id.to_string())
+        .await?
+        .as_deref()
+        == Some("owner"))
+}
+
+/// A batch whose first document exists was applied before, because batches
+/// are stored whole. Answer the replay with the stored documents, provided
+/// the caller is who a first application would have made them for.
+async fn replayed_document_batch(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    operations: &[DocumentBatchOperation],
+) -> Result<Vec<DocumentSummary>, ServiceError> {
+    let mut documents = Vec::with_capacity(operations.len());
+    for operation in operations {
+        let document = state
+            .dependencies
+            .document_repository
+            .get_document_summary(operation.id)
+            .await
+            .map_err(service_backend)?
+            .ok_or(ServiceError::Forbidden)?;
+        let allowed = if operation.source_id.is_some() {
+            document_access(state, principal, &document)
+                .await
+                .map_err(service_backend)?
+                .can_read()
+        } else {
+            is_document_owner(state, principal, operation.id)
+                .await
+                .map_err(service_backend)?
+        };
+        if !allowed {
+            return Err(ServiceError::Forbidden);
+        }
+        documents.push(document);
+    }
+    Ok(documents)
+}
+
+/// Create and clone several documents as one unit (DR-0022): every document,
+/// its content, and its access relations are stored, or none are. Operations
+/// apply in order, and a later one may name an earlier one as its parent or
+/// clone source. Each operation has the effect of `createDocument` or
+/// `cloneDocument`, optionally followed by one content update from the caller.
+#[tracing::instrument(
+    name = "workspace.apply_document_batch",
+    skip_all,
+    fields(operations = operations.len())
+)]
+async fn apply_document_batch_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    operations: Vec<DocumentBatchOperation>,
+) -> Result<Vec<DocumentSummary>, ServiceError> {
+    // Every document records an owner, so creation requires a real user.
+    let Some(actor_id) = principal.subject_id.user_id() else {
+        return Err(ServiceError::Forbidden);
+    };
+    validate_document_batch_size(operations.len())?;
+    let Some(first) = operations.first() else {
+        return Ok(Vec::new());
+    };
+    let mut ids = HashSet::new();
+    for operation in &operations {
+        validate_requested_document_id(operation.id)?;
+        if !ids.insert(operation.id) {
+            return Err(ServiceError::BadRequest(
+                "Document ids must be unique within a batch".to_string(),
+            ));
+        }
+    }
+    if state
+        .dependencies
+        .document_repository
+        .get_document_summary(first.id)
+        .await
+        .map_err(service_backend)?
+        .is_some()
+    {
+        return replayed_document_batch(state, principal, &operations).await;
+    }
+
+    // Authorize the whole batch before anything is written. For each earlier
+    // operation, keep whether the caller will be able to write its document
+    // and which direct relations it will carry, so later operations can use
+    // it as a parent or as a clone source.
+    let mut writable = HashMap::new();
+    let mut relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
+    let mut admin_subjects = None;
+    let mut entries = Vec::with_capacity(operations.len());
+    for operation in operations {
+        validate_document_placement_among(state, principal, &operation.properties, &writable)
+            .await?;
+        let (can_write, direct) = match operation.source_id {
+            None => {
+                // The caller owns what they create.
+                let mut direct = vec![(principal.subject_id.clone(), "owner".to_string())];
+                if operation
+                    .properties
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    == Some("workspace-index")
+                {
+                    if admin_subjects.is_none() {
+                        admin_subjects =
+                            Some(admin_role_subjects(state).await.map_err(service_backend)?);
+                    }
+                    for subject in admin_subjects.iter().flatten() {
+                        direct.push((subject.clone(), "editor".to_string()));
+                    }
+                }
+                (true, direct)
+            }
+            // A clone mirrors its source's direct grants, so it is writable
+            // exactly when the source is.
+            Some(source_id) => match (writable.get(&source_id), relations.get(&source_id)) {
+                (Some(can_write), Some(direct)) => (*can_write, direct.clone()),
+                _ => {
+                    let source = state
+                        .dependencies
+                        .document_repository
+                        .get_document_summary(source_id)
+                        .await
+                        .map_err(service_backend)?
+                        .ok_or(ServiceError::NotFound)?;
+                    let access = document_access(state, principal, &source)
+                        .await
+                        .map_err(service_backend)?;
+                    if !access.can_read() {
+                        return Err(ServiceError::NotFound);
+                    }
+                    let direct = state
+                        .dependencies
+                        .access_repository
+                        .list_object_relations("document", &source_id.to_string())
+                        .await
+                        .map_err(service_backend)?
+                        .into_iter()
+                        .map(|relation| (relation.subject_id, relation.relation))
+                        .collect();
+                    (access.can_write(), direct)
+                }
+            },
+        };
+        writable.insert(operation.id, can_write);
+        relations.insert(operation.id, direct.clone());
+        entries.push(ports::repository::DocumentBatchEntry {
+            id: operation.id,
+            source: operation.source_id,
+            properties: operation.properties,
+            update: operation.update,
+            relations: direct,
+        });
+    }
+
+    let documents = state
+        .dependencies
+        .document_batch_writer
+        .apply_document_batch(actor_id, &entries)
+        .await
+        .map_err(|error| match error {
+            ports::repository::DocumentBatchError::InvalidUpdate { index, message } => {
+                ServiceError::BadRequest(format!("Invalid update for operation {index}: {message}"))
+            }
+            // Someone else's document, or a concurrent request that took the
+            // id first: do not say more than "no".
+            ports::repository::DocumentBatchError::IdTaken(_) => ServiceError::Forbidden,
+            ports::repository::DocumentBatchError::SourceMissing(_) => ServiceError::NotFound,
+            ports::repository::DocumentBatchError::Storage(error) => service_backend(error),
+        })?;
+
+    // The batch is committed. A failed notification must not report it as
+    // failed: the caller would retry something that is already stored.
+    let mut notified = HashSet::new();
+    for (subject_id, _) in entries.iter().flat_map(|entry| &entry.relations) {
+        if notified.insert(subject_id.clone())
+            && let Err(error) = publish_subject_relations(state, subject_id).await
+        {
+            tracing::error!(%error, subject_id = %subject_id, "Failed to publish batch relations");
+        }
+    }
+    let batch_size = entries.len();
+    for (entry, document) in entries.iter().zip(&documents) {
+        match entry.source {
+            None => {
+                let property = |key: &str| {
+                    document
+                        .properties
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                };
+                tracing::info!(
+                    target: "audit",
+                    event = "document.created",
+                    actor_id = %principal.subject_id,
+                    document_id = %document.id,
+                    content_type = %property("content_type"),
+                    folder = %property("folder"),
+                    parent = %property("parent"),
+                    batch_size,
+                    "Created document"
+                );
+            }
+            Some(source_id) => tracing::info!(
+                target: "audit",
+                event = "document.cloned",
+                actor_id = %principal.subject_id,
+                source_id = %source_id,
+                document_id = %document.id,
+                batch_size,
+                "Cloned document"
+            ),
+        }
+    }
+    Ok(documents)
 }
 
 #[tracing::instrument(
@@ -2943,6 +3217,19 @@ struct RelationChangeInput {
     relation: Option<String>,
 }
 
+/// One document to create or clone in `applyDocumentBatch`.
+#[derive(juniper::GraphQLInputObject)]
+#[graphql(name = "DocumentBatchOperation")]
+struct DocumentBatchOperationInput {
+    /// Client-chosen UUIDv7 of the new document.
+    id: String,
+    /// Clone this document; omitted creates an empty one.
+    source_id: Option<String>,
+    properties_json: String,
+    /// CRDT update applied to the new document as the caller, standard base64.
+    update_base64: Option<String>,
+}
+
 #[graphql_object]
 impl GraphqlMutation {
     async fn create_document(
@@ -2977,6 +3264,44 @@ impl GraphqlMutation {
         .await
         .map(graphql_summary_document)
         .map_err(graphql_service_error)
+    }
+
+    /// Creates and clones documents as one all-or-nothing unit, in order.
+    async fn apply_document_batch(
+        context: &GraphqlContext,
+        operations: Vec<DocumentBatchOperationInput>,
+    ) -> FieldResult<Vec<crate::local_graphql::Document>> {
+        // Refuse an oversized batch before parsing every operation in it.
+        validate_document_batch_size(operations.len()).map_err(graphql_service_error)?;
+        let operations = operations
+            .into_iter()
+            .map(|operation| {
+                Ok(DocumentBatchOperation {
+                    id: graphql_document_id(&operation.id)?,
+                    source_id: operation
+                        .source_id
+                        .as_deref()
+                        .map(graphql_document_id)
+                        .transpose()?,
+                    properties: graphql_json_object(&operation.properties_json)?,
+                    update: operation
+                        .update_base64
+                        .as_deref()
+                        .map(|update| BASE64.decode(update))
+                        .transpose()
+                        .map_err(|_| graphql_message("Invalid update: not valid base64"))?,
+                })
+            })
+            .collect::<FieldResult<Vec<_>>>()?;
+        apply_document_batch_service(&context.state, &context.principal, operations)
+            .await
+            .map(|documents| {
+                documents
+                    .into_iter()
+                    .map(graphql_summary_document)
+                    .collect()
+            })
+            .map_err(graphql_service_error)
     }
 
     async fn update_document_properties(
@@ -4883,8 +5208,9 @@ mod tests {
     use crate::crdt::{CrdtDocument, SetSection};
     use crate::{
         adapters::repository::{
-            InMemoryAccessRepository, InMemoryDocumentRepository, InMemoryInvitationRepository,
-            InMemoryOnboardingRepository, InMemorySessionRepository, InMemoryUserRepository,
+            InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
+            InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
+            InMemoryUserRepository,
         },
         ports::repository::{
             AccessRepository, DocumentRepository, SessionRepository, User, UserRepository,
@@ -5157,16 +5483,29 @@ mod tests {
         })
     }
 
+    /// For servers whose test never writes a document batch.
+    fn detached_batch_writer() -> Arc<InMemoryDocumentBatchWriter> {
+        Arc::new(InMemoryDocumentBatchWriter::new(
+            Arc::new(InMemoryDocumentRepository::default()),
+            Arc::new(InMemoryAccessRepository::default()),
+        ))
+    }
+
     fn test_state() -> Arc<AppState> {
         let users = Arc::new(InMemoryUserRepository::new());
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let access = Arc::new(InMemoryAccessRepository::default());
         Arc::new(AppState {
             dependencies: Dependencies {
                 user_repository: users.clone(),
-                document_repository: Arc::new(InMemoryDocumentRepository::default()),
+                document_repository: documents.clone(),
                 session_repository: Arc::new(InMemorySessionRepository::default()),
-                access_repository: Arc::new(InMemoryAccessRepository::default()),
+                access_repository: access.clone(),
                 onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
                 invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+                document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                    documents, access,
+                )),
             },
             updates: Mutex::new(HashMap::new()),
             awareness: Mutex::new(HashMap::new()),
@@ -5221,6 +5560,10 @@ mod tests {
                         users,
                     )),
                     invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+                    document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                        documents.clone(),
+                        access.clone(),
+                    )),
                 },
                 updates: Mutex::new(HashMap::new()),
                 awareness: Mutex::new(HashMap::new()),
@@ -5462,6 +5805,7 @@ mod tests {
                 access_repository: Arc::new(InMemoryAccessRepository::default()),
                 onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
                 invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+                document_batch_writer: detached_batch_writer(),
             },
             updates: Mutex::new(HashMap::new()),
             awareness: Mutex::new(HashMap::new()),
@@ -6664,6 +7008,736 @@ mod tests {
         assert_eq!(again.created_at, clone.created_at);
     }
 
+    fn batch_create(id: DocumentId, properties: Value) -> DocumentBatchOperation {
+        DocumentBatchOperation {
+            id,
+            source_id: None,
+            properties,
+            update: None,
+        }
+    }
+
+    fn batch_clone(
+        id: DocumentId,
+        source_id: DocumentId,
+        properties: Value,
+    ) -> DocumentBatchOperation {
+        DocumentBatchOperation {
+            id,
+            source_id: Some(source_id),
+            properties,
+            update: None,
+        }
+    }
+
+    /// The update a client sends for a new document whose title it has set.
+    fn titled_update(title: &str) -> Vec<u8> {
+        let mut document = CrdtDocument::new();
+        document
+            .define_shape("page".into(), BTreeMap::new())
+            .unwrap();
+        document.set_property("title", json!(title)).unwrap();
+        document.encode_state()
+    }
+
+    async fn stored_document_count(state: &AppState) -> usize {
+        state
+            .dependencies
+            .document_repository
+            .list_documents(None, 10_000, &BTreeMap::new(), false)
+            .await
+            .unwrap()
+            .len()
+    }
+
+    async fn document_relations(
+        state: &AppState,
+        id: DocumentId,
+    ) -> Vec<crate::auth::AccessRelation> {
+        state
+            .dependencies
+            .access_repository
+            .list_object_relations("document", &id.to_string())
+            .await
+            .unwrap()
+    }
+
+    async fn stored_title(state: &AppState, id: DocumentId) -> Option<Value> {
+        state
+            .dependencies
+            .document_repository
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .get_properties()
+            .unwrap()
+            .get("title")
+            .cloned()
+    }
+
+    /// A page owned by `author` that `caller` can edit, and two entry
+    /// documents by `author` that `caller` can only read.
+    async fn batch_fixture(
+        state: &AppState,
+        author_id: UserId,
+        caller_id: UserId,
+    ) -> (DocumentSummary, [DocumentSummary; 2]) {
+        grant_admin_relations(state).await;
+        let author = member_principal(author_id);
+        let access = &state.dependencies.access_repository;
+        access
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+        let page = create_document_service(
+            state,
+            &author,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Page" }),
+        )
+        .await
+        .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(caller_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+        let library = create_document_service(
+            state,
+            &author,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Library" }),
+        )
+        .await
+        .unwrap();
+        let mut entries = Vec::new();
+        for title in ["Milk", "Bread"] {
+            let entry = create_document_service(
+                state,
+                &author,
+                json!({ "content_type": "checklist-item", "parent": library.id.to_string() }),
+            )
+            .await
+            .unwrap();
+            state
+                .dependencies
+                .document_repository
+                .append_update(entry.id, author_id, &titled_update(title))
+                .await
+                .unwrap()
+                .unwrap();
+            access
+                .set_relation(
+                    &SubjectId::user(caller_id),
+                    "document",
+                    &entry.id.to_string(),
+                    "viewer",
+                )
+                .await
+                .unwrap();
+            entries.push(entry);
+        }
+        (page, entries.try_into().unwrap())
+    }
+
+    // FR-SYNC-014, FR-SYNC-016
+    #[tokio::test]
+    async fn document_batch_creates_a_list_and_clones_entries_into_it() {
+        let state = test_state();
+        let author_id = UserId::new();
+        let caller_id = UserId::new();
+        let caller = member_principal(caller_id);
+        let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
+
+        let list_id = DocumentId::new();
+        let clone_ids = [DocumentId::new(), DocumentId::new()];
+        let mut list = batch_create(
+            list_id,
+            json!({ "content_type": "checklist", "parent": page.id.to_string() }),
+        );
+        list.update = Some(titled_update("Groceries"));
+        let documents = apply_document_batch_service(
+            &state,
+            &caller,
+            vec![
+                list,
+                batch_clone(
+                    clone_ids[0],
+                    entries[0].id,
+                    json!({ "parent": list_id.to_string() }),
+                ),
+                batch_clone(
+                    clone_ids[1],
+                    entries[1].id,
+                    json!({ "parent": list_id.to_string() }),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            documents
+                .iter()
+                .map(|document| document.id)
+                .collect::<Vec<_>>(),
+            vec![list_id, clone_ids[0], clone_ids[1]]
+        );
+        let repository = &state.dependencies.document_repository;
+        for document in &documents {
+            let stored = repository
+                .get_document_summary(document.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.properties, document.properties);
+        }
+
+        // The update is stored as the caller's edit and projected to the
+        // summary, with the structural keys left as requested.
+        assert_eq!(
+            stored_title(&state, list_id).await,
+            Some(json!("Groceries"))
+        );
+        assert_eq!(documents[0].properties["title"], json!("Groceries"));
+        assert_eq!(documents[0].properties["content_type"], json!("checklist"));
+        assert_eq!(
+            documents[0].properties["parent"],
+            json!(page.id.to_string())
+        );
+        assert!(documents[0].updated_at >= documents[0].created_at);
+        let events = repository
+            .list_updates(list_id, None, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].actor_id, caller_id);
+        let activity = repository
+            .get_document_activity(list_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(caller_id));
+
+        let list_relations = document_relations(&state, list_id).await;
+        assert_eq!(list_relations.len(), 1);
+        assert_eq!(list_relations[0].subject_id, SubjectId::user(caller_id));
+        assert_eq!(list_relations[0].relation, "owner");
+
+        for ((clone_id, source), title) in clone_ids.iter().zip(&entries).zip(["Milk", "Bread"]) {
+            let clone = repository
+                .get_document_summary(*clone_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(clone.properties["parent"], json!(list_id.to_string()));
+            assert_eq!(clone.properties["content_type"], json!("checklist-item"));
+            assert_eq!(clone.properties["title"], json!(title));
+            assert_eq!(stored_title(&state, *clone_id).await, Some(json!(title)));
+            let activity = repository
+                .get_document_activity(*clone_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(activity.author_id, Some(author_id));
+            assert_eq!(activity.last_editor_id, Some(author_id));
+
+            // The clone carries its source's direct grants and nothing else.
+            let mut mirrored = document_relations(&state, *clone_id)
+                .await
+                .into_iter()
+                .map(|relation| (relation.subject_id.to_string(), relation.relation))
+                .collect::<Vec<_>>();
+            let mut expected = document_relations(&state, source.id)
+                .await
+                .into_iter()
+                .map(|relation| (relation.subject_id.to_string(), relation.relation))
+                .collect::<Vec<_>>();
+            mirrored.sort();
+            expected.sort();
+            assert_eq!(mirrored, expected);
+            assert!(mirrored.contains(&(author_id.to_string(), "owner".to_string())));
+            assert!(mirrored.contains(&(caller_id.to_string(), "viewer".to_string())));
+        }
+    }
+
+    // FR-SYNC-014
+    #[tokio::test]
+    async fn document_batch_clones_an_earlier_operation() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let caller_id = UserId::new();
+        let caller = member_principal(caller_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(caller_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+
+        let template_id = DocumentId::new();
+        let copy_id = DocumentId::new();
+        let child_id = DocumentId::new();
+        let mut template = batch_create(
+            template_id,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+        );
+        template.update = Some(titled_update("Template"));
+        let documents = apply_document_batch_service(
+            &state,
+            &caller,
+            vec![
+                template,
+                batch_clone(
+                    copy_id,
+                    template_id,
+                    json!({ "parent": template_id.to_string() }),
+                ),
+                // A clone of a document the caller can write is a valid
+                // parent for a later operation.
+                batch_create(
+                    child_id,
+                    json!({ "content_type": "checklist-item", "parent": copy_id.to_string() }),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+
+        // The copy starts from the template as the batch left it, update
+        // included, and is placed where it was asked to be.
+        assert_eq!(documents[1].id, copy_id);
+        assert_eq!(documents[1].properties["title"], json!("Template"));
+        assert_eq!(documents[1].properties["content_type"], json!("page"));
+        assert_eq!(
+            documents[1].properties["parent"],
+            json!(template_id.to_string())
+        );
+        assert!(documents[1].properties.get("folder").is_none());
+        assert_eq!(stored_title(&state, copy_id).await, Some(json!("Template")));
+        let activity = state
+            .dependencies
+            .document_repository
+            .get_document_activity(copy_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(caller_id));
+
+        // It mirrors the relations the earlier operation produced.
+        let relations = document_relations(&state, copy_id).await;
+        assert_eq!(relations.len(), 1);
+        assert_eq!(relations[0].subject_id, SubjectId::user(caller_id));
+        assert_eq!(relations[0].relation, "owner");
+        assert_eq!(documents[2].id, child_id);
+    }
+
+    // FR-SYNC-015
+    #[tokio::test]
+    async fn document_batch_stores_nothing_when_an_operation_is_refused() {
+        let state = test_state();
+        let author_id = UserId::new();
+        let caller_id = UserId::new();
+        let caller = member_principal(caller_id);
+        let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
+        // A document the caller cannot read at all.
+        let hidden = create_document_service(
+            &state,
+            &member_principal(author_id),
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Hidden" }),
+        )
+        .await
+        .unwrap();
+
+        let documents_before = stored_document_count(&state).await;
+        let relations_before = state
+            .dependencies
+            .access_repository
+            .list_subject_relations(&SubjectId::user(caller_id))
+            .await
+            .unwrap()
+            .len();
+
+        let list_id = DocumentId::new();
+        let clone_id = DocumentId::new();
+        let last_id = DocumentId::new();
+        let refused = [
+            // The clone source is unreadable.
+            (
+                batch_clone(last_id, hidden.id, json!({ "parent": list_id.to_string() })),
+                "Not found",
+            ),
+            // The parent is a clone of a read-only source, so it is not
+            // writable by the caller.
+            (
+                batch_create(
+                    last_id,
+                    json!({ "content_type": "checklist-item", "parent": clone_id.to_string() }),
+                ),
+                "Forbidden",
+            ),
+            // The caller cannot create in the folder.
+            (
+                batch_create(
+                    last_id,
+                    json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+                ),
+                "Forbidden",
+            ),
+            // The last update does not decode.
+            (
+                DocumentBatchOperation {
+                    id: last_id,
+                    source_id: None,
+                    properties: json!({
+                        "content_type": "checklist-item",
+                        "parent": list_id.to_string()
+                    }),
+                    update: Some(vec![0xff, 0xff, 0xff, 0xff, 0xff]),
+                },
+                "Invalid update for operation 2",
+            ),
+        ];
+        for (last, expected) in refused {
+            let mut list = batch_create(
+                list_id,
+                json!({ "content_type": "checklist", "parent": page.id.to_string() }),
+            );
+            list.update = Some(titled_update("Groceries"));
+            let error = apply_document_batch_service(
+                &state,
+                &caller,
+                vec![
+                    list,
+                    batch_clone(
+                        clone_id,
+                        entries[0].id,
+                        json!({ "parent": list_id.to_string() }),
+                    ),
+                    last,
+                ],
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.message().starts_with(expected),
+                "expected {expected}, got {}",
+                error.message()
+            );
+
+            for id in [list_id, clone_id, last_id] {
+                assert!(
+                    state
+                        .dependencies
+                        .document_repository
+                        .get_document_summary(id)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "document {id} was stored by a refused batch"
+                );
+                assert!(document_relations(&state, id).await.is_empty());
+            }
+            assert_eq!(stored_document_count(&state).await, documents_before);
+            assert_eq!(
+                state
+                    .dependencies
+                    .access_repository
+                    .list_subject_relations(&SubjectId::user(caller_id))
+                    .await
+                    .unwrap()
+                    .len(),
+                relations_before
+            );
+        }
+    }
+
+    // FR-SYNC-017
+    #[tokio::test]
+    async fn replaying_a_document_batch_returns_the_stored_documents() {
+        let state = test_state();
+        let author_id = UserId::new();
+        let caller_id = UserId::new();
+        let caller = member_principal(caller_id);
+        let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
+
+        let list_id = DocumentId::new();
+        let clone_id = DocumentId::new();
+        let batch = || {
+            let mut list = batch_create(
+                list_id,
+                json!({ "content_type": "checklist", "parent": page.id.to_string() }),
+            );
+            list.update = Some(titled_update("Groceries"));
+            vec![
+                list,
+                batch_clone(
+                    clone_id,
+                    entries[0].id,
+                    json!({ "parent": list_id.to_string() }),
+                ),
+            ]
+        };
+        let first = apply_document_batch_service(&state, &caller, batch())
+            .await
+            .unwrap();
+
+        async fn stored_event_count(state: &AppState, id: DocumentId) -> usize {
+            state
+                .dependencies
+                .document_repository
+                .list_updates(id, None, 100)
+                .await
+                .unwrap()
+                .unwrap()
+                .len()
+        }
+        async fn relation_count(state: &AppState, user_id: UserId) -> usize {
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::user(user_id))
+                .await
+                .unwrap()
+                .len()
+        }
+        let documents_before = stored_document_count(&state).await;
+        let events_before = [
+            stored_event_count(&state, list_id).await,
+            stored_event_count(&state, clone_id).await,
+        ];
+        let relations_before = [
+            relation_count(&state, caller_id).await,
+            relation_count(&state, author_id).await,
+        ];
+
+        let replayed = apply_document_batch_service(&state, &caller, batch())
+            .await
+            .unwrap();
+        assert_eq!(replayed.len(), first.len());
+        for (again, original) in replayed.iter().zip(&first) {
+            assert_eq!(again.id, original.id);
+            assert_eq!(again.created_at, original.created_at);
+            assert_eq!(again.updated_at, original.updated_at);
+            assert_eq!(again.properties, original.properties);
+        }
+        assert_eq!(stored_document_count(&state).await, documents_before);
+        assert_eq!(
+            [
+                stored_event_count(&state, list_id).await,
+                stored_event_count(&state, clone_id).await,
+            ],
+            events_before
+        );
+        assert_eq!(
+            [
+                relation_count(&state, caller_id).await,
+                relation_count(&state, author_id).await,
+            ],
+            relations_before
+        );
+
+        // Someone else cannot take the batch over, even with access to the
+        // page it was created under.
+        let other_id = UserId::new();
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(other_id),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            apply_document_batch_service(&state, &member_principal(other_id), batch()).await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // A stored first document with a missing later one is not a replay
+        // of this batch.
+        let mut longer = batch();
+        longer.push(batch_create(
+            DocumentId::new(),
+            json!({ "content_type": "checklist-item", "parent": list_id.to_string() }),
+        ));
+        assert!(matches!(
+            apply_document_batch_service(&state, &caller, longer).await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert_eq!(stored_document_count(&state).await, documents_before);
+    }
+
+    // FR-SYNC-014, FR-SYNC-016, FR-SYNC-018
+    #[tokio::test]
+    async fn document_batch_rejects_malformed_requests() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let caller_id = UserId::new();
+        let caller = member_principal(caller_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(caller_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+        let properties = json!({ "content_type": "page", "folder": PROJECTS_FOLDER });
+
+        assert!(
+            apply_document_batch_service(&state, &caller, Vec::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let public = AccessPrincipal::from_extension(&None);
+        assert!(matches!(
+            apply_document_batch_service(
+                &state,
+                &public,
+                vec![batch_create(DocumentId::new(), properties.clone())],
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        let duplicate = DocumentId::new();
+        let random = DocumentId::parse("3f2b1c9e-7a44-4d0e-9c1b-5a6d7e8f9a0b").unwrap();
+        let mut undecodable = batch_create(DocumentId::new(), properties.clone());
+        undecodable.update = Some(vec![0xff, 0xff, 0xff, 0xff, 0xff]);
+        let malformed = [
+            vec![
+                batch_create(duplicate, properties.clone()),
+                batch_create(duplicate, properties.clone()),
+            ],
+            vec![
+                batch_create(DocumentId::new(), properties.clone()),
+                batch_create(random, properties.clone()),
+            ],
+            vec![
+                batch_create(DocumentId::new(), properties.clone()),
+                undecodable,
+            ],
+            (0..=MAX_DOCUMENT_BATCH_OPERATIONS)
+                .map(|_| batch_create(DocumentId::new(), properties.clone()))
+                .collect(),
+        ];
+        for operations in malformed {
+            let result = apply_document_batch_service(&state, &caller, operations).await;
+            assert!(
+                matches!(result, Err(ServiceError::BadRequest(_))),
+                "expected a bad request, got {result:?}"
+            );
+        }
+        assert_eq!(stored_document_count(&state).await, 0);
+
+        // The limit itself is accepted.
+        let documents = apply_document_batch_service(
+            &state,
+            &caller,
+            (0..MAX_DOCUMENT_BATCH_OPERATIONS)
+                .map(|_| batch_create(DocumentId::new(), properties.clone()))
+                .collect(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(documents.len(), MAX_DOCUMENT_BATCH_OPERATIONS);
+    }
+
+    // FR-SYNC-014, FR-SYNC-016
+    #[tokio::test]
+    async fn graphql_applies_a_document_batch() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let user = Some(Extension(AuthenticatedUser {
+            user_id: UserId::new(),
+            username: "alice".to_string(),
+            role: "admin".to_string(),
+        }));
+        let page_id = DocumentId::new();
+        let copy_id = DocumentId::new();
+        let query = "mutation Batch($operations: [DocumentBatchOperation!]!) { \
+                     applyDocumentBatch(operations: $operations) { id title properties } }";
+        let request = |update: &str| GraphqlRequest {
+            query: query.to_string(),
+            variables: Some(json!({
+                "operations": [
+                    {
+                        "id": page_id.to_string(),
+                        "propertiesJson": json!({
+                            "content_type": "page",
+                            "folder": PROJECTS_FOLDER
+                        })
+                        .to_string(),
+                        "updateBase64": update
+                    },
+                    {
+                        "id": copy_id.to_string(),
+                        "sourceId": page_id.to_string(),
+                        "propertiesJson": json!({ "parent": page_id.to_string() }).to_string()
+                    }
+                ]
+            })),
+            operation_name: None,
+        };
+
+        let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(request("not base64!")),
+        )
+        .await;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            body["errors"][0]["message"],
+            "Invalid update: not valid base64"
+        );
+        assert_eq!(stored_document_count(&state).await, 0);
+
+        let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(request(&BASE64.encode(titled_update("Batch page")))),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["errors"], json!([]), "{body}");
+        let documents = body["data"]["applyDocumentBatch"].as_array().unwrap();
+        assert_eq!(documents.len(), 2);
+        assert_eq!(documents[0]["id"], page_id.to_string());
+        assert_eq!(documents[0]["title"], "Batch page");
+        assert_eq!(documents[1]["id"], copy_id.to_string());
+        assert_eq!(documents[1]["title"], "Batch page");
+        assert_eq!(stored_document_count(&state).await, 2);
+    }
+
     #[tokio::test]
     async fn cloning_preserves_source_author_and_direct_relations() {
         let state = test_state();
@@ -7568,9 +8642,13 @@ mod tests {
                 user_repository: users,
                 document_repository: documents.clone(),
                 session_repository: sessions,
-                access_repository: access,
+                access_repository: access.clone(),
                 onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
                 invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+                document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                    documents.clone(),
+                    access,
+                )),
             },
             std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
         );
@@ -7727,6 +8805,7 @@ mod tests {
                 access_repository: Arc::new(InMemoryAccessRepository::default()),
                 onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
                 invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+                document_batch_writer: detached_batch_writer(),
             },
             &dir,
         );
