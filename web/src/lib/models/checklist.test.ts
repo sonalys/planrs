@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  checklistDoneProperty,
+  checklistDoneState,
   checklistLabelValue,
   checklistValueMatches,
   type ChecklistItemState,
@@ -29,6 +31,30 @@ function item(values?: Record<string, unknown>): ChecklistItemState {
     status: 'live',
   }
 }
+
+describe('checklist done state', () => {
+  // FR-CHECK-022
+  it('builds the typed boolean property shape', () => {
+    expect(checklistDoneProperty(true)).toEqual({
+      type: 'boolean',
+      value: true,
+    })
+    expect(checklistDoneProperty(false)).toEqual({
+      type: 'boolean',
+      value: false,
+    })
+  })
+
+  // FR-CHECK-025
+  it('reads typed and legacy booleans as the checked state', () => {
+    expect(checklistDoneState({ type: 'boolean', value: true })).toBe(true)
+    expect(checklistDoneState({ type: 'boolean', value: false })).toBe(false)
+    expect(checklistDoneState(true)).toBe(true)
+    expect(checklistDoneState(false)).toBe(false)
+    expect(checklistDoneState('true')).toBe(false)
+    expect(checklistDoneState(undefined)).toBe(false)
+  })
+})
 
 describe('checklistValueMatches', () => {
   it('matches unchanged section values', () => {

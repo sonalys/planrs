@@ -132,6 +132,13 @@ remain references.
 - **FR-CHECK-022** When a writer adds an entry from a checklist view, the system
   shall write it to that view's source checklist instead of the page's own
   checklist.
+- **FR-CHECK-023** When a checklist entry stores its checked state in a
+  document property, the system shall store it as a typed boolean property.
+- **FR-CHECK-024** When a writer toggles a checklist entry, the system shall
+  replace a legacy bare boolean or any other value at the mapped checked
+  property with a typed boolean.
+- **FR-CHECK-025** The system shall read both a typed boolean and a legacy bare
+  boolean checked property as the entry's checked state.
 
 ## Out of scope
 
@@ -211,3 +218,10 @@ remain references.
 - `FR-CHECK-022` — `App.svelte` commits a draft created from a view section
   through `updateBlockChecklistArray`, so the new entry lands in the source
   checklist that the view mirrors.
+- `FR-CHECK-023`–`FR-CHECK-024` — `checklist.test.ts` asserts the typed boolean
+  property shape built by the checklist helpers; `ChecklistBlock.test.ts` proves
+  the checkbox sends a toggle, and the running app writes a typed boolean to a
+  legacy checked property.
+- `FR-CHECK-025` — `checklistView.test.ts` renders one row from a typed boolean
+  property and one from a legacy bare boolean and asserts both are checked;
+  `checklist.test.ts` covers both shapes plus non-boolean values.

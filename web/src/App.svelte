@@ -341,6 +341,8 @@
     reorderItems,
   } from './lib/drag/reorder'
   import {
+    checklistDoneProperty,
+    checklistDoneState,
     checklistEntryMapping,
     checklistEntryPathIsProperty,
     checklistEntryValue,
@@ -1315,7 +1317,7 @@
         ...(state?.redacted
           ? { label: REDACTED_REFERENCE }
           : checklistLabelValue(label, propertyDocumentOptions)),
-        done: state?.redacted ? false : done === true,
+        done: state?.redacted ? false : checklistDoneState(done),
         loaded: values !== undefined || state?.redacted === true,
         status: state?.status ?? ('connecting' as const),
         error: state?.error,
@@ -1341,7 +1343,7 @@
         ...(redacted
           ? { label: REDACTED_REFERENCE }
           : checklistLabelValue(label, propertyDocumentOptions)),
-        done: redacted ? false : done === true,
+        done: redacted ? false : checklistDoneState(done),
         loaded: values !== undefined || redacted,
         status: values ? ('live' as const) : ('connecting' as const),
         error: undefined,
@@ -4982,7 +4984,7 @@
         }
         const doneUpdate = checklistDocument.setProperty(
           'done',
-          JSON.stringify(done),
+          JSON.stringify(checklistDoneProperty(done)),
         )
         if (doneUpdate.length > 0) checklistSocket.sendUpdate(doneUpdate)
         const createdUpdate = checklistDocument.setProperty(
@@ -5001,7 +5003,7 @@
           ...document.properties,
           title,
           ...(richLabel ? { [labelPath]: richLabel } : {}),
-          done,
+          done: checklistDoneProperty(done),
           checklist_created: true,
         },
       },
@@ -5280,13 +5282,17 @@
     path: string,
     value: unknown,
     force = false,
+    booleanProperty = false,
   ): Promise<boolean> {
     if (path === '') return false
     if (!checklistItemCanWrite(item)) return false
     const isProperty = checklistEntryPathIsProperty(item, path)
-    const next = isProperty
-      ? checklistPropertyValue(item, path, value)
-      : value
+    const next =
+      isProperty && booleanProperty
+        ? checklistDoneProperty(value === true)
+        : isProperty
+          ? checklistPropertyValue(item, path, value)
+          : value
     if (!force && checklistValueMatches(item, path, next)) return true
     const resolver = isProperty ? undefined : resolvers.get(item.key)
     if (resolver && item.status === 'live') {
@@ -5958,7 +5964,7 @@
         (document, socket) => {
           const update = document.setProperty(
             name,
-            JSON.stringify(false),
+            JSON.stringify(checklistDoneProperty(false)),
           )
           if (update.length > 0) socket.sendUpdate(update)
         },
@@ -6018,15 +6024,15 @@
   ): Promise<void> {
     if (item.mapping.done === '') return
     const path = item.mapping.done
-    if (await updateChecklistValue(item, path, !item.done)) {
+    if (await updateChecklistValue(item, path, !item.done, false, true)) {
       if (sectionId) await refreshBlockChecklist(sectionId)
       pushPageHistory({
         undo: async () => {
-          await updateChecklistValue(item, path, item.done, true)
+          await updateChecklistValue(item, path, item.done, true, true)
           if (sectionId) await refreshBlockChecklist(sectionId)
         },
         redo: async () => {
-          await updateChecklistValue(item, path, !item.done, true)
+          await updateChecklistValue(item, path, !item.done, true, true)
           if (sectionId) await refreshBlockChecklist(sectionId)
         },
       })

@@ -114,6 +114,23 @@ export function checklistEntryValue(
   return values[path]
 }
 
+/**
+ * Checked state from a typed boolean property, or from the bare boolean older
+ * checklist pages stored. Any other shape reads as unchecked.
+ */
+export function checklistDoneState(value: unknown): boolean {
+  const entry = propertyEntry(value)
+  return entry.type === 'boolean' ? entry.value === true : value === true
+}
+
+/** Typed boolean property value written for a checklist checked state. */
+export function checklistDoneProperty(value: boolean): {
+  type: 'boolean'
+  value: boolean
+} {
+  return { type: 'boolean', value }
+}
+
 export function checklistEntryPathIsProperty(
   item: ChecklistItemState,
   path: string,

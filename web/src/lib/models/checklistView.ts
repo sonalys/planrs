@@ -1,5 +1,6 @@
 import type { DocumentId } from './ids'
 import {
+  checklistDoneState,
   checklistEntryMapping,
   checklistEntryValue,
   checklistLabelValue,
@@ -38,7 +39,7 @@ function checklistViewItemState(
     ...(redacted
       ? { label: REDACTED_REFERENCE }
       : checklistLabelValue(label, documents)),
-    done: redacted ? false : done === true,
+    done: redacted ? false : checklistDoneState(done),
     loaded: values !== undefined || redacted,
     status: values ? ('live' as const) : ('connecting' as const),
     error: undefined,
