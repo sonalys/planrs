@@ -62,7 +62,9 @@ inside a batch too.
 The batch is all or nothing. The whole batch is authorized before anything
 is written: an earlier operation counts as a writable parent when it is a
 creation, or a clone of a source the caller can write, because a clone
-carries its source's grants. The writes then go through one unit of work,
+carries its source's grants. A clone may also be placed under an earlier
+clone the caller cannot write (see "Deep copies of read-only documents"
+below). The writes then go through one unit of work,
 `DocumentBatchWriter`, which stores document rows, update events, activity
 summaries, and access relations together; in PostgreSQL that is a single
 transaction. Relation snapshots and audit lines are published only after it
@@ -86,6 +88,81 @@ change and its opposite that were both made offline cancel out. Trash changes
 are replayed after creations, so a page made and trashed offline exists
 before it is trashed; one the server does not apply is dropped and, unless the
 page is simply gone, reported.
+
+### Deep copies of read-only documents (added 2026-11-30)
+
+Duplicating a page is one batch: the first operation clones the page, and
+later ones clone the documents that exist only as parts of it, each placed
+under an earlier copy, with an update on the page and on each list that
+points the copy at the copied parts. The rule above refused that batch for a
+page the caller can read but not write, because the copy of such a page is
+not a writable parent, so a read-only page could only be copied without its
+parts, still referring to the original's.
+
+A `parent` naming an earlier operation is therefore accepted when that
+operation is a creation, or a clone of a source the caller can write, or a
+clone of any readable source provided the operation being placed is a clone
+too (`FR-SYNC-030`). In the last case the caller gains nothing: each copy
+mirrors the direct grants of its own source (DR-0016), the caller owns
+neither, and both contents were already readable to them. A creation under a
+copy the caller cannot write stays refused (`FR-SYNC-031`): the new document
+would be the caller's own, inside a page they cannot write. Where the first
+operation goes is decided as before: the caller needs create access to the
+folder, write access to an existing parent, or workspace management for the
+root.
+
+An operation's update is applied whether or not the caller can write the
+copy (`FR-SYNC-032`); without it the copy would keep referring to the
+original's parts. What this allows is that someone who may create documents
+in a folder can place there a document that someone else owns and whose
+content they changed. That is accepted: placing it took create access, the
+update is stored as the caller's event, so `updated by` names them while
+`created by` and ownership stay with the source's author, and access is
+decided by relations and the structural properties, which an update cannot
+touch.
+
+### Bulk writes with `COPY` (added 2026-11-30)
+
+The PostgreSQL writer first stored a batch one statement at a time, about
+eight per operation, so the largest batch cost some four thousand round
+trips inside its transaction. It now writes each of the four tables with one
+`COPY … FROM STDIN`, still in that one transaction, so the number of
+statements no longer grows with the batch: at most eleven, counting `BEGIN`
+and `COMMIT`.
+
+- **Binary format.** Text and CSV `COPY` need every CRDT byte, JSON
+  document, and subject id escaped correctly, and a mistake there corrupts
+  data silently. In the binary format a field is a length followed by the
+  value in the encoding bind parameters already use, so there is nothing to
+  escape. The encoder (`BinaryCopy`) is small and is tested against sqlx's
+  own parameter encodings without a database.
+- **No `RETURNING`.** The ids of the new `document_updates` rows are taken
+  from the table's sequence in one statement before anything is copied, so
+  every row is written once with its final values (`snapshot_event_id`,
+  `last_event_id`, `author_id`, timestamps) and nothing is updated
+  afterwards.
+- **No `ON CONFLICT`.** The documents of a batch are new, so their rows can
+  only collide with each other: the events one member has on one document are
+  merged into one activity summary, and the last relation named for a subject
+  wins, before the rows are encoded. Ids that are already taken are read
+  when the batch begins and reported per operation, in order; an id taken by
+  a concurrent request after that, a second workspace index, or a second
+  owner fails the `COPY` and with it the transaction. So does a relation row
+  left behind for a document that no longer exists, when it names a subject
+  of the batch: it used to be overwritten. The delete trigger on `documents`
+  keeps such rows from existing.
+- **Timestamps.** `COPY` supplies them, so the transaction time and the
+  wall clock are read from the database once. Every row of the batch is
+  created at the transaction time; a document whose operation carried an
+  update is `updated_at` the wall clock, at least one microsecond later.
+- **Clone sources.** Stored sources are still read and share-locked inside
+  the transaction, all of them in one statement, with their first authors
+  and unmaterialized updates read in two more.
+
+A batch of 500 operations (one creation and 499 edited clones of 50 stored
+documents, 4149 statements before) went from about 700 ms to about 160 ms
+against a local database in a debug build, of which about 85 ms is applying
+the CRDT updates in either version.
 
 ## Consequences
 
@@ -129,11 +206,17 @@ page is simply gone, reported.
   `clone_document_with_id`.
 - `src/controller/router.rs` — `apply_document_batch_service`,
   `replayed_document_batch`, `validate_document_placement_among`,
-  `GraphqlMutation::apply_document_batch`, and the `document_batch_*` tests.
+  `PendingParent`, `GraphqlMutation::apply_document_batch`, and the
+  `document_batch_*` tests.
 - `src/ports/repository.rs` — `DocumentBatchWriter`, `DocumentBatchEntry`,
   `plan_batch_document`, `clone_properties`.
 - `src/adapters/postgres.rs` — `DocumentBatchWriter for PostgresRepository`
-  (the transaction), `load_batch_source`.
+  (the transaction), `load_batch_sources`, `reserve_event_ids`, `batch_rows`,
+  `copy_batch_rows`, and their tests.
+- `src/adapters/postgres_copy.rs` — `BinaryCopy`, the binary `COPY` encoder,
+  and its tests.
+- `tests/postgres_document_batch.rs` — the PostgreSQL writer against a real
+  database; skipped unless `PLANRS_TEST_DATABASE_URL` is set.
 - `src/adapters/repository.rs` — `InMemoryDocumentBatchWriter`.
 - `web/src/lib/api/offline.ts` — the creation queue and the unsynced set.
 - `web/src/lib/api/workspaceSocket.ts` — local create and clone, replay.

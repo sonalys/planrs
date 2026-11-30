@@ -53,6 +53,22 @@ boundary. A copy must not be a new privilege.
 - **Invariant** — the server copies opaque CRDT bytes; it does not interpret
   blocks, sections, or checklist entries.
 
+## Notes
+
+### 2026-11-30: copying a read-only page with its parts
+
+The consequence above, that a reader may create a clone they cannot edit,
+used to stop at the page itself: the documents that are part of a page are
+placed under it, and placing a document under a parent takes write access to
+the parent, which the reader does not have on the copy. Inside one
+`applyDocumentBatch` request a clone may now be placed under an earlier clone
+of the same request whatever the caller's access to it, and a clone's content
+update is applied although the caller cannot write the copy. The decision
+and its invariants are unchanged: every copy mirrors the direct grants of its
+own source, the copying user owns none of them, and the rewrite of the copied
+structure is a later update by the copying user. See DR-0022, "Deep copies
+of read-only documents", and `FR-SYNC-030`–`032`.
+
 ## Code anchors
 
 - `src/controller/router.rs` — `clone_document_service`,
