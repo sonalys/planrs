@@ -4546,6 +4546,7 @@ tr.property-editing td {
 .table-cell {
   position: relative;
   min-height: 30px;
+  height: 100%;
   padding: 5px 8px;
   border-radius: 3px;
   cursor: text;
@@ -4634,6 +4635,10 @@ tr.property-editing td {
 
 .data-table tbody td {
   position: relative;
+  /* A definite cell height lets the cell wrapper below fill the whole row even
+     when a sibling cell is taller, so the blank area is still part of the
+     clickable cell. Table layout stretches the cell to the row height. */
+  height: 1px;
 }
 
 /* Zebra rows keep wide tables readable; drop placeholders and the header stay
