@@ -345,6 +345,7 @@
     checklistEntryMapping,
     checklistEntryPathIsProperty,
     checklistEntryValue,
+    checklistLabelUnchanged,
     checklistLabelValue,
     checklistPropertyValue,
     checklistValueIsProperty,
@@ -846,9 +847,9 @@
   // command back. Typing or choosing another command clears it.
   let pendingSectionCommandUndo: (() => void) | null = null
   let pendingChecklistPasteUndo: (() => void) | null = null
-  // Indenting happens outside the label editor, so the next undo (and then
-  // redo) in that editor must reach the page history instead of the editor's
-  // own text history. Typing, or any other page action, clears it.
+  // Indenting and reordering happen outside the label editor, so the next undo
+  // (and then redo) in that editor must reach the page history instead of the
+  // editor's own text history. Typing, or any other page action, clears it.
   let pendingChecklistIndentHistory: 'undo' | 'redo' | null = null
   /** Page-level history for opaque block and checklist operations. */
   interface PageHistoryEntry {
@@ -922,14 +923,19 @@
     const redo = (key === 'z' && event.shiftKey) || key === 'y'
     if (!undo && !redo) return false
     const target = event.target
-    if (
+    const editable =
+      target instanceof Element
+        ? target.closest(
+            '.rich-text-content, textarea, input:not([type="checkbox"])',
+          )
+        : null
+    // Checklist, table, and view blocks render inside the page editor's root.
+    // A row or checkbox there is block chrome, not text the editor can undo.
+    const blockChrome =
+      editable?.matches('[data-flow-editor]') === true &&
       target instanceof Element &&
-      target.closest(
-        '.rich-text-content, textarea, input:not([type="checkbox"])',
-      )
-    ) {
-      return false
-    }
+      target.closest('[data-section-widget-frame]') !== null
+    if (editable && !blockChrome) return false
     if (undo ? pageHistory.length === 0 : pageRedoHistory.length === 0) {
       return false
     }
@@ -6063,7 +6069,14 @@
     value: string,
     sectionId?: string,
   ): Promise<void> {
-    if (item.mapping.label === '' || item.label === value) return
+    // Leaving a label untouched must not rewrite it or take a history step,
+    // or the next undo would miss the reorder or indent that moved focus.
+    if (
+      item.mapping.label === '' ||
+      checklistLabelUnchanged(item.label, value)
+    ) {
+      return
+    }
     // A cut removes the entry and then blurs its label editor. Do not save a
     // label for an entry that is no longer in the list; that would push a late
     // history entry and become the target of the next Ctrl+Z.
@@ -7778,6 +7791,28 @@
     // recreating its label and checked state.
   }
 
+  /**
+   * Record one row reorder in the page history. Both orders are replayed
+   * through the normal checklist write path so a linked source and a local
+   * list stay consistent with what the reorder itself wrote.
+   */
+  function recordChecklistReorder(
+    before: ReferenceAnnotation[],
+    after: ReferenceAnnotation[],
+  ): void {
+    if (replayingPageHistory) return
+    pushPageHistory({
+      undo: async () => {
+        await setChecklistList(undefined, before)
+      },
+      redo: async () => {
+        await setChecklistList(undefined, after)
+      },
+    })
+    // Focus returns to the moved row's label, whose editor has its own history.
+    pendingChecklistIndentHistory = 'undo'
+  }
+
   function reorderChecklist(sourceKey: string, insertIndex: number): void {
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
@@ -7795,6 +7830,7 @@
       )
       if (!items || moved === undefined) return
       void updateLinkedChecklistArray(items)
+      recordChecklistReorder(linkedChecklistAnnotations, items)
       const newIndex = items.findIndex(
         (annotation) => annotation.$ref === moved.$ref,
       )
@@ -7810,13 +7846,11 @@
       (item) => item.key === sourceKey,
     )
     const moved = checklistRefs[sourceIndex]?.annotation
-    const items = moveChecklistSubtree(
-      checklistRefs.map((item) => item.annotation),
-      sourceIndex,
-      insertIndex,
-    )
+    const current = checklistRefs.map((item) => item.annotation)
+    const items = moveChecklistSubtree(current, sourceIndex, insertIndex)
     if (!items || moved === undefined) return
     applySectionValues([['checklist', items]])
+    recordChecklistReorder(current, items)
     const newIndex = items.findIndex(
       (annotation) => annotation.$ref === moved.$ref,
     )
@@ -7936,7 +7970,9 @@
         offset,
       )
       if (!items || moved === undefined) return
+      const current = linkedChecklistAnnotations
       await updateLinkedChecklistArray(items)
+      recordChecklistReorder(current, items)
       const newIndex = items.indexOf(moved)
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
@@ -7947,13 +7983,11 @@
     } else {
       const index = checklistRefs.findIndex((item) => item.key === key)
       const moved = checklistRefs[index]?.annotation
-      const items = moveItemByOffset(
-        checklistRefs.map((item) => item.annotation),
-        index,
-        offset,
-      )
+      const current = checklistRefs.map((item) => item.annotation)
+      const items = moveItemByOffset(current, index, offset)
       if (!items || moved === undefined) return
       applySectionValues([['checklist', items]])
+      recordChecklistReorder(current, items)
       const newIndex = items.indexOf(moved)
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
@@ -14226,9 +14260,11 @@
     const pendingIndentHistory = pendingChecklistIndentHistory
     if (pendingIndentHistory) {
       const target = event.target
+      // A pointer reorder can leave focus in the page text instead of a label.
       const insideLabel =
         target instanceof Element &&
-        target.closest('.checklist .rich-text-content') !== null
+        target.closest('.checklist .rich-text-content, [data-flow-editor]') !==
+          null
       const key = event.key.toLowerCase()
       const undo =
         (event.metaKey || event.ctrlKey) &&
@@ -14249,6 +14285,15 @@
         pendingChecklistIndentHistory = undo ? 'redo' : 'undo'
         void stepPageHistory(undo ? 'undo' : 'redo')
         return
+      }
+      // Keys the editor handles itself, such as Enter, never reach
+      // beforeinput, yet they are newer edits than the pending step.
+      if (
+        !undo &&
+        !redo &&
+        !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)
+      ) {
+        pendingChecklistIndentHistory = null
       }
     }
     if (!pendingChecklistPasteUndo) return

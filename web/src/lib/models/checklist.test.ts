@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   checklistDoneProperty,
   checklistDoneState,
+  checklistLabelUnchanged,
   checklistLabelValue,
   checklistValueMatches,
   type ChecklistItemState,
@@ -53,6 +54,31 @@ describe('checklist done state', () => {
     expect(checklistDoneState(false)).toBe(false)
     expect(checklistDoneState('true')).toBe(false)
     expect(checklistDoneState(undefined)).toBe(false)
+  })
+})
+
+// FR-CHECK-035
+describe('checklistLabelUnchanged', () => {
+  it('treats the paragraph form of a stored plain label as unchanged', () => {
+    expect(checklistLabelUnchanged('Write tests', '<p>Write tests</p>')).toBe(
+      true,
+    )
+    expect(
+      checklistLabelUnchanged('<p>Write tests</p>', '<p>Write tests</p>'),
+    ).toBe(true)
+  })
+
+  it('reports edited, formatted, and markup-bearing labels as changed', () => {
+    expect(checklistLabelUnchanged('Write tests', '<p>Write test</p>')).toBe(
+      false,
+    )
+    expect(
+      checklistLabelUnchanged(
+        'Write tests',
+        '<p><strong>Write tests</strong></p>',
+      ),
+    ).toBe(false)
+    expect(checklistLabelUnchanged('a & b', '<p>a & b</p>')).toBe(false)
   })
 })
 

@@ -156,6 +156,16 @@ export function checklistLabelValue(
   return { label: typeof entry.value === 'string' ? entry.value : '' }
 }
 
+/**
+ * Whether the label editor's HTML is only the stored label again. The editor
+ * reports a stored plain-text label as one paragraph, so leaving such a label
+ * untouched must not count as an edit.
+ */
+export function checklistLabelUnchanged(stored: string, html: string): boolean {
+  if (stored === html) return true
+  return !/[<&]/.test(stored) && html === `<p>${stored}</p>`
+}
+
 /** Whether an inline checklist edit would rewrite the value it already has. */
 export function checklistValueMatches(
   item: ChecklistItemState,
