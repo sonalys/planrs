@@ -106,6 +106,8 @@ the editor-side section nodes. Design: DR-0013.
   shall save the title and move the caret to the first block of the page.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
+- **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
+  be a Tab stop; Tab from the page text shall move to the next visible control.
 
 ### Withdrawn requirements
 
@@ -183,3 +185,5 @@ the editor-side section nodes. Design: DR-0013.
   title, presses Enter, and types into the first block.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
   element is the first table cell (`insertBuiltInBlockAfter` in `App.svelte`).
+- `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
+  trailing block caret.

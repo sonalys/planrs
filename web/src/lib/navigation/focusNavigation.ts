@@ -229,34 +229,42 @@ export function focusChecklistLabel(targetId: string): boolean {
   return true
 }
 
-export function focusTableCellEditor(
-  rowRef: Parameters<typeof tableCellKey>[0],
-  columnId: Parameters<typeof tableCellKey>[1],
-): void {
-  const cell = document.querySelector<HTMLElement>(
-    `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
-  )
-  const editor = cell?.querySelector<HTMLElement>('.table-cell-editor')
-  const field = editor?.querySelector<HTMLElement>(
+/**
+ * Action for a table cell editor: focuses its field as soon as the editor is
+ * in the document, so focus never depends on guessing when it has rendered.
+ */
+export function focusTableCellEditorOnMount(editor: HTMLElement): void {
+  const field = editor.querySelector<HTMLElement>(
     'textarea, input:not([type="hidden"]), select',
   )
   if (!field) return
   field.focus()
+  // Only text-like fields have a caret; a checkbox or date input throws.
   if (
-    field instanceof HTMLInputElement ||
-    field instanceof HTMLTextAreaElement
+    field instanceof HTMLTextAreaElement ||
+    (field instanceof HTMLInputElement &&
+      ['text', 'url', 'search', 'tel', 'password'].includes(field.type))
   ) {
     const position = field.value.length
     field.setSelectionRange(position, position)
   }
 }
 
+/**
+ * Focus a table cell. A row can be shown by more than one block on a page (a
+ * local table and a view of it), so pass the section the cell belongs to;
+ * without it the first matching cell on the page is used.
+ */
 export function focusTableCell(
   rowRef: Parameters<typeof tableCellKey>[0],
   columnId: Parameters<typeof tableCellKey>[1],
+  sectionId?: string | null,
 ): boolean {
+  const cell = `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
   const element = document.querySelector<HTMLElement>(
-    `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
+    sectionId
+      ? `[data-page-section="${CSS.escape(sectionId)}"] ${cell}`
+      : cell,
   )
   if (!element) return false
   element.focus()

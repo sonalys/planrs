@@ -4247,7 +4247,8 @@ tr.property-editing td {
   opacity: 0;
 }
 
-.check-row:hover .row-action {
+.check-row:hover .row-action,
+.check-row .row-action:focus-visible {
   opacity: 1;
 }
 
@@ -4390,6 +4391,14 @@ tr.property-editing td {
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
+}
+
+/* A column never gets narrower than a short word. Past that the table grows
+   wider than its wrapper, which scrolls, instead of squeezing the columns and
+   the row tools into nothing. */
+.data-table th:not(.table-tools-head),
+.data-table td:not(.table-tools-cell) {
+  min-width: 120px;
 }
 
 .data-table th:first-child,
@@ -4579,6 +4588,12 @@ tr.property-editing td {
   cursor: text;
 }
 
+/* A value left over from before the column's type changed. */
+.table-cell.type-mismatch:not(.is-editing) {
+  box-shadow: inset 2px 0 0 var(--warn);
+  background: var(--warn-bg);
+}
+
 .table-cell.is-editing> :not(.table-cell-editor) {
   visibility: hidden;
 }
@@ -4709,6 +4724,7 @@ tr.property-editing td {
 
 .data-table .table-tools-cell {
   width: 44px;
+  min-width: 44px;
   padding: 0;
   text-align: center;
   vertical-align: middle;
@@ -4913,6 +4929,7 @@ tr.property-editing td {
 .table-tools-head {
   position: relative;
   width: 44px;
+  min-width: 44px;
   padding: 0;
 }
 
@@ -4941,6 +4958,21 @@ tr.property-editing td {
   cursor: pointer;
 }
 
+/* Sits under the table, clear of the row handle gutter on its right. */
+.table-add-row {
+  width: calc(100% - var(--row-handle-gutter, 26px));
+  margin-top: -4px;
+  border: 1px dashed var(--border);
+  border-radius: 5px;
+}
+
+@media (hover: none),
+(pointer: coarse) {
+  .table-add-row {
+    width: calc(100% - 36px);
+  }
+}
+
 .table-ghost-add:hover {
   background: var(--hover);
   color: var(--text);
@@ -4955,6 +4987,11 @@ tr.property-editing td {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--page);
+}
+
+/* The form only exists for submit; the panel keeps laying out its fields. */
+.table-column-editor form {
+  display: contents;
 }
 
 .table-column-editor.floating {

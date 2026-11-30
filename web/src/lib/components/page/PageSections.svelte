@@ -101,6 +101,7 @@
       typeof LocalTableView
     >['toolsHeaderSnippet']
     activateTableSection: (sectionId: string) => void
+    addTableRow?: (sectionId: string) => void
     tableColumnDrag: TableProps['columnDrag']
     tableColumnDrop: TableProps['columnDrop']
     tableRowDrag: TableProps['rowDrag']
@@ -181,6 +182,11 @@
       html: string,
     ) => 'clear' | undefined
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
+    /** Backspace in an empty entry, or in the empty new-entry row (null). */
+    backspaceEmptyChecklistEntry?: (
+      sectionId: string,
+      item: ChecklistProps['items'][number] | null,
+    ) => void
     handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
     openEditChecklistEntryEditor: (item: ChecklistItemState) => void
@@ -263,6 +269,7 @@
     tableActionsSnippet,
     tableToolsHeaderSnippet,
     activateTableSection,
+    addTableRow,
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
@@ -311,6 +318,7 @@
     focusAdjacentPageSection,
     handleChecklistDraftEnter,
     navigateChecklistDraft,
+    backspaceEmptyChecklistEntry,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
     openEditChecklistEntryEditor,
@@ -1163,6 +1171,10 @@
           onDraftIndent={checklistDraftIndent}
           onDraftNavigate={(direction) =>
             navigateChecklistDraft(direction, section.id)}
+          onBackspaceEmptyItem={(item) =>
+            backspaceEmptyChecklistEntry?.(section.id, item)}
+          onDraftBackspace={() =>
+            backspaceEmptyChecklistEntry?.(section.id, null)}
           onReferencesChange={(item, ids) =>
             updateRichTextReferences(
               `checklist:${item.targetId}`,
@@ -1307,6 +1319,7 @@
           onRowDragOver={(event, rowRef) =>
             dragOverTableRow(event, rowRef)}
           onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+          onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
           headerSnippet={tableHeaderSnippet}
           cellSnippet={tableCellSnippet}
           actionsSnippet={tableActionsSnippet}
@@ -1324,6 +1337,7 @@
     <button
       type="button"
       class="block-end-caret"
+      tabindex="-1"
       data-block-end={sectionId}
       aria-label="Place caret after block"
       title="Press Backspace to delete this block"

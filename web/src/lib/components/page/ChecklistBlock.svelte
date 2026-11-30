@@ -76,6 +76,10 @@
     onDraftLabel: (html: string, key: string) => void
     onDraftBlur: (html: string, key: string) => void
     onDraftNavigate: (direction: -1 | 1) => void
+    /** Backspace in an entry that holds no text. */
+    onBackspaceEmptyItem?: (item: ChecklistItemState) => void
+    /** Backspace in the new-entry row while it holds no text. */
+    onDraftBackspace?: () => void
     onDraftIndent: (direction: -1 | 1) => void
     onReferencesChange: (
       item: ChecklistItemState,
@@ -129,6 +133,8 @@
     onDraftLabel,
     onDraftBlur,
     onDraftNavigate,
+    onBackspaceEmptyItem,
+    onDraftBackspace,
     onDraftIndent,
     onReferencesChange,
     onPasteEntries,
@@ -239,6 +245,7 @@
       onEdit,
       onRemove,
       onEnterItem,
+      onBackspaceEmptyItem,
       onReferencesChange,
       onPasteEntries,
       onFocusAdjacent,
@@ -477,6 +484,7 @@
         onDraftLabel,
         onDraftBlur,
         onDraftNavigate,
+        onDraftBackspace,
       },
     })
     return li
@@ -836,6 +844,10 @@
       onDraftIndent(direction)
       return
     }
+    // FR-CHECK-036: Tab indents from the label only. On the checkbox or a row
+    // button it is plain focus navigation, so walking the list with Tab does
+    // not restructure it.
+    if (!target.closest('.check-row .rich-text-editor')) return
     const key = row.getAttribute('data-checklist-key')
     const item = key ? itemForKey(key) : null
     if (!item || !itemEditable(item)) return
