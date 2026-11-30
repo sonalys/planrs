@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import type { Snippet } from 'svelte'
 import { describe, expect, it } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
@@ -56,6 +57,52 @@ describe('RichTextEditor flow collaboration', () => {
     ).toBe(0)
   })
 
+  // FR-EDITOR-016
+  it('seeds a page containing an opaque widget section', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'page-body'
+    render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000111',
+          type: 'text',
+          value: '<p>Before the widget</p>',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000112',
+          type: 'widget',
+          widget: 'checklist',
+        },
+      ],
+      collaboration: {
+        doc,
+        section,
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      sectionContext: {
+        widget: (() => {}) as unknown as Snippet<[string]>,
+        dropzone: (() => {}) as unknown as Snippet<[number]>,
+        draft: (() => {}) as unknown as Snippet<[string]>,
+        caret: (() => {}) as unknown as Snippet<[string]>,
+        indexOf: () => 0,
+      },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => expect(editor).toHaveTextContent('Before the widget'), {
+      timeout: 2000,
+    })
+    await waitFor(() => {
+      expect(doc.getXmlFragment(section).toString().toLowerCase()).toContain(
+        'sectionwidget',
+      )
+    })
+  })
+
   // FR-EDITOR-014 (heading persistence)
   it('keeps a native heading stored in a text section', async () => {
     const doc = new Y.Doc()
@@ -81,7 +128,8 @@ describe('RichTextEditor flow collaboration', () => {
     })
     const editor = await screen.findByRole('textbox', { name: 'Rich text' })
     await waitFor(
-      () => expect(editor.querySelector('h1')?.textContent).toBe('Stored heading'),
+      () =>
+        expect(editor.querySelector('h1')?.textContent).toBe('Stored heading'),
       { timeout: 2000 },
     )
     expect(doc.getXmlFragment(section).toString()).toContain(
@@ -89,6 +137,7 @@ describe('RichTextEditor flow collaboration', () => {
     )
   })
 
+  // FR-EDITOR-017: a one-section page must still accept an app-driven addition.
   it('writes an App-driven section insertion back into the run fragment', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)

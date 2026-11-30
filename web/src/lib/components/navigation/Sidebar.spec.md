@@ -1,6 +1,6 @@
 # Sidebar Specification
 
-Status: implemented (2026-11-28)
+Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -118,13 +118,17 @@ for the folder dialog actions.
 - **FR-SIDEBAR-061** A folder with no visible pages or children shall reserve
   the collapse-control width so its icon and title stay horizontally aligned
   with folders that have a collapse chevron.
+- **FR-SIDEBAR-062** When the sidebar uses a synthetic public folder without a
+  page filter, the system shall list only standalone pages and shall omit
+  checklist items and pages created only to back a table row.
 
 ## Acceptance criteria
 
 - `web/src/lib/models/indexTree.test.ts` covers `order` parsing, validation, and
   structural comparison.
 - `web/src/lib/models/folders.test.ts` covers manual page ordering before
-  recency and appending unlisted pages.
+  recency and appending unlisted pages. It also covers `FR-SIDEBAR-062`: a
+  synthetic unfiltered public folder omits checklist items and table-owned rows.
 - `FR-SIDEBAR-005` and `FR-SIDEBAR-009` — `sidebarDrag.test.ts` covers the drag
   ids for selected and unselected entries.
 - `FR-SIDEBAR-015` — the drag starters in `App.svelte` only assign the drag

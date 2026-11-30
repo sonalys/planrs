@@ -1,6 +1,6 @@
 # Rich text flow editing Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-11-30)
 
 Scope: the page's single rich-text root, Backspace deletion of an empty page
 text section inside it, and the single floating formatting toolbar shared by the
@@ -94,7 +94,15 @@ surrounding page model.
 - **FR-EDITOR-017** While the editor is bound to a Yjs fragment, the system
   shall not replace the whole editor document from page-summary values; a
   structure update shall insert, remove, or reorder sections while preserving
-  the content of every section that already exists.
+  the content of every section that already exists, including on a page that
+  already has exactly one section. A structure change that arrives from the
+  remote Yjs document shall be applied rather than filtered as a local edit.
+- **FR-EDITOR-018** When rich text contains a link whose target is not an
+  allowed protocol or a relative URL, the system shall render it without an
+  href and shall not open it when clicked.
+- **FR-EDITOR-019** When a collaborative page contains opaque widget sections,
+  the system shall seed the page-body fragment with the editor's schema so text
+  and widget sections are both stored.
 
 ### Opaque sections in the page root
 
@@ -164,7 +172,14 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   and its `page-body` Y.Map/fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and
   asserts the text survives; the structure guard keeps the bound fragment from
-  being replaced with page-summary values.
+  being replaced with page-summary values. `RichTextEditor.flow.collab.test.ts`
+  inserts a second section into a page that already has one section and asserts
+  both the rendered document and the Yjs fragment gain it.
+- `FR-EDITOR-018` — `RichTextEditor.test.ts` loads a `javascript:` link and
+  asserts the rendered editor has no unsafe href while keeping its text.
+- `FR-EDITOR-019` — `RichTextEditor.flow.collab.test.ts` renders a collaborative
+  page with a text section and a checklist widget and asserts the `page-body`
+  fragment contains both.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

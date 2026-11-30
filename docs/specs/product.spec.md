@@ -1,6 +1,6 @@
 # planrs Product Specification
 
-Status: accepted (2026-11-29)
+Status: accepted (2026-11-30)
 
 Scope: product-wide actors, workspace lifecycle, access model, collaboration,
 offline guarantees, and deployment contract. Detailed feature behavior lives in
@@ -37,6 +37,7 @@ members or public links.
 | Workspace setup and identity | `FR-WORKSPACE`, `FR-AUTH` | this spec | accepted |
 | Membership, roles, invitations | `FR-MEMBER` | this spec | accepted |
 | Documents, folders, and pages | `FR-DOC` | this spec; detailed spec pending | accepted |
+| Demo workspace seed | `FR-SEED` | [`seed.spec.md`](../../src/seed.spec.md) | implemented |
 | Trash and retention | `FR-TRASH` | this spec; detailed spec pending | accepted |
 | Access control | `FR-ACCESS` | this spec; engine contract in [`crates/authz/README.md`](../../crates/authz/README.md) | accepted |
 | Sharing documents and folders | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md), [`relations.spec.md`](../../src/controller/relations.spec.md), [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |

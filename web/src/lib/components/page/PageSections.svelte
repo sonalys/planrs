@@ -1129,12 +1129,18 @@
       {#await import('@/lib/components/editor/RichTextEditor.svelte')}
         <div class="rich-text-loading skeleton" aria-hidden="true"></div>
       {:then { default: RichTextEditor }}
-        <RichTextEditor
-          value=""
-          flowSections={inputs}
-          {flowRevision}
-          collaboration={pageRoot ? pageBodyCollaboration : collaborationFor(key)}
-          readOnly={!pageCanWrite}
+        {@const collaboration = pageRoot
+          ? pageBodyCollaboration
+          : collaborationFor(key)}
+        <!-- A reconnect replaces the Y.Doc. Remount so the editor binds to the
+             new document instead of keeping the old awareness and fragment. -->
+        {#key collaboration?.doc ?? null}
+          <RichTextEditor
+            value=""
+            flowSections={inputs}
+            {flowRevision}
+            {collaboration}
+            readOnly={!pageCanWrite}
           placeholder="Type / for commands, or start writing…"
           ariaLabel={pageRoot ? 'Page text' : 'Text flow'}
           referenceOptions={linkOptions}
@@ -1170,6 +1176,7 @@
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}
         />
+        {/key}
       {/await}
     </div>
   </section>

@@ -17,6 +17,7 @@ const ChecklistTaskItem = TaskItem.extend({
       ...this.parent?.(),
       key: {
         default: null,
+        parseHTML: (element) => element.getAttribute('data-checklist-key'),
         renderHTML: (attributes) =>
           attributes.key
             ? { 'data-checklist-key': String(attributes.key) }
@@ -24,6 +25,7 @@ const ChecklistTaskItem = TaskItem.extend({
       },
       ref: {
         default: null,
+        parseHTML: (element) => element.getAttribute('data-checklist-target'),
         renderHTML: (attributes) =>
           attributes.ref
             ? { 'data-checklist-target': String(attributes.ref) }
@@ -31,10 +33,10 @@ const ChecklistTaskItem = TaskItem.extend({
       },
       indent: {
         default: 0,
+        parseHTML: (element) =>
+          Number.parseInt(element.getAttribute('data-indent') ?? '', 10) || 0,
         renderHTML: (attributes) =>
-          attributes.indent
-            ? { 'data-indent': String(attributes.indent) }
-            : {},
+          attributes.indent ? { 'data-indent': String(attributes.indent) } : {},
       },
     }
   },

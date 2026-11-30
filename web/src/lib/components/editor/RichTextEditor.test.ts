@@ -665,4 +665,15 @@ describe('RichTextEditor', () => {
       ).toBeNull(),
     )
   })
+
+  it('does not render an unsafe link target', async () => {
+    const { editor } = await setup({
+      value: '<p><a href="javascript:alert(1)">unsafe</a></p>',
+      readOnly: true,
+    })
+
+    const anchor = editor.querySelector('a')
+    expect(anchor?.getAttribute('href') ?? '').toBe('')
+    expect(editor).toHaveTextContent('unsafe')
+  })
 })

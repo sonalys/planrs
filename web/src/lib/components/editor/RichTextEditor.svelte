@@ -39,11 +39,11 @@
     absolutePositionToRelativePosition,
     createDecorations,
     isStructuralTransaction,
+    prosemirrorJSONToYXmlFragment,
     setMeta,
     ySyncPluginKey,
   } from '@tiptap/y-tiptap'
   import { onMount } from 'svelte'
-  import { prosemirrorJSONToYXmlFragment } from 'y-prosemirror'
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
   import { clearOtherTextAwarenessFields } from '@/lib/collab/awareness'
@@ -121,13 +121,33 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
 
   const LinkWithTitle = Link.extend({
     renderHTML({ HTMLAttributes }) {
+      const allowed = this.options.isAllowedUri(HTMLAttributes.href, {
+        defaultValidate: (href: string) =>
+          /^(https?:|mailto:|tel:|sms:|ftp:|ftps:|#|\/)/i.test(href),
+        protocols: this.options.protocols,
+        defaultProtocol: this.options.defaultProtocol,
+      })
+      if (!allowed) {
+        return [
+          'a',
+          mergeAttributes(this.options.HTMLAttributes, {
+            ...HTMLAttributes,
+            href: '',
+          }),
+          0,
+        ]
+      }
+      const title =
+        typeof HTMLAttributes.title === 'string' &&
+        HTMLAttributes.title !== ''
+          ? HTMLAttributes.title
+          : typeof HTMLAttributes.href === 'string'
+            ? HTMLAttributes.href
+            : undefined
       return [
         'a',
         mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
-          title:
-            typeof HTMLAttributes.href === 'string'
-              ? HTMLAttributes.href
-              : undefined,
+          title,
         }),
         0,
       ]
@@ -554,7 +574,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             fill.setAttribute('aria-hidden', 'true')
             return fill
           },
-          { key: 'hard-break-fill', side: 1 },
+          { key: `hard-break-fill-${end}`, side: 1 },
         ),
       )
       return false
@@ -664,6 +684,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const token = `${config.doc.clientID}:${Math.random().toString(36).slice(2)}`
     meta.set(flag, token)
     if (meta.get(flag) !== token) return
+    const extensions = collaborationSchemaExtensions(flow)
+    const seedSchema = editor?.state.schema ?? getSchema(extensions)
     await new Promise((resolve) => setTimeout(resolve, 350))
     if (meta.get(flag) !== token) return
     if (hasContent()) {
@@ -672,13 +694,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
 
     try {
-      const extensions = collaborationSchemaExtensions(flow)
       const json =
         typeof content === 'string'
           ? generateJSON(normalizeRichText(content), extensions)
           : content
-      const schema = getSchema(extensions)
-      prosemirrorJSONToYXmlFragment(schema, json, fragment)
+      prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
       meta.set(flag, true)
     } catch (error) {
       console.warn('Could not seed collaborative text', error)
@@ -1194,6 +1214,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     return { first: first ?? 1, last: Math.max(1, last) }
   }
 
+  /**
+   * Build a text selection only when both endpoints sit inside a text block.
+   * A DOM range or a section-boundary position can resolve to a section node,
+   * and `TextSelection.create` warns (and misplaces the caret) in that case.
+   */
+  function inlineTextSelection(
+    doc: ProseMirrorNode,
+    from: number,
+    to = from,
+  ): TextSelection | null {
+    if (from < 0 || to < from || to > doc.content.size) return null
+    const start = doc.resolve(from)
+    const end = doc.resolve(to)
+    if (!start.parent.inlineContent || !end.parent.inlineContent) return null
+    return TextSelection.create(doc, from, to)
+  }
+
   function focusInput(node: HTMLInputElement): void {
     node.focus()
     node.select()
@@ -1220,6 +1257,32 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       return `tel:${text.replace(/[^\d+]/g, '')}`
     }
     return `https://${text}`
+  }
+
+  /**
+   * Links parsed from pasted HTML or a custom clipboard payload must not be
+   * able to run a script when the user opens them. This mirrors the protocols
+   * the Link extension allows by default.
+   */
+  function safeLinkHref(href: string): boolean {
+    const value = href.trim()
+    if (value === '' || value.startsWith('#') || value.startsWith('/')) {
+      return true
+    }
+    try {
+      const url = new URL(value, window.location.href)
+      return [
+        'http:',
+        'https:',
+        'mailto:',
+        'tel:',
+        'sms:',
+        'ftp:',
+        'ftps:',
+      ].includes(url.protocol)
+    } catch {
+      return false
+    }
   }
 
   function pastedLinkHref(value: string): string | null {
@@ -1308,11 +1371,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       ) {
         return
       }
-      view.dispatch(
-        view.state.tr.setSelection(
-          TextSelection.between(view.state.doc.resolve(from), view.state.doc.resolve(to)),
-        ),
-      )
+      const selection = inlineTextSelection(view.state.doc, from, to)
+      if (!selection) return
+      view.dispatch(view.state.tr.setSelection(selection))
     } catch {
       // The DOM range may point at a node view that has no text position.
     }
@@ -1366,8 +1427,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           const to = Math.max(from, Math.min(size, rawTo))
           const selection =
             to > from
-              ? TextSelection.create(view.state.doc, from, to)
+              ? inlineTextSelection(view.state.doc, from, to)
               : TextSelection.near(view.state.doc.resolve(from))
+          if (!selection) return false
           view.dispatch(view.state.tr.setSelection(selection))
           view.focus()
           return true
@@ -1639,10 +1701,12 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     )
     const currentById = new Map<string, ProseMirrorNode>()
     const yBound = editorIsYBound()
-    if (yBound && state.doc.childCount <= 1 && next.childCount > 0) {
+    if (yBound && currentFlowSections().length === 0 && next.childCount > 0) {
       // The Yjs binding has stored sections but has not applied them to this
       // editor yet; it still holds its default empty paragraph. Applying
-      // page_blocks now would replace the fragment before it loads.
+      // page_blocks now would replace the fragment before it loads. A single
+      // real page section is not the default state: an app-driven insertion
+      // must still reach a one-section page.
       return
     }
     if (collaboration || ySyncPluginKey.getState(state)) {
@@ -1818,10 +1882,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       : direction > 0
         ? sibling.from
         : sibling.to
+    const selection = inlineTextSelection(view.state.doc, position)
+    if (!selection) return false
     view.dispatch(
-      view.state.tr
-        .setSelection(TextSelection.create(view.state.doc, position))
-        .scrollIntoView(),
+      view.state.tr.setSelection(selection).scrollIntoView(),
     )
     return true
   }
@@ -1848,12 +1912,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           range.startContainer,
           range.startOffset,
         )
-        if (doc.resolve(caret).parent.inlineContent) {
+        const selection = inlineTextSelection(doc, caret)
+        if (selection) {
           view.focus()
           view.dispatch(
-            view.state.tr
-              .setSelection(TextSelection.create(doc, caret))
-              .scrollIntoView(),
+            view.state.tr.setSelection(selection).scrollIntoView(),
           )
           return true
         }
@@ -1914,10 +1977,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (position === null) return false
 
     view.focus()
+    const selection = inlineTextSelection(doc, position)
+    if (!selection) return false
     view.dispatch(
-      view.state.tr
-        .setSelection(TextSelection.create(doc, position))
-        .scrollIntoView(),
+      view.state.tr.setSelection(selection).scrollIntoView(),
     )
     return true
   }
@@ -1947,7 +2010,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         // Keep the section boundary when coordinates are unavailable.
       }
     }
-    editor.chain().focus().setTextSelection(position).run()
+    const selection = inlineTextSelection(editor.state.doc, position)
+    if (!selection) return false
+    editor.view.dispatch(editor.state.tr.setSelection(selection))
+    editor.view.focus()
     return true
   }
 
@@ -2147,9 +2213,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const { state, view } = editor
     const positions = rangePositions(view, range)
     if (!positions) return
-    view.dispatch(state.tr.setSelection(TextSelection.between(
-      state.doc.resolve(positions.from), state.doc.resolve(positions.to),
-    )))
+    const selection = inlineTextSelection(
+      state.doc,
+      positions.from,
+      positions.to,
+    )
+    if (!selection) return
+    view.dispatch(state.tr.setSelection(selection))
   }
 
   function shouldShowBubbleMenu(
@@ -2686,9 +2756,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           if (before !== '' && !/\s/.test(before)) text = ` ${text}`
         }
         const transaction = current.state.tr.insertText(text, position)
-        transaction.setSelection(
-          TextSelection.create(transaction.doc, position + text.length),
+        const selection = inlineTextSelection(
+          transaction.doc,
+          position + text.length,
         )
+        if (selection) transaction.setSelection(selection)
         current.view.dispatch(transaction.scrollIntoView())
       }
     }
@@ -2760,6 +2832,31 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       }
     }
     if (!editor) return
+    const referenceNodeType = editor.state.schema.nodes.documentReference
+    if (!referenceNodeType) return
+    if (editing) {
+      const node = editor.state.doc.nodeAt(start)
+      if (node?.type !== referenceNodeType || node.attrs.docId !== option.id) {
+        return
+      }
+    } else {
+      if (
+        !editor.state.selection.empty ||
+        editor.state.selection.from !== selectionEnd ||
+        start < 0 ||
+        selectionEnd < start ||
+        selectionEnd > editor.state.doc.content.size
+      ) {
+        return
+      }
+      const query = editor.state.doc.textBetween(
+        start,
+        Math.min(selectionEnd, editor.state.doc.content.size),
+        '\n',
+        '\0',
+      )
+      if (!query.startsWith('#')) return
+    }
     const reference = {
       type: 'documentReference' as const,
       attrs: {
@@ -3356,14 +3453,28 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           spellcheck: 'true',
         },
       },
-      onUpdate: ({ editor: current }) => {
+      onUpdate: ({ editor: current, transaction }) => {
+        const yChange = transaction.getMeta(ySyncPluginKey) as
+          | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
+          | undefined
+        if (yChange?.isChangeOrigin && !yChange.isUndoRedoOperation) {
+          // Remote Yjs changes must not open a suggestion popup, schedule a
+          // page save, or echo the remote value back through the parent.
+          reportReferences()
+          decorateReferenceLabels()
+          decorateUserMentionLabels()
+          return
+        }
         if (!syncing) {
           if (flowMode) emitFlowSections()
           else onchange?.(current.getHTML())
         }
-        detectReferenceTrigger(current)
-        detectMentionTrigger(current)
-        detectSlashTrigger(current)
+        // Suggestion triggers must not fire while an IME composition is active.
+        if (!current.view.composing) {
+          detectReferenceTrigger(current)
+          detectMentionTrigger(current)
+          detectSlashTrigger(current)
+        }
         reportReferences()
         decorateReferenceLabels()
       },
@@ -3546,6 +3657,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       const href = anchor.getAttribute('href')
       if (!href) return
       event.preventDefault()
+      if (!safeLinkHref(href)) return
       window.open(
         href,
         anchor.getAttribute('target') || '_blank',
@@ -3765,6 +3877,16 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   $effect(() => {
     if (!ready || !editor) return
     editor.setEditable(!readOnly)
+    if (flowMode) {
+      // Heading level controls live outside the NodeView content DOM, so an
+      // editable change does not re-render them. Hide them with the editor.
+      for (const menu of editor.view.dom.querySelectorAll<HTMLElement>(
+        '.heading-level-menu',
+      )) {
+        menu.hidden =
+          readOnly || menu.closest('.flow-heading') === null
+      }
+    }
     // A read-only ProseMirror view is contenteditable=false and therefore not
     // focusable by default. Focus is what lets the awareness cursor plugin
     // publish the local selection, so keep read-only editors in the tab order.
@@ -3792,7 +3914,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         pendingFlowValue = null
         return
       }
-      if ((collaboration || yBound) && editor.state.doc.childCount === 0) {
+      if ((collaboration || yBound) && current.length === 0) {
         // Wait for the Yjs fragment before applying an App-driven structure.
         // Writing the seed here races the initial fragment sync and duplicates
         // or deletes nodes, and the deletion is then persisted.
@@ -3856,7 +3978,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       setFlowContent(next)
       return
     }
-    if (collaboration) return
+    if (collaboration || editorIsYBound()) return
     const next = normalizeRichText(value)
     if (!ready || !editor) return
     if (next === editor.getHTML()) {

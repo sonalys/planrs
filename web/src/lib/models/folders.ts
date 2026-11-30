@@ -68,6 +68,15 @@ function matchesFolderFilter(
   page: DocumentSummary,
   filter: Record<string, string>,
 ): boolean {
+  const keys = Object.keys(filter)
+  if (keys.length === 0) {
+    // A synthetic public folder has no filter. It must list only standalone
+    // pages, never checklist items or pages created to back a table row.
+    return (
+      typeof page.properties?.parent !== 'string' &&
+      page.properties?.table_created !== true
+    )
+  }
   return Object.entries(filter).every(
     ([key, value]) => page.properties?.[key] === value,
   )

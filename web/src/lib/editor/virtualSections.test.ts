@@ -1,6 +1,8 @@
 import { getSchema, Node } from '@tiptap/core'
-import { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { DOMParser, Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { EditorState, type Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
+import { ySyncPluginKey } from '@tiptap/y-tiptap'
 import { describe, expect, it } from 'vitest'
 import {
   type FlowSectionInput,
@@ -180,5 +182,39 @@ describe('opaque section widgets', () => {
     expect(widgetRange?.atom).toBe(true)
     expect(sectionAt(doc, widgetRange?.from ?? 0)?.kind).toBe('widget')
     expect(sectionAt(doc, doc.content.size - 1)?.id).toBe('s4')
+  })
+
+  // FR-EDITOR-008
+  it('parses a widget section without mistaking it for a text section', () => {
+    const container = document.createElement('div')
+    const element = document.createElement('section')
+    element.setAttribute('data-section-widget', 'checklist')
+    element.setAttribute('data-section-id', 'w1')
+    container.appendChild(element)
+    const parsed = DOMParser.fromSchema(schema).parse(container)
+    expect(parsed.childCount).toBe(1)
+    expect(parsed.firstChild?.type.name).toBe('sectionWidget')
+    expect(parsed.firstChild?.attrs).toEqual({
+      id: 'w1',
+      kind: 'checklist',
+    })
+  })
+
+  // FR-EDITOR-017
+  it('lets a remote Yjs structure change through the section guard', () => {
+    const plugin = (
+      FlowSectionNode.config
+        .addProseMirrorPlugins as unknown as (this: unknown) => Plugin[]
+    )
+      .call({ options: { context: {} } })
+      .find((entry) => entry.spec.filterTransaction)
+    expect(plugin).toBeDefined()
+    const state = EditorState.create({ schema, doc })
+    const local = state.tr.delete(0, state.doc.firstChild?.nodeSize ?? 0)
+    expect(plugin?.spec.filterTransaction?.(local, state)).toBe(false)
+    const remote = state.tr
+      .delete(0, state.doc.firstChild?.nodeSize ?? 0)
+      .setMeta(ySyncPluginKey, { isChangeOrigin: true })
+    expect(plugin?.spec.filterTransaction?.(remote, state)).toBe(true)
   })
 })
