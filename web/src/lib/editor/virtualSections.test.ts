@@ -8,6 +8,7 @@ import {
   type FlowSectionInput,
   FlowSectionNode,
   flowDocumentJSON,
+  replaceAcrossSections,
   SectionWidgetNode,
   sectionAt,
   sectionIdAt,
@@ -216,5 +217,129 @@ describe('opaque section widgets', () => {
       .delete(0, state.doc.firstChild?.nodeSize ?? 0)
       .setMeta(ySyncPluginKey, { isChangeOrigin: true })
     expect(plugin?.spec.filterTransaction?.(remote, state)).toBe(true)
+  })
+})
+
+describe('replaceAcrossSections', () => {
+  const sections: FlowSectionInput[] = [
+    { id: 'a', type: 'text', value: '<p>Alpha one two</p>' },
+    { id: 'h', type: 'heading', value: 'Heading here', level: 2 },
+    { id: 'b', type: 'text', value: '<p>Beta five</p><p>six seven</p>' },
+    { id: 'w', type: 'widget', widget: 'checklist' },
+    { id: 'c', type: 'text', value: '<p>Gamma nine</p>' },
+  ]
+  const doc = documentFrom(sections)
+
+  /** Position of `needle` in the document's text, optionally past its end. */
+  function at(needle: string, after = false): number {
+    let found = -1
+    doc.descendants((node, position) => {
+      if (found >= 0 || !node.isText) return
+      const index = (node.text ?? '').indexOf(needle)
+      if (index >= 0) found = position + index + (after ? needle.length : 0)
+    })
+    if (found < 0) throw new Error(`missing ${needle}`)
+    return found
+  }
+
+  function guard(): Plugin | undefined {
+    return (
+      FlowSectionNode.config
+        .addProseMirrorPlugins as unknown as (this: unknown) => Plugin[]
+    )
+      .call({ options: { context: {} } })
+      .find((entry) => entry.spec.filterTransaction)
+  }
+
+  function values(node: ProseMirrorNode): string[] {
+    return serializeFlowSections(node).map(
+      (section) => `${section.id}:${section.value}`,
+    )
+  }
+
+  // FR-EDITOR-023, FR-EDITOR-026, FR-EDITOR-029
+  it('trims both sections, keeps their ids, and collapses at the start', () => {
+    const state = EditorState.create({ schema, doc })
+    const from = at('Heading', true)
+    const transaction = state.tr
+    const result = replaceAcrossSections(transaction, from, at('seven'))
+    expect(result).toEqual({ covered: [] })
+    expect(values(transaction.doc)).toEqual([
+      'a:<p>Alpha one two</p>',
+      'h:Heading',
+      'b:<p>seven</p>',
+      'w:',
+      'c:<p>Gamma nine</p>',
+    ])
+    expect(transaction.selection.empty).toBe(true)
+    expect(transaction.selection.from).toBe(from)
+    expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
+  })
+
+  // FR-EDITOR-024, FR-EDITOR-029
+  it('puts typed text at the start of the range in the first section', () => {
+    const state = EditorState.create({ schema, doc })
+    const from = at('one')
+    const transaction = state.tr
+    replaceAcrossSections(transaction, from, at('Heading', true), 'X')
+    expect(values(transaction.doc).slice(0, 2)).toEqual([
+      'a:<p>Alpha X</p>',
+      'h: here',
+    ])
+    expect(transaction.selection.from).toBe(from + 1)
+    expect(transaction.selection.empty).toBe(true)
+  })
+
+  // FR-EDITOR-025
+  it('reports wholly covered sections and leaves them for the app', () => {
+    const state = EditorState.create({ schema, doc })
+    const transaction = state.tr
+    const result = replaceAcrossSections(
+      transaction,
+      at('two'),
+      at('Beta', true),
+    )
+    expect(result).toEqual({ covered: ['h'] })
+    expect(values(transaction.doc).slice(0, 3)).toEqual([
+      'a:<p>Alpha one </p>',
+      'h:Heading here',
+      'b:<p> five</p><p>six seven</p>',
+    ])
+    expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
+  })
+
+  // FR-EDITOR-028
+  it('undoes as one step back to the original document', () => {
+    const state = EditorState.create({ schema, doc })
+    const transaction = state.tr
+    replaceAcrossSections(transaction, at('two'), at('Heading', true), 'X')
+    let undone = transaction.doc
+    for (const [index, step] of [...transaction.steps.entries()].reverse()) {
+      const inverted = step.invert(transaction.docs[index] ?? doc)
+      undone = inverted.apply(undone).doc ?? undone
+    }
+    expect(undone.eq(doc)).toBe(true)
+  })
+
+  // FR-EDITOR-027
+  it('declines a range that covers an opaque widget section', () => {
+    const state = EditorState.create({ schema, doc })
+    const transaction = state.tr
+    expect(
+      replaceAcrossSections(transaction, at('seven'), at('nine'), 'X'),
+    ).toBeNull()
+    expect(transaction.docChanged).toBe(false)
+  })
+
+  it('declines a range inside one section or outside text', () => {
+    const state = EditorState.create({ schema, doc })
+    const transaction = state.tr
+    expect(
+      replaceAcrossSections(transaction, at('Beta'), at('seven')),
+    ).toBeNull()
+    expect(
+      replaceAcrossSections(transaction, 0, doc.content.size),
+    ).toBeNull()
+    expect(transaction.docChanged).toBe(false)
   })
 })

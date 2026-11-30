@@ -7,7 +7,7 @@
     draft: ChecklistDraft
     config: ChecklistRowConfig
     referenceValues: Record<string, string>
-    onDraftEnter: (html: string) => 'clear' | undefined | void
+    onDraftEnter: (html: string) => 'clear' | undefined
     onDraftLabel: (html: string, key: string) => void
     onDraftBlur: (html: string, key: string) => void
     onDraftNavigate: (direction: -1 | 1) => void

@@ -163,6 +163,9 @@ remain references.
   property with a typed boolean.
 - **FR-CHECK-025** The system shall read both a typed boolean and a legacy bare
   boolean checked property as the entry's checked state.
+- **FR-CHECK-034** When a writer reorders a checklist row by dragging it or
+  with the keyboard, the system shall undo and redo that reorder from the page
+  history with the editor's usual keyboard shortcuts.
 
 ## Out of scope
 
@@ -276,3 +279,7 @@ remain references.
   ArrowDown and ArrowUp walk every entry of the checklist view and leave it at
   either end (`focusAdjacentChecklistEntry` in `App.svelte` navigates the items
   of the section the key came from).
+- `FR-CHECK-034` — the live app drags a row's grip to the top slot, and moves a
+  row with Alt+ArrowUp from its label, then uses `Ctrl+Z`/`Ctrl+Shift+Z` in
+  Chromium and Firefox; `App.svelte` records both orders through
+  `recordChecklistReorder` and `pushPageHistory`.

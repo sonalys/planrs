@@ -103,6 +103,7 @@
     removeChecklistEntries,
   } from './lib/editor/checklistClipboard'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
+  import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
@@ -855,9 +856,9 @@
   // command back. Typing or choosing another command clears it.
   let pendingSectionCommandUndo: (() => void) | null = null
   let pendingChecklistPasteUndo: (() => void) | null = null
-  // Indenting happens outside the label editor, so the next undo (and then
-  // redo) in that editor must reach the page history instead of the editor's
-  // own text history. Typing, or any other page action, clears it.
+  // Indenting and reordering happen outside the label editor, so the next undo
+  // (and then redo) in that editor must reach the page history instead of the
+  // editor's own text history. Typing, or any other page action, clears it.
   let pendingChecklistIndentHistory: 'undo' | 'redo' | null = null
   /** Page-level history for opaque block and checklist operations. */
   interface PageHistoryEntry {
@@ -931,14 +932,19 @@
     const redo = (key === 'z' && event.shiftKey) || key === 'y'
     if (!undo && !redo) return false
     const target = event.target
-    if (
+    const editable =
+      target instanceof Element
+        ? target.closest(
+            '.rich-text-content, textarea, input:not([type="checkbox"])',
+          )
+        : null
+    // Checklist, table, and view blocks render inside the page editor's root.
+    // A row or checkbox there is block chrome, not text the editor can undo.
+    const blockChrome =
+      editable?.matches('[data-flow-editor]') === true &&
       target instanceof Element &&
-      target.closest(
-        '.rich-text-content, textarea, input:not([type="checkbox"])',
-      )
-    ) {
-      return false
-    }
+      target.closest('[data-section-widget-frame]') !== null
+    if (editable && !blockChrome) return false
     if (undo ? pageHistory.length === 0 : pageRedoHistory.length === 0) {
       return false
     }
@@ -2267,6 +2273,12 @@
     )
   }
 
+  // The sidebar asks about a folder for every row it draws. Building the model
+  // serializes every document, so share one model per change of its inputs
+  // instead of building one per row: with a few hundred pages the per-row
+  // builds froze the page for seconds after each edit.
+  const folderAccessControl = $derived.by(() => createAccessControl())
+
   function rebuildAccessControl(): void {
     invalidateReferenceAccess()
     accessControl = createAccessControl()
@@ -3235,7 +3247,7 @@
 
   function canCreateFolderKey(key: string | null | undefined): boolean {
     if (!key || !isUuidFolderPath(key)) return false
-    const control = createAccessControl()
+    const control = folderAccessControl
     if (!control) return false
     try {
       return control.canCreateFolder(key)
@@ -7877,6 +7889,41 @@
     // recreating its label and checked state.
   }
 
+  /**
+   * Record one row reorder in the page history. Both orders are replayed
+   * through the normal checklist write path so a linked source and a local
+   * list stay consistent with what the reorder itself wrote.
+   */
+  function recordChecklistReorder(
+    before: ReferenceAnnotation[],
+    after: ReferenceAnnotation[],
+    moved: ReferenceAnnotation,
+  ): void {
+    if (replayingPageHistory) return
+    const linked = checklistSourceId !== null
+    const apply = async (list: ReferenceAnnotation[]): Promise<void> => {
+      await setChecklistList(undefined, list)
+      // A row's key includes its index, so the moved row is rendered anew;
+      // follow it with focus as the reorder itself does.
+      const index = list.findIndex(
+        (annotation) => annotation.$ref === moved.$ref,
+      )
+      if (index < 0) return
+      pendingChecklistReorderFocus = {
+        targetId: moved.$ref,
+        key: linked
+          ? `linked:${index}:${moved.$ref}`
+          : referenceKey('checklist', index, moved),
+      }
+    }
+    pushPageHistory({
+      undo: () => apply(before),
+      redo: () => apply(after),
+    })
+    // Focus returns to the moved row's label, whose editor has its own history.
+    pendingChecklistIndentHistory = 'undo'
+  }
+
   function reorderChecklist(sourceKey: string, insertIndex: number): void {
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
@@ -7894,6 +7941,7 @@
       )
       if (!items || moved === undefined) return
       void updateLinkedChecklistArray(items)
+      recordChecklistReorder(linkedChecklistAnnotations, items, moved)
       const newIndex = items.findIndex(
         (annotation) => annotation.$ref === moved.$ref,
       )
@@ -7909,13 +7957,11 @@
       (item) => item.key === sourceKey,
     )
     const moved = checklistRefs[sourceIndex]?.annotation
-    const items = moveChecklistSubtree(
-      checklistRefs.map((item) => item.annotation),
-      sourceIndex,
-      insertIndex,
-    )
+    const current = checklistRefs.map((item) => item.annotation)
+    const items = moveChecklistSubtree(current, sourceIndex, insertIndex)
     if (!items || moved === undefined) return
     applySectionValues([['checklist', items]])
+    recordChecklistReorder(current, items, moved)
     const newIndex = items.findIndex(
       (annotation) => annotation.$ref === moved.$ref,
     )
@@ -8035,7 +8081,9 @@
         offset,
       )
       if (!items || moved === undefined) return
+      const current = linkedChecklistAnnotations
       await updateLinkedChecklistArray(items)
+      recordChecklistReorder(current, items, moved)
       const newIndex = items.indexOf(moved)
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
@@ -8046,13 +8094,11 @@
     } else {
       const index = checklistRefs.findIndex((item) => item.key === key)
       const moved = checklistRefs[index]?.annotation
-      const items = moveItemByOffset(
-        checklistRefs.map((item) => item.annotation),
-        index,
-        offset,
-      )
+      const current = checklistRefs.map((item) => item.annotation)
+      const items = moveItemByOffset(current, index, offset)
       if (!items || moved === undefined) return
       applySectionValues([['checklist', items]])
+      recordChecklistReorder(current, items, moved)
       const newIndex = items.indexOf(moved)
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
@@ -9283,6 +9329,47 @@
     const section = findPageSection(id)
     if (!section || section.type !== 'text') return
     void removeSection(section)
+  }
+
+  /**
+   * Remove the text and heading sections that a cross-section deletion wholly
+   * covered. The editor holds their current content, which `page_blocks` may
+   * not have yet, so the returned callback restores them from those values.
+   */
+  function removeCoveredSections(
+    covered: SerializedFlowSection[],
+  ): (() => void) | undefined {
+    if (!requirePageWrite()) return undefined
+    const removed = covered.flatMap((entry) => {
+      const section = findPageSection(entry.id)
+      if (!section) return []
+      if (section.type !== 'text' && section.type !== 'heading') return []
+      const restored: PageSectionEntry =
+        section.type === 'heading'
+          ? {
+              ...section,
+              value: entry.value,
+              level: (entry.level ?? section.level ?? 2) as HeadingLevel,
+            }
+          : { ...section, value: entry.value }
+      return [{ index: pageSectionIndex(entry.id), section, restored }]
+    })
+    if (removed.length === 0) return undefined
+    const removal = (async () => {
+      for (const { section } of removed) await removeSection(section)
+    })()
+    return () => {
+      void removal.then(async () => {
+        for (const { index, restored } of removed) {
+          if (findPageSection(restored.id)) continue
+          await insertPageSection(
+            Math.min(index, pageSections.length),
+            restored,
+          )
+        }
+        flowRevision += 1
+      })
+    }
   }
 
   function saveSection(id: string, html: string): void {
@@ -14375,9 +14462,11 @@
     const pendingIndentHistory = pendingChecklistIndentHistory
     if (pendingIndentHistory) {
       const target = event.target
+      // A pointer reorder can leave focus in the page text instead of a label.
       const insideLabel =
         target instanceof Element &&
-        target.closest('.checklist .rich-text-content') !== null
+        target.closest('.checklist .rich-text-content, [data-flow-editor]') !==
+          null
       const key = event.key.toLowerCase()
       const undo =
         (event.metaKey || event.ctrlKey) &&
@@ -14398,6 +14487,15 @@
         pendingChecklistIndentHistory = undo ? 'redo' : 'undo'
         void stepPageHistory(undo ? 'undo' : 'redo')
         return
+      }
+      // Keys the editor handles itself, such as Enter, never reach
+      // beforeinput, yet they are newer edits than the pending step.
+      if (
+        !undo &&
+        !redo &&
+        !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)
+      ) {
+        pendingChecklistIndentHistory = null
       }
     }
     if (!pendingChecklistPasteUndo) return
@@ -14968,6 +15066,7 @@
               {setChecklistDraftLabel}
               {commitNewSection}
               {removeEmptyTextSection}
+              {removeCoveredSections}
               {dragOverChecklistSlot}
               {dragOverTableColumn}
               {dragOverTableRow}
