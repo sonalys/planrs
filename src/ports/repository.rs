@@ -157,7 +157,18 @@ pub trait SessionRepository: Sync + Send {
 
 #[async_trait::async_trait]
 pub trait DocumentRepository: Sync + Send {
-    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String>;
+    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
+        self.create_document_with_id(DocumentId::new(), properties)
+            .await
+    }
+    /// Create a document under an id the caller chose. A client that created
+    /// the document while offline replays the creation with the id it has
+    /// been using since. Fails when the id is already taken.
+    async fn create_document_with_id(
+        &self,
+        id: DocumentId,
+        properties: &Value,
+    ) -> Result<DocumentSummary, String>;
     /// Copy a document's CRDT state under a new id without changing who
     /// authored it. The first stored event belongs to the source author, so
     /// `created by` and `updated by` stay with the original author instead of
@@ -166,6 +177,16 @@ pub trait DocumentRepository: Sync + Send {
     async fn clone_document(
         &self,
         source: DocumentId,
+        properties: &Value,
+    ) -> Result<Option<DocumentSummary>, String> {
+        self.clone_document_with_id(source, DocumentId::new(), properties)
+            .await
+    }
+    /// `clone_document` under an id the caller chose.
+    async fn clone_document_with_id(
+        &self,
+        source: DocumentId,
+        id: DocumentId,
         properties: &Value,
     ) -> Result<Option<DocumentSummary>, String>;
     async fn list_documents(

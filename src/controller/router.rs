@@ -1658,9 +1658,61 @@ async fn create_document_service(
     principal: &AccessPrincipal,
     properties: Value,
 ) -> Result<DocumentSummary, ServiceError> {
+    create_document_with_id_service(state, principal, properties, None).await
+}
+
+/// A client-chosen document id must be a UUIDv7, like the ids the server
+/// allocates: listings page by id order, which is creation order for v7.
+fn validate_requested_document_id(id: DocumentId) -> Result<(), ServiceError> {
+    if id.as_uuid().get_version_num() == 7 {
+        Ok(())
+    } else {
+        Err(ServiceError::BadRequest(
+            "Document id must be a version 7 UUID".to_string(),
+        ))
+    }
+}
+
+/// Create a document, optionally under an id the client chose while it was
+/// offline (DR-0022). Replaying the same creation is idempotent: when the id
+/// already names a document this caller owns, that document is returned.
+#[tracing::instrument(name = "workspace.create_document_with_id", skip_all)]
+async fn create_document_with_id_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    properties: Value,
+    requested_id: Option<DocumentId>,
+) -> Result<DocumentSummary, ServiceError> {
     // Every document records an owner, so creation requires a real user.
     if principal.subject_id.user_id().is_none() {
         return Err(ServiceError::Forbidden);
+    }
+    if let Some(id) = requested_id {
+        validate_requested_document_id(id)?;
+        let existing = state
+            .dependencies
+            .document_repository
+            .get_document_summary(id)
+            .await
+            .map_err(service_backend)?;
+        if let Some(existing) = existing {
+            let owned = state
+                .dependencies
+                .access_repository
+                .list_object_relations("document", &id.to_string())
+                .await
+                .map_err(service_backend)?
+                .into_iter()
+                .any(|relation| {
+                    relation.subject_id == principal.subject_id && relation.relation == "owner"
+                });
+            // Someone else's document: do not say more than "no".
+            return if owned {
+                Ok(existing)
+            } else {
+                Err(ServiceError::Forbidden)
+            };
+        }
     }
     validate_document_placement(state, principal, &properties).await?;
     let content_type = properties
@@ -1670,7 +1722,7 @@ async fn create_document_service(
     let document = state
         .dependencies
         .document_repository
-        .create_document(&properties)
+        .create_document_with_id(requested_id.unwrap_or_else(DocumentId::new), &properties)
         .await
         .map_err(service_backend)?;
     // Record ownership for authenticated creators. Ownership is a relation
@@ -1728,8 +1780,41 @@ async fn clone_document_service(
     source_id: DocumentId,
     properties: Value,
 ) -> Result<DocumentSummary, ServiceError> {
+    clone_document_with_id_service(state, principal, source_id, properties, None).await
+}
+
+/// `clone_document_service`, optionally under an id the client chose while it
+/// was offline (DR-0022). A replay returns the clone made the first time, as
+/// long as the caller can read it.
+#[tracing::instrument(name = "workspace.clone_document_with_id", skip_all)]
+async fn clone_document_with_id_service(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    source_id: DocumentId,
+    properties: Value,
+    requested_id: Option<DocumentId>,
+) -> Result<DocumentSummary, ServiceError> {
     if principal.subject_id.user_id().is_none() {
         return Err(ServiceError::Forbidden);
+    }
+    if let Some(id) = requested_id {
+        validate_requested_document_id(id)?;
+        let existing = state
+            .dependencies
+            .document_repository
+            .get_document_summary(id)
+            .await
+            .map_err(service_backend)?;
+        if let Some(existing) = existing {
+            let access = document_access(state, principal, &existing)
+                .await
+                .map_err(service_backend)?;
+            return if access.can_read() {
+                Ok(existing)
+            } else {
+                Err(ServiceError::Forbidden)
+            };
+        }
     }
     validate_document_placement(state, principal, &properties).await?;
     let source = state
@@ -1748,7 +1833,11 @@ async fn clone_document_service(
     let clone = state
         .dependencies
         .document_repository
-        .clone_document(source_id, &properties)
+        .clone_document_with_id(
+            source_id,
+            requested_id.unwrap_or_else(DocumentId::new),
+            &properties,
+        )
         .await
         .map_err(service_backend)?
         .ok_or(ServiceError::NotFound)?;
@@ -2861,9 +2950,11 @@ impl GraphqlMutation {
     async fn create_document(
         context: &GraphqlContext,
         properties_json: String,
+        id: Option<String>,
     ) -> FieldResult<crate::local_graphql::Document> {
         let properties = graphql_json_object(&properties_json)?;
-        create_document_service(&context.state, &context.principal, properties)
+        let requested = id.as_deref().map(graphql_document_id).transpose()?;
+        create_document_with_id_service(&context.state, &context.principal, properties, requested)
             .await
             .map(graphql_summary_document)
             .map_err(graphql_service_error)
@@ -2873,13 +2964,21 @@ impl GraphqlMutation {
         context: &GraphqlContext,
         source_id: String,
         properties_json: String,
+        id: Option<String>,
     ) -> FieldResult<crate::local_graphql::Document> {
         let source = graphql_document_id(&source_id)?;
         let properties = graphql_json_object(&properties_json)?;
-        clone_document_service(&context.state, &context.principal, source, properties)
-            .await
-            .map(graphql_summary_document)
-            .map_err(graphql_service_error)
+        let requested = id.as_deref().map(graphql_document_id).transpose()?;
+        clone_document_with_id_service(
+            &context.state,
+            &context.principal,
+            source,
+            properties,
+            requested,
+        )
+        .await
+        .map(graphql_summary_document)
+        .map_err(graphql_service_error)
     }
 
     async fn update_document_properties(
@@ -6505,6 +6604,68 @@ mod tests {
     // Requirement: FR-ACCESS — a clone keeps the source author as its creator
     // and copies the source's direct grants, so a reader cannot mint a copy
     // they own.
+    // FR-SYNC-009
+    #[tokio::test]
+    async fn documents_can_be_created_and_cloned_under_client_chosen_ids() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let author_id = UserId::new();
+        let other_id = UserId::new();
+        let author = member_principal(author_id);
+        let other = member_principal(other_id);
+        for user in [author_id, other_id] {
+            state
+                .dependencies
+                .access_repository
+                .set_relation(&SubjectId::user(user), "folder", PROJECTS_FOLDER, "editor")
+                .await
+                .unwrap();
+        }
+        let properties = json!({ "content_type": "page", "folder": PROJECTS_FOLDER });
+
+        let chosen = DocumentId::new();
+        let created =
+            create_document_with_id_service(&state, &author, properties.clone(), Some(chosen))
+                .await
+                .unwrap();
+        assert_eq!(created.id, chosen);
+
+        // Replaying the queued creation returns the same document.
+        let replayed =
+            create_document_with_id_service(&state, &author, properties.clone(), Some(chosen))
+                .await
+                .unwrap();
+        assert_eq!(replayed.id, chosen);
+        assert_eq!(replayed.created_at, created.created_at);
+
+        // Another user cannot take over an id that is in use.
+        assert!(matches!(
+            create_document_with_id_service(&state, &other, properties.clone(), Some(chosen)).await,
+            Err(ServiceError::Forbidden)
+        ));
+
+        // Only time-ordered ids are accepted.
+        let random = DocumentId::parse("3f2b1c9e-7a44-4d0e-9c1b-5a6d7e8f9a0b").unwrap();
+        assert!(matches!(
+            create_document_with_id_service(&state, &author, properties.clone(), Some(random))
+                .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        let clone_id = DocumentId::new();
+        let child = json!({ "content_type": "page", "parent": chosen.to_string() });
+        let clone =
+            clone_document_with_id_service(&state, &author, chosen, child.clone(), Some(clone_id))
+                .await
+                .unwrap();
+        assert_eq!(clone.id, clone_id);
+        let again = clone_document_with_id_service(&state, &author, chosen, child, Some(clone_id))
+            .await
+            .unwrap();
+        assert_eq!(again.id, clone_id);
+        assert_eq!(again.created_at, clone.created_at);
+    }
+
     #[tokio::test]
     async fn cloning_preserves_source_author_and_direct_relations() {
         let state = test_state();

@@ -510,9 +510,15 @@ impl InMemoryDocumentRepository {
 
 #[async_trait::async_trait]
 impl DocumentRepository for InMemoryDocumentRepository {
-    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
-        let id = DocumentId::new();
+    async fn create_document_with_id(
+        &self,
+        id: DocumentId,
+        properties: &Value,
+    ) -> Result<DocumentSummary, String> {
         let now = Utc::now();
+        if self.documents.lock().await.contains_key(&id) {
+            return Err("Failed to create document: id already exists".to_string());
+        }
         self.documents.lock().await.insert(
             id,
             MemoryDocument {
@@ -536,9 +542,10 @@ impl DocumentRepository for InMemoryDocumentRepository {
         })
     }
 
-    async fn clone_document(
+    async fn clone_document_with_id(
         &self,
         source: DocumentId,
+        id: DocumentId,
         properties: &Value,
     ) -> Result<Option<DocumentSummary>, String> {
         let (state, author, source_properties) = {
@@ -566,7 +573,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 }
             }
         }
-        let id = DocumentId::new();
+        if self.documents.lock().await.contains_key(&id) {
+            return Err("Failed to clone document: id already exists".to_string());
+        }
         let now = Utc::now();
         let event = if let Some(author) = author {
             let mut next_event_id = self.next_event_id.lock().await;
