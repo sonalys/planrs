@@ -5,12 +5,14 @@ Status: implemented (2026-11-30)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: dragging and reordering rows in a local table block, focusing a cell
-and editing it inline, and preserving reference targets in table cells and
-linked table views.
+and editing it inline, the editor surface that gives a narrow cell room to be
+edited, and preserving reference targets in table cells and linked table
+views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
-column handlers in `App.svelte`. `virtualSections.ts` mounts the
+column handlers in `App.svelte`. `cellEditorSurface.ts` sizes and places the
+open cell editor. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -126,6 +128,36 @@ therefore has to be scoped to the table where the drag started.
 - **FR-TABLE-030** While such a cell holds a value that cannot be read as the
   column's current type, the system shall mark the cell and say why, and shall
   leave the stored value as it is until the writer replaces it.
+
+### Cell editor surface
+
+- **FR-TABLE-033** When a cell editor opens, the system shall show it as a
+  raised surface over the cell that is at least as large as the cell and at
+  least wide enough to edit the cell's value type, even when the column is
+  narrower, without changing the table's column widths or row heights.
+- **FR-TABLE-034** The cell editor surface shall grow to show all of its
+  content, including every item of a list and every entry of a dictionary,
+  shall stay inside the visible viewport, and shall scroll its own content
+  when that content is taller than the viewport allows.
+- **FR-TABLE-035** While a cell editor is open and the page or the table
+  scrolls, the system shall keep the editor surface on its cell for as long as
+  the cell is in view.
+- **FR-TABLE-039** When a writer turns the wheel over an open cell editor
+  surface that has nothing left to scroll in that direction, the system shall
+  scroll the page or the table as it would over the cell.
+- **FR-TABLE-036** When a writer presses a part of the cell editor surface
+  that is not a control, the system shall keep the editor open.
+- **FR-TABLE-037** When the editor of a list or dictionary cell opens, the
+  system shall place keyboard focus in the field that adds the next item or
+  entry of that value, so typing adds one and changes nothing already stored.
+
+- **FR-TABLE-040** When the content of a cell wraps onto more lines than the
+  row has room for, the system shall grow the row to show all of it, so no
+  cell's content overlaps the rows below.
+- **FR-TABLE-038** When a table cell shows a dictionary value, the system
+  shall show each entry as its key followed by its value, wrapping at the
+  cell's width, so a narrow column never breaks a value into one character
+  per line.
 
 ### Rows and columns
 
@@ -271,6 +303,35 @@ therefore has to be scoped to the table where the drag started.
   `ViewTableCell.browser.test.ts` covers the arrow keys of a view cell; the
   live app arrows through the demo page's table view and local table, which
   share rows, and each stays in its own block and leaves at its edge.
+- `FR-TABLE-033`, `FR-TABLE-034` — `cellEditorSurface.test.ts` covers the
+  surface geometry: the minimum width per value type, a narrow cell, a cell at
+  the right and bottom edges, and content taller than the viewport;
+  `cellEditorSurface.browser.test.ts` opens an editor on a 120px cell inside a
+  scrolling table in a 414px viewport and asserts the surface is wider than
+  the cell, shows every list item, stays inside the viewport, and leaves the
+  column width and row height unchanged; the live app edits a list cell and a
+  dictionary cell of a narrow column.
+- `FR-TABLE-035` — `cellEditorSurface.browser.test.ts` scrolls the table
+  sideways and asserts the surface follows its cell.
+- `FR-TABLE-039` — `cellEditorSurface.browser.test.ts` sends a wheel over the
+  surface inside a scrolling page and asserts the page scrolled, and that a
+  surface with content left to scroll keeps the wheel; the live app wheels
+  over an open text cell editor and the page moves.
+- `FR-TABLE-036` — verified in the running app: pressing the blank part of an
+  open list cell editor leaves the editor open with its draft.
+- `FR-TABLE-037` — `focusNavigation.browser.test.ts` mounts a list editor and
+  a dictionary editor holding a nested list and asserts focus starts in the
+  outer editor's next-item or new-key field; the live app opens a list cell
+  and a dictionary cell and types straight away.
+- `FR-TABLE-040` — `cellEditorSurface.browser.test.ts` shows a twelve-item
+  list in a 120px cell and asserts the row is as tall as the list and that a
+  short cell beside it still fills the row (`FR-TABLE-011`); run in Chromium
+  by the suite and in Firefox with the throwaway config described in
+  `docs/agents/frontend-browser-testing.md`, where the row used to stay one
+  line tall.
+- `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
+  120px cell and asserts each value stays on one line and the cell stays a few
+  lines tall; the live app shows the demo table's dictionary column.
 - `FR-TABLE-028` — `tableCells.test.ts` covers which values count as empty.
 - `FR-TABLE-029` — `tableCells.test.ts` covers reading stored values as the
   column type and which cells follow the column; the live app changes a text

@@ -219,6 +219,41 @@ describe('table cell editor focus', () => {
     expect(field.selectionEnd).toBe(7)
   })
 
+  // FR-TABLE-037
+  it('starts a list editor in its next-item field', () => {
+    const list = document.createElement('div')
+    list.className = 'list-editor'
+    const first = document.createElement('input')
+    first.type = 'text'
+    first.value = 'alpha'
+    const next = document.createElement('input')
+    next.type = 'text'
+    next.dataset.editorStart = ''
+    list.append(first, next)
+    focusTableCellEditorOnMount(editorWithField(list))
+
+    expect(document.activeElement).toBe(next)
+  })
+
+  // FR-TABLE-037
+  it('starts a dictionary editor in its own new-key field, not a nested list', () => {
+    const dict = document.createElement('div')
+    dict.className = 'dict-editor'
+    const nested = document.createElement('div')
+    nested.className = 'list-editor'
+    const nestedNext = document.createElement('input')
+    nestedNext.type = 'text'
+    nestedNext.dataset.editorStart = ''
+    nested.append(nestedNext)
+    const newKey = document.createElement('input')
+    newKey.type = 'text'
+    newKey.dataset.editorStart = ''
+    dict.append(nested, newKey)
+    focusTableCellEditorOnMount(editorWithField(dict))
+
+    expect(document.activeElement).toBe(newKey)
+  })
+
   // FR-TABLE-013
   it('focuses a field that has no caret without failing', () => {
     const field = document.createElement('input')

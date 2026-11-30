@@ -1,0 +1,583 @@
+<script lang="ts">
+  import { tick, type ComponentProps } from 'svelte'
+  import ReferenceValuePicker from './ReferenceValuePicker.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
+  import { preserveTextSelection } from '@/lib/collab/textSelection'
+  import {
+    defaultListItem,
+    isTextItemType,
+    LIST_ITEM_TYPE_OPTIONS,
+    listItemText,
+    moveListItem,
+    parseListItems,
+    splitPastedLines,
+  } from '@/lib/models/compoundValues'
+  import { parsePropertyValue, type ListItemType } from '@/lib/models/properties'
+  import type {
+    ReferenceTargetDetails,
+    ReferenceValue,
+  } from '@/lib/models/referencePicker'
+  import { isImeEnter } from '@/lib/utils/keyboard'
+
+  interface UserOption {
+    id: string
+    username: string
+  }
+
+  interface Props {
+    items: unknown[]
+    itemType: ListItemType
+    documents: ComponentProps<typeof ReferenceValuePicker>['documents']
+    users?: UserOption[]
+    readOnly?: boolean
+    /** Enter saves an item without leaving its field. */
+    commitInPlace?: boolean
+    /** Called when Enter is pressed with nothing left to add. */
+    ondone?: () => void
+    /** Called with the field whose draft could not be saved. */
+    oninvalid?: (field: HTMLElement, message: string) => void
+    loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>
+    onchange: (items: unknown[], itemType: ListItemType) => void
+  }
+
+  let {
+    items,
+    itemType,
+    documents,
+    users = [],
+    readOnly = false,
+    commitInPlace = false,
+    ondone,
+    oninvalid,
+    loadReferenceTarget,
+    onchange,
+  }: Props = $props()
+
+  const DRAFT_PLACEHOLDERS: Partial<Record<ListItemType, string>> = {
+    url: 'https://…',
+    integer: 'Add number',
+    float: 'Add number',
+    date: 'YYYY-MM-DD',
+    coordinates: 'lat, lng',
+  }
+
+  let draft = $state('')
+  let error = $state('')
+  let invalidField = $state<string | null>(null)
+  let root = $state<HTMLDivElement | null>(null)
+  let draftInput = $state<HTMLInputElement | null>(null)
+  let addButton = $state<HTMLButtonElement | null>(null)
+  let pendingFocusIndex = $state<number | null>(null)
+  // The text an explicit commit already saved, so the blur that follows the
+  // commit does not save it a second time.
+  let lastCommit: { input: HTMLInputElement; raw: string } | null = null
+
+  let textLike = $derived(isTextItemType(itemType))
+
+  // Each item keeps one element for as long as it is in the list, so removing
+  // an item never hands its neighbor's focus or draft to another item.
+  let nextKey = 0
+  let currentKeys: number[] = []
+  let plannedKeys: number[] | null = null
+  let keys = $derived.by(() => {
+    const length = items.length
+    let next =
+      plannedKeys?.length === length
+        ? plannedKeys
+        : currentKeys.slice(0, length)
+    plannedKeys = null
+    while (next.length < length) next = [...next, nextKey++]
+    currentKeys = next
+    return next
+  })
+
+  $effect.pre(() => {
+    void items
+    lastCommit = null
+  })
+
+  $effect(() => {
+    const index = pendingFocusIndex
+    if (index === null || index >= items.length) return
+    pendingFocusIndex = null
+    void tick().then(() => {
+      itemElements()
+        [index]?.querySelector<HTMLElement>('input, select, button')
+        ?.focus()
+    })
+  })
+
+  function clearError(): void {
+    error = ''
+    invalidField = null
+  }
+
+  function fail(field: string, input: HTMLElement | null, cause: unknown): void {
+    error = cause instanceof Error ? cause.message : String(cause)
+    invalidField = field
+    if (input) oninvalid?.(input, error)
+  }
+
+  function itemElements(): HTMLElement[] {
+    return [...(root?.querySelectorAll<HTMLElement>('[data-list-item]') ?? [])]
+  }
+
+  /** Focus an item's field, or the next-item field past either end. */
+  function focusField(index: number, caret: 'start' | 'end' = 'end'): void {
+    const field =
+      itemElements()[index]?.querySelector<HTMLInputElement>(
+        'input.list-chip-input',
+      ) ?? null
+    const target = field ?? draftInput ?? addButton
+    if (!target) return
+    target.focus()
+    if (target instanceof HTMLInputElement && target.type === 'text') {
+      const position = caret === 'start' ? 0 : target.value.length
+      target.setSelectionRange(position, position)
+    }
+  }
+
+  function itemText(index: number): string {
+    return listItemText(itemType, items[index])
+  }
+
+  /**
+   * The list once the field's text is applied to its item. Emptied text
+   * removes the item; text the item type cannot read reports why.
+   */
+  function withItemText(
+    index: number,
+    input: HTMLInputElement,
+  ): { values: unknown[]; changed: boolean; removed: boolean } | null {
+    const raw = input.value
+    const values = [...items]
+    if (raw === itemText(index)) {
+      return { values, changed: false, removed: false }
+    }
+    if (raw.trim() === '') {
+      values.splice(index, 1)
+      return { values, changed: true, removed: true }
+    }
+    try {
+      values[index] = parseListItems(itemType, [raw])[0]
+    } catch (cause) {
+      fail(`item-${index}`, input, cause)
+      return null
+    }
+    return { values, changed: true, removed: false }
+  }
+
+  function commitItem(
+    index: number,
+    input: HTMLInputElement,
+    viaEnter = false,
+  ): boolean {
+    if (lastCommit?.input === input && lastCommit.raw === input.value) {
+      return true
+    }
+    const result = withItemText(index, input)
+    if (!result) return false
+    if (invalidField === `item-${index}`) clearError()
+    if (!result.changed) return true
+    if (result.removed) {
+      if (document.activeElement === input) moveFocusFrom(index)
+      plannedKeys = currentKeys.filter((_, at) => at !== index)
+    }
+    clearError()
+    if (viaEnter) lastCommit = { input, raw: input.value }
+    onchange(result.values, itemType)
+    return true
+  }
+
+  /** Put focus on a field that outlives the item about to be removed. */
+  function moveFocusFrom(index: number): void {
+    if (index > 0) focusField(index - 1)
+    else if (items.length > 1) focusField(1, 'start')
+    else focusField(-1)
+  }
+
+  function removeItem(index: number): void {
+    const element = itemElements()[index]
+    const field = element?.querySelector<HTMLInputElement>(
+      'input.list-chip-input',
+    )
+    // Moving focus blurs the field; its text is going away with the item.
+    if (field) lastCommit = { input: field, raw: field.value }
+    if (element?.contains(document.activeElement)) moveFocusFrom(index)
+    clearError()
+    plannedKeys = currentKeys.filter((_, at) => at !== index)
+    onchange(
+      items.filter((_, at) => at !== index),
+      itemType,
+    )
+  }
+
+  function moveItem(
+    index: number,
+    direction: -1 | 1,
+    input: HTMLInputElement,
+  ): void {
+    const to = index + direction
+    if (to < 0 || to >= items.length) return
+    const result = withItemText(index, input)
+    if (!result) return
+    if (result.removed) {
+      commitItem(index, input)
+      return
+    }
+    // The item's element stays where it is and shows its neighbor's value, so
+    // focus follows the value to its new position.
+    const moved = moveListItem(result.values, index, to)
+    input.value = listItemText(itemType, moved[index])
+    lastCommit = { input, raw: input.value }
+    clearError()
+    onchange(moved, itemType)
+    void tick().then(() => focusField(to))
+  }
+
+  function setItem(index: number, next: unknown): void {
+    clearError()
+    const values = [...items]
+    values[index] = next
+    onchange(values, itemType)
+  }
+
+  function setItemFromText(index: number, raw: string): void {
+    try {
+      setItem(index, parsePropertyValue(itemType, raw))
+    } catch (cause) {
+      fail(`item-${index}`, null, cause)
+    }
+  }
+
+  function handleItemKeydown(event: KeyboardEvent, index: number): void {
+    const input = event.currentTarget as HTMLInputElement
+    if (event.key === 'Escape') {
+      // Escape abandons the draft, so the blur that follows saves nothing.
+      input.value = itemText(index)
+      if (invalidField === `item-${index}`) clearError()
+      return
+    }
+    if (event.key === 'Enter') {
+      if (isImeEnter(event)) return
+      if (!commitInPlace) {
+        input.blur()
+        return
+      }
+      event.preventDefault()
+      commitItem(index, input, true)
+      return
+    }
+    const arrow =
+      event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+    if (event.altKey && arrow !== 0) {
+      if (readOnly || event.ctrlKey || event.metaKey || event.shiftKey) return
+      event.preventDefault()
+      moveItem(index, arrow, input)
+      return
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return
+    }
+    if (event.key === 'Backspace' && input.value === '' && !readOnly) {
+      event.preventDefault()
+      removeItem(index)
+      return
+    }
+    const start = input.selectionStart
+    const end = input.selectionEnd
+    if (arrow === -1 && start === 0 && end === 0 && index > 0) {
+      event.preventDefault()
+      focusField(index - 1)
+    } else if (
+      arrow === 1 &&
+      start === input.value.length &&
+      end === start &&
+      (index < items.length - 1 || draftInput)
+    ) {
+      event.preventDefault()
+      focusField(index + 1, 'start')
+    }
+  }
+
+  /** Append the next-item field's text. A blank field has nothing to add. */
+  function addDraft(): boolean {
+    const raw = draft.trim()
+    if (raw === '') {
+      draft = ''
+      if (invalidField === 'draft') clearError()
+      return true
+    }
+    let parsed: unknown[]
+    try {
+      parsed = parseListItems(itemType, [raw])
+    } catch (cause) {
+      fail('draft', draftInput, cause)
+      return false
+    }
+    clearError()
+    draft = ''
+    onchange([...items, ...parsed], itemType)
+    return true
+  }
+
+  function handleDraftKeydown(event: KeyboardEvent): void {
+    const input = event.currentTarget as HTMLInputElement
+    if (event.key === 'Enter') {
+      if (isImeEnter(event)) return
+      event.preventDefault()
+      if (draft.trim() === '') {
+        draft = ''
+        ondone?.()
+        return
+      }
+      addDraft()
+      return
+    }
+    if (event.key === 'Escape') {
+      draft = ''
+      if (invalidField === 'draft') clearError()
+      return
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return
+    }
+    if (
+      (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
+      input.selectionStart === 0 &&
+      input.selectionEnd === 0 &&
+      items.length > 0
+    ) {
+      event.preventDefault()
+      focusField(items.length - 1)
+    }
+  }
+
+  function handleDraftPaste(event: ClipboardEvent): void {
+    const lines = splitPastedLines(
+      event.clipboardData?.getData('text/plain') ?? '',
+    )
+    if (lines.length < 2) return
+    event.preventDefault()
+    try {
+      const parsed = parseListItems(itemType, lines)
+      clearError()
+      onchange([...items, ...parsed], itemType)
+    } catch (cause) {
+      // Nothing was typed, so there is no draft to hold the editor open for.
+      fail('draft', null, cause)
+    }
+  }
+
+  function handleAdd(): void {
+    if (textLike) {
+      if (draft.trim() === '' || addDraft()) draftInput?.focus()
+      return
+    }
+    clearError()
+    pendingFocusIndex = items.length
+    onchange([...items, defaultListItem(itemType)], itemType)
+  }
+
+  function changeItemType(type: ListItemType): void {
+    clearError()
+    // The type change always applies: an item that cannot be read as the new
+    // type starts over from that type's default instead of blocking it.
+    const converted = items.map((item) => {
+      try {
+        return parsePropertyValue(type, listItemText(itemType, item))
+      } catch {
+        return defaultListItem(type)
+      }
+    })
+    onchange(converted, type)
+  }
+
+  /** Native date inputs only accept a complete `YYYY-MM-DD` value. */
+  function datePickerValue(input: unknown): string {
+    const raw = listItemText('date', input)
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : ''
+  }
+
+  function userOptions(current: unknown) {
+    const user = current as { $user?: unknown } | null
+    const id = typeof user?.$user === 'string' ? user.$user : ''
+    const known =
+      id !== '' && !users.some((option) => option.id === id)
+        ? [{ id, username: id }, ...users]
+        : users
+    return [
+      { value: '', label: 'Choose a user…' },
+      ...known.map((option) => ({
+        value: option.id,
+        label: `@${option.username}`,
+      })),
+    ]
+  }
+</script>
+
+{#snippet datePicker(
+  input: unknown,
+  onselect: (raw: string) => void,
+  label: string,
+)}
+  <label class="property-date-picker" title={label}>
+    <input
+      type="date"
+      value={datePickerValue(input)}
+      readonly={readOnly}
+      aria-label={label}
+      onchange={(event) => onselect(event.currentTarget.value)}
+    />
+    <span aria-hidden="true">
+      <Icon name="calendar" />
+    </span>
+  </label>
+{/snippet}
+
+<div
+  class="list-editor"
+  class:read-only={readOnly}
+  role="group"
+  aria-label="List items"
+  bind:this={root}
+>
+  <!-- A press on the blank part of the field starts the next item, like a
+       press on a text field's padding. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="list-editor-items"
+    onpointerdown={(event) => {
+      if (event.target !== event.currentTarget || !draftInput) return
+      event.preventDefault()
+      draftInput.focus()
+    }}
+  >
+    {#each items as item, index (keys[index])}
+      <span
+        class="list-chip"
+        class:list-chip-control={!textLike}
+        class:invalid={invalidField === `item-${index}`}
+        data-list-item={index}
+      >
+        {#if itemType === 'reference'}
+          <ReferenceValuePicker
+            value={item}
+            {documents}
+            {loadReferenceTarget}
+            {readOnly}
+            ariaLabel={`List item ${index + 1}`}
+            onchange={(next: ReferenceValue | null) => setItem(index, next)}
+          />
+        {:else if itemType === 'user'}
+          <Select
+            ariaLabel={`List item ${index + 1}`}
+            value={(item as { $user?: string } | null)?.$user ?? ''}
+            options={userOptions(item)}
+            disabled={readOnly}
+            onchange={(value) => setItemFromText(index, value)}
+          />
+        {:else if itemType === 'boolean'}
+          <input
+            type="checkbox"
+            class="property-boolean"
+            checked={item === true}
+            disabled={readOnly}
+            aria-label={`List item ${index + 1}`}
+            onchange={(event) => setItem(index, event.currentTarget.checked)}
+          />
+        {:else}
+          {@const text = listItemText(itemType, item)}
+          <input
+            type="text"
+            class="list-chip-input"
+            value={text}
+            size={Math.max(2, text.length)}
+            readonly={readOnly}
+            placeholder={itemType === 'date' ? 'YYYY-MM-DD' : undefined}
+            aria-label={`List item ${index + 1}`}
+            aria-invalid={invalidField === `item-${index}` ? 'true' : undefined}
+            use:preserveTextSelection
+            oninput={(event) => {
+              const field = event.currentTarget
+              field.size = Math.max(2, field.value.length)
+            }}
+            onblur={(event) => commitItem(index, event.currentTarget)}
+            onkeydown={(event) => handleItemKeydown(event, index)}
+          />
+          {#if itemType === 'date'}
+            {@render datePicker(
+              item,
+              (raw) => setItemFromText(index, raw),
+              `Pick a date for list item ${index + 1}`,
+            )}
+          {/if}
+        {/if}
+        {#if !readOnly}
+          <button
+            type="button"
+            class="list-chip-remove"
+            title="Remove item"
+            aria-label={`Remove item ${index + 1}`}
+            onclick={() => removeItem(index)}
+          ><Icon name="close" size={10} /></button>
+        {/if}
+      </span>
+    {/each}
+    {#if !readOnly}
+      {#if textLike}
+        <span class="list-chip list-chip-draft" class:invalid={invalidField === 'draft'}>
+          <input
+            type="text"
+            class="list-chip-draft-input"
+            bind:this={draftInput}
+            bind:value={draft}
+            placeholder={DRAFT_PLACEHOLDERS[itemType] ?? 'Add item'}
+            aria-label="New list item"
+            data-editor-start
+            aria-invalid={invalidField === 'draft' ? 'true' : undefined}
+            enterkeyhint="done"
+            oninput={() => {
+              if (invalidField === 'draft') clearError()
+            }}
+            onblur={() => addDraft()}
+            onkeydown={handleDraftKeydown}
+            onpaste={handleDraftPaste}
+          />
+          {#if itemType === 'date'}
+            {@render datePicker(
+              '',
+              (raw) => {
+                if (raw === '') return
+                clearError()
+                draft = ''
+                onchange([...items, raw], itemType)
+              },
+              'Pick a date for a new list item',
+            )}
+          {/if}
+        </span>
+      {/if}
+      <button
+        type="button"
+        class="list-chip-add"
+        title="Add item"
+        aria-label="Add item"
+        bind:this={addButton}
+        onclick={handleAdd}
+      ><Icon name="plus" size={12} /></button>
+    {/if}
+  </div>
+  <div class="list-editor-meta">
+    <span aria-hidden="true">Items are</span>
+    <Select
+      ariaLabel="List item type"
+      value={itemType}
+      options={LIST_ITEM_TYPE_OPTIONS}
+      disabled={readOnly}
+      onchange={(value) => changeItemType(value as ListItemType)}
+    />
+  </div>
+  {#if error}<p class="error small" role="alert">{error}</p>{/if}
+</div>

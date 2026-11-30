@@ -310,6 +310,10 @@
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
+  import {
+    cellEditorMinWidth,
+    floatCellEditor,
+  } from './lib/table/cellEditorSurface'
   import { avatarColor } from './lib/utils/avatar'
   import {
     applySelectAllScope,
@@ -14750,11 +14754,19 @@
         />
       {/if}
       {#if editing}
+        <!-- The surface is shown before its field is focused: a field in a
+             surface that is not displayed yet cannot take focus. It is
+             focusable itself so a press on its blank part keeps focus inside
+             the editor instead of closing it. -->
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
           class="table-cell-editor"
           role="group"
           aria-label="Edit cell value"
+          tabindex="-1"
+          use:floatCellEditor={cellEditorMinWidth(
+            propertyEntry(tableCellEditorValue(row.$ref, column)).type,
+          )}
           use:focusTableCellEditorOnMount
           onfocusout={(event) => {
             if (

@@ -1,52 +1,22 @@
 <script lang="ts">
-  import { tick } from 'svelte'
-  import Self from './PropertyValueEditor.svelte'
+  import DictValueEditor from './DictValueEditor.svelte'
+  import ListValueEditor from './ListValueEditor.svelte'
   import ReferenceValuePicker from './ReferenceValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
     type ReferencePropertyOption,
     type ReferenceTargetDetails,
-    type ReferenceValue,
   } from '@/lib/models/referencePicker'
-  import { parsePropertyValue } from '@/lib/models/properties'
+  import {
+    parsePropertyValue,
+    PROPERTY_TYPE_OPTIONS,
+    propertyEntry,
+    propertyInputValue,
+    type PropertyType,
+  } from '@/lib/models/properties'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
-
-  const PROPERTY_TYPES = [
-    'string',
-    'url',
-    'reference',
-    'user',
-    'integer',
-    'float',
-    'boolean',
-    'date',
-    'list',
-    'dict',
-    'coordinates',
-  ] as const
-  type PropertyType = (typeof PROPERTY_TYPES)[number]
-  const LIST_ITEM_TYPES = [
-    'string',
-    'url',
-    'reference',
-    'user',
-    'integer',
-    'float',
-    'boolean',
-    'date',
-    'coordinates',
-  ] as const
-  type ListItemType = (typeof LIST_ITEM_TYPES)[number]
-
-  const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
-    value: type,
-    label: type,
-  }))
-  const LIST_ITEM_TYPE_OPTIONS = LIST_ITEM_TYPES.map((type) => ({
-    value: type,
-    label: type,
-  }))
+  import { isImeEnter } from '@/lib/utils/keyboard'
 
   interface DocumentOption {
     id: string
@@ -97,64 +67,19 @@
 
   type TextField = HTMLInputElement | HTMLTextAreaElement
 
-  let newKey = $state('')
   let error = $state('')
   let invalidField = $state<string | null>(null)
-  let root = $state<HTMLDivElement | null>(null)
-  let newKeyInput = $state<HTMLInputElement | null>(null)
-  let pendingFocusKey = $state<string | null>(null)
   let enterCommit: { input: TextField; raw: string } | null = null
 
-  function entryOf(input: unknown): {
-    type: PropertyType
-    value: unknown
-    itemType: ListItemType
-  } {
-    if (input && typeof input === 'object' && !Array.isArray(input)) {
-      const record = input as Record<string, unknown>
-      if (
-        typeof record.type === 'string' &&
-        (PROPERTY_TYPES as readonly string[]).includes(record.type)
-      ) {
-        return {
-          type: record.type as PropertyType,
-          value: record.value,
-          itemType:
-            typeof record.item_type === 'string' &&
-            (LIST_ITEM_TYPES as readonly string[]).includes(record.item_type)
-              ? (record.item_type as ListItemType)
-              : 'string',
-        }
-      }
-    }
-    return { type: 'string', value: input, itemType: 'string' }
-  }
+  let entry = $derived(propertyEntry(value))
 
-  let entry = $derived(entryOf(value))
-
-  function scalarText(type: ListItemType, input: unknown): string {
-    if (type === 'reference') {
-      const reference = input as { $ref?: unknown } | null
-      return typeof reference?.$ref === 'string' ? reference.$ref : ''
-    }
-    if (type === 'user') {
-      const user = input as { $user?: unknown } | null
-      return typeof user?.$user === 'string' ? user.$user : ''
-    }
-    if (type === 'coordinates') {
-      const point = input as { lat?: unknown; lng?: unknown } | null
-      return typeof point?.lat === 'number' && typeof point?.lng === 'number'
-        ? `${point.lat}, ${point.lng}`
-        : ''
-    }
-    if (type === 'boolean') return input === true ? 'true' : 'false'
-    if (input === undefined || input === null) return ''
-    return typeof input === 'string' ? input : String(input)
+  function rootText(): string {
+    return propertyInputValue(value)
   }
 
   /** Native date inputs only accept a complete `YYYY-MM-DD` value. */
-  function datePickerValue(input: unknown): string {
-    const raw = scalarText('date', input)
+  function datePickerValue(): string {
+    const raw = rootText()
     return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : ''
   }
 
@@ -167,6 +92,7 @@
       return
     }
     if (event.key === 'Enter' && !event.shiftKey) {
+      if (isImeEnter(event)) return
       event.preventDefault()
       if (!commitInPlace) {
         target.blur()
@@ -221,12 +147,8 @@
     return { type, value: null }
   }
 
-  function emit(type: PropertyType, next: unknown, itemType?: ListItemType): void {
-    onchange({
-      type,
-      ...(type === 'list' ? { item_type: itemType ?? 'string' } : {}),
-      value: next,
-    })
+  function emit(type: PropertyType, next: unknown): void {
+    onchange({ type, value: next })
   }
 
   function changeRootType(type: PropertyType): void {
@@ -237,14 +159,6 @@
     } else {
       onchange(defaultValue(type))
     }
-  }
-
-  function defaultScalar(type: ListItemType): unknown {
-    if (type === 'string' || type === 'url' || type === 'date') return ''
-    if (type === 'boolean') return false
-    if (type === 'reference' || type === 'user') return null
-    if (type === 'coordinates') return { lat: 0, lng: 0 }
-    return 0
   }
 
   function listValues(input: unknown): unknown[] {
@@ -300,10 +214,6 @@
     if (invalidField === field) clearError()
   }
 
-  function rootText(): string {
-    return scalarText(entry.type as ListItemType, entry.value)
-  }
-
   function commitRoot(input: TextField, viaEnter = false): boolean {
     return commitText(
       'value',
@@ -312,43 +222,6 @@
       (raw) => emit(entry.type, parsePropertyValue(entry.type, raw)),
       viaEnter,
     )
-  }
-
-  function itemText(index: number): string {
-    return scalarText(entry.itemType, listValues(entry.value)[index])
-  }
-
-  function commitItem(
-    index: number,
-    input: TextField,
-    viaEnter = false,
-  ): boolean {
-    return commitText(
-      `item-${index}`,
-      input,
-      itemText(index),
-      (raw) => {
-        const values = [...listValues(entry.value)]
-        values[index] = parsePropertyValue(entry.itemType, raw)
-        emit('list', values, entry.itemType)
-      },
-      viaEnter,
-    )
-  }
-
-  function handleItemKeydown(event: KeyboardEvent, index: number): void {
-    const target = event.currentTarget as HTMLInputElement
-    if (event.key === 'Escape') {
-      revertText(`item-${index}`, target, itemText(index))
-      return
-    }
-    if (event.key !== 'Enter') return
-    if (!commitInPlace) {
-      target.blur()
-      return
-    }
-    event.preventDefault()
-    commitItem(index, target, true)
   }
 
   function setScalar(raw: string): void {
@@ -365,111 +238,9 @@
     emit('boolean', next)
   }
 
-  function setListBoolean(index: number, next: boolean): void {
-    clearError()
-    const values = [...listValues(entry.value)]
-    values[index] = next
-    emit('list', values, entry.itemType)
-  }
-
-  function setListValue(index: number, raw: string): void {
-    try {
-      clearError()
-      const values = [...listValues(entry.value)]
-      values[index] = parsePropertyValue(entry.itemType, raw)
-      emit('list', values, entry.itemType)
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause)
-    }
-  }
-
-  function setListReference(index: number, value: ReferenceValue | null): void {
-    clearError()
-    const values = [...listValues(entry.value)]
-    values[index] = value
-    emit('list', values, entry.itemType)
-  }
-
-  function addListItem(): void {
-    emit(
-      'list',
-      [...listValues(entry.value), defaultScalar(entry.itemType)],
-      entry.itemType,
-    )
-  }
-
-  function removeListItem(index: number): void {
-    // Item fields are keyed by position, so a pending error would otherwise
-    // move to whichever item takes the removed one's place.
-    clearError()
-    emit(
-      'list',
-      listValues(entry.value).filter((_, itemIndex) => itemIndex !== index),
-      entry.itemType,
-    )
-  }
-
-  function changeListItemType(type: ListItemType): void {
-    clearError()
-    // The type change always applies: an item that cannot be read as the new
-    // type starts over from that type's default instead of blocking it.
-    const converted = listValues(entry.value).map((item) => {
-      try {
-        return parsePropertyValue(type, scalarText(entry.itemType, item))
-      } catch {
-        return defaultScalar(type)
-      }
-    })
-    emit('list', converted, type)
-  }
-
-  function updateDictEntry(key: string, next: unknown): void {
-    emit('dict', { ...dictValues(entry.value), [key]: next })
-  }
-
-  function removeDictEntry(key: string): void {
-    const values = { ...dictValues(entry.value) }
-    delete values[key]
-    emit('dict', values)
-  }
-
-  function addDictEntry(): void {
-    const key = newKey.trim()
-    if (key === '') return
-    if (key in dictValues(entry.value)) {
-      error = 'That key already exists.'
-      invalidField = 'new-key'
-      return
-    }
-    clearError()
-    // Clearing the key disables Add, and a disabled button drops focus to the
-    // page. Hold focus on the key until the new entry is there to take it.
-    newKeyInput?.focus()
-    emit('dict', { ...dictValues(entry.value), [key]: { type: 'string', value: '' } })
-    newKey = ''
-    pendingFocusKey = key
-  }
-
   $effect.pre(() => {
     void value
     enterCommit = null
-  })
-
-  $effect(() => {
-    const key = pendingFocusKey
-    if (key === null || !(key in dictValues(entry.value))) return
-    pendingFocusKey = null
-    void tick().then(() => {
-      const active = document.activeElement
-      // Leave focus alone if the writer has already moved on.
-      if (active !== newKeyInput && active !== document.body) return
-      const added = [...(root?.children ?? [])].find(
-        (child) => (child as HTMLElement).dataset.dictKey === key,
-      )
-      added
-        ?.querySelector<HTMLElement>('input[aria-label="Property value"]')
-        ?.focus()
-    })
   })
 
   function userOptions(current: unknown): UserOption[] {
@@ -492,26 +263,7 @@
   }
 </script>
 
-<div class="property-value-editor" bind:this={root}>
-  {#snippet datePicker(
-    input: unknown,
-    onselect: (raw: string) => void,
-    label: string,
-  )}
-    <label class="property-date-picker" title={label}>
-      <input
-        type="date"
-        value={datePickerValue(input)}
-        readonly={readOnly}
-        aria-label={label}
-        onchange={(event) => onselect(event.currentTarget.value)}
-      />
-      <span aria-hidden="true">
-        <Icon name="calendar" />
-      </span>
-    </label>
-  {/snippet}
-
+<div class="property-value-editor">
   {#if showType}
     <Select
       ariaLabel="Property value type"
@@ -552,143 +304,33 @@
       />
     </label>
   {:else if entry.type === 'list'}
-    <div class="property-children-head">
-      <span>List items</span>
-      <Select
-        ariaLabel="List item type"
-        value={entry.itemType}
-        options={LIST_ITEM_TYPE_OPTIONS}
-        disabled={readOnly}
-        onchange={(value) =>
-          changeListItemType(value as ListItemType)}
-      />
-      {#if !readOnly}
-        <button class="secondary small" onclick={addListItem}>Add item</button>
-      {/if}
-    </div>
-    {#each listValues(entry.value) as item, index (index)}
-      <div class="property-child-row">
-        {#if entry.itemType === 'reference'}
-          <ReferenceValuePicker
-            value={item}
-            documents={documents}
-            {loadReferenceTarget}
-            {readOnly}
-            ariaLabel={`List item ${index + 1}`}
-            onchange={(next) => setListReference(index, next)}
-          />
-        {:else if entry.itemType === 'user'}
-          <Select
-            ariaLabel={`List item ${index + 1}`}
-            value={(item as { $user?: string } | null)?.$user ?? ''}
-            options={userSelectOptions(item)}
-            disabled={readOnly}
-            onchange={(value) => setListValue(index, value)}
-          />
-        {:else if entry.itemType === 'boolean'}
-          <label class="property-boolean-field">
-            <input
-              type="checkbox"
-              class="property-boolean"
-              checked={item === true}
-              disabled={readOnly}
-              aria-label={`List item ${index + 1}`}
-              onchange={(event) =>
-                setListBoolean(index, event.currentTarget.checked)}
-            />
-          </label>
-        {:else if entry.itemType === 'date'}
-          <div class="property-date-editor">
-            <input
-              type="text"
-              value={scalarText(entry.itemType, item)}
-              readonly={readOnly}
-              placeholder="YYYY-MM-DD"
-              aria-label={`List item ${index + 1}`}
-              aria-invalid={invalidField === `item-${index}` ? 'true' : undefined}
-              use:preserveTextSelection
-              onblur={(event) => commitItem(index, event.currentTarget)}
-              onkeydown={(event) => handleItemKeydown(event, index)}
-            />
-            {@render datePicker(
-              item,
-              (raw) => setListValue(index, raw),
-              `Pick a date for list item ${index + 1}`,
-            )}
-          </div>
-        {:else}
-          <input
-            type="text"
-            value={scalarText(entry.itemType, item)}
-            readonly={readOnly}
-            aria-label={`List item ${index + 1}`}
-            aria-invalid={invalidField === `item-${index}` ? 'true' : undefined}
-            use:preserveTextSelection
-            onblur={(event) => commitItem(index, event.currentTarget)}
-            onkeydown={(event) => handleItemKeydown(event, index)}
-          />
-        {/if}
-        {#if !readOnly}
-          <button
-            class="row-action"
-            title="Remove item"
-            aria-label="Remove item"
-            onclick={() => removeListItem(index)}
-          ><Icon name="close" size={12} /></button>
-        {/if}
-      </div>
-    {/each}
+    <ListValueEditor
+      items={listValues(entry.value)}
+      itemType={entry.itemType}
+      {documents}
+      {users}
+      {readOnly}
+      {commitInPlace}
+      {ondone}
+      {oninvalid}
+      {loadReferenceTarget}
+      onchange={(items, itemType) =>
+        onchange({ type: 'list', item_type: itemType, value: items })}
+    />
   {:else if entry.type === 'dict'}
-    <div class="property-children-head">
-      <span>Dictionary entries</span>
-    </div>
-    {#each Object.entries(dictValues(entry.value)) as [key, item] (key)}
-      <div class="property-dict-entry" data-dict-key={key}>
-        <code class="property-key">{key}</code>
-        <Self
-          value={item}
-          {documents}
-          {users}
-          {readOnly}
-          {commitInPlace}
-          {oninvalid}
-          {loadReferenceTarget}
-          onchange={(next) => updateDictEntry(key, next)}
-        />
-        {#if !readOnly}
-          <button
-            class="row-action"
-            title="Remove entry"
-            aria-label="Remove entry"
-            onclick={() => removeDictEntry(key)}
-          ><Icon name="close" size={12} /></button>
-        {/if}
-      </div>
-    {/each}
-    {#if !readOnly}
-      <div class="property-child-row new-dict-row">
-        <input
-          bind:this={newKeyInput}
-          bind:value={newKey}
-          placeholder="key"
-          aria-label="New dictionary key"
-          aria-invalid={invalidField === 'new-key' ? 'true' : undefined}
-          onkeydown={(event) => {
-            if (event.key !== 'Enter') return
-            event.preventDefault()
-            addDictEntry()
-          }}
-        />
-        <button
-          class="secondary small"
-          onclick={addDictEntry}
-          disabled={newKey.trim() === ''}
-        >Add</button>
-      </div>
-    {/if}
+    <DictValueEditor
+      entries={dictValues(entry.value)}
+      {documents}
+      {users}
+      {readOnly}
+      {commitInPlace}
+      {oninvalid}
+      {loadReferenceTarget}
+      onchange={(entries) => emit('dict', entries)}
+    />
   {:else if entry.type === 'coordinates'}
     <input
-      value={scalarText('coordinates', entry.value)}
+      value={rootText()}
       readonly={readOnly}
       placeholder="lat, lng"
       aria-label="Coordinates"
@@ -701,7 +343,7 @@
     <div class="property-date-editor">
       <input
         type="text"
-        value={scalarText(entry.type, entry.value)}
+        value={rootText()}
         readonly={readOnly}
         placeholder="YYYY-MM-DD"
         aria-label="Property value"
@@ -710,13 +352,24 @@
         onblur={(event) => commitRoot(event.currentTarget)}
         onkeydown={handleTextKeydown}
       />
-      {@render datePicker(entry.value, setScalar, 'Pick a date')}
+      <label class="property-date-picker" title="Pick a date">
+        <input
+          type="date"
+          value={datePickerValue()}
+          readonly={readOnly}
+          aria-label="Pick a date"
+          onchange={(event) => setScalar(event.currentTarget.value)}
+        />
+        <span aria-hidden="true">
+          <Icon name="calendar" />
+        </span>
+      </label>
     </div>
   {:else if multiline && entry.type === 'string'}
     <textarea
       class="property-multiline"
       rows="1"
-      value={scalarText(entry.type as ListItemType, entry.value)}
+      value={rootText()}
       readonly={readOnly}
       aria-label="Property value"
       aria-invalid={invalidField === 'value' ? 'true' : undefined}
@@ -727,7 +380,7 @@
   {:else}
     <input
       type="text"
-      value={scalarText(entry.type as ListItemType, entry.value)}
+      value={rootText()}
       readonly={readOnly}
       aria-label="Property value"
       aria-invalid={invalidField === 'value' ? 'true' : undefined}
