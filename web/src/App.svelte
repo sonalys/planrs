@@ -111,6 +111,7 @@
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
   import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { pageUndoTimeline } from './lib/editor/undoTimeline'
+  import { planDeepClone } from './lib/models/deepClone'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
@@ -134,6 +135,7 @@
     isUuidFolderPath,
     roleSubject,
     newColumnId,
+    newDocumentId,
     newLocalRowId,
     newSectionId,
     tryDocumentId,
@@ -406,7 +408,10 @@
     type SocketStatus,
     type SubscriptionMode,
   } from './lib/api/socket'
-  import { WorkspaceClient } from './lib/api/workspaceSocket'
+  import {
+    WorkspaceClient,
+    type DocumentBatchOperation,
+  } from './lib/api/workspaceSocket'
   import {
     forgetObjectRelationsCache,
     mergeQueuedMutations,
@@ -5632,53 +5637,52 @@
     return 'keep'
   }
 
-  async function createPastedChecklistEntries(
+  /** Fold the updates one document received into the single one a batch carries. */
+  function mergedUpdate(updates: Uint8Array[]): Uint8Array | undefined {
+    const present = updates.filter((update) => update.length > 0)
+    if (present.length === 0) return undefined
+    return present.length === 1 ? present[0] : Y.mergeUpdates(present)
+  }
+
+  /**
+   * The documents a pasted set of entries needs, and the list entries that
+   * will point at them. Nothing is sent: the caller applies the operations as
+   * one all-or-nothing batch (FR-SYNC-014), with the list itself when it is
+   * new. With `cloneWhole` off every entry is recreated from its copied label.
+   */
+  function planPastedChecklistEntries(
     entries: ChecklistClipboardEntry[],
-    parentId?: string,
-  ): Promise<ReferenceAnnotation[]> {
-    const usable = entries.flatMap((entry) => {
+    parentId: string | undefined,
+    cloneWhole = true,
+  ): {
+    operations: DocumentBatchOperation[]
+    annotations: ReferenceAnnotation[]
+    titles: Array<[DocumentId, string]>
+  } {
+    const operations: DocumentBatchOperation[] = []
+    const annotations: ReferenceAnnotation[] = []
+    const titles: Array<[DocumentId, string]> = []
+    const placement = {
+      content_type: PAGE_CONTENT_TYPE,
+      ...(parentId ? { parent: parentId } : {}),
+    }
+    for (const entry of entries) {
       const rich = entry.html.trim() !== '' ? entry.html : entry.text
       const plain = richTextToPlainText(rich)
-      if (plain.trim() === '') return []
+      if (plain.trim() === '') continue
+      const indent = entry.indent ?? 0
+      const indentFields = indent > 0 ? { indent } : {}
+      const id = newDocumentId()
+      titles.push([id, plain])
       const source = entry.reference
         ? tryDocumentId(entry.reference.$ref)
         : null
-      return [
-        {
-          entry,
-          rich,
-          plain,
-          source: source && canReadReference(source) ? source : null,
-        },
-      ]
-    })
-    // FR-CHECK-040: entries copied or cut whole are cloned with all of their
-    // data, so the pasted entries are new ones that share nothing with them.
-    // FR-CHECK-043: all of them in one request, however long the list is.
-    const sources = usable.flatMap(({ source }) => (source ? [source] : []))
-    const clones = new Map<DocumentId, DocumentSummary>()
-    if (sources.length > 0) {
-      try {
-        const cloned = await workspace.cloneDocuments(sources, {
-          content_type: PAGE_CONTENT_TYPE,
-          ...(parentId ? { parent: parentId } : {}),
-        })
-        for (const [index, clone] of cloned.entries()) {
-          const source = sources[index]
-          if (clone && source) clones.set(source, clone)
-        }
-      } catch {
-        // Recreate every entry from its copied label below instead.
-      }
-    }
-    const created: ReferenceAnnotation[] = []
-    for (const { entry, rich, plain, source } of usable) {
-      const indent = entry.indent ?? 0
-      const indentFields = indent > 0 ? { indent } : {}
-      const clone = source ? clones.get(source) : undefined
-      if (clone && entry.reference) {
-        created.push({
-          $ref: clone.id,
+      if (cloneWhole && entry.reference && source && canReadReference(source)) {
+        // FR-CHECK-040: an entry copied or cut whole is cloned with all of
+        // its data, so the pasted entry shares nothing with it.
+        operations.push({ id, sourceId: source, properties: placement })
+        annotations.push({
+          $ref: id,
           properties: {
             label: entry.reference.label,
             done: entry.reference.done,
@@ -5687,18 +5691,62 @@
         })
         continue
       }
-      // A partly selected entry, or one whose item could not be cloned.
-      created.push({
-        ...(await createChecklistDocument(
-          plain,
-          entry.done === true,
-          parentId,
-          rich,
-        )),
+      // A partly selected entry, or one whose item cannot be cloned.
+      const item = new WasmCrdtDocument()
+      const update = mergedUpdate([
+        item.setProperty('title', JSON.stringify(plain)),
+        item.setProperty('checklist_label', JSON.stringify(rich)),
+        item.setProperty(
+          'done',
+          JSON.stringify(checklistDoneProperty(entry.done === true)),
+        ),
+        item.setProperty('checklist_created', JSON.stringify(true)),
+      ])
+      operations.push({ id, properties: placement, ...(update ? { update } : {}) })
+      annotations.push({
+        $ref: id,
+        properties: { label: 'checklist_label', done: 'done' },
         ...indentFields,
       })
     }
-    return created
+    return { operations, annotations, titles }
+  }
+
+  /** Record documents a batch made, as the single-document paths do. */
+  function adoptBatchDocuments(
+    created: DocumentSummary[],
+    titles: Array<[DocumentId, string]>,
+  ): void {
+    const ids = new Set(created.map((document) => document.id))
+    for (const id of ids) ownedChecklistPages.add(id)
+    documents = [
+      ...created,
+      ...documents.filter((document) => !ids.has(document.id)),
+    ]
+    pageTitles = { ...pageTitles, ...Object.fromEntries(titles) }
+  }
+
+  /**
+   * Make the item documents for entries pasted into an existing list, as one
+   * all-or-nothing request (FR-CHECK-043).
+   */
+  async function createPastedChecklistEntries(
+    entries: ChecklistClipboardEntry[],
+    parentId?: string,
+  ): Promise<ReferenceAnnotation[]> {
+    let plan = planPastedChecklistEntries(entries, parentId)
+    if (plan.operations.length === 0) return []
+    let created: DocumentSummary[]
+    try {
+      created = await workspace.applyDocumentBatch(plan.operations)
+    } catch {
+      // A source could not be cloned (gone, unreadable, or not on this device
+      // while offline): recreate every entry from its copied label instead.
+      plan = planPastedChecklistEntries(entries, parentId, false)
+      created = await workspace.applyDocumentBatch(plan.operations)
+    }
+    adoptBatchDocuments(created, plan.titles)
+    return plan.annotations
   }
 
   /**
@@ -5714,6 +5762,10 @@
     pasteChecklist(entries, { afterItem: item.targetId, sectionId })
   }
 
+  /**
+   * Make a pasted checklist: its list document and every entry, stored as one
+   * all-or-nothing batch, so a failure never leaves a half-built list behind.
+   */
   async function createChecklistSourceDocument(
     entries: ChecklistClipboardEntry[],
     parentId?: DocumentId,
@@ -5721,48 +5773,43 @@
     id: DocumentId
     annotations: ReferenceAnnotation[]
   } | null> {
-    const document = await workspace.createDocument({
-      content_type: PAGE_CONTENT_TYPE,
-      ...(parentId ? { parent: parentId } : {}),
-    })
-    const annotations = normalizeChecklistIndents(
-      await createPastedChecklistEntries(entries, document.id),
-    )
-    if (annotations.length === 0) {
-      await workspace.deleteDocument(document.id).catch(() => undefined)
-      return null
-    }
-    await withPageSocket(
-      document.id,
-      (checklistDocument, checklistSocket) => {
-        definePageTemplate(checklistDocument, checklistSocket)
-        writeTemplateProperties(checklistDocument, checklistSocket, {
-          title: '📋 Copied checklist',
-        })
-        writeTemplateSection(
-          checklistDocument,
-          checklistSocket,
-          'checklist',
-          annotations,
-        )
-      },
-      'checklist',
-    )
-    documents = [
-      {
-        ...document,
-        properties: {
-          ...document.properties,
-          title: '📋 Copied checklist',
+    const listId = newDocumentId()
+    const title = '📋 Copied checklist'
+    const plan = (cloneWhole: boolean) => {
+      const items = planPastedChecklistEntries(entries, listId, cloneWhole)
+      const annotations = normalizeChecklistIndents(items.annotations)
+      const list = new WasmCrdtDocument()
+      const update = mergedUpdate([
+        list.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS)),
+        list.setProperty('title', JSON.stringify(title)),
+        list.setSection('checklist', JSON.stringify(annotations)),
+      ])
+      const operations: DocumentBatchOperation[] = [
+        {
+          id: listId,
+          properties: {
+            content_type: PAGE_CONTENT_TYPE,
+            ...(parentId ? { parent: parentId } : {}),
+          },
+          ...(update ? { update } : {}),
         },
-      },
-      ...documents.filter((entry) => entry.id !== document.id),
-    ]
-    pageTitles = {
-      ...pageTitles,
-      [document.id]: '📋 Copied checklist',
+        ...items.operations,
+      ]
+      return { operations, annotations, titles: items.titles }
     }
-    return { id: document.id, annotations }
+    let planned = plan(true)
+    if (planned.annotations.length === 0) return null
+    let created: DocumentSummary[]
+    try {
+      created = await workspace.applyDocumentBatch(planned.operations)
+    } catch {
+      // See createPastedChecklistEntries: fall back to the copied labels.
+      planned = plan(false)
+      created = await workspace.applyDocumentBatch(planned.operations)
+    }
+    adoptBatchDocuments(created, [[listId, title], ...planned.titles])
+    ownedChecklistPages.delete(listId)
+    return { id: listId, annotations: planned.annotations }
   }
 
   /**
@@ -13526,9 +13573,37 @@
       copyTitle = sourceTitle
       titleDelta = null
     }
-    // Clone through the server so the copy keeps the source author as its
-    // creator and mirrors the source's access grants instead of making the
-    // duplicating user an owner.
+    if (canWriteReference(id)) {
+      // FR-DOC-011: copy the page with the documents that are only parts of
+      // it, as one all-or-nothing batch. Cloning goes through the server, so
+      // every copy keeps its source's author and grants (DR-0016).
+      const plan = await planDeepClone({
+        rootId: id,
+        rootProperties: { ...(propertiesOverride ?? {}) },
+        ...(copyTitle !== sourceTitle ? { rootTitle: copyTitle } : {}),
+        state: (documentId) =>
+          documentId === id
+            ? Promise.resolve(state)
+            : readPageState(documentId).catch(() => null),
+        summary: documentSummary,
+        newId: newDocumentId,
+      })
+      if (plan) {
+        const created = await workspace.applyDocumentBatch(plan.operations)
+        const ids = new Set(created.map((document) => document.id))
+        documents = [
+          ...created,
+          ...documents.filter((document) => !ids.has(document.id)),
+        ]
+        pageTitles = {
+          ...pageTitles,
+          [plan.rootId]: copyTitle || '📄 Untitled',
+        }
+        return
+      }
+    }
+    // A page the user can only read: its parts cannot be placed under a copy
+    // they cannot edit either, so copy the page alone, as before.
     const copy = await workspace.cloneDocument(id, {
       ...(propertiesOverride ?? {}),
     })

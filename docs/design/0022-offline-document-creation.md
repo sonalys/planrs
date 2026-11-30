@@ -43,6 +43,39 @@ A clone made offline is replayed as a server clone, not as a creation followed
 by a state write, so DR-0016 holds: authorship and direct grants come from the
 source.
 
+### Batch operation (added 2026-11-30)
+
+Some things the user does are several documents at once: a pasted checklist
+is a list document, one cloned document per entry, and the list's content; a
+duplicated page brings the documents inside it; a session spent offline
+leaves a queue of creations. Sent one request at a time, a failure in the
+middle leaves a list without its entries or entries without their list.
+
+`applyDocumentBatch` takes an ordered list of operations, each a creation or
+a clone under a client-chosen id, optionally with one content update for the
+new document. A later operation may name an earlier one as its parent or as
+its clone source. Each operation has the effect of `createDocument` or
+`cloneDocument` followed by that update sent by the caller, so DR-0016 holds
+inside a batch too.
+
+The batch is all or nothing. The whole batch is authorized before anything
+is written: an earlier operation counts as a writable parent when it is a
+creation, or a clone of a source the caller can write, because a clone
+carries its source's grants. The writes then go through one unit of work,
+`DocumentBatchWriter`, which stores document rows, update events, activity
+summaries, and access relations together; in PostgreSQL that is a single
+transaction. Relation snapshots and audit lines are published only after it
+commits, once per subject.
+
+Because a batch is stored whole, its first id says whether it was applied:
+when that document exists the request is a replay, and the stored documents
+are returned if the caller owns the created ones and can read the cloned
+ones. A batch is limited to 500 operations.
+
+What each operation stores is computed once, by `plan_batch_document`, and
+the adapters only persist the result, so the in-memory and PostgreSQL
+writers cannot drift apart on clone or projection rules.
+
 ## Consequences
 
 - **Positive** — checklist entries, pasted checklists, and table rows work
@@ -74,10 +107,23 @@ source.
 
 ## Code anchors
 
+- `web/src/lib/api/workspaceSocket.ts` — `applyDocumentBatch`: online request,
+  offline batch queued and replayed as one request.
+- `web/src/lib/models/deepClone.ts` — the batch that duplicates a page with
+  the documents inside it (`FR-DOC-011`).
+
 - `src/controller/router.rs` — `create_document_with_id_service`,
   `clone_document_with_id_service`, and their test.
 - `src/ports/repository.rs`, `src/adapters/` — `create_document_with_id`,
   `clone_document_with_id`.
+- `src/controller/router.rs` — `apply_document_batch_service`,
+  `replayed_document_batch`, `validate_document_placement_among`,
+  `GraphqlMutation::apply_document_batch`, and the `document_batch_*` tests.
+- `src/ports/repository.rs` — `DocumentBatchWriter`, `DocumentBatchEntry`,
+  `plan_batch_document`, `clone_properties`.
+- `src/adapters/postgres.rs` — `DocumentBatchWriter for PostgresRepository`
+  (the transaction), `load_batch_source`.
+- `src/adapters/repository.rs` — `InMemoryDocumentBatchWriter`.
 - `web/src/lib/api/offline.ts` — the creation queue and the unsynced set.
 - `web/src/lib/api/workspaceSocket.ts` — local create and clone, replay.
 - `web/src/lib/api/socket.ts` — local-only sockets for unsynced documents.

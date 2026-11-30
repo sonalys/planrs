@@ -24,7 +24,7 @@ import {
   documentSynced,
   subscribeAccess as subscribeAccessTransport,
 } from './socket'
-import { initWasm, WasmCrdtDocument } from './wasm'
+import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
 import {
   applyRelationMutation,
   cacheObjectRelations,
@@ -118,6 +118,13 @@ export interface WorkspaceSocket {
     properties: Record<string, unknown>,
     ids?: readonly DocumentId[],
   ): Promise<Array<DocumentSummary | null>>
+  /**
+   * Create and clone several documents as one all-or-nothing operation
+   * (FR-SYNC-014). Resolves with one summary per operation, in order.
+   */
+  applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]>
   updateDocumentProperties(
     id: DocumentId,
     properties: Record<string, unknown>,
@@ -189,7 +196,10 @@ function cachedDocuments(): DocumentSummary[] {
  * that differs from the summary shown meanwhile (a clone's own properties).
  */
 function rememberLocalDocument(
-  local: Pick<DocumentMutation, 'kind' | 'id' | 'sourceId'> & {
+  local: Pick<
+    DocumentMutation,
+    'kind' | 'id' | 'sourceId' | 'batch' | 'update'
+  > & {
     properties: Record<string, unknown>
     requested?: Record<string, unknown>
   },
@@ -210,9 +220,62 @@ function rememberLocalDocument(
     kind: local.kind,
     id: local.id,
     ...(local.sourceId ? { sourceId: local.sourceId } : {}),
+    ...(local.batch ? { batch: local.batch } : {}),
+    ...(local.update ? { update: local.update } : {}),
     properties: local.requested ?? local.properties,
   })
   return summary
+}
+
+/**
+ * One step of a bulk document operation (FR-SYNC-014): create an empty
+ * document, or clone `sourceId`, under the chosen `id`, then apply `update`
+ * to it. A later step may name an earlier one as its parent or its source.
+ */
+export interface DocumentBatchOperation {
+  id: DocumentId
+  sourceId?: DocumentId
+  properties: Record<string, unknown>
+  update?: Uint8Array
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  }
+  return btoa(binary)
+}
+
+function fromBase64(value: string): Uint8Array {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+const STRUCTURAL_PROPERTIES = new Set(['content_type', 'folder', 'parent'])
+
+/** As the server does: listing properties follow the document's content. */
+function withContentProperties(
+  properties: Record<string, unknown>,
+  state: Uint8Array,
+): Record<string, unknown> {
+  try {
+    const document = new WasmCrdtDocument()
+    document.loadSnapshot(state)
+    const merged = { ...properties }
+    for (const [name, value] of Object.entries(
+      parseSnapshot(document).properties,
+    )) {
+      if (!STRUCTURAL_PROPERTIES.has(name)) merged[name] = value
+    }
+    return merged
+  } catch {
+    return properties
+  }
 }
 
 /**
@@ -446,6 +509,26 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
       const clone = data[`clone${index}`]
       return clone ? fromGraphqlDocument(clone) : null
     })
+  }
+
+  async applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]> {
+    if (operations.length === 0) return []
+    const data = await graphqlRequest<{ applyDocumentBatch: GraphqlDocument[] }>(
+      `mutation ApplyDocumentBatch($operations: [DocumentBatchOperation!]!) {
+        applyDocumentBatch(operations: $operations) { ${DOCUMENT_FIELDS} }
+      }`,
+      {
+        operations: operations.map((operation) => ({
+          id: operation.id,
+          sourceId: operation.sourceId ?? null,
+          propertiesJson: JSON.stringify(operation.properties),
+          updateBase64: operation.update ? toBase64(operation.update) : null,
+        })),
+      },
+    )
+    return data.applyDocumentBatch.map(fromGraphqlDocument)
   }
 
   async updateDocumentProperties(
@@ -846,6 +929,79 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     return clones
   }
 
+  /**
+   * DR-0022: the bulk operation made on this device. Every step is checked
+   * before any is stored, so a source that is not cached leaves nothing
+   * behind, and the steps are queued as one batch for the server.
+   */
+  async applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]> {
+    if (operations.length === 0) return []
+    await initWasm()
+    const batch = newDocumentId()
+    const known = cachedDocuments()
+    const planned = new Map<
+      DocumentId,
+      { state: Uint8Array; properties: Record<string, unknown> }
+    >()
+    for (const operation of operations) {
+      let state: Uint8Array
+      let properties = operation.properties
+      if (operation.sourceId) {
+        const earlier = planned.get(operation.sourceId)
+        const cached = earlier?.state ?? (await readCachedState(operation.sourceId))
+        if (!cached) {
+          throw new OfflineUnavailableError(
+            'Part of this is not saved on this device, so it cannot be copied offline.',
+          )
+        }
+        state = cached
+        const source =
+          earlier?.properties ??
+          known.find((document) => document.id === operation.sourceId)
+            ?.properties ??
+          {}
+        const merged: Record<string, unknown> = { ...source }
+        if ('folder' in properties || 'parent' in properties) {
+          delete merged.folder
+          delete merged.parent
+        }
+        properties = { ...merged, ...properties }
+      } else {
+        state = new WasmCrdtDocument().encodeState()
+      }
+      if (operation.update && operation.update.length > 0) {
+        const document = new WasmCrdtDocument()
+        document.loadSnapshot(state)
+        document.applyUpdate(operation.update)
+        state = document.encodeState()
+        properties = withContentProperties(properties, state)
+      }
+      planned.set(operation.id, { state, properties })
+    }
+    const summaries: DocumentSummary[] = []
+    for (const operation of operations) {
+      const result = planned.get(operation.id)
+      if (!result) continue
+      await cacheDocumentInitial(operation.id, result.state)
+      summaries.push(
+        rememberLocalDocument({
+          kind: operation.sourceId ? 'clone' : 'create',
+          id: operation.id,
+          ...(operation.sourceId ? { sourceId: operation.sourceId } : {}),
+          batch,
+          ...(operation.update && operation.update.length > 0
+            ? { update: toBase64(operation.update) }
+            : {}),
+          properties: result.properties,
+          requested: operation.properties,
+        }),
+      )
+    }
+    return summaries
+  }
+
   async updateDocumentProperties(): Promise<DocumentSummary> {
     throw new OfflineUnavailableError(
       'Changing structural properties requires a connection.',
@@ -1128,6 +1284,22 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
+  applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]> {
+    const local = () => this.local.applyDocumentBatch(operations)
+    const inBatch = new Set<string>(operations.map((operation) => operation.id))
+    const waitsOnQueue = operations.some((operation) => {
+      const parent = operation.properties.parent
+      return [parent, operation.sourceId].some(
+        (id) =>
+          typeof id === 'string' && !inBatch.has(id) && isUnsyncedDocument(id),
+      )
+    })
+    if (waitsOnQueue) return local()
+    return this.call(() => this.remote.applyDocumentBatch(operations), local)
+  }
+
   /** Documents made on this device that the server has not been told about. */
   pendingDocuments(): number {
     return readDocumentMutations().length
@@ -1142,29 +1314,51 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (this.flushingDocuments || !this.options.isOnline()) return
     this.flushingDocuments = true
     try {
+      // Entries of one bulk operation are replayed as one request.
+      const groups: DocumentMutation[][] = []
       for (const entry of readDocumentMutations()) {
+        const last = groups.at(-1)
+        if (entry.batch && last?.[0]?.batch === entry.batch) last.push(entry)
+        else groups.push([entry])
+      }
+      for (const group of groups) {
+        const [first] = group
+        if (!first) continue
         try {
-          if (entry.kind === 'clone' && entry.sourceId) {
+          if (first.batch) {
+            await this.remote.applyDocumentBatch(
+              group.map((entry) => ({
+                id: entry.id,
+                ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
+                properties: entry.properties,
+                ...(entry.update ? { update: fromBase64(entry.update) } : {}),
+              })),
+            )
+          } else if (first.kind === 'clone' && first.sourceId) {
             await this.remote.cloneDocument(
-              entry.sourceId,
-              entry.properties,
-              entry.id,
+              first.sourceId,
+              first.properties,
+              first.id,
             )
           } else {
-            await this.remote.createDocument(entry.properties, entry.id)
+            await this.remote.createDocument(first.properties, first.id)
           }
         } catch (error) {
           if (isNetworkError(error)) {
             this.options.onOffline?.()
             return
           }
-          removeDocumentMutation(entry.id)
-          this.options.onDocumentRejected?.(entry.id, error)
+          for (const entry of group) {
+            removeDocumentMutation(entry.id)
+            this.options.onDocumentRejected?.(entry.id, error)
+          }
           continue
         }
-        removeDocumentMutation(entry.id)
-        documentSynced(entry.id)
-        this.options.onDocumentSynced?.(entry.id)
+        for (const entry of group) {
+          removeDocumentMutation(entry.id)
+          documentSynced(entry.id)
+          this.options.onDocumentSynced?.(entry.id)
+        }
       }
     } finally {
       this.flushingDocuments = false

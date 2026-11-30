@@ -246,6 +246,169 @@ pub trait DocumentRepository: Sync + Send {
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String>;
 }
 
+/// One document of a batch, already authorized and resolved by the caller.
+#[derive(Clone, Debug)]
+pub struct DocumentBatchEntry {
+    pub id: DocumentId,
+    /// `Some` clones that document, which is either stored already or an
+    /// earlier entry of the same batch. `None` creates an empty document.
+    pub source: Option<DocumentId>,
+    /// The requested properties: the whole set for a creation, the overrides
+    /// for a clone.
+    pub properties: Value,
+    /// A CRDT update applied to the new document as the batch's actor.
+    pub update: Option<Vec<u8>>,
+    /// Direct `document` relations to store on the new document, as
+    /// `(subject, relation)`.
+    pub relations: Vec<(SubjectId, String)>,
+}
+
+#[derive(Debug)]
+pub enum DocumentBatchError {
+    /// The update of the entry at `index` does not decode or apply.
+    InvalidUpdate {
+        index: usize,
+        message: String,
+    },
+    /// An entry's id already names a document.
+    IdTaken(DocumentId),
+    /// A clone source is neither stored nor an earlier entry.
+    SourceMissing(DocumentId),
+    Storage(String),
+}
+
+/// Unit of work for documents that must exist together or not at all: their
+/// rows, update events, activity summaries, and access relations.
+#[async_trait::async_trait]
+pub trait DocumentBatchWriter: Sync + Send {
+    /// Applies `entries` in order and returns one summary per entry. On any
+    /// error nothing from the batch is stored.
+    async fn apply_document_batch(
+        &self,
+        actor_id: UserId,
+        entries: &[DocumentBatchEntry],
+    ) -> Result<Vec<DocumentSummary>, DocumentBatchError>;
+}
+
+/// The stored document a clone copies, as a batch writer sees it.
+pub struct DocumentBatchSource<'a> {
+    pub state: &'a [u8],
+    pub properties: &'a Value,
+    /// Author of the source's first stored event, if it has one.
+    pub first_author: Option<UserId>,
+}
+
+/// What one batch entry stores. Computed in one place so every adapter
+/// persists the same document for the same entry.
+pub struct PlannedDocument {
+    pub state: Vec<u8>,
+    pub properties: Value,
+    pub author_id: Option<UserId>,
+    /// Update events in order, as `(actor, update)`.
+    pub events: Vec<(UserId, Vec<u8>)>,
+    /// Whether the entry's own update was applied, which moves `updated_at`.
+    pub updated: bool,
+}
+
+impl PlannedDocument {
+    pub fn as_source(&self) -> DocumentBatchSource<'_> {
+        DocumentBatchSource {
+            state: &self.state,
+            properties: &self.properties,
+            first_author: self.events.first().map(|(actor_id, _)| *actor_id),
+        }
+    }
+}
+
+/// Properties of a clone: the source's, with the requested keys on top.
+/// Placement is either folder-based or parent-based, so a requested `folder`
+/// or `parent` replaces both of the source's placement keys.
+pub fn clone_properties(source: &Value, requested: &Value) -> Value {
+    let mut merged = source.clone();
+    let requested_placement =
+        requested.get("folder").is_some() || requested.get("parent").is_some();
+    if let Some(target) = merged.as_object_mut() {
+        if requested_placement {
+            target.remove("folder");
+            target.remove("parent");
+        }
+        if let Some(overrides) = requested.as_object() {
+            for (key, value) in overrides {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// Resolve one batch entry to the document it stores: an empty document or a
+/// copy of `source`, then the entry's update on top, with the same effects as
+/// `create_document_with_id` or `clone_document_with_id` followed by
+/// `append_update`.
+pub fn plan_batch_document(
+    index: usize,
+    entry: &DocumentBatchEntry,
+    actor_id: UserId,
+    source: Option<DocumentBatchSource<'_>>,
+) -> Result<PlannedDocument, DocumentBatchError> {
+    let mut planned = match source {
+        None => PlannedDocument {
+            state: CrdtDocument::new().encode_state(),
+            properties: entry.properties.clone(),
+            author_id: None,
+            events: Vec::new(),
+            updated: false,
+        },
+        // One synthetic event records the copied state as the source
+        // author's work, so the clone's creator is not the cloning user.
+        Some(source) => PlannedDocument {
+            state: source.state.to_vec(),
+            properties: clone_properties(source.properties, &entry.properties),
+            author_id: source.first_author,
+            events: source
+                .first_author
+                .map(|author| (author, source.state.to_vec()))
+                .into_iter()
+                .collect(),
+            updated: false,
+        },
+    };
+    let Some(update) = &entry.update else {
+        return Ok(planned);
+    };
+    let mut document = CrdtDocument::restore(&planned.state, &[]).map_err(|error| {
+        DocumentBatchError::Storage(format!("Stored document is invalid: {error}"))
+    })?;
+    let delta = document
+        .apply_update_and_encode_delta(update)
+        .map_err(|error| DocumentBatchError::InvalidUpdate {
+            index,
+            message: error.to_string(),
+        })?;
+    if let Some(projected) = document
+        .get_properties()
+        .ok()
+        .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
+    {
+        // Structural keys live on the row, outside the CRDT.
+        let mut next = serde_json::Map::new();
+        for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
+            if let Some(value) = planned.properties.get(key).filter(|value| !value.is_null()) {
+                next.insert(key.to_string(), value.clone());
+            }
+        }
+        for (key, value) in projected {
+            next.entry(key).or_insert(value);
+        }
+        planned.properties = Value::Object(next);
+    }
+    planned.state = document.encode_state();
+    planned.author_id = planned.author_id.or(Some(actor_id));
+    planned.events.push((actor_id, delta));
+    planned.updated = true;
+    Ok(planned)
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct DocumentSummary {
     pub id: DocumentId,

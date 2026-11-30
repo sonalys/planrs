@@ -7,10 +7,12 @@ use tokio::sync::Mutex;
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
+        AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
+        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository,
         DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
-        InvitationRepository, LoadedDocument, OnboardingRepository, RoleSummary, SessionRepository,
-        SubjectId, User, UserDocumentActivity, UserId, UserRepository, UserSummary,
+        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument, RoleSummary,
+        SessionRepository, SubjectId, User, UserDocumentActivity, UserId, UserRepository,
+        UserSummary, clone_properties, plan_batch_document,
     },
 };
 
@@ -559,20 +561,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 document.properties.clone(),
             )
         };
-        let mut merged = source_properties;
-        let requested_placement =
-            properties.get("folder").is_some() || properties.get("parent").is_some();
-        if let Some(target) = merged.as_object_mut() {
-            if requested_placement {
-                target.remove("folder");
-                target.remove("parent");
-            }
-            if let Some(overrides) = properties.as_object() {
-                for (key, value) in overrides {
-                    target.insert(key.clone(), value.clone());
-                }
-            }
-        }
+        let merged = clone_properties(&source_properties, properties);
         if self.documents.lock().await.contains_key(&id) {
             return Err("Failed to clone document: id already exists".to_string());
         }
@@ -1018,6 +1007,128 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let before_count = documents.len();
         documents.retain(|id, _| !purged.contains(id));
         Ok((before_count - documents.len()) as u64)
+    }
+}
+
+/// Applies a document batch to the two in-memory repositories as one unit.
+/// Everything that can fail is resolved before the first write, and the writes
+/// happen under both repositories' locks.
+pub struct InMemoryDocumentBatchWriter {
+    documents: std::sync::Arc<InMemoryDocumentRepository>,
+    access: std::sync::Arc<InMemoryAccessRepository>,
+}
+
+impl InMemoryDocumentBatchWriter {
+    pub fn new(
+        documents: std::sync::Arc<InMemoryDocumentRepository>,
+        access: std::sync::Arc<InMemoryAccessRepository>,
+    ) -> Self {
+        Self { documents, access }
+    }
+}
+
+#[async_trait::async_trait]
+impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
+    async fn apply_document_batch(
+        &self,
+        actor_id: UserId,
+        entries: &[DocumentBatchEntry],
+    ) -> Result<Vec<DocumentSummary>, DocumentBatchError> {
+        let mut documents = self.documents.documents.lock().await;
+        let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
+        let mut positions = HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if documents.contains_key(&entry.id) || positions.contains_key(&entry.id) {
+                return Err(DocumentBatchError::IdTaken(entry.id));
+            }
+            let plan = match entry.source {
+                None => plan_batch_document(index, entry, actor_id, None)?,
+                Some(source) => {
+                    if let Some(position) = positions.get(&source) {
+                        let earlier: &PlannedDocument = &planned[*position];
+                        plan_batch_document(index, entry, actor_id, Some(earlier.as_source()))?
+                    } else if let Some(stored) = documents.get(&source) {
+                        plan_batch_document(
+                            index,
+                            entry,
+                            actor_id,
+                            Some(DocumentBatchSource {
+                                state: &stored.snapshot,
+                                properties: &stored.properties,
+                                first_author: stored.events.first().map(|event| event.actor_id),
+                            }),
+                        )?
+                    } else {
+                        return Err(DocumentBatchError::SourceMissing(source));
+                    }
+                }
+            };
+            positions.insert(entry.id, index);
+            planned.push(plan);
+        }
+
+        // Nothing below can fail, so the batch is stored whole.
+        let mut next_event_id = self.documents.next_event_id.lock().await;
+        let mut relations = self.access.relations.lock().await;
+        let created_at = Utc::now();
+        let mut summaries = Vec::with_capacity(entries.len());
+        for (entry, plan) in entries.iter().zip(planned) {
+            // The entry's own update is a later edit, as it would be over the
+            // WebSocket; a clone's synthetic event is part of its creation.
+            let updated_at = if plan.updated { Utc::now() } else { created_at };
+            let own_update = plan.events.len().saturating_sub(1);
+            let events = plan
+                .events
+                .into_iter()
+                .enumerate()
+                .map(|(position, (actor_id, update))| {
+                    *next_event_id += 1;
+                    DocumentUpdate {
+                        id: *next_event_id,
+                        actor_id,
+                        created_at: if plan.updated && position == own_update {
+                            updated_at
+                        } else {
+                            created_at
+                        },
+                        update,
+                        section_changes: Vec::new(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            documents.insert(
+                entry.id,
+                MemoryDocument {
+                    snapshot: plan.state,
+                    snapshot_event_id: events.last().map_or(0, |event| event.id),
+                    events,
+                    created_at,
+                    updated_at,
+                    deleted_at: None,
+                    deleted_by: None,
+                    properties: plan.properties.clone(),
+                },
+            );
+            for (subject_id, relation) in &entry.relations {
+                relations.insert(
+                    (
+                        subject_id.to_string(),
+                        "document".to_string(),
+                        entry.id.to_string(),
+                    ),
+                    relation.clone(),
+                );
+            }
+            summaries.push(DocumentSummary {
+                id: entry.id,
+                created_at,
+                updated_at,
+                deleted_at: None,
+                deleted_by: None,
+                properties: plan.properties,
+            });
+        }
+        Ok(summaries)
     }
 }
 
