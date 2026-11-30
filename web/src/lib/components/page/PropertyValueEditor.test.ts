@@ -226,3 +226,56 @@ describe('PropertyValueEditor dates', () => {
     expect(second.getByLabelText('Pick a date')).toHaveValue('2026-12-01')
   })
 })
+
+describe('PropertyValueEditor booleans', () => {
+  // FR-PROP-004
+  it('edits a boolean value through a checkbox', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'boolean', value: true },
+      documents: [],
+      onchange,
+    })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Property value' })
+    expect(checkbox).toBeChecked()
+    await fireEvent.click(checkbox)
+    expect(onchange).toHaveBeenCalledWith({ type: 'boolean', value: false })
+  })
+
+  // FR-PROP-005
+  it('edits boolean items inside a list', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'list', item_type: 'boolean', value: [true, false] },
+      documents: [],
+      onchange,
+    })
+
+    const first = screen.getByRole('checkbox', { name: 'List item 1' })
+    expect(first).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'List item 2' })).not.toBeChecked()
+    await fireEvent.click(first)
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'list',
+      item_type: 'boolean',
+      value: [false, false],
+    })
+  })
+
+  it('starts a boolean property unchecked when its type changes', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'string', value: 'old value' },
+      documents: [],
+      onchange,
+    })
+
+    await fireEvent.change(
+      screen.getByRole('combobox', { name: 'Property value type' }),
+      { target: { value: 'boolean' } },
+    )
+
+    expect(onchange).toHaveBeenCalledWith({ type: 'boolean', value: false })
+  })
+})

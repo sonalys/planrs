@@ -46,6 +46,7 @@ Agent workflows for top-down and bottom-up questions live in
 | `FR-SECTION` | Ordered opaque page blocks and opt-in single page root | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) |
 | `FR-LOADING` | Skeleton placeholders for loading block content | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) |
 | `FR-CHECK` | Checklist entry read-only, selection, copy, cut, and paste | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) |
+| `FR-PROP` | Property types, editing, rendering, and table cells | [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) |
 | `FR-EDITOR` | Empty text section Backspace, headings, and selection formatting | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) |
 | `FR-SEED` | Demo workspace documents and access fixtures | [`seed.spec.md`](../../src/seed.spec.md) |
 | `FR-REL` | Relation transport, cache, offline outbox | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) |
@@ -57,7 +58,7 @@ Agent workflows for top-down and bottom-up questions live in
 | `NFR-PRESENCE` | Ephemeral presence and caret retention | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) |
 | `NFR-SEED` | Idempotent starter-workspace seeding | [`seed.spec.md`](../../src/seed.spec.md) |
 
-Reserved for gap specs (do not reuse for another area): `FR-TABLE`, `FR-PROP`,
+Reserved for gap specs (do not reuse for another area): `FR-TABLE`,
 `FR-WS`, `FR-OFFLINE`, `FR-SEARCH`,
 `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
 owner; a capability row may reference related prefixes. `FR-OFFLINE` is
@@ -76,6 +77,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | Relation transport and offline queue | `FR-REL` | implemented | `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, `workspaceQueue.ts` | `workspaceSocket.test.ts`, router relation tests, local GraphQL tests |
 | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | Workspace-index ordering | `FR-INDEX` | implemented | `indexTree.ts`, `folders.ts` | `indexTree.test.ts`, `folders.test.ts` |
 | [`router.spec.md`](../../web/src/lib/navigation/router.spec.md) | Hash routes and focused-place URL sync | `FR-NAV` | implemented | `router.ts`, `focusNavigation.ts`, `App.svelte` | `router.test.ts`, `focusNavigation.browser.test.ts` |
+| [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) | Typed properties, boolean display/editing, and table cell values | `FR-PROP` | implemented | `properties.ts`, `properties.spec.md` neighbours, `PageProperties.svelte`, `PropertyValueEditor.svelte`, `PropertyValueDisplay.svelte`, `TableColumnEditorPanel.svelte`, `TableCellSetupPanel.svelte`, `tableCells.ts`, `App.svelte` | `properties.test.ts`, `PropertyValueDisplay.test.ts`, `PropertyValueEditor.test.ts`, `tableCells.test.ts` |
 | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | Table row drag ordering and table/view cell references | `FR-TABLE` | implemented | `TableBlock.svelte`, `LocalTableView.svelte`, `LinkedTableView.svelte`, `PropertyValueDisplay.svelte`, `tableCells.ts`, `App.svelte` | `PropertyValueDisplay.test.ts`, `tableCells.test.ts`, `LinkedTableView.test.ts`, `PageSections.test.ts`, `TableBlock.test.ts`, `pageBlocks.browser.test.ts` |
 | [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | Drag gestures and preview overlay | `FR-DRAG` | implemented | `touchDrag.ts`, `dragPreview.ts`, `dragImage.ts`, `App.svelte` | `touchDrag.test.ts`, `touchDrag.browser.test.ts`, `dragPreview.test.ts`, `dragImage.test.ts` |
 | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | Ordered page blocks, one `page-body` root, and no arrangement mode | `FR-SECTION` | implemented | `PageSections.svelte`, `PageSectionHost.svelte`, `virtualSections.ts`, `App.svelte` | `PageSections.test.ts`, `PageSections.flow.browser.test.ts`, `PageSections.selection.browser.test.ts`, `crdtConflict.test.ts` |
@@ -100,8 +102,8 @@ owning spec has the exact requirement IDs.
 | `crates/planrs-auth/` | product (`FR-ACCESS`, `FR-AUTH`) | DR-0003 |
 | `crates/planrs-local-graphql/` | product (`FR-SYNC`, `NFR-COMPAT`), relations | DR-0001, DR-0005 |
 | `src/telemetry.rs` | product (`NFR-OBS`) | — |
-| `web/src/App.svelte` | Sidebar, share dialog, presence (`FR-PRESENCE`), product (`FR-SYNC`, `FR-COLLAB`, `FR-ACCESS`) | DR-0001, DR-0004, DR-0005, DR-0011 |
-| `web/src/lib/models/referenceAccess.ts`, `web/src/lib/components/page/PropertyValueDisplay.svelte` | product (`FR-ACCESS`); gap: property rendering (`FR-PROP`) | DR-0003, DR-0011 |
+| `web/src/App.svelte` | Sidebar, share dialog, presence (`FR-PRESENCE`), properties and table cell values (`FR-PROP`) in [`properties.spec.md`](../../web/src/lib/models/properties.spec.md), product (`FR-SYNC`, `FR-COLLAB`, `FR-ACCESS`) | DR-0001, DR-0002, DR-0004, DR-0005, DR-0011 |
+| `web/src/lib/models/properties.ts`, `referenceAccess.ts`, `web/src/lib/components/page/PageProperties.svelte`, `PropertyValueEditor.svelte`, `PropertyValueDisplay.svelte` | properties and typed values (`FR-PROP`) in [`properties.spec.md`](../../web/src/lib/models/properties.spec.md); product (`FR-ACCESS`) | DR-0002, DR-0003, DR-0011 |
 | `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005, DR-0008 |
 | `web/src/lib/api/offlineLinks.ts`, `web/public/sw.js` | product (`FR-SYNC`) | DR-0005 |
 | `web/scripts/check-unsafe-json.mjs` | product (`FR-SYNC`) | DR-0005 |
@@ -113,7 +115,7 @@ owning spec has the exact requirement IDs.
 | `web/src/lib/components/editor/`, `web/src/lib/editor/` | page body collaboration (`FR-EDITOR-016`), empty text section Backspace, and single selection toolbar (`FR-EDITOR`) in [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md); gap: remaining editor content (`FR-EDITOR`) | DR-0002, DR-0004, DR-0019 |
 | `web/src/lib/components/page/PageSections.svelte`, `web/src/lib/drag/dragImage.ts`, `web/src/lib/drag/dragPreview.ts` | ordered block rendering and the absence of arrangement mode (`FR-SECTION`) in [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md); empty text block Backspace (`FR-EDITOR`) in [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md); cross-block checklist selection and paste (`FR-CHECK`) in [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md); gap: remaining block content and flow (`FR-EDITOR`) | DR-0010, DR-0014, DR-0018, DR-0019 |
 | `web/src/lib/components/page/ChecklistBlock.svelte`, `web/src/lib/components/page/ReferencePicker.svelte`, `web/src/lib/components/page/ChecklistRowContent.svelte`, `web/src/lib/models/checklistView.ts`, `.skeleton` in `web/src/app.css` | checklist editing (`FR-CHECK`) in [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md); loading state (`FR-LOADING`) in [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | — |
-| `web/src/lib/components/table/`, `web/src/lib/table/`, `web/src/lib/models/properties.ts` | table row drag ordering (`FR-TABLE`) in [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md); checklist paste into a cell (`FR-CHECK`) in [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md); gap: other table editing and properties (`FR-PROP`) | DR-0002, DR-0010 |
+| `web/src/lib/components/table/`, `web/src/lib/table/` | table row drag ordering (`FR-TABLE`) in [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md); property values and boolean cell rendering (`FR-PROP`) in [`properties.spec.md`](../../web/src/lib/models/properties.spec.md); checklist paste into a cell (`FR-CHECK`) in [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md); gap: other table editing | DR-0002, DR-0010 |
 | `web/src/lib/drag/touchDrag.ts`, `web/src/lib/drag/dragPreview.ts` | drag gestures and preview (`FR-DRAG`) in [`touchDrag.spec.md`](../../web/src/lib/drag/touchDrag.spec.md) | DR-0010 |
 | `web/src/lib/collab/` | presence (`FR-PRESENCE`), coalesced document updates (`FR-COLLAB-012`–`FR-COLLAB-013`) | DR-0004, DR-0018 |
 | `web/src/lib/navigation/` | routing and focused-place URL sync (`FR-NAV`) in [`router.spec.md`](../../web/src/lib/navigation/router.spec.md); gap: breadcrumb and folder navigation (`FR-NAV`) | DR-0001 |
@@ -129,8 +131,7 @@ permanent substitute.
 | Area | Current evidence | Next spec |
 | --- | --- | --- |
 | Editor content beyond empty-section Backspace, slash commands, rich text | `web/src/lib/components/editor/*.test.ts`, `web/src/lib/editor/*.test.ts`, `web/src/lib/models/pageFlow.test.ts` | extend `web/src/lib/components/editor/RichTextEditor.spec.md` (`FR-EDITOR`) |
-| Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | extend `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) for editing, cell bindings, and linked views |
-| Properties and typed values | `web/src/lib/models/properties.test.ts`, `PropertyValueEditor.test.ts` | `web/src/lib/models/properties.spec.md` (`FR-PROP`) |
+| Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | extend `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) for editing, cell bindings, and linked views; typed property values are covered by [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) (`FR-PROP`) |
 | WebSocket protocol details | Router WebSocket tests, `web/src/lib/api/socket.test.ts` | `src/controller/websocket.spec.md` (`FR-WS`) |
 | Offline storage and service worker | `web/src/lib/api/offline.test.ts`, `offlineLinks.test.ts`, `web/public/sw.js` | `web/src/lib/api/offline.spec.md` (`FR-OFFLINE`) |
 | Routing, breadcrumb, folder navigation | `web/src/lib/navigation/*.test.ts`, `Breadcrumb.test.ts` | extend `web/src/lib/navigation/router.spec.md` (`FR-NAV`) for breadcrumb and folder behavior |

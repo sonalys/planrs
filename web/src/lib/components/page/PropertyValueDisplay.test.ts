@@ -252,3 +252,70 @@ describe('PropertyValueDisplay references', () => {
     ).toHaveAttribute('draggable', 'false')
   })
 })
+
+describe('PropertyValueDisplay booleans', () => {
+  // FR-PROP-003
+  it('renders a boolean value as a checkbox that reflects the stored value', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'boolean', value: true },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      booleanLabel: 'Done',
+    })
+
+    expect(screen.getByRole('checkbox', { name: 'Done' })).toBeChecked()
+  })
+
+  // FR-PROP-004
+  it('toggles a writable boolean through its checkbox', async () => {
+    const onToggleBoolean = vi.fn()
+    render(PropertyValueDisplay, {
+      value: { type: 'boolean', value: true },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      onToggleBoolean,
+      booleanLabel: 'Done',
+    })
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Done' }))
+    expect(onToggleBoolean).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps a read-only boolean disabled', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'boolean', value: false },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      booleanLabel: 'Done',
+    })
+
+    expect(screen.getByRole('checkbox', { name: 'Done' })).toBeDisabled()
+  })
+
+  it('keeps nested list booleans as read-only checkboxes', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'list', item_type: 'boolean', value: [true, false] },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      onToggleBoolean: vi.fn(),
+    })
+
+    const checkboxes = screen.getAllByRole('checkbox')
+    expect(checkboxes).toHaveLength(2)
+    expect(checkboxes[0]).toBeChecked()
+    expect(checkboxes[1]).not.toBeChecked()
+    for (const checkbox of checkboxes) expect(checkbox).toBeDisabled()
+  })
+
+  it('shows a boolean page field as link text when the whole field is a reference', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'boolean', value: true },
+      documents: [{ id: READABLE, title: 'Roadmap' }],
+      referenceTarget: READABLE,
+      referenceProperty: 'done',
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByRole('link', { name: 'true' })).toBeInTheDocument()
+  })
+})

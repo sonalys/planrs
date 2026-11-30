@@ -139,6 +139,7 @@ export function tableCellSelectionText(
     if (typeof inner === 'number') return String(inner)
     return inner === undefined || inner === null ? '' : String(inner)
   }
+  if (type === 'boolean') return inner === true ? 'true' : 'false'
   if (type === 'reference') {
     const id = (inner as { $ref?: unknown } | null)?.$ref
     if (typeof id !== 'string' || id === '') return ''

@@ -225,6 +225,13 @@
                   {referenceAccess}
                   {onOpenDocument}
                   {onOpenUser}
+                  booleanLabel={name}
+                  onToggleBoolean={pageCanWrite
+                    ? (next) =>
+                        void savePageProperties({
+                          [name]: { type: 'boolean', value: next },
+                        })
+                    : undefined}
                 />
               {/if}
             </td>
@@ -322,6 +329,20 @@
                   ]}
                   onchange={(value) => (newPropertyValue = value)}
                 />
+              {:else if newPropertyType === 'boolean'}
+                <label class="property-boolean-field">
+                  <input
+                    type="checkbox"
+                    class="property-boolean"
+                    checked={newPropertyValue === 'true'}
+                    aria-label="New property value"
+                    onchange={(event) => {
+                      newPropertyValue = event.currentTarget.checked
+                        ? 'true'
+                        : 'false'
+                    }}
+                  />
+                </label>
               {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
                 <span class="muted small">
                   Add, then fill the children below.

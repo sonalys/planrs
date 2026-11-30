@@ -8339,6 +8339,7 @@
     if (type === 'reference' || type === 'user') {
       return { type, value: null }
     }
+    if (type === 'boolean') return { type, value: false }
     return { type, value: parsePropertyValue(type, raw) }
   }
 
@@ -13939,6 +13940,7 @@
           referenceTarget={cellReference?.$ref ?? null}
           referenceProperty={cellReference?.path}
           referenceAccess={referenceDisplayAccess}
+          booleanLabel={column.name}
           onOpenDocument={(id, section, property) =>
             void openDocumentReference(id, section, property)}
           onOpenUser={openUserProfile}
@@ -14027,6 +14029,14 @@
           referenceTarget={cellReference?.$ref ?? null}
           referenceProperty={cellReference?.path}
           referenceAccess={referenceDisplayAccess}
+          booleanLabel={column.name}
+          onToggleBoolean={tableCellCanWrite(row.$ref, column)
+            ? (next) =>
+                void saveTableCell(row.$ref, column, {
+                  type: 'boolean',
+                  value: next,
+                })
+            : undefined}
           onOpenDocument={(id, section, property) =>
             void openDocumentReference(id, section, property)}
           onOpenUser={openUserProfile}

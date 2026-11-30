@@ -5,6 +5,7 @@ const PROPERTY_TYPES = [
   'user',
   'integer',
   'float',
+  'boolean',
   'date',
   'list',
   'dict',
@@ -24,6 +25,7 @@ const LIST_ITEM_TYPES = [
   'user',
   'integer',
   'float',
+  'boolean',
   'date',
   'coordinates',
 ] as const
@@ -99,6 +101,7 @@ export function propertyInputValue(value: unknown): string {
       ? `${point.lat}, ${point.lng}`
       : ''
   }
+  if (entry.type === 'boolean') return entry.value === true ? 'true' : 'false'
   if (entry.type === 'list' || entry.type === 'dict') {
     return entry.value === undefined ? '' : JSON.stringify(entry.value)
   }
@@ -184,6 +187,14 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
     }
     return text
   }
+  if (type === 'boolean') {
+    const value = text.toLowerCase()
+    if (value === '' || value === 'false' || value === '0' || value === 'no') {
+      return false
+    }
+    if (value === 'true' || value === '1' || value === 'yes') return true
+    throw new Error('Enter true or false')
+  }
   if (type === 'list') {
     if (text === '') return []
     const parsed = JSON.parse(text) as unknown
@@ -268,6 +279,7 @@ export function defaultTablePropertyValue(type: string): unknown {
   if (value === 'integer' || value === 'float') {
     return { type: value, value: 0 }
   }
+  if (value === 'boolean') return { type: value, value: false }
   if (value === 'reference' || value === 'user' || value === 'coordinates') {
     return { type: value, value: null }
   }
@@ -329,6 +341,9 @@ function scalarPropertyHtml(
   if (type === 'date') {
     const text = typeof input === 'string' ? input.trim() : ''
     return escapeHtml(text)
+  }
+  if (type === 'boolean') {
+    return escapeHtml(input === true ? 'true' : 'false')
   }
   if (type === 'url') {
     const url = typeof input === 'string' ? input : ''

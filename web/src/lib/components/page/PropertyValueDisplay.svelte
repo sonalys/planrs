@@ -42,6 +42,13 @@
     /** Hide the value entirely, for example when its source page is unreadable. */
     redacted?: boolean
     /**
+     * Toggle a top-level boolean value directly. Tables pass it when the viewer
+     * may write, so the checkbox is live; without it the checkbox is read-only.
+     */
+    onToggleBoolean?: (value: boolean) => void
+    /** Accessible name for a boolean checkbox, for example the property name. */
+    booleanLabel?: string
+    /**
      * Resolve a reference target that is absent from `documents`. Only
      * `readable` shows the link; `unknown` and `unreadable` hide it while the
      * caller resolves the metadata. Without it, a target missing from
@@ -63,6 +70,8 @@
     referenceProperty = 'title',
     redacted = false,
     referenceAccess,
+    onToggleBoolean,
+    booleanLabel,
   }: Props = $props()
 
   type PropertyType =
@@ -72,6 +81,7 @@
     | 'user'
     | 'integer'
     | 'float'
+    | 'boolean'
     | 'date'
     | 'list'
     | 'dict'
@@ -84,6 +94,7 @@
     'user',
     'integer',
     'float',
+    'boolean',
     'date',
     'list',
     'dict',
@@ -155,6 +166,7 @@
         : ''
     }
     if (type === 'date') return isoDate(input)
+    if (type === 'boolean') return input === true ? 'true' : 'false'
     if (input === undefined || input === null) return ''
     return typeof input === 'string' ? input : String(input)
   }
@@ -267,7 +279,7 @@
   }
 </script>
 
-{#snippet scalar(type: PropertyType, input: unknown)}
+{#snippet scalar(type: PropertyType, input: unknown, interactive = true)}
   {#if type === 'reference'}
     {@const id = referenceId(input)}
     {@const section = referenceSectionOf(input)}
@@ -322,6 +334,20 @@
         @{userName(userId(input))}
       </span>
     {/if}
+  {:else if type === 'boolean'}
+    {#if reference !== null}
+      <span>{input === true ? 'true' : 'false'}</span>
+    {:else}
+      <input
+        type="checkbox"
+        class="property-boolean"
+        checked={input === true}
+        disabled={!interactive || !onToggleBoolean}
+        aria-label={booleanLabel ?? 'Boolean value'}
+        onclick={(event) => event.stopPropagation()}
+        onchange={(event) => onToggleBoolean?.(event.currentTarget.checked)}
+      />
+    {/if}
   {:else if type === 'url' && urlValue(input) !== ''}
     {#if reference}
       <span>{urlValue(input)}</span>
@@ -355,7 +381,7 @@
       <span class="property-display-list">
         {#each items as item, index (index)}
           <span class="property-display-chip">
-            {@render scalar(entry.itemType, item)}
+            {@render scalar(entry.itemType, item, false)}
           </span>
         {/each}
       </span>
@@ -371,7 +397,7 @@
           <span>
             {#if item && typeof item === 'object' && !Array.isArray(item) && 'type' in item}
               {@const child = entryOf(item)}
-              {@render scalar(child.type, child.value)}
+              {@render scalar(child.type, child.value, false)}
             {:else}
               <span>{typeof item === 'object' ? JSON.stringify(item) : String(item ?? '—')}</span>
             {/if}

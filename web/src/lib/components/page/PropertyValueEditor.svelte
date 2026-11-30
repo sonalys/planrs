@@ -17,6 +17,7 @@
     'user',
     'integer',
     'float',
+    'boolean',
     'date',
     'list',
     'dict',
@@ -30,6 +31,7 @@
     'user',
     'integer',
     'float',
+    'boolean',
     'date',
     'coordinates',
   ] as const
@@ -124,6 +126,7 @@
         ? `${point.lat}, ${point.lng}`
         : ''
     }
+    if (type === 'boolean') return input === true ? 'true' : 'false'
     if (input === undefined || input === null) return ''
     return typeof input === 'string' ? input : String(input)
   }
@@ -199,6 +202,14 @@
       }
       return text
     }
+    if (type === 'boolean') {
+      const value = text.toLowerCase()
+      if (value === '' || value === 'false' || value === '0' || value === 'no') {
+        return false
+      }
+      if (value === 'true' || value === '1' || value === 'yes') return true
+      throw new Error('Enter true or false')
+    }
     if (type === 'coordinates') {
       if (text === '') return null
       const [lat, lng, ...rest] = text.split(',').map((part) => part.trim())
@@ -234,6 +245,7 @@
       return { type, value: null }
     }
     if (type === 'coordinates') return { type, value: null }
+    if (type === 'boolean') return { type, value: false }
     if (type === 'date' || type === 'url' || type === 'string') {
       return { type, value: '' }
     }
@@ -260,6 +272,7 @@
 
   function defaultScalar(type: ListItemType): unknown {
     if (type === 'string' || type === 'url' || type === 'date') return ''
+    if (type === 'boolean') return false
     if (type === 'reference' || type === 'user') return null
     if (type === 'coordinates') return { lat: 0, lng: 0 }
     return 0
@@ -282,6 +295,18 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause)
     }
+  }
+
+  function setBoolean(next: boolean): void {
+    error = ''
+    emit('boolean', next)
+  }
+
+  function setListBoolean(index: number, next: boolean): void {
+    error = ''
+    const values = [...listValues(entry.value)]
+    values[index] = next
+    emit('list', values, entry.itemType)
   }
 
   function setListValue(index: number, raw: string): void {
@@ -420,6 +445,17 @@
       onchange={(value) =>
         emit('user', value === '' ? null : { $user: value })}
     />
+  {:else if entry.type === 'boolean'}
+    <label class="property-boolean-field">
+      <input
+        type="checkbox"
+        class="property-boolean"
+        checked={entry.value === true}
+        disabled={readOnly}
+        aria-label="Property value"
+        onchange={(event) => setBoolean(event.currentTarget.checked)}
+      />
+    </label>
   {:else if entry.type === 'list'}
     <div class="property-children-head">
       <span>List items</span>
@@ -454,6 +490,18 @@
             disabled={readOnly}
             onchange={(value) => setListValue(index, value)}
           />
+        {:else if entry.itemType === 'boolean'}
+          <label class="property-boolean-field">
+            <input
+              type="checkbox"
+              class="property-boolean"
+              checked={item === true}
+              disabled={readOnly}
+              aria-label={`List item ${index + 1}`}
+              onchange={(event) =>
+                setListBoolean(index, event.currentTarget.checked)}
+            />
+          </label>
         {:else if entry.itemType === 'date'}
           <div class="property-date-editor">
             <input
