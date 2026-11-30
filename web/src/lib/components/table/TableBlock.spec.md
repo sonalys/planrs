@@ -102,12 +102,27 @@ therefore has to be scoped to the table where the drag started.
 - **FR-TABLE-014** When a writer edits the title cell of a row, the system shall
   start the editor from the stored title, which is empty for an untitled row,
   so the placeholder label is never saved as part of the title.
+- **FR-TABLE-015** When a writer presses Escape in a cell editor, the system
+  shall close the editor without saving the draft and return focus to the cell.
+- **FR-TABLE-016** When a writer commits a cell draft that is not valid for the
+  cell's value type, the system shall keep the editor open with the reason
+  shown next to the field and shall leave the stored value unchanged.
+- **FR-TABLE-017** When a writer commits a cell edit with Enter, the system
+  shall close the editor and return focus to that cell.
+- **FR-TABLE-018** When a writer presses Tab or Shift+Tab in a cell editor, the
+  system shall save the draft and focus the next or previous cell in reading
+  order without opening it; from the last or first cell of the table, Tab shall
+  move focus out of the table.
+- **FR-TABLE-019** When a writer activates a boolean cell with Enter or Space,
+  the system shall toggle its value without opening an editor.
 
 ## Out of scope
 
 - Column reordering and column headers.
-- Cell editor value types and validation, which belong to `FR-PROP`; cell value
-  rendering and linked view behavior beyond reference-valued cells.
+- The rules that decide whether a value is valid for a type and the wording of
+  the reason, which belong to `FR-PROP`; this spec only covers how a cell
+  reacts. Cell value rendering and linked view behavior beyond
+  reference-valued cells.
 
 ## Acceptance criteria
 
@@ -159,3 +174,18 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-014` — `tableCells.test.ts` covers the stored title of an untitled
   and a titled row; the live app types into an untitled row's title cell and
   the saved title is exactly the typed text.
+- `FR-TABLE-015` — `PropertyValueEditor.test.ts` covers Escape putting the
+  stored value back (`FR-PROP-015`); the live app types in a cell, presses
+  Escape, and finds the old value, the editor closed, and the cell focused.
+- `FR-TABLE-016` — `PropertyValueEditor.test.ts` covers the invalid draft and
+  its reason (`FR-PROP-034`); the live app enters `high` in an integer cell,
+  `tomorrow` in a date cell, and `example.com` in a URL cell, with Enter, Tab,
+  and a click elsewhere, and the editor stays open with the reason each time.
+- `FR-TABLE-017` — verified in the running app: Enter in a cell editor leaves
+  the cell as the active element.
+- `FR-TABLE-018` — `tableCells.test.ts` covers the reading-order target,
+  including the row wrap and the table edges; the live app tabs out of a cell
+  editor and finds the draft saved and the next cell focused.
+- `FR-TABLE-019` — verified in the running app: Space and Enter on a boolean
+  cell flip the checkbox, the cell shows a single checkbox, and no error is
+  logged.

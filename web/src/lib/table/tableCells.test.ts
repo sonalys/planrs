@@ -24,6 +24,7 @@ import {
   tableOwnedPageIds,
   tableRowBinding,
   tableRowStoredTitle,
+  tabAdjacentTableCell,
 } from './tableCells'
 import {
   newColumnId,
@@ -741,5 +742,51 @@ describe('tableRowStoredTitle', () => {
     expect(
       tableRowStoredTitle({ title: { type: 'string', value: 'Typed' } }),
     ).toBe('Typed')
+  })
+})
+
+describe('tabAdjacentTableCell', () => {
+  const first = newColumnId()
+  const second = newColumnId()
+  const top = newDocumentId()
+  const bottom = newDocumentId()
+  const config = {
+    columns: [
+      { id: first, name: 'Name', type: 'string' },
+      { id: second, name: 'Status', type: 'string' },
+    ],
+    rows: [{ $ref: top }, { $ref: bottom }],
+    cells: {},
+  }
+
+  // FR-TABLE-018
+  it('moves to the next and previous cell in the row', () => {
+    expect(tabAdjacentTableCell(config, top, first, 1)).toEqual({
+      rowRef: top,
+      columnId: second,
+    })
+    expect(tabAdjacentTableCell(config, top, second, -1)).toEqual({
+      rowRef: top,
+      columnId: first,
+    })
+  })
+
+  // FR-TABLE-018
+  it('continues on the following or preceding row', () => {
+    expect(tabAdjacentTableCell(config, top, second, 1)).toEqual({
+      rowRef: bottom,
+      columnId: first,
+    })
+    expect(tabAdjacentTableCell(config, bottom, first, -1)).toEqual({
+      rowRef: top,
+      columnId: second,
+    })
+  })
+
+  // FR-TABLE-018
+  it('has no target past the table so Tab can leave it', () => {
+    expect(tabAdjacentTableCell(config, bottom, second, 1)).toBeNull()
+    expect(tabAdjacentTableCell(config, top, first, -1)).toBeNull()
+    expect(tabAdjacentTableCell(config, newDocumentId(), first, 1)).toBeNull()
   })
 })

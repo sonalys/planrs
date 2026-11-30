@@ -119,6 +119,29 @@ export function adjacentTableCell(
 }
 
 /**
+ * The cell Tab (or Shift+Tab) moves to: the next cell in reading order,
+ * continuing on the following row. Null past the first or last cell, where
+ * Tab leaves the table like any other control.
+ */
+export function tabAdjacentTableCell(
+  config: TableSectionConfig,
+  rowRef: TableRowKey,
+  columnId: ColumnId,
+  step: -1 | 1,
+): TableCellPosition | null {
+  const rowIndex = config.rows.findIndex((row) => row.$ref === rowRef)
+  const columnIndex = config.columns.findIndex(
+    (column) => column.id === columnId,
+  )
+  if (rowIndex < 0 || columnIndex < 0) return null
+  const column = config.columns[columnIndex + step]
+  if (column) return { rowRef, columnId: column.id }
+  const row = config.rows[rowIndex + step]
+  const edge = config.columns[step > 0 ? 0 : config.columns.length - 1]
+  return row && edge ? { rowRef: row.$ref, columnId: edge.id } : null
+}
+
+/**
  * Plain text a remote selection can be mapped onto. Complex values (linked
  * pages, users, dates, lists) are displayed differently from their editor
  * value, so callers show a selection chip instead of a broken highlight.

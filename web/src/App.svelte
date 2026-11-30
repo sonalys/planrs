@@ -299,6 +299,7 @@
     tableOwnedPageIds,
     tableRowBinding,
     tableRowStoredTitle,
+    tabAdjacentTableCell,
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
@@ -1233,6 +1234,10 @@
     columnId: ColumnId
   } | null>(null)
   let tableCellPointerTarget: HTMLElement | null = null
+  // The field whose draft the shared value editor refused to save, with the
+  // refused text. While the field still holds that text the cell editor stays
+  // open, so the reason stays in front of the writer.
+  let tableCellInvalidDraft: { field: HTMLElement; raw: string } | null = null
   let tableCellPointerType: string | null = null
   let tableCellClipboardSnapshot: {
     text: string
@@ -6356,6 +6361,22 @@
       showWarning('You do not have write access to that document.')
       return
     }
+    const current = propertyEntry(tableCellEditorValue(target, column))
+    if (current.type === 'boolean') {
+      // A checkbox has no draft to type, so activating the cell flips it
+      // instead of opening a second checkbox on top of the first. A row that
+      // was only just created keeps its default; the press that created it
+      // was aimed at an empty cell, not at a checkbox.
+      if (target === rowRef) {
+        await saveTableCell(target, column, {
+          type: 'boolean',
+          value: current.value !== true,
+        })
+      } else {
+        focusTableCell(target, column.id, tableSection?.id)
+      }
+      return
+    }
     tableCellSetup = null
     tableCellEdit = {
       sectionId: tableSection?.id ?? '',
@@ -6381,11 +6402,80 @@
   function finishTableCellEdit(restoreFocus = false): void {
     const edit = tableCellEdit
     tableCellEdit = null
+    tableCellInvalidDraft = null
     if (restoreFocus && edit) {
       void tick().then(() => {
-        focusTableCell(edit.rowRef, edit.columnId)
+        focusTableCell(edit.rowRef, edit.columnId, edit.sectionId)
       })
     }
+  }
+
+  function tableCellDraftInvalid(): boolean {
+    const draft = tableCellInvalidDraft
+    if (!draft) return false
+    const field = draft.field
+    const text =
+      field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
+        ? field.value
+        : null
+    if (field.isConnected && text === draft.raw) return true
+    tableCellInvalidDraft = null
+    return false
+  }
+
+  /**
+   * Save the open cell editor's draft before focus moves on. Leaving the field
+   * is what saves it, through the shared value editor. Returns false when the
+   * draft could not be saved; focus then goes back to the field, next to the
+   * reason, instead of moving away from a value that would be lost.
+   */
+  function commitTableCellEditor(): boolean {
+    const field = document.activeElement
+    if (
+      !(field instanceof HTMLElement) ||
+      !field.closest('.table-cell-editor')
+    ) {
+      return true
+    }
+    field.blur()
+    if (!tableCellDraftInvalid()) return true
+    field.focus()
+    return false
+  }
+
+  function handleTableCellEditorKeydown(
+    event: KeyboardEvent,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): void {
+    if (event.key === 'Escape') {
+      // The field has already put the stored value back, so closing saves
+      // nothing.
+      event.preventDefault()
+      finishTableCellEdit(true)
+      return
+    }
+    if (
+      event.key !== 'Tab' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return
+    }
+    const sectionId = tableCellEdit?.sectionId ?? tableSection?.id
+    const next = tabAdjacentTableCell(
+      tableConfig,
+      rowRef,
+      column.id,
+      event.shiftKey ? -1 : 1,
+    )
+    // Past the first or last cell Tab keeps its normal meaning, so the table
+    // is never a keyboard trap.
+    if (!next) return
+    event.preventDefault()
+    if (!commitTableCellEditor()) return
+    focusTableCell(next.rowRef, next.columnId, sectionId)
   }
 
   function focusAdjacentTableCell(
@@ -6393,6 +6483,7 @@
     column: TableColumnConfig,
     direction: -1 | 1,
   ): void {
+    if (!commitTableCellEditor()) return
     moveTableCellFocus(rowRef, column, direction < 0 ? 'up' : 'down')
   }
 
@@ -14241,17 +14332,17 @@
           use:focusTableCellEditorOnMount
           onfocusout={(event) => {
             if (
-              !event.currentTarget.contains(event.relatedTarget as Node | null)
+              event.currentTarget.contains(event.relatedTarget as Node | null)
             ) {
-              finishTableCellEdit()
+              return
             }
+            // Closing would drop a draft that could not be saved, with its
+            // reason. The writer is free to leave; the editor just stays.
+            if (tableCellDraftInvalid()) return
+            finishTableCellEdit()
           }}
-          onkeydown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              finishTableCellEdit(true)
-            }
-          }}
+          onkeydown={(event) =>
+            handleTableCellEditorKeydown(event, row.$ref, column)}
         >
           <PropertyValueEditor
             value={tableCellEditorValue(row.$ref, column)}
@@ -14260,6 +14351,18 @@
             readOnly={!tableCellCanWrite(row.$ref, column)}
             showType={false}
             multiline
+            commitInPlace
+            ondone={() => finishTableCellEdit(true)}
+            oninvalid={(field) => {
+              tableCellInvalidDraft = {
+                field,
+                raw:
+                  field instanceof HTMLInputElement ||
+                  field instanceof HTMLTextAreaElement
+                    ? field.value
+                    : '',
+              }
+            }}
             loadReferenceTarget={(id) =>
               loadReferenceTarget(id as DocumentId)}
             onNavigate={(direction) =>
@@ -14272,6 +14375,7 @@
               class="table-cell-link-action"
               title="Change linked property"
               aria-label="Change linked property"
+              tabindex="-1"
               onpointerdown={(event) => event.preventDefault()}
               onclick={(event) => {
                 event.stopPropagation()

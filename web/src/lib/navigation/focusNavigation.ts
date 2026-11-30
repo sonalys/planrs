@@ -250,12 +250,21 @@ export function focusTableCellEditorOnMount(editor: HTMLElement): void {
   }
 }
 
+/**
+ * Focus a table cell. A row can be shown by more than one block on a page (a
+ * local table and a view of it), so pass the section the cell belongs to;
+ * without it the first matching cell on the page is used.
+ */
 export function focusTableCell(
   rowRef: Parameters<typeof tableCellKey>[0],
   columnId: Parameters<typeof tableCellKey>[1],
+  sectionId?: string | null,
 ): boolean {
+  const cell = `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
   const element = document.querySelector<HTMLElement>(
-    `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`,
+    sectionId
+      ? `[data-page-section="${CSS.escape(sectionId)}"] ${cell}`
+      : cell,
   )
   if (!element) return false
   element.focus()
