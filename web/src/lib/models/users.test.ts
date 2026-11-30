@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { userId } from './ids'
-import { replaceDirectoryUser, replaceManagedUser } from './users'
+import { isOwnProfile, replaceDirectoryUser, replaceManagedUser } from './users'
 import type { UserDirectoryEntry, UserSummary } from './types'
 
 function summary(id: string, username: string, role = 'writer'): UserSummary {
@@ -71,6 +71,20 @@ describe('replaceDirectoryUser', () => {
   })
 })
 
+// FR-PROFILE-010, FR-PROFILE-011
+describe('isOwnProfile', () => {
+  it('is true only for the signed-in user profile', () => {
+    expect(isOwnProfile(userId(ALICE), userId(ALICE))).toBe(true)
+    expect(isOwnProfile(userId(ALICE), userId(BOB))).toBe(false)
+  })
+
+  it('is false when nobody is signed in or no profile is open', () => {
+    expect(isOwnProfile(null, userId(ALICE))).toBe(false)
+    expect(isOwnProfile(undefined, null)).toBe(false)
+    expect(isOwnProfile(userId(ALICE), null)).toBe(false)
+  })
+})
+
 /*
  * Requirements: clicking a username in the sidebar, page byline, `@` mentions,
  * presence list, share/user settings, or a `user` property opens that member's
@@ -78,10 +92,12 @@ describe('replaceDirectoryUser', () => {
  * parallel: **Recent activity** (documents they edited, newest touch, update
  * count) and **Created** (pages whose first update they authored). Both only
  * include pages that appear in the workspace index, respect the viewer's
- * access relations, and load 20 rows at a time. Settings exposes User (change
- * own username, updating the sidebar, session, and awareness identity) and
- * Users (admins only: list/add users, choose roles, edit usernames, reset
- * passwords, remove users). Removal is soft; you cannot remove yourself,
+ * access relations, and load 20 rows at a time. Your own profile carries the
+ * account section (change own username, updating the sidebar, session, and
+ * awareness identity, and change own password); see `UserProfile.spec.md`
+ * (`FR-PROFILE`). Settings exposes Users (admins only: list/add users, choose
+ * roles, edit usernames, reset passwords, remove users). Removal is soft; you
+ * cannot remove yourself,
  * change your own role, remove the last user, or demote/remove the last admin.
  * The workspace `users` query resolves mentions and `user` values without
  * exposing roles or password data.

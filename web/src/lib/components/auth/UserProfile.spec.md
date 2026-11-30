@@ -1,0 +1,155 @@
+# Member Profile Specification
+
+Status: implemented (2026-11-30)
+
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
+Scope: the member profile view, and the account section a signed-in member
+gets on their own profile to change their username and password. Server
+authorization for these changes, member management by administrators, and the
+profile route shape are out of scope.
+
+Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
+`SettingsPage.svelte`, `Sidebar.svelte`, and the profile orchestration in
+`App.svelte`.
+
+Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
+(`FR-MEMBER-001` lets a user update their own profile),
+[router.spec.md](../../navigation/router.spec.md) (routes), and
+[accessibility.spec.md](../common/accessibility.spec.md) (signed-out forms).
+
+## Actors
+
+- **Member** — a signed-in user viewing a profile.
+- **Profile owner** — a member viewing their own profile.
+
+## Definitions
+
+- **Own profile** — the profile whose member is the signed-in user.
+- **Account section** — the part of the own profile that shows the username,
+  role, and password controls.
+- **Change form** — the form revealed in place by a **Change** control in the
+  account section.
+
+## Functional requirements
+
+### Profile view
+
+- **FR-PROFILE-001** When a member opens a profile, the system shall show that
+  member's name and two lists: the pages they recently edited and the pages
+  they created.
+- **FR-PROFILE-002** When a member activates an entry in either list, the
+  system shall open that page.
+- **FR-PROFILE-003** When a list has more entries than were loaded, the system
+  shall offer a control that appends the next entries to that list.
+- **FR-PROFILE-004** When the signed-in user activates their name in the
+  sidebar footer, the system shall open their own profile.
+
+### Account section
+
+- **FR-PROFILE-010** When the profile is the member's own, the system shall
+  show an account section with their username, their role, and controls to
+  change the username and the password.
+- **FR-PROFILE-011** When the profile belongs to another member, the system
+  shall not show an account section.
+- **FR-PROFILE-012** When the profile owner activates a **Change** control,
+  the system shall reveal that change form in place and move focus to its
+  first field.
+- **FR-PROFILE-013** When the profile owner cancels a change form or presses
+  Escape inside it, the system shall hide the form, discard what was typed,
+  and return focus to the control that opened it.
+- **FR-PROFILE-014** When the profile owner opens one change form while the
+  other is open, the system shall hide the other form and discard what was
+  typed in it.
+- **FR-PROFILE-015** While the device is offline, the system shall disable the
+  **Change** controls and state that changing account details needs a
+  connection.
+
+### Changing the username
+
+- **FR-PROFILE-020** When the username form opens, the system shall fill the
+  field with the current username.
+- **FR-PROFILE-021** When the profile owner submits a username that is empty
+  or contains a character other than a letter, number, hyphen, or underscore,
+  the system shall keep the form open, show the reason beside the field, move
+  focus to the field, and send no change.
+- **FR-PROFILE-022** When the profile owner submits the username they already
+  have, the system shall hide the form and send no change.
+- **FR-PROFILE-023** When a username change succeeds, the system shall hide
+  the form, show the new username in the profile, and confirm the change in
+  the account section.
+
+### Changing the password
+
+- **FR-PROFILE-030** When the profile owner submits a new password shorter
+  than eight characters, the system shall keep the form open, show the reason
+  beside the new password field, move focus to it, and send no change.
+- **FR-PROFILE-031** When the profile owner submits a confirmation that
+  differs from the new password, the system shall keep the form open, show the
+  reason beside the confirmation field, move focus to it, and send no change.
+- **FR-PROFILE-032** The system shall mask both password fields until the
+  profile owner asks to show them, and shall mask them again when asked to
+  hide them.
+- **FR-PROFILE-033** When a password change succeeds, the system shall hide
+  the form, discard the typed password, and confirm the change in the account
+  section.
+- **FR-PROFILE-034** When a password change succeeds, the system shall let the
+  profile owner sign in offline on this device with the new password.
+
+### Saving and failure
+
+- **FR-PROFILE-040** While a change is being saved, the system shall not
+  accept a second submission of that form.
+- **FR-PROFILE-041** When a change is rejected, the system shall keep the form
+  open with what was typed and show the reason in the form.
+
+### Settings
+
+- **FR-PROFILE-050** The settings user tab shall offer a control that opens
+  the signed-in user's own profile, and shall not offer its own username or
+  password form.
+
+## Implementation notes
+
+- `App.svelte` passes `UserProfile.svelte` an `account` object only when
+  `isOwnProfile` (in `users.ts`) matches the routed profile id to the session's
+  user id; its `onSaveUsername` and
+  `onSavePassword` resolve to `null` on success or to the reason on failure.
+- Both changes go through `PATCH /api/users/<id>`; the server remains the
+  authority (`FR-MEMBER-001`, `FR-AUTH-006`).
+- `applyUserSummary` in `App.svelte` propagates a rename to the session, the
+  cached directory, the offline sign-in identity, and collaboration presence.
+  `saveLocalAuth` stores the offline verifier for `FR-PROFILE-034`.
+- Field naming and focus after an invalid submit follow the signed-out form
+  rules in `FR-ASSISTIVE-009` and `FR-ASSISTIVE-010`.
+
+## Out of scope
+
+- Who may change which account: `FR-MEMBER-001` in
+  [product.spec.md](../../../../../docs/specs/product.spec.md).
+- Asking for the current password before a change. The server does not
+  require it today.
+- Administrator edits of other members, which stay in the settings members
+  tab.
+- The `#/u/<user-id>` route shape, owned by
+  [router.spec.md](../../navigation/router.spec.md).
+
+## Acceptance criteria
+
+- `FR-PROFILE-001`–`FR-PROFILE-003`, `FR-PROFILE-010`, `FR-PROFILE-011`,
+  `FR-PROFILE-023` — `UserProfile.test.ts` renders a profile with both lists,
+  opens an entry, appends a further page of entries, and asserts the account
+  section appears only on the own profile and follows a rename.
+- `FR-PROFILE-010`, `FR-PROFILE-011` — `users.test.ts` asserts `isOwnProfile`
+  is true only when the profile's member is the signed-in user.
+- `FR-PROFILE-004` — `Sidebar.test.ts` activates the footer name and asserts
+  the profile handler receives the session's user id.
+- `FR-PROFILE-012`–`FR-PROFILE-015`, `FR-PROFILE-020`–`FR-PROFILE-023`,
+  `FR-PROFILE-030`–`FR-PROFILE-033`, `FR-PROFILE-040`, `FR-PROFILE-041` —
+  `AccountSettings.test.ts` drives each change form through open, cancel,
+  Escape, invalid input, success, rejection, a pending save, and the offline
+  state.
+- `FR-PROFILE-050` — `SettingsPage.test.ts` asserts the user tab opens the own
+  profile and renders no username or password field.
+- `FR-PROFILE-034` — verified in the running app: after a password change the
+  stored offline sign-in verifier accepts the new password.

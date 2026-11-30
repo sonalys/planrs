@@ -11,8 +11,6 @@ function setup(overrides: Record<string, unknown> = {}) {
   const callbacks = {
     onSelectTab: vi.fn(),
     onClose: vi.fn(),
-    onSaveProfile: vi.fn(),
-    onSavePassword: vi.fn(),
     onLoadOfflineStorage: vi.fn(),
     onSetOfflineLimit: vi.fn(),
     onSetOfflinePolicy: vi.fn(),
@@ -35,13 +33,6 @@ function setup(overrides: Record<string, unknown> = {}) {
     networkOnline: true,
     displayUsername: () => 'alice',
     settingsTab: 'user',
-    profileUsername: 'alice',
-    profileError: '',
-    savingProfile: false,
-    profilePassword: '',
-    profilePasswordConfirm: '',
-    passwordError: '',
-    savingPassword: false,
     offlineStorageLoading: false,
     offlineStoragePageCount: 0,
     offlineStorageBytes: 0,
@@ -80,9 +71,20 @@ describe('SettingsPage', () => {
     const user = userEvent.setup()
     const { onSelectTab } = setup({ isAdmin: true })
 
-    expect(screen.getByRole('heading', { name: 'Display name' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'alice' })).toBeVisible()
     await user.click(screen.getByRole('tab', { name: 'Members' }))
     expect(onSelectTab).toHaveBeenCalledWith('users')
+  })
+
+  // FR-PROFILE-050
+  it('sends account changes to the own profile instead of a settings form', async () => {
+    const user = userEvent.setup()
+    const { onOpenUserProfile } = setup()
+
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByLabelText(/password/i)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Edit profile' }))
+    expect(onOpenUserProfile).toHaveBeenCalledWith(alice)
   })
 
   it('refreshes offline storage from the offline tab', async () => {

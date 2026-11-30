@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import Sidebar from './Sidebar.svelte'
@@ -131,6 +132,19 @@ describe('Sidebar', () => {
   it('disables the new-page action only while a page is being created', () => {
     render(Sidebar, props({ creatingPage: true }))
     expect(screen.getByRole('button', { name: /Creating page/ })).toBeDisabled()
+  })
+
+  // FR-PROFILE-004
+  it('opens the signed-in user profile from the footer name', async () => {
+    const openUserProfile = vi.fn()
+    const base = props({ openUserProfile, displayUsername: () => 'alice' })
+    render(Sidebar, base)
+
+    await userEvent.click(screen.getByRole('button', { name: /alice/ }))
+
+    expect(openUserProfile).toHaveBeenCalledExactlyOnceWith(
+      base.session?.user_id,
+    )
   })
 
   // FR-SIDEBAR-063
