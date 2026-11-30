@@ -153,19 +153,16 @@
     const related = event.relatedTarget as Node | null
     const field = invalidValueField
     if (field && !(related !== null && row.contains(related))) {
-      // Leaving the row would drop a draft that could not be saved. Queued
-      // ahead of the row's own close check, so the row stays open with focus
-      // back on the field and its message.
-      setTimeout(() => {
-        if (
-          field.isConnected &&
-          field.getAttribute('aria-invalid') === 'true'
-        ) {
-          field.focus()
-        } else if (invalidValueField === field) {
-          invalidValueField = null
-        }
-      }, 0)
+      if (
+        field.isConnected &&
+        field.getAttribute('aria-invalid') === 'true'
+      ) {
+        // Closing the row would drop a draft that could not be saved, with its
+        // message. Keep the row open instead, but let the writer go: pulling
+        // focus back would trap them in the field until they fix it.
+        return
+      }
+      invalidValueField = null
     }
     handlePropertyRowFocusOut(event, name)
   }

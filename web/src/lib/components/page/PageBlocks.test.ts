@@ -359,7 +359,7 @@ describe('PageProperties keyboard and errors', () => {
   })
 
   // FR-PROP-017
-  it('keeps the row open with focus on a value that cannot be saved', async () => {
+  it('keeps the row open on a value that cannot be saved without trapping focus', async () => {
     const user = userEvent.setup()
     render(PagePropertiesHarness, {
       initial: { Count: { type: 'integer', value: 42 } },
@@ -371,9 +371,13 @@ describe('PageProperties keyboard and errors', () => {
     await user.type(value, 'abc')
     await user.click(document.body)
 
-    await waitFor(() => expect(value).toHaveFocus())
-    expect(screen.getByRole('alert')).toHaveTextContent('Enter a number')
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter a number'),
+    )
+    expect(value).toBeInTheDocument()
     expect(value).toHaveValue('abc')
+    expect(value).toHaveAttribute('aria-invalid', 'true')
+    expect(value).not.toHaveFocus()
   })
 
   // FR-PROP-018

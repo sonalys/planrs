@@ -107,9 +107,9 @@ cells, and lets a writer change the value in one gesture.
 - **FR-PROP-016** When a writer presses Escape in an edited property name, the
   system shall close the row and keep the stored name.
 - **FR-PROP-017** When a writer commits or leaves an edited property value that
-  is not valid for its type, the system shall keep the row open with focus in
-  that field, mark the field invalid, show the reason beside it, and leave the
-  stored value unchanged.
+  is not valid for its type, the system shall keep the row open, mark the field
+  invalid, show the reason beside it, and leave the stored value unchanged; it
+  shall not move focus back into the field when the writer leaves it.
 - **FR-PROP-018** A property name too long for the name column shall be cut
   short with an ellipsis without displacing the type and value columns, and
   its full text shall be available as the name's tooltip.
@@ -202,7 +202,8 @@ cells, and lets a writer change the value in one gesture.
   expects the following focus loss to rename to the unchanged name.
 - `FR-PROP-017` — `PropertyValueEditor.test.ts` commits `abc` to an integer and
   expects the alert, `aria-invalid`, and no emitted value; `PageBlocks.test.ts`
-  leaves the row and expects focus back in the field.
+  leaves the row and expects it still open with the message, the draft, and
+  focus left where the writer put it.
 - `FR-PROP-018` — `PageBlocks.test.ts` asserts the name's `title`;
   `propertyTable.browser.test.ts` lays out a 120-character name and expects the
   name cell to clip it while the value cell stays inside the table.
