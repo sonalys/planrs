@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyPropertyPatch,
+  defaultTablePropertyValue,
+  parsePropertyValue,
+  PROPERTY_TYPE_OPTIONS,
+  propertyInputValue,
   propertyValueHtml,
   renamePropertyKey,
 } from './properties'
@@ -8,9 +12,9 @@ import {
 /*
  * Requirements: a page shows a table of CRDT-backed properties, including the
  * title. Writable pages can add, type, edit, and delete properties. Types are
- * `string`, `url`, `reference`, `user`, `integer`, `float`, `date`, `list`,
- * `dict`, and `coordinates` (`lat, lng`). Reference values use the rich text
- * reference picker so they can target a page, a section, or a property of
+ * `string`, `url`, `reference`, `user`, `integer`, `float`, `boolean`, `date`,
+ * `list`, `dict`, and `coordinates` (`lat, lng`). Reference values use the rich
+ * text reference picker so they can target a page, a section, or a property of
  * another page; user values use the member directory, lists expand into child
  * rows with one shared item type, and dictionaries nest typed values
  * recursively. Structural metadata such as `folder` and `content_type` is not
@@ -120,6 +124,44 @@ describe('propertyValueHtml', () => {
     ).toBe(
       '<ul><li><strong>owner</strong>: <span data-user-id="user-1" class="user-mention">@alice</span></li><li><strong>status</strong>: active</li></ul>',
     )
+  })
+
+  it('renders booleans as true or false text', () => {
+    expect(propertyValueHtml({ type: 'boolean', value: true })).toBe('true')
+    expect(propertyValueHtml({ type: 'boolean', value: false })).toBe('false')
+  })
+})
+
+describe('boolean property values', () => {
+  // FR-PROP-002
+  it('offers boolean wherever a property type is chosen', () => {
+    expect(PROPERTY_TYPE_OPTIONS.map((option) => option.value)).toContain(
+      'boolean',
+    )
+  })
+
+  it('parses stored booleans from common text forms', () => {
+    expect(parsePropertyValue('boolean', 'true')).toBe(true)
+    expect(parsePropertyValue('boolean', 'yes')).toBe(true)
+    expect(parsePropertyValue('boolean', '1')).toBe(true)
+    expect(parsePropertyValue('boolean', 'false')).toBe(false)
+    expect(parsePropertyValue('boolean', 'no')).toBe(false)
+    expect(parsePropertyValue('boolean', '')).toBe(false)
+    expect(() => parsePropertyValue('boolean', 'maybe')).toThrow(
+      'Enter true or false',
+    )
+  })
+
+  it('starts empty table booleans unchecked', () => {
+    expect(defaultTablePropertyValue('boolean')).toEqual({
+      type: 'boolean',
+      value: false,
+    })
+  })
+
+  it('renders the editor and clipboard text form', () => {
+    expect(propertyInputValue({ type: 'boolean', value: true })).toBe('true')
+    expect(propertyInputValue({ type: 'boolean', value: false })).toBe('false')
   })
 })
 

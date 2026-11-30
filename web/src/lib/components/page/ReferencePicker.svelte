@@ -62,6 +62,8 @@
   }: Props = $props()
 
   let element = $state<HTMLDivElement | null>(null)
+  let documentList = $state<HTMLDivElement | null>(null)
+  let rowList = $state<HTMLDivElement | null>(null)
   let searchElement = $state<HTMLInputElement | null>(null)
   let position = $state<{ x: number; y: number } | null>(null)
 
@@ -105,6 +107,18 @@
     void tick().then(() => {
       if (stage === 'document') searchElement?.focus()
       else element?.focus()
+    })
+  })
+
+  $effect(() => {
+    void activeIndex
+    void stage
+    void documents
+    void rows
+    void tick().then(() => {
+      const list = stage === 'document' ? documentList : rowList
+      const active = list?.querySelector<HTMLElement>('.active')
+      active?.scrollIntoView?.({ block: 'nearest' })
     })
   })
 </script>
@@ -157,7 +171,7 @@
     {#if documents.length === 0}
       <div class="reference-picker-empty">No documents found</div>
     {:else}
-      <div class="reference-picker-list">
+      <div class="reference-picker-list" bind:this={documentList}>
         {#each documents as option, index (option.id)}
           <button
             type="button"
@@ -195,7 +209,7 @@
       {#if error}
         <div class="reference-picker-error">{error}</div>
       {/if}
-      <div class="reference-picker-table">
+      <div class="reference-picker-table" bind:this={rowList}>
         <div class="reference-picker-row reference-picker-table-head">
           <span>Type</span>
           <span>Name</span>

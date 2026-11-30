@@ -82,6 +82,13 @@
     startPropertyEdit,
     addPageProperty,
   }: Props = $props()
+  function handleNewPropertyFocusOut(event: FocusEvent): void {
+    const row = event.currentTarget as HTMLElement
+    const related = event.relatedTarget as Node | null
+    if (related !== null && row.contains(related)) return
+    if (newPropertyName.trim() === '') return
+    void addPageProperty()
+  }
 </script>
 
 <section
@@ -225,6 +232,13 @@
                   {referenceAccess}
                   {onOpenDocument}
                   {onOpenUser}
+                  booleanLabel={name}
+                  onToggleBoolean={pageCanWrite
+                    ? (next) =>
+                        void savePageProperties({
+                          [name]: { type: 'boolean', value: next },
+                        })
+                    : undefined}
                 />
               {/if}
             </td>
@@ -255,7 +269,7 @@
           </tr>
         {/each}
         {#if pageCanWrite}
-          <tr class="new-property-row">
+          <tr class="new-property-row" onfocusout={handleNewPropertyFocusOut}>
             <td>
               <input
                 bind:value={newPropertyName}
@@ -322,6 +336,20 @@
                   ]}
                   onchange={(value) => (newPropertyValue = value)}
                 />
+              {:else if newPropertyType === 'boolean'}
+                <label class="property-boolean-field">
+                  <input
+                    type="checkbox"
+                    class="property-boolean"
+                    checked={newPropertyValue === 'true'}
+                    aria-label="New property value"
+                    onchange={(event) => {
+                      newPropertyValue = event.currentTarget.checked
+                        ? 'true'
+                        : 'false'
+                    }}
+                  />
+                </label>
               {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
                 <span class="muted small">
                   Add, then fill the children below.
@@ -343,15 +371,7 @@
                 />
               {/if}
             </td>
-            <td>
-              <button
-                class="secondary small"
-                onclick={() => void addPageProperty()}
-                disabled={newPropertyName.trim() === ''}
-              >
-                Add
-              </button>
-            </td>
+            <td></td>
           </tr>
         {/if}
       </tbody>

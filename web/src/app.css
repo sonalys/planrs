@@ -2004,6 +2004,33 @@ button.folder-icon {
   color: var(--muted);
 }
 
+.property-boolean-field {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--property-field-height, 22px);
+}
+
+.page-properties input.property-boolean,
+.page-properties .property-editor-shell input.property-boolean,
+.property-value-editor input.property-boolean,
+.property-child-row input.property-boolean,
+.table-cell-editor input.property-boolean {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.page-properties input.property-boolean:disabled,
+.property-value-editor input.property-boolean:disabled,
+.table-cell-editor input.property-boolean:disabled {
+  cursor: default;
+}
+
 tr.property-editing td {
   background: color-mix(in srgb, var(--bg) 55%, transparent);
 }

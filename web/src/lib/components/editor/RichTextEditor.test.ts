@@ -512,6 +512,38 @@ describe('RichTextEditor', () => {
     outside.remove()
   })
 
+  // FR-PROP-010
+  it('lists a boolean property in the reference target table', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000097')
+    await setup({
+      value: '',
+      referenceOptions: [
+        {
+          id: referenceId,
+          title: 'Target page',
+          properties: [
+            {
+              path: 'Done',
+              label: 'Done',
+              depth: 0,
+              value: 'false',
+              type: 'boolean',
+            },
+          ],
+        },
+      ],
+    })
+
+    await userEvent.keyboard('#')
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Target page/ }),
+    )
+
+    expect(
+      await screen.findByRole('button', { name: /boolean Done false/ }),
+    ).toBeInTheDocument()
+  })
+
   it('hides the reference tooltip while the reference picker is open', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000093')
     await setup({

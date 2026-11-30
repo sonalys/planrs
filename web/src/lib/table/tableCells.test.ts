@@ -199,6 +199,11 @@ describe('table cell access', () => {
       name: 'Summary',
       type: 'integer',
     }
+    const done: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Done',
+      type: 'boolean',
+    }
     const reserved: TableColumnConfig = {
       id: newColumnId(),
       name: 'parent',
@@ -220,6 +225,7 @@ describe('table cell access', () => {
       status,
       title,
       summary,
+      done,
       reserved,
       blank,
       duplicate,
@@ -228,6 +234,7 @@ describe('table cell access', () => {
     expect(binding.properties).toEqual({
       Status: { type: 'reference', value: null },
       Summary: { type: 'integer', value: 0 },
+      Done: { type: 'boolean', value: false },
     })
     expect(binding.cells[tableCellKey(row, name.id)]).toEqual({
       $ref: row,
@@ -244,6 +251,10 @@ describe('table cell access', () => {
     expect(binding.cells[tableCellKey(row, summary.id)]).toEqual({
       $ref: row,
       path: 'Summary',
+    })
+    expect(binding.cells[tableCellKey(row, done.id)]).toEqual({
+      $ref: row,
+      path: 'Done',
     })
     expect(binding.cells[tableCellKey(row, duplicate.id)]).toEqual({
       $ref: row,
@@ -451,6 +462,10 @@ describe('table cell selection text', () => {
       tableCellSelectionText({ type: 'url', value: 'https://example.com' }),
     ).toBe('https://example.com')
     expect(tableCellSelectionText({ type: 'integer', value: 12 })).toBe('12')
+    expect(tableCellSelectionText({ type: 'boolean', value: true })).toBe('true')
+    expect(tableCellSelectionText({ type: 'boolean', value: false })).toBe(
+      'false',
+    )
     expect(
       tableCellSelectionText({
         type: 'coordinates',
@@ -502,6 +517,7 @@ describe('table cell clipboard text', () => {
   it('uses display text for simple values and fallbacks for structured ones', () => {
     expect(tableCellClipboardText('Roadmap')).toBe('Roadmap')
     expect(tableCellClipboardText({ type: 'integer', value: 12 })).toBe('12')
+    expect(tableCellClipboardText({ type: 'boolean', value: true })).toBe('true')
     expect(
       tableCellClipboardText({ type: 'list', value: ['one', 'two'] }),
     ).toBe('["one","two"]')
@@ -648,6 +664,14 @@ describe('table cell clipboard value', () => {
     expect(tableCellPastedValue('1.5', 'float', lookups)).toEqual({
       type: 'float',
       value: 1.5,
+    })
+    expect(tableCellPastedValue('true', 'boolean', lookups)).toEqual({
+      type: 'boolean',
+      value: true,
+    })
+    expect(tableCellPastedValue('false', 'boolean', lookups)).toEqual({
+      type: 'boolean',
+      value: false,
     })
     expect(tableCellPastedValue('1, 2', 'coordinates', lookups)).toEqual({
       type: 'coordinates',
