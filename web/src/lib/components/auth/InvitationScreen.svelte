@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { focusFirstInvalidField } from './authForm'
+
   interface Props {
     invitationUsername: string
     invitationPassword: string
@@ -45,11 +47,13 @@
       onsubmit={(event) => {
         event.preventDefault()
         onjoin()
+        void focusFirstInvalidField(event.currentTarget)
       }}
     >
       <label>
         Username
         <input
+          aria-label="Username"
           bind:value={invitationUsername}
           autocomplete="username"
           placeholder="your-name"
@@ -71,6 +75,7 @@
       <label>
         Password
         <input
+          aria-label="Password"
           bind:value={invitationPassword}
           type="password"
           autocomplete="new-password"
@@ -90,19 +95,13 @@
             }
           }}
         />
-        <div
+        <progress
           class="password-progress"
-          role="progressbar"
+          class:ready={invitationPassword.length >= 8}
           aria-label="Password length"
-          aria-valuemin={0}
-          aria-valuemax={8}
-          aria-valuenow={Math.min(invitationPassword.length, 8)}
-        >
-          <span
-            class:ready={invitationPassword.length >= 8}
-            style={`width: ${Math.min(100, (invitationPassword.length / 8) * 100)}%`}
-          ></span>
-        </div>
+          max={8}
+          value={Math.min(invitationPassword.length, 8)}
+        ></progress>
         <span class="field-error" id="invitation-password-error">
           {invitationPasswordError}
         </span>
@@ -110,6 +109,7 @@
       <label>
         Confirm password
         <input
+          aria-label="Confirm password"
           bind:value={invitationPasswordConfirm}
           type="password"
           autocomplete="new-password"

@@ -115,7 +115,7 @@
           <th>Name</th>
           <th>Type</th>
           <th>Value</th>
-          <th></th>
+          <th aria-label="Actions"></th>
         </tr>
       </thead>
       <tbody>

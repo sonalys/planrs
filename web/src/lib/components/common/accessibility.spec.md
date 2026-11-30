@@ -1,0 +1,116 @@
+# App Shell Accessibility Specification
+
+Status: implemented (2026-11-30)
+
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
+Scope: keyboard, focus, naming, and contrast behavior shared by the modal
+dialogs, the signed-out forms, the default buttons, and the properties table. Behavior specific to one
+feature stays in that feature's spec.
+
+Implemented by: `modalDialog.ts`, `ConfirmDialog.svelte`,
+`ShareDialog.svelte`, `SetupScreen.svelte`, `InvitationScreen.svelte`,
+`authForm.ts`, `PageProperties.svelte`, and the `--accent`, `--on-accent`, and
+`--on-bad` tokens in `app.css`.
+
+Related specs: [ShareDialog.spec.md](../auth/ShareDialog.spec.md) (what the
+share dialog loads and saves) and
+[router.spec.md](../../navigation/router.spec.md) (the browser tab title).
+
+## Actors
+
+- **Keyboard user** — operates the app without a pointer.
+- **Assistive technology user** — hears control names and states instead of
+  seeing the layout.
+
+## Definitions
+
+- **Modal dialog** — the share dialog and the confirmation dialog.
+- **Opener** — the control that had focus when a modal dialog opened.
+- **Signed-out form** — the first-admin setup form and the invitation form.
+
+## Functional requirements
+
+### Modal dialogs
+
+- **FR-ASSISTIVE-001** When a modal dialog opens, the system shall move focus to the
+  first control inside it.
+- **FR-ASSISTIVE-002** When the confirmation dialog opens, the system shall focus the
+  action that changes nothing.
+- **FR-ASSISTIVE-003** While a modal dialog is open, the system shall keep keyboard
+  focus inside it and shall not let the rest of the app be operated.
+- **FR-ASSISTIVE-004** When the user presses Escape in a modal dialog, the system
+  shall dismiss that dialog without applying its action.
+- **FR-ASSISTIVE-005** When the user presses and releases the pointer outside a modal
+  dialog, the system shall dismiss that dialog without applying its action.
+- **FR-ASSISTIVE-006** While a confirmed action is running, the system shall keep the
+  confirmation dialog open when the user tries to dismiss it.
+- **FR-ASSISTIVE-007** When a modal dialog closes and focus would otherwise be lost,
+  the system shall return focus to the opener if it is still on the page.
+- **FR-ASSISTIVE-008** When the user presses Escape in the share dialog, the system
+  shall leave the sidebar selection and the open panels behind it unchanged.
+
+### Signed-out forms
+
+- **FR-ASSISTIVE-009** The system shall name each signed-out form field by its
+  visible label only, without the field's error text or the password length
+  meter.
+- **FR-ASSISTIVE-010** When a signed-out form is submitted with an invalid field, the
+  system shall move focus to the first invalid field.
+
+### Contrast
+
+- **FR-ASSISTIVE-011** The system shall render the label of a default button and of a
+  destructive button with a contrast ratio of at least 4.5:1 against the button
+  background in the light and dark color schemes.
+
+### Tables
+
+- **FR-ASSISTIVE-012** The page properties table shall name every column,
+  including the column that holds the edit action.
+
+## Implementation notes
+
+`modalDialog.ts` is a Svelte action that shows a native `<dialog>` with
+`showModal()` for as long as the element is mounted. The browser supplies focus
+containment, the inert page, and the backdrop. Escape, the back gesture, and an
+outside click arrive as one `cancel` event, which the action forwards to the
+owner's close handler; the owner unmounts the dialog or, while busy, keeps it.
+Browsers without the `closedby` attribute get the same outside-click behavior
+from a pointer-position check.
+
+The browser only restores focus when a dialog is closed, and unmounting removes
+it while open, so the action focuses the opener itself.
+
+`web/src/test/setup.ts` supplies `showModal()` and `close()` for jsdom, which
+has no top layer. Focus containment and the inert page are browser behavior and
+are verified in the running app, not in jsdom.
+
+## Acceptance criteria
+
+- `FR-ASSISTIVE-001`, `FR-ASSISTIVE-002`, `FR-ASSISTIVE-004`, `FR-ASSISTIVE-005`, `FR-ASSISTIVE-006`,
+  `FR-ASSISTIVE-007` — `ConfirmDialog.test.ts` opens the dialog as a modal with the
+  safe action first, forwards a `cancel` request and an outside press to the
+  close handler, keeps the dialog mounted while busy, and restores focus to the
+  opener.
+- `FR-ASSISTIVE-004` — `ShareDialog.test.ts` forwards a `cancel` request on the share
+  dialog to its close handler.
+- `FR-ASSISTIVE-009`, `FR-ASSISTIVE-010` — `AuthScreens.test.ts` asserts the field names
+  with an error showing and the focus move after an invalid submit.
+- `FR-ASSISTIVE-003`, `FR-ASSISTIVE-008`, `FR-ASSISTIVE-011` — verified in the running app:
+  Tab cycles inside the open dialog, Escape in the share dialog leaves the
+  sidebar unchanged, and the button label contrast is measured from the
+  computed colors in both color schemes.
+- `FR-ASSISTIVE-012` — verified in the running app with the Lighthouse
+  accessibility audit, which reports no data cell without a header.
+
+## Out of scope
+
+- Non-modal overlays: context menus, pickers, the emoji picker, and the presence
+  popover.
+- Pointer target sizes in the sidebar: `FR-SIDEBAR-065` in
+  [Sidebar.spec.md](../navigation/Sidebar.spec.md).
+
+## Open questions
+
+- None.

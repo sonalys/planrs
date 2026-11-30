@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import InvitationScreen from './InvitationScreen.svelte'
 import SetupScreen from './SetupScreen.svelte'
@@ -84,6 +84,35 @@ describe('SetupScreen', () => {
         .closest('form') as HTMLFormElement,
     )
     expect(onsubmit).toHaveBeenCalledOnce()
+  })
+
+  // FR-ASSISTIVE-009
+  it('names each field by its label only while an error shows', () => {
+    setup({
+      setupPassword: 'abc',
+      setupPasswordError: 'Use at least 8 characters.',
+    })
+    expect(screen.getByRole('textbox', { name: 'Username' })).toBeVisible()
+    const password = screen.getByLabelText('Password')
+    expect(password).toHaveAccessibleName('Password')
+    expect(password).toHaveAccessibleDescription('Use at least 8 characters.')
+  })
+
+  // FR-ASSISTIVE-010
+  it('focuses the first invalid field after a rejected submit', async () => {
+    setup({
+      setupUsername: 'admin',
+      setupPasswordError: 'Use at least 8 characters.',
+      setupPasswordConfirmError: 'Passwords do not match.',
+    })
+    await fireEvent.submit(
+      screen
+        .getByRole('button', { name: 'Create admin account' })
+        .closest('form') as HTMLFormElement,
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Password')).toHaveFocus(),
+    )
   })
 
   it('reflects the busy state', () => {

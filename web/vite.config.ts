@@ -95,7 +95,7 @@ export default defineConfig({
       // The whole API lives under /api; the websocket upgrade endpoint is
       // included so the browser keeps a single origin in development too.
       '/api': {
-        target: 'http://127.0.0.1:3000',
+        target: process.env.PLANRS_API_TARGET ?? 'http://127.0.0.1:3000',
         ws: true,
       },
     },

@@ -62,7 +62,7 @@ bun run dev
 ```
 
 Open <http://localhost:5173>. The Vite proxy forwards `/api` to
-`127.0.0.1:3000`, including the `/api/ws` upgrade, so the session cookie stays on
+`127.0.0.1:3000` (override with `PLANRS_API_TARGET`), including the `/api/ws` upgrade, so the session cookie stays on
 one origin and no CORS configuration is needed. The backend sets a `Secure`
 cookie, which browsers accept on `localhost`.
 

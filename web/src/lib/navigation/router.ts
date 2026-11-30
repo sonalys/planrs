@@ -177,3 +177,9 @@ export function readCachedRoute(): string | null {
     return null
   }
 }
+
+/** Browser tab title for the place the app is showing. */
+export function tabTitle(place: string | null | undefined): string {
+  const label = place?.trim()
+  return label ? `${label} · planrs` : 'planrs'
+}

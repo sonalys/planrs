@@ -52,6 +52,7 @@
     readCachedRoute,
     routeHash,
     settingsRouteHash,
+    tabTitle,
     type AppRoute,
     type SettingsTab,
   } from './lib/navigation/router'
@@ -1959,6 +1960,10 @@
       items.push({ id: 'pages', label: 'Pages' })
     }
     return items
+  })
+  $effect(() => {
+    // FR-NAV-004
+    document.title = tabTitle(authMode ? null : breadcrumbItems.at(-1)?.label)
   })
   let isAdmin = $derived(accessControl?.isAdmin() ?? false)
   let isGuest = $derived(publicMode && !session)
@@ -14352,6 +14357,9 @@
         closeConfirm()
         return
       }
+      // The share dialog handles its own dismissal; Escape inside it must not
+      // also clear the selection or collapse panels behind it.
+      if (shareTarget) return
       if (settingsOpen) {
         closeSettings()
         return
@@ -14399,7 +14407,7 @@
     {selectedFolder}
     {selectedFolderId}
     {selectedFolderIds}
-    {selectedId}
+    selectedId={settingsOpen ? null : selectedId}
     {selectedPageIds}
     {session}
     sidebarRows={sidebarRenderRows}

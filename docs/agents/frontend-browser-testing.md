@@ -64,10 +64,11 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
      -c "CREATE DATABASE planrs_<task_slug>;"
    ```
 
-2. **Backend on port 3000.** `web/vite.config.ts` hardcodes the `/api` proxy
-   target to `http://127.0.0.1:3000`, including the WebSocket upgrade. Check the
-   port first with `ss -ltn`; if another session holds 3000, add a temporary
-   proxy override in your checkout (do not commit it) or coordinate.
+2. **Backend on a session port.** `web/vite.config.ts` proxies `/api`,
+   including the WebSocket upgrade, to `PLANRS_API_TARGET` and defaults to
+   `http://127.0.0.1:3000`. Check the port first with `ss -ltn`; if another
+   session holds 3000, pick a free port and pass the same origin to Vite in
+   step 3.
 
    ```sh
    DATABASE_URL=postgres://<user>:<pass>@127.0.0.1:<port>/planrs_<task> \
@@ -82,8 +83,11 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
 3. **Vite on a session port.**
 
    ```sh
+   PLANRS_API_TARGET=http://127.0.0.1:<backend-port> \
    bun run --cwd web dev --host 127.0.0.1 --port <port> --strictPort
    ```
+
+   Omit `PLANRS_API_TARGET` when the backend listens on 3000.
 
    Record the PID and log path under `/tmp/opencode/deployments/`. Open
    `http://127.0.0.1:<port>/`. Use the same host (`127.0.0.1`, not
@@ -267,7 +271,7 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 | Toolbar looks below the selection | Check the centered editor's toolbar, not every `.rich-text-toolbar`; filter `parentElement === document.body` |
 | Screenshot has extra carets/highlights | Another tab is publishing awareness; close it and reload |
 | Behavior "not fixed" in the app | Legacy flow editors are active; see editor modes above |
-| Vite proxy 404/502 | Backend is not on `127.0.0.1:3000`; the proxy target is hardcoded |
+| Vite proxy 404/502 | Backend is not where the proxy points; set `PLANRS_API_TARGET` to its origin (default `http://127.0.0.1:3000`) |
 | Works locally, fails in CI | Browser tests use a mobile/touch viewport; check breakpoints |
 
 For commands and layout, see [`../README.md`](../README.md),
