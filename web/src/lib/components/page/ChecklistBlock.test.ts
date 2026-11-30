@@ -599,6 +599,79 @@ describe('ChecklistBlock', () => {
     expect(onDraftBlur).toHaveBeenCalled()
   })
 
+  // FR-CHECK-027
+  it('keeps the caret in an emptied draft row when Enter queues the entry', async () => {
+    const { onDraftEnter, onDraftBlur } = setup({
+      items: [item()],
+      draft: {
+        key: 'draft:1',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: null,
+        sectionId: 'section-one',
+      },
+    })
+    onDraftEnter.mockReturnValue('clear')
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('Buy milk{Enter}')
+
+    await vi.waitFor(() => expect(onDraftEnter).toHaveBeenCalled())
+    expect(onDraftEnter.mock.calls.at(-1)?.[0]).toContain('Buy milk')
+    await vi.waitFor(() => expect(editor).toHaveTextContent(''))
+    expect(editor).toHaveFocus()
+    expect(onDraftBlur).not.toHaveBeenCalled()
+  })
+
+  // FR-CHECK-028
+  it('leaves an entry label focused when Enter opens the next entry', async () => {
+    const { items, onEnterItem, onSaveLabel } = setup({
+      items: [item({ loaded: true })],
+    })
+    onEnterItem.mockReturnValue('keep')
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{Enter}')
+
+    await vi.waitFor(() =>
+      expect(onEnterItem).toHaveBeenCalledWith(items[0]),
+    )
+    expect(editor).toHaveFocus()
+    expect(onSaveLabel).not.toHaveBeenCalled()
+  })
+
+  // FR-CHECK-029
+  it('reports a draft blur and edit with the key of the row that made it', async () => {
+    const { onDraftBlur } = setup({
+      items: [],
+      draft: {
+        key: 'draft:7',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: null,
+        sectionId: 'section-one',
+      },
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('Later')
+    await userEvent.tab()
+
+    await vi.waitFor(() => expect(onDraftBlur).toHaveBeenCalled())
+    expect(onDraftBlur.mock.calls.at(-1)?.[1]).toBe('draft:7')
+  })
+
   it('leaves an empty draft when an arrow is pressed', async () => {
     const items = [item()]
     const { onDraftNavigate } = setup({

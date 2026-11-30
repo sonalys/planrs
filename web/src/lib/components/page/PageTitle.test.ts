@@ -11,7 +11,11 @@ import PageTitle from './PageTitle.svelte'
  * tab update without opening the page. Leaving the rename input cancels.
  */
 
-function setup(value = '📄 Hello', editable = true) {
+function setup(
+  value = '📄 Hello',
+  editable = true,
+  onenter?: () => void,
+) {
   const onchange = vi.fn()
   const oncommit = vi.fn()
   const onfocus = vi.fn()
@@ -23,6 +27,7 @@ function setup(value = '📄 Hello', editable = true) {
     oncommit,
     onfocus,
     oniconclick,
+    onenter,
   })
   return { onchange, oncommit, onfocus, oniconclick }
 }
@@ -86,6 +91,18 @@ describe('PageTitle', () => {
     await userEvent.click(input)
     await userEvent.tab()
     expect(oncommit).toHaveBeenCalledOnce()
+  })
+
+  // FR-SECTION-023
+  it('commits and hands off to the body on Enter', async () => {
+    const onenter = vi.fn()
+    const { oncommit } = setup('📄 Hello', true, onenter)
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.click(input)
+    await userEvent.keyboard('{Enter}')
+    expect(oncommit).toHaveBeenCalledOnce()
+    expect(onenter).toHaveBeenCalledOnce()
+    expect(input).not.toHaveFocus()
   })
 
   it('disables the icon button for read-only pages', async () => {

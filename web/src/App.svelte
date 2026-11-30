@@ -218,6 +218,7 @@
   import {
     applyPropertyPatch,
     defaultTablePropertyValue,
+    isReservedPropertyName,
     nestedPropertyPaths,
     parsePropertyValue,
     propertyEntry,
@@ -245,7 +246,11 @@
     type PageReference,
   } from './lib/models/references'
   import { linkedDocumentIds } from './lib/api/offlineLinks'
-  import type { ReferenceState } from './lib/models/referenceState'
+  import {
+    movedReferences,
+    referenceIdentity,
+    type ReferenceState,
+  } from './lib/models/referenceState'
   import { caretColumnX } from './lib/navigation/caretColumn'
   import {
     checklistLabelEditor,
@@ -806,6 +811,10 @@
   let crdt: WasmCrdtDocument | null = null
   let socket: DocumentSocket | null = null
   let connectToken = 0
+  // The connection whose document is installed in `crdt`, and the updates
+  // that arrived for the current connection before that happened.
+  let loadedToken = -1
+  let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
   let initialLoaded = $state(false)
   let snapshot = $state<Snapshot>({ shape: null, sections: {}, properties: {}, blocks: null })
   let editorError = $state('')
@@ -1215,6 +1224,11 @@
   let checklistMigrationPage = $state<DocumentId | null>(null)
   let pendingChecklistFocus = $state<string | null>(null)
   let checklistDraft = $state<ChecklistDraft | null>(null)
+  // Entries are created one at a time and in the order they were entered, so a
+  // fast typist's second entry cannot land above the first.
+  let checklistEntryQueue: Promise<void> = Promise.resolve()
+  // The label save an Enter in an existing entry must wait for.
+  let checklistLabelSave: Promise<void> = Promise.resolve()
   const ownedChecklistPages = new Set<DocumentId>()
   let tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   let tableDocRedacted = $state<Record<DocumentId, boolean>>({})
@@ -1631,19 +1645,24 @@
       const annotations = Array.isArray(raw)
         ? raw.filter(isReferenceAnnotation)
         : []
-      primeBlockChecklist(
-        sourceId,
-        section,
-        sectionId,
-        annotations,
-        checklistViewItems(
+      // A first load shows placeholder rows until the entries resolve. A
+      // reload keeps the resolved rows and swaps them once the new ones exist.
+      const reloading = blockChecklists[key] !== undefined
+      if (!reloading) {
+        primeBlockChecklist(
+          sourceId,
+          section,
           sectionId,
           annotations,
-          new Map(),
-          new Set(),
-          propertyDocumentOptions,
-        ),
-      )
+          checklistViewItems(
+            sectionId,
+            annotations,
+            new Map(),
+            new Set(),
+            propertyDocumentOptions,
+          ),
+        )
+      }
       connectBlockChecklistSource(key, sourceId, section)
       syncBlockChecklistItemSockets(key, sourceId, annotations)
       const items = await buildBlockChecklistItems(
@@ -1655,7 +1674,9 @@
       if (current) {
         blockChecklists = {
           ...blockChecklists,
-          [key]: { ...current, items },
+          [key]: reloading
+            ? { ...current, annotations, items }
+            : { ...current, items },
         }
       }
     } catch (error) {
@@ -1687,9 +1708,8 @@
     const key = blockChecklistKey(state.sourceId, state.section)
     blockChecklistItemValues.delete(key)
     blockChecklistItemRedacted.delete(key)
-    const next = { ...blockChecklists }
-    delete next[key]
-    blockChecklists = next
+    // Keep the rendered entries while the reload runs. Dropping them unmounts
+    // every label editor and the entry being typed, and takes focus with them.
     await loadBlockChecklist(sectionId, state.sourceId, state.section)
   }
 
@@ -3379,6 +3399,31 @@
     return focusAdjacentSection(pageSections, id, direction)
   }
 
+  /**
+   * FR-SECTION-023: the first block is "after" a section that is not there.
+   * A page that was just created renders its first block a moment after its
+   * title, so keep trying for a short while instead of giving up.
+   */
+  function focusFirstPageSection(): void {
+    const pageId = selectedId
+    let attempts = 240
+    const attempt = () => {
+      if (selectedId !== pageId) return
+      if (focusAdjacentSection(pageSections, '', 1)) return
+      attempts -= 1
+      if (attempts > 0) requestAnimationFrame(attempt)
+    }
+    attempt()
+  }
+
+  /** FR-SECTION-022: a new page starts with its placeholder title selected. */
+  function selectPageTitleText(): void {
+    const input = document.querySelector<HTMLInputElement>('.page-title-input')
+    if (!input || input.readOnly) return
+    input.focus()
+    input.select()
+  }
+
   function focusAdjacentChecklistEntry(
     item: ChecklistItemState,
     direction: -1 | 1,
@@ -3387,7 +3432,9 @@
     focusAdjacentChecklist({
       sections: pageSections,
       sectionId,
-      items: checklistItems,
+      // FR-CHECK-033: a page can hold several checklists and views; walk the
+      // entries of the one the key came from, not the page's own checklist.
+      items: blockChecklistItems(sectionId),
       itemKey: item.key,
       direction,
       onAddSection: (id) => void addSectionAfter(id),
@@ -4282,7 +4329,14 @@
         log(entry)
       },
       onUpdate(update: Uint8Array, event: DocumentEventMessage | null) {
-        if (token !== connectToken || !crdt) return
+        if (token !== connectToken) return
+        // FR-COLLAB-015: an update can land between the first state and the
+        // moment this page's document is installed. Hold it; dropping it loses
+        // content the server will not send again.
+        if (loadedToken !== token || !crdt) {
+          earlyUpdates.push({ token, update })
+          return
+        }
         try {
           if (collabDoc) Y.applyUpdate(collabDoc, update, 'remote')
           crdt.applyUpdate(update)
@@ -4664,11 +4718,9 @@
     pageCanWrite = cachedWriteAccess(id)
     void loadPageActivity(id)
 
-    const nextSocket = new DocumentSocket(
-      id,
-      subscriptionMode(kind),
-      makeHandlers(token),
-    )
+    const handlers = makeHandlers(token)
+    earlyUpdates = []
+    const nextSocket = new DocumentSocket(id, subscriptionMode(kind), handlers)
     socket = nextSocket
     nextSocket.connect()
 
@@ -4696,6 +4748,10 @@
       pageCanWrite = writeAccess
       createCollaboration(initial, token, nextSocket)
       initialLoaded = true
+      loadedToken = token
+      for (const early of earlyUpdates.splice(0)) {
+        if (early.token === token) handlers.onUpdate(early.update, null)
+      }
       refreshSnapshot()
       recordOfflineAccess(id)
       if (devToolsOpen) void loadHistory(null, false)
@@ -5265,7 +5321,7 @@
     let attempts = 120
     const attempt = () => {
       if (cancelled || checklistDraft !== draft) return
-      if (focusChecklistDraftLabel(draft.sectionId)) return
+      if (focusChecklistDraftLabel(draft.sectionId, draft.key)) return
       attempts -= 1
       if (attempts > 0) requestAnimationFrame(attempt)
     }
@@ -5363,8 +5419,13 @@
   function addChecklistItemAfter(
     item: ChecklistItemState,
     sectionId: string,
-  ): void {
+  ): 'keep' {
+    // FR-CHECK-028: open the next entry and leave the label editor focused.
+    // The new row takes focus once it is mounted, and that blur saves an
+    // edited label. Blurring here instead would start the save while the new
+    // row is still being rendered, which can leave the row out of the list.
     beginChecklistDraft(item.targetId, sectionId, item.indent)
+    return 'keep'
   }
 
   async function createPastedChecklistEntries(
@@ -5714,14 +5775,23 @@
   function handleChecklistDraftEnter(
     sectionId: PageSectionKey,
     html: string,
-  ): void {
-    if (!isRichTextEmpty(html)) return
+  ): 'clear' | undefined {
     const draft = checklistDraft
+    if (draft && !draft.creating && !isRichTextEmpty(html)) {
+      // FR-CHECK-027: keep the caret in this row for the next entry and create
+      // the entered one in the background. The row never unmounts, so typing
+      // does not wait for the server and no keystroke is lost.
+      const indent = draft.indent
+      draft.label = ''
+      queueChecklistEntry(draft, html, indent)
+      return 'clear'
+    }
     const last = checklistItems[checklistItems.length - 1]
     const isLast =
       !draft?.afterTargetId || draft.afterTargetId === last?.targetId
     checklistDraft = null
     if (isLast) void addSectionAfter(sectionId)
+    return undefined
   }
 
   function indentChecklistDraft(direction: -1 | 1): void {
@@ -5760,7 +5830,7 @@
     if (!isTemplatePage) return
     if (checklistDraft) {
       void tick().then(() =>
-        focusChecklistDraftLabel(checklistDraft?.sectionId),
+        focusChecklistDraftLabel(checklistDraft?.sectionId, checklistDraft?.key),
       )
       return
     }
@@ -5774,9 +5844,77 @@
     }
   }
 
-  async function commitChecklistDraft(html: string): Promise<void> {
+  function setChecklistDraftLabel(html: string, key: string): void {
+    if (checklistDraft?.key === key) checklistDraft.label = html
+  }
+
+  /**
+   * Creates one checklist entry and inserts it after `draft.afterTargetId`,
+   * then moves the draft below it so later entries keep their order.
+   */
+  async function createChecklistEntry(
+    draft: ChecklistDraft,
+    plain: string,
+    indent: number,
+  ): Promise<void> {
+    const block = blockChecklistForSection(draft.sectionId)
+    const reference = await createChecklistDocument(
+      plain,
+      false,
+      block?.sourceId || checklistSourceId || selectedId || undefined,
+    )
+    const entry = { ...reference, indent }
+    const placed = (annotations: ReferenceAnnotation[]) => {
+      const next = [...annotations]
+      const index = draft.afterTargetId
+        ? next.findIndex(
+            (annotation) => annotation.$ref === draft.afterTargetId,
+          )
+        : -1
+      next.splice(
+        index >= 0 ? checklistSubtreeEnd(next, index) : next.length,
+        0,
+        entry,
+      )
+      return normalizeChecklistIndents(next)
+    }
+    if (block) {
+      await updateBlockChecklistArray(draft.sectionId, placed)
+    } else if (checklistSourceId) {
+      await updateLinkedChecklistArray(placed(linkedChecklistAnnotations))
+    } else {
+      applySectionValues([
+        ['checklist', placed(checklistRefs.map((item) => item.annotation))],
+      ])
+    }
+    const created = tryDocumentId(reference.$ref)
+    if (created) draft.afterTargetId = created
+  }
+
+  /** Queues an entry for creation and reports a failure with its text. */
+  function queueChecklistEntry(
+    draft: ChecklistDraft,
+    html: string,
+    indent: number,
+  ): Promise<void> {
+    const plain = richTextToPlainText(html)
+    const job = checklistEntryQueue.then(() =>
+      createChecklistEntry(draft, plain, indent),
+    )
+    checklistEntryQueue = job.catch((error) => {
+      editorError = `Could not add "${plain}": ${errorText(error)}`
+    })
+    return checklistEntryQueue
+  }
+
+  async function commitChecklistDraft(
+    html: string,
+    key?: string,
+  ): Promise<void> {
     const draft = checklistDraft
     if (!draft || draft.creating) return
+    // A retired draft row can still blur while it is torn down.
+    if (key !== undefined && key !== draft.key) return
     const label = isRichTextEmpty(html) ? '' : html
     const plain = richTextToPlainText(label)
     if (plain.trim() === '') {
@@ -5788,62 +5926,8 @@
       return
     }
     draft.creating = true
-    const block = blockChecklistForSection(draft.sectionId)
-    try {
-      const reference = await createChecklistDocument(
-        plain,
-        false,
-        block?.sourceId || checklistSourceId || selectedId || undefined,
-      )
-      if (block) {
-        await updateBlockChecklistArray(draft.sectionId, (current) => {
-          const annotations = [...current]
-          const index = draft.afterTargetId
-            ? annotations.findIndex(
-                (annotation) => annotation.$ref === draft.afterTargetId,
-              )
-            : -1
-          annotations.splice(
-            index >= 0
-              ? checklistSubtreeEnd(annotations, index)
-              : annotations.length,
-            0,
-            { ...reference, indent: draft.indent },
-          )
-          return normalizeChecklistIndents(annotations)
-        })
-      } else if (checklistSourceId) {
-        const annotations = [...linkedChecklistAnnotations]
-        const index = draft.afterTargetId
-          ? annotations.findIndex(
-              (annotation) => annotation.$ref === draft.afterTargetId,
-            )
-          : -1
-        annotations.splice(
-          index >= 0 ? checklistSubtreeEnd(annotations, index) : annotations.length,
-          0,
-          { ...reference, indent: draft.indent },
-        )
-        await updateLinkedChecklistArray(
-          normalizeChecklistIndents(annotations),
-        )
-      } else {
-        const items = checklistRefs.map((item) => item.annotation)
-        const index = draft.afterTargetId
-          ? items.findIndex((item) => item.$ref === draft.afterTargetId)
-          : -1
-        items.splice(
-          index >= 0 ? checklistSubtreeEnd(items, index) : items.length,
-          0,
-          { ...reference, indent: draft.indent },
-        )
-        applySectionValues([['checklist', normalizeChecklistIndents(items)]])
-      }
-      if (checklistDraft === draft) checklistDraft = null
-    } catch (error) {
-      draft.creating = false
-      editorError = errorText(error)
-    }
+    await queueChecklistEntry(draft, label, draft.indent)
+    if (checklistDraft === draft) checklistDraft = null
   }
 
   function openEditChecklistEntryEditor(item: ChecklistItemState): void {
@@ -6065,7 +6149,19 @@
     }
   }
 
-  async function saveChecklistLabel(
+  function saveChecklistLabel(
+    item: ChecklistItemState,
+    value: string,
+    sectionId?: string,
+  ): Promise<void> {
+    const save = checklistLabelSave.then(() =>
+      writeChecklistLabel(item, value, sectionId),
+    )
+    checklistLabelSave = save.catch(() => {})
+    return save
+  }
+
+  async function writeChecklistLabel(
     item: ChecklistItemState,
     value: string,
     sectionId?: string,
@@ -6096,6 +6192,9 @@
       isProperty && item.mapping.label !== 'checklist_label'
         ? richTextToPlainText(value)
         : value
+    // The editor reports HTML, so compare what would be stored: an untouched
+    // plain-text label must not be saved, refreshed, and pushed to history.
+    if (next === item.label) return
     const previous = item.values
       ? checklistEntryValue(item.values, item.mapping.label)
       : undefined
@@ -8239,6 +8338,9 @@
       )
       const active = document.activeElement
       if (current && active instanceof Node && current.contains(active)) return
+      // A modal opened from the row (the delete confirmation) borrows focus
+      // and returns it to its opener, which must still be there to take it.
+      if (active instanceof Element && active.closest('dialog[open]')) return
       finishPropertyEdit()
     }, 0)
   }
@@ -8249,6 +8351,7 @@
     if (!(target instanceof Node)) return
     const row = document.querySelector<HTMLElement>('tr.property-editing')
     if (row?.contains(target)) return
+    if (target instanceof Element && target.closest('dialog[open]')) return
     const active = document.activeElement
     if (row && active instanceof HTMLElement && row.contains(active)) {
       // Some controls cancel the default focus change on press. Blur the row
@@ -8278,7 +8381,7 @@
       showError('Property names cannot be empty.')
       return
     }
-    if (INTERNAL_PROPERTY_KEYS.has(nextName)) {
+    if (isReservedPropertyName(nextName)) {
       propertyNameDraft = oldName
       showError('That property name is reserved.')
       return
@@ -8396,7 +8499,13 @@
       return { type, value: null }
     }
     if (type === 'boolean') return { type, value: false }
-    return { type, value: parsePropertyValue(type, raw) }
+    try {
+      return { type, value: parsePropertyValue(type, raw) }
+    } catch {
+      // A value the new type cannot read must not block the type change;
+      // start from that type's empty value instead.
+      return { type, value: parsePropertyValue(type, '') }
+    }
   }
 
   async function changePropertyType(
@@ -8418,7 +8527,7 @@
   async function addPageProperty(): Promise<void> {
     const name = newPropertyName.trim()
     if (name === '') return
-    if (INTERNAL_PROPERTY_KEYS.has(name)) {
+    if (isReservedPropertyName(name)) {
       showError('That property name is reserved.')
       return
     }
@@ -8477,6 +8586,14 @@
         delete drafts[name]
         propertyDrafts.value = drafts
         await writePageProperties(next)
+        if (editingProperty === name) finishPropertyEdit()
+        // The row that opened the dialog is gone, so once the dialog has
+        // closed focus continues at the add row instead of the page.
+        setTimeout(() => {
+          document
+            .querySelector<HTMLElement>('.new-property-row input')
+            ?.focus()
+        }, 0)
       },
     })
   }
@@ -8593,6 +8710,8 @@
     }
     const index = pageSectionIndex(afterKey)
     const sectionId = newSectionId()
+    const firstColumnId = newColumnId()
+    const firstRowRef = newLocalRowId()
     await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
       command.type === 'table'
@@ -8600,13 +8719,31 @@
             id: sectionId,
             type: command.type,
             table: {
-              columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
-              rows: [{ $ref: newLocalRowId() }],
+              columns: [{ id: firstColumnId, name: 'Name', type: 'string' }],
+              rows: [{ $ref: firstRowRef }],
               cells: {},
             },
           }
         : { id: sectionId, type: command.type },
     )
+    if (command.type === 'table') {
+      // FR-SECTION-024: a new table takes the caret, so typing does not continue in
+      // the text above it. The cell mounts a moment after the section.
+      let attempts = 180
+      const focusFirstCell = () => {
+        if (focusTableCell(firstRowRef, firstColumnId)) return
+        attempts -= 1
+        if (attempts > 0) requestAnimationFrame(focusFirstCell)
+      }
+      await tick()
+      focusFirstCell()
+    }
+    if (command.type === 'checklist') {
+      // FR-CHECK-026: an empty checklist has no row to type in, so open its
+      // first entry instead of leaving the caret in the text above it.
+      await tick()
+      beginChecklistDraft(null, sectionId)
+    }
   }
 
   function chooseNewSectionCommand(commandId: SectionCommandId): void {
@@ -9990,6 +10127,10 @@
       }
     }
 
+    // FR-CHECK-030: entries re-keyed by an insert, removal, or reorder keep
+    // the values they already resolved.
+    const moved = movedReferences(references, found)
+
     const next: ReferenceState[] = []
     const pending: ReferenceState[] = []
     for (const [key, info] of found) {
@@ -10010,6 +10151,12 @@
           sections: info.sections,
           property: info.property,
           status: 'connecting',
+        }
+        const carried = moved.get(referenceIdentity(state))
+        if (carried) {
+          state.value = carried.value
+          state.values = carried.values
+          state.present = carried.present
         }
         pending.push(state)
       }
@@ -13078,6 +13225,8 @@
       pushRoute(page.id, folder.id)
       mobileSidebarOpen = false
       showNotice(`Page created in ${folder.name}.`)
+      await tick()
+      selectPageTitleText()
     } catch (error) {
       editorError = errorText(error)
     } finally {
@@ -14761,6 +14910,7 @@
             editable={pageCanWrite}
             onchange={handleTitleValue}
             oncommit={saveTitle}
+            onenter={focusFirstPageSection}
             onfocus={() => (titleEditing = true)}
             oniconclick={openPageIconPicker}
           />
@@ -14902,6 +15052,7 @@
               {beginTableRowDrag}
               {chooseNewSectionCommand}
               {commitChecklistDraft}
+              {setChecklistDraftLabel}
               {commitNewSection}
               {removeEmptyTextSection}
               {removeCoveredSections}

@@ -145,6 +145,13 @@ section and ends inside a later one.
   page-document caret inside it.
 - **FR-EDITOR-010** When the editor receives a content refresh from outside the
   editor, the system shall keep that refresh out of the writer's undo history.
+- **FR-EDITOR-021** When a content refresh reaches a focused editor that is not
+  collaboratively bound, and the writer has changed its content since it took
+  focus, the system shall keep the writer's content and report it when the
+  editor loses focus.
+- **FR-EDITOR-022** When a writer presses Enter in a single-line editor, the
+  system shall let the owner keep focus in the editor, with its content kept or
+  emptied, instead of always blurring it.
 - **FR-EDITOR-020** When a writer presses blank page chrome between page
   sections, the system shall place one collapsed caret in the nearest text or
   heading section at the pointer column, and shall not move it into an opaque
@@ -229,6 +236,11 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-010` — `RichTextEditor.test.ts` types, applies an external value
   refresh, and checks that undo removes the typing without reverting the
   refreshed content.
+- `FR-EDITOR-021` — `RichTextEditor.test.ts` types, re-delivers the stored
+  value while focused, blurs, and asserts the typed content is reported and
+  kept; a second case asserts an unedited editor still takes the refresh.
+- `FR-EDITOR-022` — `ChecklistBlock.test.ts` returns `'clear'` from a draft row
+  and `'keep'` from an entry row and asserts focus and content in each case.
 - `FR-EDITOR-020` — `PageSections.navigation.browser.test.ts` presses blank
   space between a heading and a checklist and asserts the caret stays in the
   heading instead of entering the widget or jumping to the next heading;

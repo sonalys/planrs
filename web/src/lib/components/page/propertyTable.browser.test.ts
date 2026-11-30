@@ -98,6 +98,55 @@ describe('Property table', () => {
     section.remove()
   })
 
+  // FR-PROP-018
+  it('cuts a very long name short instead of displacing type and value', async () => {
+    await page.viewport(1024, 768)
+    const section = document.createElement('section')
+    section.className = 'page-properties'
+    section.style.width = '640px'
+    const table = document.createElement('table')
+    const body = document.createElement('tbody')
+    const row = document.createElement('tr')
+
+    const nameCell = document.createElement('td')
+    const name = document.createElement('code')
+    name.textContent = 'x'.repeat(120)
+    nameCell.append(name)
+
+    const typeCell = document.createElement('td')
+    const type = document.createElement('span')
+    type.className = 'property-type-label'
+    type.textContent = 'string'
+    typeCell.append(type)
+
+    const valueCell = document.createElement('td')
+    valueCell.className = 'property-value-cell'
+    const value = document.createElement('span')
+    value.className = 'property-display'
+    value.textContent = 'v'
+    valueCell.append(value)
+
+    row.append(nameCell, typeCell, valueCell, document.createElement('td'))
+    body.append(row)
+    table.append(body)
+    section.append(table)
+    document.body.append(section)
+
+    const sectionRect = section.getBoundingClientRect()
+    expect(table.getBoundingClientRect().width).toBeLessThanOrEqual(
+      sectionRect.width + 1,
+    )
+    expect(nameCell.getBoundingClientRect().width).toBeLessThan(
+      name.getBoundingClientRect().width,
+    )
+    expect(getComputedStyle(nameCell).textOverflow).toBe('ellipsis')
+    const valueRect = valueCell.getBoundingClientRect()
+    expect(valueRect.width).toBeGreaterThan(40)
+    expect(valueRect.right).toBeLessThanOrEqual(sectionRect.right + 1)
+
+    section.remove()
+  })
+
   it('keeps name and type widths stable when switching to edit', async () => {
     await page.viewport(1024, 768)
     const section = document.createElement('section')

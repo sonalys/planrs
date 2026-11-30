@@ -11,6 +11,8 @@
     editable: boolean
     onchange: (value: string, source: 'input' | 'shortcut') => void
     oncommit: () => void
+    /** Enter in the title: the writer is done with it and wants the body. */
+    onenter?: () => void
     onfocus: () => void
     oniconclick: (anchor: HTMLElement) => void
   }
@@ -20,6 +22,7 @@
     editable,
     onchange,
     oncommit,
+    onenter,
     onfocus,
     oniconclick,
   }: Props = $props()
@@ -66,8 +69,10 @@
     oninput={handleInput}
     onblur={oncommit}
     onkeydown={(event) => {
-      if (event.key === 'Enter') {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault()
         ;(event.currentTarget as HTMLInputElement).blur()
+        onenter?.()
       }
     }}
   />
