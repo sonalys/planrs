@@ -7,6 +7,10 @@
   } from '@/lib/models/ids'
   import type { TableRowConfig } from '@/lib/models/types'
   import { isNoopReorder } from '@/lib/drag/reorder'
+  import { untrack } from 'svelte'
+  import ColumnResizer from './ColumnResizer.svelte'
+  import { ColumnResize } from '@/lib/table/columnResize.svelte'
+  import { columnLayout } from '@/lib/table/columnWidths'
 
   // biome-ignore lint/complexity/noBannedTypes: `{}` is the empty feature map for the table core.
   type WorkspaceTable = Table_Core<{}, TableRowConfig>
@@ -28,6 +32,10 @@
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
     onAddRow?: () => void
+    /** Identifies this block for the column widths remembered on the device. */
+    tableId?: string
+    /** Column names by id, for the resize controls' accessible names. */
+    columnNames?: Record<string, string>
   }
 
   let {
@@ -47,7 +55,25 @@
     onRowDragOver,
     onRowDrop,
     onAddRow,
+    tableId,
+    columnNames = {},
   }: Props = $props()
+
+  // A block shows one table for its whole life, so its widths load once.
+  const resize = new ColumnResize(untrack(() => tableId))
+  let columnIds = $derived(
+    table
+      .getAllLeafColumns()
+      .map((column) => column.id)
+      .filter((id) => id !== '__tools'),
+  )
+  let layout = $derived(
+    columnLayout(
+      resize.widths,
+      columnIds,
+      table.getAllLeafColumns().some((column) => column.id === '__tools'),
+    ),
+  )
 
   function columnDropSide(columnId: string): 'before' | 'after' | null {
     if (!columnDrop || columnDrop.columnId !== columnId || !columnDrag) {
@@ -70,8 +96,23 @@
   }
 </script>
 
-<div class="data-table-wrap">
-  <table class="data-table">
+<!-- The wrapper only listens for the column width keys of its cells and
+     headers; it is not a control itself. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="data-table-wrap"
+  class:resizing={resize.active !== null}
+  onkeydowncapture={(event) => resize.key(event)}
+>
+  <!-- The two pixels are the table's own border. -->
+  <table
+    class="data-table"
+    class:fixed-columns={layout.fixed}
+    style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
+    style:min-width={layout.minWidth === null
+      ? undefined
+      : `${layout.minWidth + 2}px`}
+  >
     <thead>
       {#each table.getHeaderGroups() as group (group.id)}
         <tr>
@@ -87,8 +128,21 @@
                 data-touch-drag={dragEnabled && header.column.id !== '__tools'
                   ? 'hold'
                   : undefined}
+                data-column-id={header.column.id === '__tools'
+                  ? undefined
+                  : header.column.id}
+                style:width={resize.widths[header.column.id] === undefined
+                  ? undefined
+                  : `${resize.widths[header.column.id]}px`}
                 ondragstart={dragEnabled && header.column.id !== '__tools'
-                  ? (event) => onColumnDragStart(event, header.column.id)
+                  ? (event) => {
+                      // FR-TABLE-045: dragging a column's edge resizes it.
+                      if (resize.active !== null) {
+                        event.preventDefault()
+                        return
+                      }
+                      onColumnDragStart(event, header.column.id)
+                    }
                   : undefined}
                 ondragend={dragEnabled ? onColumnDragEnd : undefined}
                 ondragover={pageCanWrite
@@ -99,6 +153,13 @@
                   : undefined}
               >
                 <FlexRender {header} />
+                {#if header.column.id !== '__tools'}
+                  <ColumnResizer
+                    {resize}
+                    columnId={header.column.id}
+                    name={columnNames[header.column.id] ?? ''}
+                  />
+                {/if}
               </th>
             {/if}
           {/each}

@@ -133,6 +133,10 @@
 
 <TableBlock
   {table}
+  tableId={sectionId}
+  columnNames={Object.fromEntries(
+    config.columns.map((column) => [column.id, column.name]),
+  )}
   {pageCanWrite}
   {dragEnabled}
   {columnDrag}

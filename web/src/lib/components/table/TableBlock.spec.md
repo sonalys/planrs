@@ -6,13 +6,15 @@ Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: dragging and reordering rows in a local table block, focusing a cell
 and editing it inline, the editor surface that gives a narrow cell room to be
-edited, and preserving reference targets in table cells and linked table
-views.
+edited, column widths remembered on the device, and preserving reference
+targets in table cells and linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
 column handlers in `App.svelte`. `cellEditorSurface.ts` sizes and places the
-open cell editor. `virtualSections.ts` mounts the
+open cell editor. `ColumnResizer.svelte`, `columnResize.svelte.ts`, and
+`columnWidths.ts` resize columns and remember their widths, for local tables
+and, through `ViewTableBlock.svelte`, for linked table views. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -35,6 +37,11 @@ rather than start a row drag.
 A page may contain more than one local table. Row keys are document ids, so the
 same row key can legitimately appear in more than one table; drag feedback
 therefore has to be scoped to the table where the drag started.
+
+Column widths are a preference of the device, not part of the page: they are
+kept in the browser's local storage per table block, by the product owner's
+decision, so one member's layout never changes what another member sees and a
+reader can arrange a table they cannot edit.
 
 ## Actors
 
@@ -189,6 +196,30 @@ therefore has to be scoped to the table where the drag started.
   the row tools column at its full width, and let the table scroll sideways
   inside the block.
 
+### Column widths
+
+- **FR-TABLE-041** When a reader or writer drags the right edge of a column
+  header, the system shall make that column as wide as the pointer drags it,
+  between 80 and 960 pixels, and shall leave the widths of the other columns
+  as they were.
+- **FR-TABLE-042** The system shall remember column widths on the device,
+  separately for each local table block and each linked table view, and shall
+  apply them when that block is shown again; it shall not store them in the
+  page or send them to other members or devices.
+- **FR-TABLE-043** When a reader or writer double-clicks the right edge of a
+  column header, the system shall forget that column's width, so the column
+  takes the room the other columns leave.
+- **FR-TABLE-044** When a reader or writer presses Alt and Shift with the Left
+  or Right arrow on a cell or a column header, the system shall narrow or
+  widen that column by one step and remember the result; in a text field the
+  keys shall keep their own meaning.
+- **FR-TABLE-045** While a column edge is being dragged, the system shall not
+  start a column reorder.
+- **FR-TABLE-046** When a column is narrower than what its cells hold, the
+  system shall wrap the content inside the column, and cut a list item that
+  is wider than the column short with an ellipsis, instead of widening the
+  column or letting the content cover the next one.
+
 ### Keyboard navigation
 
 - **FR-TABLE-027** When a reader or writer presses an arrow key on a cell of a
@@ -332,6 +363,28 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
   120px cell and asserts each value stays on one line and the cell stays a few
   lines tall; the live app shows the demo table's dictionary column.
+- `FR-TABLE-041` — `columnWidths.test.ts` covers the width limits and the
+  table layout for no, some, and all remembered widths;
+  `TableBlock.browser.test.ts` drags a column's edge wider and narrower and
+  asserts its width and that the other columns keep theirs, for a writer and
+  for a reader; the live app drags an edge with the mouse in Chromium and
+  Firefox.
+- `FR-TABLE-042` — `columnWidths.test.ts` covers the stored value per table,
+  pruning of removed columns, and stored values that are not widths;
+  `TableBlock.browser.test.ts` shows the same table again with its widths and
+  another table without them; `LinkedTableView.test.ts` applies a view's
+  remembered widths; the live app reloads the page and finds the widths kept.
+- `FR-TABLE-043` — `columnWidths.test.ts` forgets a table with no widths left;
+  `TableBlock.browser.test.ts` double-clicks an edge and asserts the column
+  takes the remaining room and its width is no longer stored.
+- `FR-TABLE-044` — `TableBlock.browser.test.ts` presses Alt+Shift+Right on a
+  header and asserts the wider column, and that Alt+Right is left alone.
+- `FR-TABLE-045` — `TableBlock.browser.test.ts` starts a native drag on a
+  header while its edge is held and asserts it is cancelled, and that the
+  header drags again once the edge is released.
+- `FR-TABLE-046` — verified in the running app: a column dragged narrower than
+  its header and its values wraps both, keeps each list item on one line, and
+  stays at the dragged width.
 - `FR-TABLE-028` — `tableCells.test.ts` covers which values count as empty.
 - `FR-TABLE-029` — `tableCells.test.ts` covers reading stored values as the
   column type and which cells follow the column; the live app changes a text

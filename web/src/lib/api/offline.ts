@@ -892,7 +892,12 @@ export async function resetWorkspaceCaches(): Promise<void> {
     for (const key of WORKSPACE_RESET_KEYS) {
       localStorage.removeItem(`${JSON_PREFIX}${key}`)
     }
-    for (const prefix of ['profileActivity:', 'profileDocuments:']) {
+    // Column widths are kept per table block, and those blocks are gone too.
+    for (const prefix of [
+      'profileActivity:',
+      'profileDocuments:',
+      'tableColumnWidths:',
+    ]) {
       for (const key of listJsonKeys(prefix)) {
         localStorage.removeItem(`${JSON_PREFIX}${key}`)
       }

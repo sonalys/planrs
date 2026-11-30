@@ -17,6 +17,8 @@
     config: TableSectionConfig | null
     status: 'idle' | 'loading' | 'ready' | 'error'
     error: string
+    /** The view block's own id; its column widths are remembered under it. */
+    tableId?: string
     headerSnippet: Snippet<
       [
         {
@@ -35,7 +37,8 @@
     >
   }
 
-  let { config, status, error, headerSnippet, cellSnippet }: Props = $props()
+  let { config, status, error, tableId, headerSnippet, cellSnippet }: Props =
+    $props()
 
   const columns = $derived.by(() => {
     const current = config
@@ -63,4 +66,4 @@
   })
 </script>
 
-<ViewTableBlock {table} {config} {status} {error} />
+<ViewTableBlock {table} {config} {status} {error} {tableId} />
