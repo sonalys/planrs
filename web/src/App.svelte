@@ -114,6 +114,7 @@
   } from './lib/models/sectionCommands'
   import { fuzzyScore } from './lib/navigation/search'
   import {
+    isOwnProfile,
     replaceDirectoryUser,
     replaceManagedUser,
     validUsername,
@@ -2029,7 +2030,7 @@
   // FR-PROFILE-010, FR-PROFILE-011: only the signed-in user's own profile gets
   // the account controls.
   let ownProfileAccount = $derived<AccountControls | null>(
-    session && profileUserId === session.user_id
+    session && isOwnProfile(session.user_id, profileUserId)
       ? {
           role: session.role ?? 'member',
           online: networkOnline,
@@ -12110,15 +12111,18 @@
   async function saveProfileName(username: string): Promise<string | null> {
     if (!session) return SIGNED_OUT_REASON
     if (!accountOnline()) return 'Changing your username needs a connection.'
+    let updated: UserSummary
     try {
-      const updated = await api.updateUser(session.user_id, { username })
-      applyUserSummary(updated)
-      void refreshUserDirectory()
-      return null
+      updated = await api.updateUser(session.user_id, { username })
     } catch (error) {
       if (handleUnauthorized(error)) return SIGNED_OUT_REASON
       return errorText(error)
     }
+    // The server accepted the change; a local refresh problem is not a
+    // rejection.
+    applyUserSummary(updated)
+    void refreshUserDirectory()
+    return null
   }
 
   async function saveProfilePassword(password: string): Promise<string | null> {
@@ -12126,13 +12130,13 @@
     if (!accountOnline()) return 'Changing your password needs a connection.'
     try {
       await api.updateUser(session.user_id, { password })
-      // FR-PROFILE-034: the offline sign-in follows the new password.
-      saveLocalAuth(password)
-      return null
     } catch (error) {
       if (handleUnauthorized(error)) return SIGNED_OUT_REASON
       return errorText(error)
     }
+    // FR-PROFILE-034: the offline sign-in follows the new password.
+    saveLocalAuth(password)
+    return null
   }
 
   const USERNAME_RULE =

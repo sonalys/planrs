@@ -68,9 +68,17 @@
   async function close(): Promise<void> {
     if (saving) return
     const panel = openPanel
+    // Only take focus back when closing would otherwise drop it: the user may
+    // have moved on to something else while a save was pending.
+    const active = document.activeElement
+    const focusWouldBeLost =
+      active === null ||
+      active === document.body ||
+      active.closest('.account-form') !== null
     openPanel = null
     resetDrafts()
     await tick()
+    if (!focusWouldBeLost) return
     if (panel === 'username') usernameTrigger?.focus()
     else if (panel === 'password') passwordTrigger?.focus()
   }
@@ -91,7 +99,18 @@
     return { destroy: () => form.removeEventListener('keydown', onKeydown) }
   }
 
-  async function finish(panel: Panel, reason: string | null): Promise<void> {
+  async function save(
+    panel: Panel,
+    request: () => Promise<string | null>,
+  ): Promise<void> {
+    saving = true
+    formError = ''
+    let reason: string | null
+    try {
+      reason = await request()
+    } catch {
+      reason = 'Something went wrong. Try again.'
+    }
     saving = false
     if (reason !== null) {
       formError = reason
@@ -118,9 +137,7 @@
       await close()
       return
     }
-    saving = true
-    formError = ''
-    await finish('username', await onSaveUsername(next))
+    await save('username', () => onSaveUsername(next))
   }
 
   async function submitPassword(form: HTMLFormElement): Promise<void> {
@@ -135,9 +152,7 @@
       await focusFirstInvalidField(form)
       return
     }
-    saving = true
-    formError = ''
-    await finish('password', await onSavePassword(password))
+    await save('password', () => onSavePassword(password))
   }
 </script>
 
@@ -169,7 +184,10 @@
           class="secondary small"
           aria-label="Change username"
           aria-expanded={openPanel === 'username'}
-          aria-controls={`${uid}-username-form`}
+          aria-controls={openPanel === 'username'
+            ? `${uid}-username-form`
+            : undefined}
+          aria-describedby={online ? undefined : `${uid}-offline`}
           disabled={!online}
           onclick={() => toggle('username')}
         >
@@ -204,6 +222,7 @@
               autocorrect="off"
               spellcheck="false"
               enterkeyhint="done"
+              readonly={saving}
               class:invalid={usernameError !== ''}
               aria-invalid={usernameError !== ''}
               aria-describedby={usernameError
@@ -258,7 +277,10 @@
           class="secondary small"
           aria-label="Change password"
           aria-expanded={openPanel === 'password'}
-          aria-controls={`${uid}-password-form`}
+          aria-controls={openPanel === 'password'
+            ? `${uid}-password-form`
+            : undefined}
+          aria-describedby={online ? undefined : `${uid}-offline`}
           disabled={!online}
           onclick={() => toggle('password')}
         >
@@ -305,6 +327,7 @@
                 autocorrect="off"
                 spellcheck="false"
                 enterkeyhint="next"
+                readonly={saving}
                 class:invalid={passwordError !== ''}
                 aria-invalid={passwordError !== ''}
                 aria-describedby={passwordError
@@ -322,7 +345,7 @@
                 class="account-reveal"
                 aria-label="Show password"
                 aria-pressed={passwordVisible}
-                title={passwordVisible ? 'Hide password' : 'Show password'}
+                disabled={saving}
                 onclick={() => (passwordVisible = !passwordVisible)}
               >
                 <Icon name={passwordVisible ? 'eye-off' : 'eye'} size={16} />
@@ -351,6 +374,7 @@
               autocorrect="off"
               spellcheck="false"
               enterkeyhint="done"
+              readonly={saving}
               class:invalid={passwordConfirmError !== ''}
               aria-invalid={passwordConfirmError !== ''}
               aria-describedby={passwordConfirmError
@@ -400,7 +424,7 @@
     </div>
 
     {#if !online}
-      <p class="account-offline">
+      <p class="account-offline" id={`${uid}-offline`}>
         <Icon name="cloud-off" size={14} />
         You’re offline. Changing your username or password needs a connection.
       </p>
@@ -504,8 +528,10 @@
     font-weight: 500;
   }
 
+  /* An empty status stays in the accessibility tree so its text is announced
+     when it arrives; this only cancels the flex gap it would add. */
   .account-row-status:empty {
-    display: none;
+    margin-inline-start: -12px;
   }
 
   .account-row-main > button {
@@ -648,6 +674,27 @@
 
     .account-row-value {
       white-space: normal;
+    }
+
+    /* The confirmation takes its own line under the text instead of
+       squeezing it against the button. */
+    .account-row-main {
+      flex-wrap: wrap;
+      row-gap: 0;
+    }
+
+    .account-row-status {
+      order: 1;
+      flex-basis: 100%;
+      padding-inline-start: 44px;
+    }
+
+    .account-row-status:not(:empty) {
+      padding-block-start: 6px;
+    }
+
+    .account-row-status:empty {
+      margin: 0;
     }
   }
 

@@ -23,6 +23,18 @@ export interface AccountControls {
   onSavePassword: (password: string) => Promise<string | null>
 }
 
+/** Whether a routed profile belongs to the signed-in user. */
+export function isOwnProfile(
+  sessionUserId: UserId | null | undefined,
+  profileUserId: UserId | null | undefined,
+): boolean {
+  return (
+    sessionUserId != null &&
+    sessionUserId !== '' &&
+    sessionUserId === profileUserId
+  )
+}
+
 /**
  * Replace one user in a management list and keep the list sorted by username.
  * Used after a rename so the admin list updates without a reload.

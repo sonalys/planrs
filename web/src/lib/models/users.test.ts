@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { userId } from './ids'
-import { replaceDirectoryUser, replaceManagedUser } from './users'
+import { isOwnProfile, replaceDirectoryUser, replaceManagedUser } from './users'
 import type { UserDirectoryEntry, UserSummary } from './types'
 
 function summary(id: string, username: string, role = 'writer'): UserSummary {
@@ -68,6 +68,20 @@ describe('replaceDirectoryUser', () => {
     const updated = replaceDirectoryUser(users, directoryEntry(BOB, 'bob'))
 
     expect(updated).toEqual(users)
+  })
+})
+
+// FR-PROFILE-010, FR-PROFILE-011
+describe('isOwnProfile', () => {
+  it('is true only for the signed-in user profile', () => {
+    expect(isOwnProfile(userId(ALICE), userId(ALICE))).toBe(true)
+    expect(isOwnProfile(userId(ALICE), userId(BOB))).toBe(false)
+  })
+
+  it('is false when nobody is signed in or no profile is open', () => {
+    expect(isOwnProfile(null, userId(ALICE))).toBe(false)
+    expect(isOwnProfile(undefined, null)).toBe(false)
+    expect(isOwnProfile(userId(ALICE), null)).toBe(false)
   })
 })
 

@@ -40,6 +40,18 @@ describe('AccountSettings', () => {
     expect(changeUsername()).toHaveAttribute('aria-expanded', 'true')
   })
 
+  // FR-PROFILE-012
+  it('reveals the password form in place, empty and focused', async () => {
+    const { user } = setup()
+
+    await user.click(changePassword())
+
+    const field = screen.getByLabelText('New password')
+    expect(field).toHaveValue('')
+    expect(field).toHaveFocus()
+    expect(changePassword()).toHaveAttribute('aria-expanded', 'true')
+  })
+
   // FR-PROFILE-013
   it('discards the draft and returns focus when cancelled', async () => {
     const { user, onSaveUsername } = setup()
@@ -89,6 +101,18 @@ describe('AccountSettings', () => {
     expect(changeUsername()).toBeDisabled()
     expect(changePassword()).toBeDisabled()
     expect(screen.getByText(/needs a connection/)).toBeVisible()
+    expect(changePassword()).toHaveAccessibleDescription(/needs a connection/)
+  })
+
+  // FR-PROFILE-015
+  it('enables the changes again once the device is back online', async () => {
+    const { rerender } = setup({ online: false })
+
+    await rerender({ online: true })
+
+    expect(changeUsername()).toBeEnabled()
+    expect(changePassword()).toBeEnabled()
+    expect(screen.queryByText(/needs a connection/)).toBeNull()
   })
 
   // FR-PROFILE-021
@@ -234,6 +258,68 @@ describe('AccountSettings', () => {
 
     settle(null)
     expect(await screen.findByText('Username updated.')).toBeVisible()
+  })
+
+  // FR-PROFILE-040
+  it('ignores a second password submit while the save is pending', async () => {
+    let settle: (reason: string | null) => void = () => {}
+    const onSavePassword = vi.fn<Save>(
+      () => new Promise((resolve) => (settle = resolve)),
+    )
+    const { user } = setup({ onSavePassword })
+    await user.click(changePassword())
+    await user.type(screen.getByLabelText('New password'), 'long-enough-1')
+    const confirm = screen.getByLabelText('Confirm new password')
+    await user.type(confirm, 'long-enough-1{Enter}')
+
+    expect(
+      await screen.findByRole('button', { name: 'Updating…' }),
+    ).toBeDisabled()
+    await user.type(confirm, '{Enter}')
+    expect(onSavePassword).toHaveBeenCalledOnce()
+
+    settle(null)
+    expect(await screen.findByText('Password updated.')).toBeVisible()
+  })
+
+  it('leaves focus where the user moved it while the save was pending', async () => {
+    let settle: (reason: string | null) => void = () => {}
+    const onSaveUsername = vi.fn<Save>(
+      () => new Promise((resolve) => (settle = resolve)),
+    )
+    const { user } = setup({ onSaveUsername })
+    await user.click(changeUsername())
+    const field = screen.getByLabelText('New username')
+    await user.clear(field)
+    await user.type(field, 'bob{Enter}')
+    await screen.findByRole('button', { name: 'Saving…' })
+    changePassword().focus()
+
+    settle(null)
+
+    expect(await screen.findByText('Username updated.')).toBeVisible()
+    expect(changePassword()).toHaveFocus()
+  })
+
+  // FR-PROFILE-041
+  it('keeps the form usable when the save throws', async () => {
+    const { user } = setup({
+      onSaveUsername: vi.fn<Save>(async () => {
+        throw new Error('network down')
+      }),
+    })
+    await user.click(changeUsername())
+    const field = screen.getByLabelText('New username')
+    await user.clear(field)
+    await user.type(field, 'bob{Enter}')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Something went wrong. Try again.',
+    )
+    expect(field).toHaveValue('bob')
+    expect(screen.getByRole('button', { name: 'Save username' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByLabelText('New username')).toBeNull()
   })
 
   // FR-PROFILE-041

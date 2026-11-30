@@ -111,8 +111,9 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 
 ## Implementation notes
 
-- `App.svelte` passes `UserProfile.svelte` an `account` object only when the
-  routed profile id equals the session's user id; its `onSaveUsername` and
+- `App.svelte` passes `UserProfile.svelte` an `account` object only when
+  `isOwnProfile` (in `users.ts`) matches the routed profile id to the session's
+  user id; its `onSaveUsername` and
   `onSavePassword` resolve to `null` on success or to the reason on failure.
 - Both changes go through `PATCH /api/users/<id>`; the server remains the
   authority (`FR-MEMBER-001`, `FR-AUTH-006`).
@@ -139,6 +140,8 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
   `FR-PROFILE-023` — `UserProfile.test.ts` renders a profile with both lists,
   opens an entry, appends a further page of entries, and asserts the account
   section appears only on the own profile and follows a rename.
+- `FR-PROFILE-010`, `FR-PROFILE-011` — `users.test.ts` asserts `isOwnProfile`
+  is true only when the profile's member is the signed-in user.
 - `FR-PROFILE-004` — `Sidebar.test.ts` activates the footer name and asserts
   the profile handler receives the session's user id.
 - `FR-PROFILE-012`–`FR-PROFILE-015`, `FR-PROFILE-020`–`FR-PROFILE-023`,
