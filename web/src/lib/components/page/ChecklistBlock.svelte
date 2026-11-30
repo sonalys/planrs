@@ -743,7 +743,6 @@
   function writeChecklistClipboard(
     event: ClipboardEvent,
     parts: SelectedLabelPart[],
-    cut = false,
   ): boolean {
     const data = event.clipboardData
     if (!data) return false
@@ -770,10 +769,9 @@
           ...(part.item
             ? { indent: part.item.indent, done: part.item.done }
             : {}),
-          // FR-CHECK-040: a copy is a value, so pasting it makes new entries
-          // that hold exactly the copied text. Only an entry cut whole keeps
-          // its identity, so cut and paste moves it.
-          ...(part.item && cut && part.full && part.writable
+          // FR-CHECK-040: an entry taken whole names its item so a paste can
+          // clone all of its data; a partly selected one pastes as its text.
+          ...(part.item && part.full
             ? {
                 reference: {
                   $ref: part.item.targetId,
@@ -807,7 +805,7 @@
       part.writable && (part.full || !part.item?.labelIsReference),
     )
     if (writable.length === 0) return
-    if (!writeChecklistClipboard(event, parts, true)) return
+    if (!writeChecklistClipboard(event, parts)) return
     event.preventDefault()
     event.stopPropagation()
     removeCutParts(writable)

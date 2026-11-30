@@ -310,3 +310,46 @@ describe('WorkspaceClient relation outbox', () => {
     expect(readMutations()).toHaveLength(2)
   })
 })
+
+describe('cloneDocuments', () => {
+  // FR-CHECK-043
+  it('clones every source in one request', async () => {
+    const first = documentId('0190a000-0000-7000-8000-00000000c001')
+    const second = documentId('0190a000-0000-7000-8000-00000000c002')
+    const cloned = (id: string) => ({
+      id,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      propertiesJson: '{}',
+    })
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      clone0: cloned('0190a000-0000-7000-8000-00000000d001'),
+      clone1: cloned('0190a000-0000-7000-8000-00000000d002'),
+    })
+    const client = new WorkspaceClient({ isOnline: () => true })
+
+    const clones = await client.cloneDocuments([first, second], {
+      parent: 'list',
+    })
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    const [query, variables] = vi.mocked(graphqlRequest).mock.calls[0] ?? []
+    expect(String(query).match(/cloneDocument\(/g)).toHaveLength(2)
+    expect(variables).toMatchObject({
+      source0: first,
+      source1: second,
+      propertiesJson: JSON.stringify({ parent: 'list' }),
+    })
+    expect(clones.map((clone) => clone?.id)).toEqual([
+      '0190a000-0000-7000-8000-00000000d001',
+      '0190a000-0000-7000-8000-00000000d002',
+    ])
+  })
+
+  it('makes no request for an empty list', async () => {
+    const client = new WorkspaceClient({ isOnline: () => true })
+
+    expect(await client.cloneDocuments([], {})).toEqual([])
+    expect(graphqlRequest).not.toHaveBeenCalled()
+  })
+})

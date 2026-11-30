@@ -72,8 +72,7 @@ the editor-side section nodes. Design: DR-0013.
   page history with the editor's usual keyboard shortcuts.
 - **FR-SECTION-012** When a writer pastes copied or cut checklist entries into
   a page, the system shall create a new checklist block after the block that
-  holds the caret; entries that were cut whole keep their item documents, and
-  copied entries are recreated as described in FR-CHECK-040.
+  holds the caret, whose entries are new entries as described in FR-CHECK-040.
 - **FR-SECTION-013** A heading shall be a native rich-text heading inside a
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.

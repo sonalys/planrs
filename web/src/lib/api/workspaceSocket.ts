@@ -90,6 +90,15 @@ export interface WorkspaceSocket {
     sourceId: DocumentId,
     properties: Record<string, unknown>,
   ): Promise<DocumentSummary>
+  /**
+   * Clone several documents in one request, each with the same properties.
+   * The result has one entry per source, in order; a source that could not be
+   * cloned (gone, or not readable) is null.
+   */
+  cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+  ): Promise<Array<DocumentSummary | null>>
   updateDocumentProperties(
     id: DocumentId,
     properties: Record<string, unknown>,
@@ -349,6 +358,35 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
       { sourceId, propertiesJson: JSON.stringify(properties) },
     )
     return fromGraphqlDocument(data.cloneDocument)
+  }
+
+  async cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+  ): Promise<Array<DocumentSummary | null>> {
+    if (sourceIds.length === 0) return []
+    // One aliased field per source: a single round trip however many entries
+    // a pasted checklist has.
+    const variables: Record<string, string> = {
+      propertiesJson: JSON.stringify(properties),
+    }
+    const fields = sourceIds.map((sourceId, index) => {
+      variables[`source${index}`] = sourceId
+      return `clone${index}: cloneDocument(sourceId: $source${index}, propertiesJson: $propertiesJson) { ${DOCUMENT_FIELDS} }`
+    })
+    const declared = sourceIds
+      .map((_, index) => `$source${index}: String!`)
+      .join(', ')
+    const data = await graphqlRequest<Record<string, GraphqlDocument | null>>(
+      `mutation CloneDocuments($propertiesJson: String!, ${declared}) {
+        ${fields.join('\n')}
+      }`,
+      variables,
+    )
+    return sourceIds.map((_, index) => {
+      const clone = data[`clone${index}`]
+      return clone ? fromGraphqlDocument(clone) : null
+    })
   }
 
   async updateDocumentProperties(
@@ -688,6 +726,12 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     )
   }
 
+  async cloneDocuments(): Promise<Array<DocumentSummary | null>> {
+    throw new OfflineUnavailableError(
+      'Cloning documents requires a connection.',
+    )
+  }
+
   async cloneDocument(): Promise<DocumentSummary> {
     throw new OfflineUnavailableError(
       'Cloning documents requires a connection.',
@@ -932,6 +976,16 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(
       () => this.remote.cloneDocument(sourceId, properties),
       () => this.local.cloneDocument(),
+    )
+  }
+
+  cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+  ): Promise<Array<DocumentSummary | null>> {
+    return this.call(
+      () => this.remote.cloneDocuments(sourceIds, properties),
+      () => this.local.cloneDocuments(),
     )
   }
 

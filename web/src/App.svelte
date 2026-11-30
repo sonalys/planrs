@@ -1521,6 +1521,33 @@
     }
   }
 
+  /**
+   * Show a block checklist's new list of entries. Used for changes that arrive
+   * from the list document and for the ones this session writes, so a local
+   * change never waits on reading the document back: that read can run ahead
+   * of the server saving the write and return the list as it was before.
+   */
+  function applyBlockChecklistAnnotations(
+    key: string,
+    sourceId: DocumentId,
+    annotations: ReferenceAnnotation[],
+  ): void {
+    const state = blockChecklists[key]
+    if (!state) return
+    blockChecklistRevisions.set(key, (blockChecklistRevisions.get(key) ?? 0) + 1)
+    blockChecklists = {
+      ...blockChecklists,
+      [key]: { ...state, annotations },
+    }
+    syncBlockChecklistItemSockets(key, sourceId, annotations)
+    refreshBlockChecklistItems(key)
+    void readBlockChecklistItemValues(key, annotations)
+      .then(() => refreshBlockChecklistItems(key))
+      .catch((error) => {
+        editorError = errorText(error)
+      })
+  }
+
   function connectBlockChecklistSource(
     key: string,
     sourceId: DocumentId,
@@ -1534,26 +1561,13 @@
         canWrite: () => false,
         onSectionEvent(event) {
           if (event.section !== section) return
-          const state = blockChecklists[key]
-          if (!state) return
-          const annotations = Array.isArray(event.value)
-            ? event.value.filter(isReferenceAnnotation)
-            : []
-          blockChecklists = {
-            ...blockChecklists,
-            [key]: { ...state, annotations },
-          }
-          syncBlockChecklistItemSockets(
+          applyBlockChecklistAnnotations(
             key,
             sourceId,
-            annotations,
+            Array.isArray(event.value)
+              ? event.value.filter(isReferenceAnnotation)
+              : [],
           )
-          refreshBlockChecklistItems(key)
-          void readBlockChecklistItemValues(key, annotations)
-            .then(() => refreshBlockChecklistItems(key))
-            .catch((error) => {
-              editorError = errorText(error)
-            })
         },
       },
     )
@@ -1647,9 +1661,11 @@
     annotations: ReferenceAnnotation[],
     items: ChecklistItemState[],
   ): void {
+    const key = blockChecklistKey(sourceId, section)
+    blockChecklistRevisions.set(key, (blockChecklistRevisions.get(key) ?? 0) + 1)
     blockChecklists = {
       ...blockChecklists,
-      [blockChecklistKey(sourceId, section)]: {
+      [key]: {
         sourceId,
         section,
         sectionId,
@@ -1668,7 +1684,20 @@
     if (blockChecklistLoads.has(key)) return
     blockChecklistLoads.add(key)
     try {
+      const revision = blockChecklistRevisions.get(key) ?? 0
       const initial = await readPageState(sourceId)
+      if ((blockChecklistRevisions.get(key) ?? 0) !== revision) {
+        // The list was set while this read was under way (a paste primes it,
+        // a write or a live event replaces it). The read may predate that, so
+        // keep what is there and only make sure it stays live.
+        const current = blockChecklists[key]
+        connectBlockChecklistSource(key, sourceId, section)
+        if (current) {
+          syncBlockChecklistItemSockets(key, sourceId, current.annotations)
+          refreshBlockChecklistItems(key)
+        }
+        return
+      }
       const document = new WasmCrdtDocument()
       document.loadSnapshot(initial)
       const source = parseSnapshot(document)
@@ -1694,6 +1723,7 @@
           ),
         )
       }
+      const loaded = blockChecklistRevisions.get(key) ?? 0
       connectBlockChecklistSource(key, sourceId, section)
       syncBlockChecklistItemSockets(key, sourceId, annotations)
       const items = await buildBlockChecklistItems(
@@ -1702,13 +1732,16 @@
         key,
       )
       const current = blockChecklists[key]
-      if (current) {
+      if (current && (blockChecklistRevisions.get(key) ?? 0) === loaded) {
         blockChecklists = {
           ...blockChecklists,
           [key]: reloading
             ? { ...current, annotations, items }
             : { ...current, items },
         }
+      } else if (current) {
+        // Replaced while the entries were resolving: show the newer list.
+        refreshBlockChecklistItems(key)
       }
     } catch (error) {
       editorError = errorText(error)
@@ -1789,12 +1822,11 @@
         },
         state.section,
       )
-      const key = blockChecklistKey(state.sourceId, state.section)
-      blockChecklists = {
-        ...blockChecklists,
-        [key]: { ...state, annotations: next },
-      }
-      await refreshBlockChecklist(sectionId)
+      applyBlockChecklistAnnotations(
+        blockChecklistKey(state.sourceId, state.section),
+        state.sourceId,
+        next,
+      )
       return true
     } catch (error) {
       editorError = errorText(error)
@@ -2224,6 +2256,10 @@
 
   let blockChecklists = $state<Record<string, BlockChecklistState>>({})
   const blockChecklistLoads = new Set<string>()
+  // Bumped whenever a block checklist's list is set from something this
+  // session knows to be current (a paste, a local write, a live event), so a
+  // slower read of the list document cannot put an older list back.
+  const blockChecklistRevisions = new Map<string, number>()
   const blockChecklistSourceSockets = new Map<string, DocumentSocket>()
   const blockChecklistItemSockets = new Map<
     string,
@@ -5558,19 +5594,49 @@
     entries: ChecklistClipboardEntry[],
     parentId?: string,
   ): Promise<ReferenceAnnotation[]> {
-    const created: ReferenceAnnotation[] = []
-    for (const entry of entries) {
+    const usable = entries.flatMap((entry) => {
       const rich = entry.html.trim() !== '' ? entry.html : entry.text
       const plain = richTextToPlainText(rich)
-      if (plain.trim() === '') continue
-      const indent = entry.indent ?? 0
-      const indentFields = indent > 0 ? { indent } : {}
-      const referenceId = entry.reference
+      if (plain.trim() === '') return []
+      const source = entry.reference
         ? tryDocumentId(entry.reference.$ref)
         : null
-      if (entry.reference && referenceId && canReadReference(referenceId)) {
+      return [
+        {
+          entry,
+          rich,
+          plain,
+          source: source && canReadReference(source) ? source : null,
+        },
+      ]
+    })
+    // FR-CHECK-040: entries copied or cut whole are cloned with all of their
+    // data, so the pasted entries are new ones that share nothing with them.
+    // FR-CHECK-043: all of them in one request, however long the list is.
+    const sources = usable.flatMap(({ source }) => (source ? [source] : []))
+    const clones = new Map<DocumentId, DocumentSummary>()
+    if (sources.length > 0) {
+      try {
+        const cloned = await workspace.cloneDocuments(sources, {
+          content_type: PAGE_CONTENT_TYPE,
+          ...(parentId ? { parent: parentId } : {}),
+        })
+        for (const [index, clone] of cloned.entries()) {
+          const source = sources[index]
+          if (clone && source) clones.set(source, clone)
+        }
+      } catch {
+        // Recreate every entry from its copied label below instead.
+      }
+    }
+    const created: ReferenceAnnotation[] = []
+    for (const { entry, rich, plain, source } of usable) {
+      const indent = entry.indent ?? 0
+      const indentFields = indent > 0 ? { indent } : {}
+      const clone = source ? clones.get(source) : undefined
+      if (clone && entry.reference) {
         created.push({
-          $ref: referenceId,
+          $ref: clone.id,
           properties: {
             label: entry.reference.label,
             done: entry.reference.done,
@@ -5579,6 +5645,7 @@
         })
         continue
       }
+      // A partly selected entry, or one whose item could not be cloned.
       created.push({
         ...(await createChecklistDocument(
           plain,
@@ -8355,6 +8422,7 @@
     before: ReferenceAnnotation[],
     after: ReferenceAnnotation[],
     moved: ReferenceAnnotation,
+    sectionId?: string,
   ): void {
     if (replayingPageHistory) return
     const linked = checklistSourceId !== null
@@ -8371,9 +8439,14 @@
       // FR-SECTION-053: replay only this move on the list as it is now, so
       // entries another writer changed meanwhile are left alone.
       const list = normalizeChecklistIndents(
-        replayChecklistMove(checklistListFor(undefined), order, movedRefs),
+        replayChecklistMove(checklistListFor(sectionId), order, movedRefs),
       )
-      await setChecklistList(undefined, list)
+      await setChecklistList(sectionId, list)
+      if (sectionId) {
+        await tick()
+        focusChecklistLabelEnd(sectionId, moved.$ref as DocumentId)
+        return
+      }
       // A row's key includes its index, so the moved row is rendered anew;
       // follow it with focus as the reorder itself does.
       const index = list.findIndex(
@@ -8395,7 +8468,52 @@
     pendingChecklistIndentHistory = 'undo'
   }
 
-  function reorderChecklist(sourceKey: string, insertIndex: number): void {
+  /**
+   * FR-CHECK-042: reorder a checklist that lives in its own list document (a
+   * pasted checklist). Same moves as the page's own list, written to that
+   * document.
+   */
+  async function reorderBlockChecklist(
+    sectionId: string,
+    sourceKey: string,
+    move: (
+      list: ReferenceAnnotation[],
+      index: number,
+    ) => ReferenceAnnotation[] | null,
+  ): Promise<void> {
+    const block = blockChecklistForSection(sectionId)
+    if (!block) return
+    if (!canWriteReference(block.sourceId)) {
+      showWarning('You have read-only access to this checklist.')
+      return
+    }
+    const item = block.items.find((entry) => entry.key === sourceKey)
+    if (!item) return
+    const current = block.annotations
+    const index =
+      current[item.index]?.$ref === item.targetId
+        ? item.index
+        : current.findIndex((entry) => entry.$ref === item.targetId)
+    const moved = current[index]
+    const next = moved ? move(current, index) : null
+    if (!next || !moved) return
+    if (!await setChecklistList(sectionId, next)) return
+    recordChecklistReorder(current, next, moved, sectionId)
+    await tick()
+    focusChecklistLabelEnd(sectionId, item.targetId)
+  }
+
+  function reorderChecklist(
+    sourceKey: string,
+    insertIndex: number,
+    sectionId?: string,
+  ): void {
+    if (sectionId && blockChecklistForSection(sectionId)) {
+      void reorderBlockChecklist(sectionId, sourceKey, (list, index) =>
+        moveChecklistSubtree(list, index, insertIndex),
+      )
+      return
+    }
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8501,7 +8619,10 @@
     key: string,
     sectionId: PageSectionKey,
   ): void {
-    if (!checklistSourceCanWrite()) return
+    const block = blockChecklistForSection(sectionId)
+    if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
+      return
+    }
     // Preview the entry row, not the grip that started the drag.
     if (event.currentTarget instanceof HTMLElement) {
       setDragPreview(event, event.currentTarget)
@@ -8521,7 +8642,10 @@
 
   function checklistDropAt(index: number): { index: number } | null {
     if (!checklistDragKey) return null
-    const sourceIndex = checklistItems.findIndex(
+    const items = checklistDragSection
+      ? blockChecklistItems(checklistDragSection)
+      : checklistItems
+    const sourceIndex = items.findIndex(
       (item) => item.key === checklistDragKey,
     )
     return isSameInsertion(sourceIndex, index) ? null : { index }
@@ -8549,13 +8673,20 @@
     event.stopPropagation()
     const sourceKey = checklistDragKey
     endChecklistDrag()
-    reorderChecklist(sourceKey, index)
+    reorderChecklist(sourceKey, index, sectionId)
   }
 
   async function moveChecklistItem(
     key: string,
     offset: number,
+    sectionId?: string,
   ): Promise<void> {
+    if (pageCanWrite && sectionId && blockChecklistForSection(sectionId)) {
+      await reorderBlockChecklist(sectionId, key, (list, index) =>
+        moveItemByOffset(list, index, offset),
+      )
+      return
+    }
     if (!pageCanWrite || !checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8604,11 +8735,12 @@
   function handleChecklistReorderKeydown(
     event: KeyboardEvent,
     key: string,
+    sectionId?: string,
   ): void {
     if (!event.altKey) return
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
     event.preventDefault()
-    void moveChecklistItem(key, event.key === 'ArrowUp' ? -1 : 1)
+    void moveChecklistItem(key, event.key === 'ArrowUp' ? -1 : 1, sectionId)
   }
 
   function applyLocalProperties(
