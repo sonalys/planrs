@@ -3651,11 +3651,7 @@
 
   function buildLinkOptions() {
     return sortedDocuments
-      .filter(
-        (document) =>
-          document.id !== selectedId &&
-          canReadReference(document.id),
-      )
+      .filter((document) => canReadReference(document.id))
       .map((document) => ({
         id: document.id,
         title: pageTitle(document.id),

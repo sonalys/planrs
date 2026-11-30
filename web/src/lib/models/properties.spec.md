@@ -80,6 +80,21 @@ cells, and lets a writer change the value in one gesture.
   and pasting that text into a boolean column shall restore a boolean value
   rather than a string.
 
+### Reference pickers
+
+- **FR-PROP-009** When arrow-key navigation moves the active option in a
+  reference picker, the system shall scroll that option into view.
+- **FR-PROP-010** The reference picker shall list the page being edited together
+  with its reference targets, so a writer can reference a property on that page.
+
+### Page property editing
+
+- **FR-PROP-011** When a writer leaves the new-property row after entering a
+  name, the system shall add that property with the selected type and the
+  drafted value, and shall not add anything when the name is blank.
+- **FR-PROP-012** When a writer leaves an edited property value field, the
+  system shall persist the edited value.
+
 ## Out of scope
 
 - Table row ordering and drag gestures, owned by
@@ -104,6 +119,16 @@ cells, and lets a writer change the value in one gesture.
   `tableCells.test.ts` covers the unchecked default in a new row.
 - `FR-PROP-008` — `tableCells.test.ts` covers boolean selection and clipboard
   text and pasting `true`/`false` into a boolean column.
+- `FR-PROP-009` — `ReferencePicker.test.ts` moves the active row with
+  `activeIndex` and asserts the active option is scrolled into view.
+- `FR-PROP-010` — `RichTextEditor.test.ts` opens the reference picker and finds
+  a boolean property row in the chosen page's target table; the running app
+  lists the current page in the same picker.
+- `FR-PROP-011` — `PageBlocks.test.ts` fires a focus loss from the draft row
+  with a name and expects the add callback once, and no callback for a blank
+  draft.
+- `FR-PROP-012` — `PropertyValueEditor.test.ts` blurs a changed value and
+  expects the editor to emit the committed value.
 
 ## Open questions
 

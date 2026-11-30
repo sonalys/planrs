@@ -82,6 +82,13 @@
     startPropertyEdit,
     addPageProperty,
   }: Props = $props()
+  function handleNewPropertyFocusOut(event: FocusEvent): void {
+    const row = event.currentTarget as HTMLElement
+    const related = event.relatedTarget as Node | null
+    if (related !== null && row.contains(related)) return
+    if (newPropertyName.trim() === '') return
+    void addPageProperty()
+  }
 </script>
 
 <section
@@ -262,7 +269,7 @@
           </tr>
         {/each}
         {#if pageCanWrite}
-          <tr class="new-property-row">
+          <tr class="new-property-row" onfocusout={handleNewPropertyFocusOut}>
             <td>
               <input
                 bind:value={newPropertyName}

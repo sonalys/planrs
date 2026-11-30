@@ -143,4 +143,26 @@ describe('PageProperties', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
+
+  // FR-PROP-011
+  it('adds the drafted property when focus leaves the new property row', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    render(PageProperties, propertyProps({ addPageProperty }))
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: 'Owner' } })
+    await fireEvent.focusOut(name, { relatedTarget: document.body })
+
+    expect(addPageProperty).toHaveBeenCalledOnce()
+  })
+
+  it('does not add an empty draft when focus leaves the new property row', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    render(PageProperties, propertyProps({ addPageProperty }))
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.focusOut(name, { relatedTarget: document.body })
+
+    expect(addPageProperty).not.toHaveBeenCalled()
+  })
 })
