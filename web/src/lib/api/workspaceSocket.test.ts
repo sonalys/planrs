@@ -18,6 +18,13 @@ vi.mock('./workspaceCore', () => ({
 
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
+import {
+  isUnsyncedDocument,
+  readCachedState,
+  readDocumentMutations,
+  resetUnsyncedDocuments,
+  cacheDocumentInitial,
+} from './offline'
 import { WorkspaceClient } from './workspaceSocket'
 import {
   workspaceCoreFolderRelations,
@@ -45,6 +52,7 @@ const member = userId('0190a000-0000-7000-8000-000000000702')
 
 beforeEach(() => {
   localStorage.clear()
+  resetUnsyncedDocuments()
   vi.mocked(graphqlRequest).mockReset()
   vi.mocked(workspaceCoreFolderRelations).mockReset()
   vi.mocked(workspaceCoreFolderRelations).mockResolvedValue([])
@@ -351,5 +359,159 @@ describe('cloneDocuments', () => {
 
     expect(await client.cloneDocuments([], {})).toEqual([])
     expect(graphqlRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('documents made offline', () => {
+  const page = documentId('0190a000-0000-7000-8000-00000000e001')
+  const serverDocument = (id: string, properties = '{}') => ({
+    id,
+    createdAt: '2026-11-30T00:00:00Z',
+    updatedAt: '2026-11-30T00:00:00Z',
+    propertiesJson: properties,
+  })
+
+  // FR-SYNC-009
+  it('sends the id it chose when it creates a document online', async () => {
+    vi.mocked(graphqlRequest).mockImplementationOnce(async (_query, variables) =>
+      ({ createDocument: serverDocument(String(variables?.id)) }),
+    )
+    const client = new WorkspaceClient({ isOnline: () => true })
+
+    const created = await client.createDocument({ parent: page })
+
+    const [, variables] = vi.mocked(graphqlRequest).mock.calls[0] ?? []
+    expect(variables?.id).toBe(created.id)
+    expect(created.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/)
+    expect(readDocumentMutations()).toEqual([])
+  })
+
+  // FR-SYNC-010
+  it('creates a usable document on the device while offline', async () => {
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    const created = await client.createDocument({
+      content_type: 'page',
+      parent: page,
+    })
+
+    expect(graphqlRequest).not.toHaveBeenCalled()
+    expect(await readCachedState(created.id)).not.toBeNull()
+    expect(isUnsyncedDocument(created.id)).toBe(true)
+    expect(readDocumentMutations()).toMatchObject([
+      { kind: 'create', id: created.id, properties: { parent: page } },
+    ])
+    expect(await client.getDocument(created.id)).toMatchObject({
+      id: created.id,
+      properties: { content_type: 'page', parent: page },
+    })
+  })
+
+  // FR-SYNC-010
+  it('clones a cached document offline and refuses one that is not cached', async () => {
+    const source = documentId('0190a000-0000-7000-8000-00000000e002')
+    const missing = documentId('0190a000-0000-7000-8000-00000000e003')
+    const state = new Uint8Array([0, 0])
+    await cacheDocumentInitial(source, state)
+    localStorage.setItem(
+      'planrs:offline:documents',
+      JSON.stringify([
+        {
+          id: source,
+          created_at: '2026-11-30T00:00:00Z',
+          updated_at: '2026-11-30T00:00:00Z',
+          deleted_at: null,
+          properties: { title: 'Buy milk', parent: 'old', done: true },
+        },
+      ]),
+    )
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    const [clone, none] = await client.cloneDocuments([source, missing], {
+      parent: page,
+    })
+
+    expect(none).toBeNull()
+    expect(clone?.properties).toEqual({
+      title: 'Buy milk',
+      done: true,
+      parent: page,
+    })
+    expect(clone && (await readCachedState(clone.id))).toEqual(state)
+    // The server is asked for the clone with only what the caller requested.
+    expect(readDocumentMutations()).toMatchObject([
+      {
+        kind: 'clone',
+        id: clone?.id,
+        sourceId: source,
+        properties: { parent: page },
+      },
+    ])
+  })
+
+  // FR-SYNC-010
+  it('queues a child of an unsynced document even when online', async () => {
+    let online = false
+    const client = new WorkspaceClient({ isOnline: () => online })
+    const parent = await client.createDocument({ content_type: 'page' })
+    online = true
+
+    const child = await client.createDocument({ parent: parent.id })
+
+    expect(graphqlRequest).not.toHaveBeenCalled()
+    expect(readDocumentMutations().map((entry) => entry.id)).toEqual([
+      parent.id,
+      child.id,
+    ])
+  })
+
+  // FR-SYNC-011
+  it('replays queued creations in order with their ids', async () => {
+    let online = false
+    const synced: string[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onDocumentSynced: (id) => synced.push(id),
+    })
+    const parent = await client.createDocument({ content_type: 'page' })
+    const child = await client.createDocument({ parent: parent.id })
+    online = true
+    vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
+      createDocument: serverDocument(String(variables?.id)),
+    }))
+
+    await client.flushDocumentMutations()
+
+    expect(
+      vi.mocked(graphqlRequest).mock.calls.map(([, variables]) => variables?.id),
+    ).toEqual([parent.id, child.id])
+    expect(synced).toEqual([parent.id, child.id])
+    expect(readDocumentMutations()).toEqual([])
+    expect(isUnsyncedDocument(parent.id)).toBe(false)
+  })
+
+  // FR-SYNC-012
+  it('drops and reports a creation the server refuses, and keeps the rest on a network failure', async () => {
+    let online = false
+    const rejected: string[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onOffline: () => {
+        online = false
+      },
+      onDocumentRejected: (id) => rejected.push(id),
+    })
+    const refused = await client.createDocument({ content_type: 'page' })
+    const kept = await client.createDocument({ content_type: 'page' })
+    online = true
+    vi.mocked(graphqlRequest)
+      .mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    await client.flushDocumentMutations()
+
+    expect(rejected).toEqual([refused.id])
+    expect(readDocumentMutations().map((entry) => entry.id)).toEqual([kept.id])
+    expect(online).toBe(false)
   })
 })

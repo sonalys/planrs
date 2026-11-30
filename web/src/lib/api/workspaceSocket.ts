@@ -7,13 +7,24 @@ import {
 } from './workspaceCore'
 import { graphqlRequest } from './graphql'
 import {
+  cacheDocumentInitial,
   cacheJson,
   isNetworkError,
+  isUnsyncedDocument,
+  queueDocumentMutation,
+  readCachedState,
+  readDocumentMutations,
   readJson,
   readJsonArray,
   readOfflineDocumentIds,
+  removeDocumentMutation,
+  type DocumentMutation,
 } from './offline'
-import { subscribeAccess as subscribeAccessTransport } from './socket'
+import {
+  documentSynced,
+  subscribeAccess as subscribeAccessTransport,
+} from './socket'
+import { initWasm, WasmCrdtDocument } from './wasm'
 import {
   applyRelationMutation,
   cacheObjectRelations,
@@ -30,6 +41,7 @@ import {
   accessObjectId,
   documentId,
   isDocumentId,
+  newDocumentId,
   subjectId,
   userId,
 } from '@/lib/models/ids'
@@ -79,8 +91,13 @@ export interface WorkspaceSocket {
     trashed?: boolean,
   ): Promise<Page<DocumentSummary>>
   getDocument(id: DocumentId): Promise<DocumentSummary | null>
+  /**
+   * `id` is chosen by the client so the same creation can be replayed after a
+   * dropped connection, or made offline and synced later (DR-0022).
+   */
   createDocument(
     properties: Record<string, unknown>,
+    id?: DocumentId,
   ): Promise<DocumentSummary>
   /**
    * Copy a document's state while keeping the source author as the clone's
@@ -89,6 +106,7 @@ export interface WorkspaceSocket {
   cloneDocument(
     sourceId: DocumentId,
     properties: Record<string, unknown>,
+    id?: DocumentId,
   ): Promise<DocumentSummary>
   /**
    * Clone several documents in one request, each with the same properties.
@@ -98,6 +116,7 @@ export interface WorkspaceSocket {
   cloneDocuments(
     sourceIds: readonly DocumentId[],
     properties: Record<string, unknown>,
+    ids?: readonly DocumentId[],
   ): Promise<Array<DocumentSummary | null>>
   updateDocumentProperties(
     id: DocumentId,
@@ -165,6 +184,38 @@ function cachedDocuments(): DocumentSummary[] {
 }
 
 /**
+ * Record a document made on this device: list it with the cached documents
+ * and queue its creation. `requested` is what the server is asked for when
+ * that differs from the summary shown meanwhile (a clone's own properties).
+ */
+function rememberLocalDocument(
+  local: Pick<DocumentMutation, 'kind' | 'id' | 'sourceId'> & {
+    properties: Record<string, unknown>
+    requested?: Record<string, unknown>
+  },
+): DocumentSummary {
+  const now = new Date().toISOString()
+  const summary: DocumentSummary = {
+    id: local.id,
+    created_at: now,
+    updated_at: now,
+    deleted_at: null,
+    properties: local.properties,
+  }
+  cacheJson('documents', [
+    summary,
+    ...cachedDocuments().filter((document) => document.id !== local.id),
+  ])
+  queueDocumentMutation({
+    kind: local.kind,
+    id: local.id,
+    ...(local.sourceId ? { sourceId: local.sourceId } : {}),
+    properties: local.requested ?? local.properties,
+  })
+  return summary
+}
+
+/**
  * Restrict cached pages to the user's offline set (plus ancestors needed to
  * resolve inheritance). A missing set preserves the pre-existing behavior of
  * making every cached page available; a configured empty set exposes none.
@@ -173,6 +224,10 @@ function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
   const selected = readOfflineDocumentIds()
   if (selected === null) return source
   const keep = new Set<DocumentId>(selected)
+  // Documents made on this device and not yet synced exist nowhere else.
+  for (const document of source) {
+    if (isUnsyncedDocument(document.id)) keep.add(document.id)
+  }
   for (const id of [...keep]) {
     let current = source.find((document) => document.id === id)
     let depth = 0
@@ -335,12 +390,13 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
 
   async createDocument(
     properties: Record<string, unknown>,
+    id?: DocumentId,
   ): Promise<DocumentSummary> {
     const data = await graphqlRequest<{ createDocument: GraphqlDocument }>(
-      `mutation CreateDocument($propertiesJson: String!) {
-        createDocument(propertiesJson: $propertiesJson) { ${DOCUMENT_FIELDS} }
+      `mutation CreateDocument($propertiesJson: String!, $id: String) {
+        createDocument(propertiesJson: $propertiesJson, id: $id) { ${DOCUMENT_FIELDS} }
       }`,
-      { propertiesJson: JSON.stringify(properties) },
+      { propertiesJson: JSON.stringify(properties), id: id ?? null },
     )
     return fromGraphqlDocument(data.createDocument)
   }
@@ -348,14 +404,15 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   async cloneDocument(
     sourceId: DocumentId,
     properties: Record<string, unknown>,
+    id?: DocumentId,
   ): Promise<DocumentSummary> {
     const data = await graphqlRequest<{ cloneDocument: GraphqlDocument }>(
-      `mutation CloneDocument($sourceId: String!, $propertiesJson: String!) {
-        cloneDocument(sourceId: $sourceId, propertiesJson: $propertiesJson) {
+      `mutation CloneDocument($sourceId: String!, $propertiesJson: String!, $id: String) {
+        cloneDocument(sourceId: $sourceId, propertiesJson: $propertiesJson, id: $id) {
           ${DOCUMENT_FIELDS}
         }
       }`,
-      { sourceId, propertiesJson: JSON.stringify(properties) },
+      { sourceId, propertiesJson: JSON.stringify(properties), id: id ?? null },
     )
     return fromGraphqlDocument(data.cloneDocument)
   }
@@ -363,19 +420,21 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
   async cloneDocuments(
     sourceIds: readonly DocumentId[],
     properties: Record<string, unknown>,
+    ids?: readonly DocumentId[],
   ): Promise<Array<DocumentSummary | null>> {
     if (sourceIds.length === 0) return []
     // One aliased field per source: a single round trip however many entries
     // a pasted checklist has.
-    const variables: Record<string, string> = {
+    const variables: Record<string, string | null> = {
       propertiesJson: JSON.stringify(properties),
     }
     const fields = sourceIds.map((sourceId, index) => {
       variables[`source${index}`] = sourceId
-      return `clone${index}: cloneDocument(sourceId: $source${index}, propertiesJson: $propertiesJson) { ${DOCUMENT_FIELDS} }`
+      variables[`id${index}`] = ids?.[index] ?? null
+      return `clone${index}: cloneDocument(sourceId: $source${index}, propertiesJson: $propertiesJson, id: $id${index}) { ${DOCUMENT_FIELDS} }`
     })
     const declared = sourceIds
-      .map((_, index) => `$source${index}: String!`)
+      .map((_, index) => `$source${index}: String!, $id${index}: String`)
       .join(', ')
     const data = await graphqlRequest<Record<string, GraphqlDocument | null>>(
       `mutation CloneDocuments($propertiesJson: String!, ${declared}) {
@@ -720,22 +779,71 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     }
   }
 
-  async createDocument(): Promise<DocumentSummary> {
-    throw new OfflineUnavailableError(
-      'Creating documents requires a connection.',
-    )
+  /**
+   * DR-0022: make the document on this device. It gets an empty CRDT state
+   * and a summary in the cached list, and its creation is queued for the
+   * server under the same id.
+   */
+  async createDocument(
+    properties: Record<string, unknown>,
+    id: DocumentId,
+  ): Promise<DocumentSummary> {
+    await initWasm()
+    await cacheDocumentInitial(id, new WasmCrdtDocument().encodeState())
+    return rememberLocalDocument({ kind: 'create', id, properties })
   }
 
-  async cloneDocuments(): Promise<Array<DocumentSummary | null>> {
-    throw new OfflineUnavailableError(
-      'Cloning documents requires a connection.',
-    )
+  /**
+   * DR-0022: copy a document this device holds. The copy starts from the
+   * cached state of the source, and the server later makes the real clone
+   * under the same id, so authorship and access follow the clone rule.
+   */
+  async cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+    id: DocumentId,
+  ): Promise<DocumentSummary> {
+    const state = await readCachedState(sourceId)
+    if (!state) {
+      throw new OfflineUnavailableError(
+        'This item is not saved on this device, so it cannot be copied offline.',
+      )
+    }
+    await cacheDocumentInitial(id, state)
+    // As on the server: listing fields come from the source, and a requested
+    // placement replaces the source's.
+    const source =
+      cachedDocuments().find((document) => document.id === sourceId)
+        ?.properties ?? {}
+    const merged: Record<string, unknown> = { ...source }
+    if ('folder' in properties || 'parent' in properties) {
+      delete merged.folder
+      delete merged.parent
+    }
+    return rememberLocalDocument({
+      kind: 'clone',
+      id,
+      sourceId,
+      properties: { ...merged, ...properties },
+      requested: properties,
+    })
   }
 
-  async cloneDocument(): Promise<DocumentSummary> {
-    throw new OfflineUnavailableError(
-      'Cloning documents requires a connection.',
-    )
+  async cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+    ids: readonly DocumentId[],
+  ): Promise<Array<DocumentSummary | null>> {
+    const clones: Array<DocumentSummary | null> = []
+    for (const [index, sourceId] of sourceIds.entries()) {
+      const id = ids[index]
+      clones.push(
+        id
+          ? await this.cloneDocument(sourceId, properties, id).catch(() => null)
+          : null,
+      )
+    }
+    return clones
   }
 
   async updateDocumentProperties(): Promise<DocumentSummary> {
@@ -900,6 +1008,10 @@ export interface WorkspaceClientOptions {
   isOnline: () => boolean
   onOffline?: () => void
   onMutationRejected?: (error: unknown) => void
+  /** The server accepted a document that was made on this device. */
+  onDocumentSynced?: (id: DocumentId) => void
+  /** The server refused one; the local copy cannot be kept. */
+  onDocumentRejected?: (id: DocumentId, error: unknown) => void
 }
 
 /**
@@ -910,6 +1022,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   private readonly remote = new RemoteWorkspaceSocket()
   private readonly local = new LocalWorkspaceSocket()
   private flushing = false
+  private flushingDocuments = false
 
   constructor(private readonly options: WorkspaceClientOptions) {}
 
@@ -960,33 +1073,102 @@ export class WorkspaceClient implements WorkspaceSocket {
     )
   }
 
+  /**
+   * A document whose parent, or source, exists only on this device cannot be
+   * made on the server yet: it joins the queue behind it.
+   */
+  private dependsOnUnsynced(
+    properties: Record<string, unknown>,
+    sourceId?: DocumentId,
+  ): boolean {
+    const parent = properties.parent
+    return (
+      (typeof parent === 'string' && isUnsyncedDocument(parent)) ||
+      (sourceId !== undefined && isUnsyncedDocument(sourceId))
+    )
+  }
+
   createDocument(
     properties: Record<string, unknown>,
+    id: DocumentId = newDocumentId(),
   ): Promise<DocumentSummary> {
-    return this.call(
-      () => this.remote.createDocument(properties),
-      () => this.local.createDocument(),
-    )
+    const local = () => this.local.createDocument(properties, id)
+    if (this.dependsOnUnsynced(properties)) return local()
+    return this.call(() => this.remote.createDocument(properties, id), local)
   }
 
   cloneDocument(
     sourceId: DocumentId,
     properties: Record<string, unknown>,
+    id: DocumentId = newDocumentId(),
   ): Promise<DocumentSummary> {
+    const local = () => this.local.cloneDocument(sourceId, properties, id)
+    if (this.dependsOnUnsynced(properties, sourceId)) return local()
     return this.call(
-      () => this.remote.cloneDocument(sourceId, properties),
-      () => this.local.cloneDocument(),
+      () => this.remote.cloneDocument(sourceId, properties, id),
+      local,
     )
   }
 
   cloneDocuments(
     sourceIds: readonly DocumentId[],
     properties: Record<string, unknown>,
+    ids: readonly DocumentId[] = sourceIds.map(() => newDocumentId()),
   ): Promise<Array<DocumentSummary | null>> {
+    const local = () => this.local.cloneDocuments(sourceIds, properties, ids)
+    if (
+      this.dependsOnUnsynced(properties) ||
+      sourceIds.some((sourceId) => isUnsyncedDocument(sourceId))
+    ) {
+      return local()
+    }
     return this.call(
-      () => this.remote.cloneDocuments(sourceIds, properties),
-      () => this.local.cloneDocuments(),
+      () => this.remote.cloneDocuments(sourceIds, properties, ids),
+      local,
     )
+  }
+
+  /** Documents made on this device that the server has not been told about. */
+  pendingDocuments(): number {
+    return readDocumentMutations().length
+  }
+
+  /**
+   * DR-0022: tell the server about the documents made on this device, oldest
+   * first so a parent exists before its children. A creation the server
+   * refuses is dropped and reported; a network failure keeps the rest queued.
+   */
+  async flushDocumentMutations(): Promise<void> {
+    if (this.flushingDocuments || !this.options.isOnline()) return
+    this.flushingDocuments = true
+    try {
+      for (const entry of readDocumentMutations()) {
+        try {
+          if (entry.kind === 'clone' && entry.sourceId) {
+            await this.remote.cloneDocument(
+              entry.sourceId,
+              entry.properties,
+              entry.id,
+            )
+          } else {
+            await this.remote.createDocument(entry.properties, entry.id)
+          }
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            return
+          }
+          removeDocumentMutation(entry.id)
+          this.options.onDocumentRejected?.(entry.id, error)
+          continue
+        }
+        removeDocumentMutation(entry.id)
+        documentSynced(entry.id)
+        this.options.onDocumentSynced?.(entry.id)
+      }
+    } finally {
+      this.flushingDocuments = false
+    }
   }
 
   updateDocumentProperties(

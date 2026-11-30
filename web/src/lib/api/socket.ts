@@ -8,6 +8,7 @@ import {
   cacheDocumentInitial,
   cacheDocumentUpdate,
   cacheLocalUpdate,
+  isUnsyncedDocument,
   newUpdateKey,
   readCachedState,
   readPendingUpdates,
@@ -511,6 +512,8 @@ class DocumentHub {
 
   sendUpdate(socket: DocumentSocket, documentId: string, update: Uint8Array, key: string): boolean {
     if (update.length === 0) return false
+    // Kept pending locally; replayed once the creation has been.
+    if (isUnsyncedDocument(documentId)) return false
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.markOffline()
       return false
@@ -760,7 +763,27 @@ class DocumentHub {
     this.reconnectTimer = null
   }
 
+  /**
+   * The server now knows a document that was created on this device: subscribe
+   * its sockets for real, which also replays what was written to it meanwhile.
+   */
+  documentSynced(documentId: string): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return
+    for (const group of this.groups.values()) {
+      if (group.documentId !== documentId) continue
+      for (const socket of group.sockets) {
+        socket.hubPreparingResync()
+        socket.hubStartGraceTimer()
+      }
+      this.sendSubscribe(group)
+    }
+  }
+
   private sendSubscribe(group: HubGroup): void {
+    // DR-0022: the server answers "not found" for a document it has not been
+    // told about yet, and that would close its sockets for good. They run on
+    // the local copy until the creation is replayed.
+    if (isUnsyncedDocument(group.documentId)) return
     this.sendJson({
       type: 'subscribe',
       document_id: group.documentId,
@@ -1062,7 +1085,7 @@ export class DocumentSocket {
     this.closedByUser = false
     this.subscribed = false
     this.initialBytes = null
-    const offline = hub.isOffline()
+    const offline = hub.isOffline() || isUnsyncedDocument(this.documentId)
     hub.subscribe(this, this.documentId, this.mode)
     if (offline) {
       // Local-first: a socket created while the transport is known to be down
@@ -1469,9 +1492,27 @@ export class DocumentSocket {
     }
   }
 
+  /**
+   * Send this document's pending updates once the server has acknowledged the
+   * subscription. A socket that joined an existing subscription is served
+   * from the replica and never sees a server state, so it would not replay
+   * them on its own. Resolves false when no acknowledgement came in time.
+   */
+  async replayPendingWhenSubscribed(timeoutMs = 10_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (!this.subscribed) {
+      if (this.closedByUser || Date.now() > deadline) return false
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    this.sendPending(await readPendingUpdates(this.documentId))
+    return true
+  }
+
   private sendPending(pending: PendingUpdate[]): void {
     if (pending.length === 0) return
     if (this.handlers.canWrite && !this.handlers.canWrite()) return
+    // Nothing can be sent yet; do not use up the replay window on it.
+    if (hub.isOffline() || isUnsyncedDocument(this.documentId)) return
     const now = Date.now()
     const until = pendingFlushUntil.get(this.documentId) ?? 0
     if (now < until) return
@@ -1534,6 +1575,11 @@ export function reconnectAccess(): void {
  * Sockets immediately serve their cached state while a reconnect stays
  * possible in the background.
  */
+/** See `DocumentHub.documentSynced`. */
+export function documentSynced(documentId: string): void {
+  hub.documentSynced(documentId)
+}
+
 export function markTransportOffline(): void {
   hub.markTransportOffline()
 }

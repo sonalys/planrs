@@ -674,8 +674,11 @@ impl SessionRepository for PostgresRepository {
 #[async_trait::async_trait]
 impl DocumentRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
-        let id = DocumentId::new();
+    async fn create_document_with_id(
+        &self,
+        id: DocumentId,
+        properties: &Value,
+    ) -> Result<DocumentSummary, String> {
         let snapshot = CrdtDocument::new().encode_state();
         let row = sqlx::query(
             "INSERT INTO documents (id, snapshot, state_current, properties) \
@@ -693,9 +696,10 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn clone_document(
+    async fn clone_document_with_id(
         &self,
         source: DocumentId,
+        id: DocumentId,
         properties: &Value,
     ) -> Result<Option<DocumentSummary>, String> {
         let Some(source_summary) = self.get_document_summary(source).await? else {
@@ -738,7 +742,6 @@ impl DocumentRepository for PostgresRepository {
             }
         }
 
-        let id = DocumentId::new();
         let mut transaction = self
             .pool
             .begin()
