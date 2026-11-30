@@ -459,7 +459,7 @@
                 </label>
               {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
                 <span class="muted small">
-                  Add, then fill the children below.
+                  Add, then fill it in.
                 </span>
               {:else}
                 <input

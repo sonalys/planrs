@@ -12,7 +12,8 @@ targets in table cells and linked table views.
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
 column handlers in `App.svelte`. `cellEditorSurface.ts` sizes and places the
-open cell editor. `ColumnResizer.svelte`, `columnResize.svelte.ts`, and
+open cell editor, and `cellEditSaves.svelte.ts` orders the saves made from it.
+`ColumnResizer.svelte`, `columnResize.svelte.ts`, and
 `columnWidths.ts` resize columns and remember their widths, for local tables
 and, through `ViewTableBlock.svelte`, for linked table views. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
@@ -161,6 +162,10 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-040** When the content of a cell wraps onto more lines than the
   row has room for, the system shall grow the row to show all of it, so no
   cell's content overlaps the rows below.
+- **FR-TABLE-047** When a writer makes several edits in an open cell editor
+  faster than they can be stored, the system shall apply each edit to the
+  result of the one before it and store them in the order they were made, so
+  no edit is lost.
 - **FR-TABLE-038** When a table cell shows a dictionary value, the system
   shall show each entry as its key followed by its value, wrapping at the
   cell's width, so a narrow column never breaks a value into one character
@@ -360,6 +365,11 @@ reader can arrange a table they cannot edit.
   by the suite and in Firefox with the throwaway config described in
   `docs/agents/frontend-browser-testing.md`, where the row used to stay one
   line tall.
+- `FR-TABLE-047` — `cellEditSaves.test.ts` holds a save back and asserts the
+  editor is offered its own latest value, that three quick edits build on each
+  other with only the last stored, that saves of different cells keep their
+  order, and that a failed save does not stop the next; the live app types
+  five list items into a cell without a pause and finds all five stored.
 - `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
   120px cell and asserts each value stays on one line and the cell stays a few
   lines tall; the live app shows the demo table's dictionary column.

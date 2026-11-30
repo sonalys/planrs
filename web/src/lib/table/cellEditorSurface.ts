@@ -167,7 +167,11 @@ export function floatCellEditor(node: HTMLElement, minWidth: number) {
   // which would clip it. Without it the surface is still fixed over the cell.
   if (typeof node.showPopover === 'function') {
     node.setAttribute('popover', 'manual')
-    node.showPopover()
+    try {
+      node.showPopover()
+    } catch {
+      node.removeAttribute('popover')
+    }
   }
   node.classList.add('floating')
 
@@ -197,8 +201,16 @@ export function floatCellEditor(node: HTMLElement, minWidth: number) {
   // themselves goes to the container that scrolls the cell.
   const forwardWheel = (event: WheelEvent) => {
     if (event.ctrlKey || event.defaultPrevented) return
+    // A picker opened from the editor is placed where it opened; scrolling
+    // the page from over it would leave it behind.
+    if (event.target instanceof Element && event.target.closest('.reference-picker')) {
+      return
+    }
+    // Some browsers report a Shift+wheel as a vertical turn with Shift held.
+    const sideways = event.shiftKey && event.deltaX === 0
     for (const axis of ['y', 'x'] as const) {
-      const delta = axis === 'y' ? event.deltaY : event.deltaX
+      const turned = axis === 'y' ? event.deltaY : event.deltaX
+      const delta = sideways ? (axis === 'x' ? event.deltaY : 0) : turned
       if (delta === 0) continue
       const inside =
         event.target instanceof Element

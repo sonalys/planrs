@@ -324,6 +324,7 @@
       {users}
       {readOnly}
       {commitInPlace}
+      {ondone}
       {oninvalid}
       {loadReferenceTarget}
       onchange={(entries) => emit('dict', entries)}

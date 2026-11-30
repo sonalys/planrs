@@ -2289,6 +2289,20 @@ tr.property-editing td {
   right: 5px;
 }
 
+/* The surfaces these editors sit in remove the focus ring from every select
+   and checkbox they contain; these small controls need theirs back. */
+.list-editor .list-editor-meta select:focus-visible,
+.dict-editor .dict-type select:focus-visible,
+.list-editor .list-chip-control select:focus-visible,
+.list-editor input.property-boolean:focus-visible,
+.dict-editor input.property-boolean:focus-visible,
+.list-editor .list-chip-remove:focus-visible,
+.dict-editor .dict-remove:focus-visible,
+.list-chip-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .list-editor .error,
 .dict-editor > .error {
   margin: 2px 0 0;

@@ -25,6 +25,8 @@
     users?: EditorProps['users']
     readOnly?: boolean
     commitInPlace?: boolean
+    /** Called when Enter is pressed with no key left to add. */
+    ondone?: () => void
     oninvalid?: EditorProps['oninvalid']
     loadReferenceTarget?: EditorProps['loadReferenceTarget']
     onchange: (entries: Record<string, unknown>) => void
@@ -36,6 +38,7 @@
     users = [],
     readOnly = false,
     commitInPlace = false,
+    ondone,
     oninvalid,
     loadReferenceTarget,
     onchange,
@@ -47,6 +50,14 @@
   let root = $state<HTMLDivElement | null>(null)
   let newKeyInput = $state<HTMLInputElement | null>(null)
   let pendingFocusKey = $state<string | null>(null)
+  // The name an Enter already saved, so the blur that follows the move to the
+  // value field does not rename the entry a second time.
+  let lastRename: { input: HTMLInputElement; raw: string } | null = null
+
+  $effect.pre(() => {
+    void entries
+    lastRename = null
+  })
 
   // A row keeps its element when its key is renamed, so focus that has already
   // moved on to the row's value stays where the writer put it.
@@ -63,7 +74,7 @@
 
   $effect(() => {
     const key = pendingFocusKey
-    if (key === null || !(key in entries)) return
+    if (key === null || !Object.hasOwn(entries, key)) return
     pendingFocusKey = null
     void tick().then(() => {
       const active = document.activeElement
@@ -106,6 +117,9 @@
   }
 
   function commitKey(key: string, input: HTMLInputElement): boolean {
+    if (lastRename?.input === input && lastRename.raw === input.value) {
+      return true
+    }
     const next = input.value.trim()
     if (next === key) {
       input.value = key
@@ -117,7 +131,8 @@
       fail(`key-${key}`, input, problem)
       return false
     }
-    clearError()
+    if (invalidField === `key-${key}`) clearError()
+    lastRename = { input, raw: input.value }
     const id = rowIds.get(key)
     rowIds.delete(key)
     if (id !== undefined) rowIds.set(next, id)
@@ -258,6 +273,11 @@
         onkeydown={(event) => {
           if (event.key !== 'Enter' || isImeEnter(event)) return
           event.preventDefault()
+          if (newKey.trim() === '') {
+            newKey = ''
+            ondone?.()
+            return
+          }
           addEntry()
         }}
         onpaste={handleNewKeyPaste}

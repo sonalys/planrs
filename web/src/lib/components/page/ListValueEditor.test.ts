@@ -136,6 +136,97 @@ describe('ListValueEditor', () => {
   })
 
   // FR-PROP-039
+  it('saves once and keeps focus when Enter removes a cleared item', async () => {
+    const { onchange, user } = setup(list('string', ['alpha', 'beta']))
+
+    await user.clear(item(2))
+    await user.keyboard('{Enter}')
+
+    expect(onchange).toHaveBeenCalledOnce()
+    expect(onchange).toHaveBeenCalledWith(list('string', ['alpha']))
+    expect(item(1)).toHaveFocus()
+  })
+
+  // FR-PROP-039
+  it('keeps focus in the list when a cleared item is left for its own remove control', async () => {
+    const { onchange, user } = setup(list('string', ['alpha', 'beta', 'gamma']))
+
+    await user.clear(item(2))
+    await user.click(screen.getByRole('button', { name: 'Remove item 2' }))
+
+    expect(onchange).toHaveBeenCalledOnce()
+    expect(onchange).toHaveBeenCalledWith(list('string', ['alpha', 'gamma']))
+    expect(document.activeElement).not.toBe(document.body)
+    expect(
+      screen.getByRole('group', { name: 'List items' }),
+    ).toContainElement(document.activeElement as HTMLElement)
+  })
+
+  // FR-PROP-039
+  it('keeps the field a writer moved to when the save takes a round trip', async () => {
+    const { user } = setup(list('string', ['alpha', 'beta']), { delayed: true })
+
+    await user.click(item(2))
+    await user.click(screen.getByRole('button', { name: 'Remove item 1' }))
+    const kept = document.activeElement
+    expect(kept).toHaveValue('beta')
+
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('textbox', { name: 'List item 2' })).toBeNull(),
+    )
+    expect(kept).toBeInTheDocument()
+    expect(kept).toHaveFocus()
+    expect(item(1)).toBe(kept)
+  })
+
+  // FR-PROP-036
+  it('keeps the reason for a refused item while another item is saved', async () => {
+    const { onchange, user } = setup(list('integer', [1, 2]))
+
+    await user.clear(item(1))
+    await user.type(item(1), 'one')
+    await user.click(item(2))
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a number')
+
+    await user.keyboard('{End}5')
+    await user.click(draft())
+
+    expect(onchange).toHaveBeenLastCalledWith(list('integer', [1, 25]))
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a number')
+    expect(item(1)).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  // FR-PROP-034
+  it('saves nothing for text that reads as the stored item', async () => {
+    const { onchange, user } = setup(
+      list('coordinates', [{ lat: 1, lng: 2 }]),
+    )
+
+    await user.clear(item(1))
+    await user.type(item(1), '1,2')
+    await user.tab()
+
+    expect(onchange).not.toHaveBeenCalled()
+    expect(item(1)).toHaveValue('1, 2')
+  })
+
+  // FR-PROP-041
+  it('leaves Alt and an arrow to move by a word where they do that', async () => {
+    const platform = vi
+      .spyOn(navigator, 'platform', 'get')
+      .mockReturnValue('MacIntel')
+    const { onchange, user } = setup(list('string', ['two words', 'beta']))
+
+    await user.click(item(1))
+    await user.keyboard('{Home}{Alt>}{ArrowRight}{/Alt}')
+    expect(onchange).not.toHaveBeenCalled()
+
+    await user.keyboard('{End}{Alt>}{ArrowRight}{/Alt}')
+    expect(onchange).toHaveBeenCalledWith(list('string', ['beta', 'two words']))
+    platform.mockRestore()
+  })
+
+  // FR-PROP-039
   it('removes an item from its remove control', async () => {
     const { onchange, user } = setup(list('string', ['alpha', 'beta']))
 

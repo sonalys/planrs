@@ -314,6 +314,7 @@
     cellEditorMinWidth,
     floatCellEditor,
   } from './lib/table/cellEditorSurface'
+  import { CellEditSaves } from './lib/table/cellEditSaves.svelte'
   import { avatarColor } from './lib/utils/avatar'
   import {
     applySelectAllScope,
@@ -1268,6 +1269,9 @@
   // refused text. While the field still holds that text the cell editor stays
   // open, so the reason stays in front of the writer.
   let tableCellInvalidDraft: { field: HTMLElement; raw: string } | null = null
+  // FR-TABLE-047: an open editor builds on its own latest value while the
+  // saves before it are still on their way to the row's page.
+  const tableCellSaves = new CellEditSaves()
   let tableCellPointerType: string | null = null
   let tableCellClipboardSnapshot: {
     text: string
@@ -14754,6 +14758,7 @@
         />
       {/if}
       {#if editing}
+        {@const pendingEdit = tableCellSaves.pending(cellSelectionKey)}
         <!-- The surface is shown before its field is focused: a field in a
              surface that is not displayed yet cannot take focus. It is
              focusable itself so a press on its blank part keeps focus inside
@@ -14783,7 +14788,9 @@
             handleTableCellEditorKeydown(event, row.$ref, column)}
         >
           <PropertyValueEditor
-            value={tableCellEditorValue(row.$ref, column)}
+            value={pendingEdit
+              ? pendingEdit.value
+              : tableCellEditorValue(row.$ref, column)}
             documents={linkOptions}
             users={propertyUserOptions}
             readOnly={!tableCellCanWrite(row.$ref, column)}
@@ -14805,7 +14812,10 @@
               loadReferenceTarget(id as DocumentId)}
             onNavigate={(direction) =>
               focusAdjacentTableCell(row.$ref, column, direction)}
-            onchange={(next) => void saveTableCell(row.$ref, column, next)}
+            onchange={(next) =>
+              void tableCellSaves.save(cellSelectionKey, next, (value) =>
+                saveTableCell(row.$ref, column, value),
+              )}
           />
           {#if hasLinkAction}
             <button

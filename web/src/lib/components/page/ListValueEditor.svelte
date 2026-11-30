@@ -18,7 +18,7 @@
     ReferenceTargetDetails,
     ReferenceValue,
   } from '@/lib/models/referencePicker'
-  import { isImeEnter } from '@/lib/utils/keyboard'
+  import { altArrowMovesByWord, isImeEnter } from '@/lib/utils/keyboard'
 
   interface UserOption {
     id: string
@@ -82,11 +82,16 @@
   let plannedKeys: number[] | null = null
   let keys = $derived.by(() => {
     const length = items.length
-    let next =
-      plannedKeys?.length === length
-        ? plannedKeys
-        : currentKeys.slice(0, length)
-    plannedKeys = null
+    let next: number[]
+    if (plannedKeys?.length === length) {
+      next = plannedKeys
+      plannedKeys = null
+    } else {
+      // The list can be read again before the planned change arrives; the
+      // plan waits for it, and is dropped once the list changed some other way.
+      if (length !== currentKeys.length) plannedKeys = null
+      next = currentKeys.slice(0, length)
+    }
     while (next.length < length) next = [...next, nextKey++]
     currentKeys = next
     return next
@@ -111,6 +116,20 @@
   function clearError(): void {
     error = ''
     invalidField = null
+  }
+
+  /** Clear the reported problem if it is this field's. */
+  function dropError(field: string): void {
+    if (invalidField === field) clearError()
+  }
+
+  /** Keep the reported field in step with the items after one is removed. */
+  function shiftErrorAfterRemoval(index: number): void {
+    const match = invalidField?.match(/^item-(\d+)$/)
+    if (!match) return
+    const at = Number(match[1])
+    if (at === index) clearError()
+    else if (at > index) invalidField = `item-${at - 1}`
   }
 
   function fail(field: string, input: HTMLElement | null, cause: unknown): void {
@@ -165,27 +184,45 @@
       fail(`item-${index}`, input, cause)
       return null
     }
+    // Text that reads as the stored item, such as `1,2` for `1, 2`, changes
+    // nothing; the field goes back to the stored spelling.
+    if (listItemText(itemType, values[index]) === itemText(index)) {
+      input.value = itemText(index)
+      return { values: [...items], changed: false, removed: false }
+    }
     return { values, changed: true, removed: false }
   }
 
+  /**
+   * Save an item field's text. `next` is where focus is going when the field
+   * is being left, so a removed item can hand focus on.
+   */
   function commitItem(
     index: number,
     input: HTMLInputElement,
-    viaEnter = false,
+    next: EventTarget | null = null,
   ): boolean {
     if (lastCommit?.input === input && lastCommit.raw === input.value) {
       return true
     }
     const result = withItemText(index, input)
     if (!result) return false
-    if (invalidField === `item-${index}`) clearError()
+    dropError(`item-${index}`)
     if (!result.changed) return true
+    // From here this text is saved. Moving focus below blurs the field, and
+    // that blur must not save it a second time.
+    lastCommit = { input, raw: input.value }
     if (result.removed) {
-      if (document.activeElement === input) moveFocusFrom(index)
+      const chip = input.closest('[data-list-item]')
+      // Focus on the removed item itself, or heading for its own remove
+      // control, would be lost with the item.
+      const leavingToChip = next instanceof Node && chip?.contains(next) === true
+      if (document.activeElement === input || leavingToChip) {
+        moveFocusFrom(index)
+      }
+      shiftErrorAfterRemoval(index)
       plannedKeys = currentKeys.filter((_, at) => at !== index)
     }
-    clearError()
-    if (viaEnter) lastCommit = { input, raw: input.value }
     onchange(result.values, itemType)
     return true
   }
@@ -205,7 +242,7 @@
     // Moving focus blurs the field; its text is going away with the item.
     if (field) lastCommit = { input: field, raw: field.value }
     if (element?.contains(document.activeElement)) moveFocusFrom(index)
-    clearError()
+    shiftErrorAfterRemoval(index)
     plannedKeys = currentKeys.filter((_, at) => at !== index)
     onchange(
       items.filter((_, at) => at !== index),
@@ -231,13 +268,15 @@
     const moved = moveListItem(result.values, index, to)
     input.value = listItemText(itemType, moved[index])
     lastCommit = { input, raw: input.value }
-    clearError()
+    // Both fields now show stored values, so neither holds a refused draft.
+    dropError(`item-${index}`)
+    dropError(`item-${to}`)
     onchange(moved, itemType)
     void tick().then(() => focusField(to))
   }
 
   function setItem(index: number, next: unknown): void {
-    clearError()
+    dropError(`item-${index}`)
     const values = [...items]
     values[index] = next
     onchange(values, itemType)
@@ -266,13 +305,21 @@
         return
       }
       event.preventDefault()
-      commitItem(index, input, true)
+      commitItem(index, input)
       return
     }
     const arrow =
       event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+    const start = input.selectionStart
+    const end = input.selectionEnd
+    const atEdge =
+      start === end &&
+      (arrow === -1 ? start === 0 : start === input.value.length)
     if (event.altKey && arrow !== 0) {
       if (readOnly || event.ctrlKey || event.metaKey || event.shiftKey) return
+      // Where these keys move the caret by a word they keep doing so, and
+      // move the item only from the end of the text the caret cannot leave.
+      if (altArrowMovesByWord() && !atEdge) return
       event.preventDefault()
       moveItem(index, arrow, input)
       return
@@ -285,15 +332,12 @@
       removeItem(index)
       return
     }
-    const start = input.selectionStart
-    const end = input.selectionEnd
-    if (arrow === -1 && start === 0 && end === 0 && index > 0) {
+    if (arrow === -1 && atEdge && index > 0) {
       event.preventDefault()
       focusField(index - 1)
     } else if (
       arrow === 1 &&
-      start === input.value.length &&
-      end === start &&
+      atEdge &&
       (index < items.length - 1 || draftInput)
     ) {
       event.preventDefault()
@@ -316,7 +360,7 @@
       fail('draft', draftInput, cause)
       return false
     }
-    clearError()
+    dropError('draft')
     draft = ''
     onchange([...items, ...parsed], itemType)
     return true
@@ -362,7 +406,7 @@
     event.preventDefault()
     try {
       const parsed = parseListItems(itemType, lines)
-      clearError()
+      dropError('draft')
       onchange([...items, ...parsed], itemType)
     } catch (cause) {
       // Nothing was typed, so there is no draft to hold the editor open for.
@@ -375,7 +419,6 @@
       if (draft.trim() === '' || addDraft()) draftInput?.focus()
       return
     }
-    clearError()
     pendingFocusIndex = items.length
     onchange([...items, defaultListItem(itemType)], itemType)
   }
@@ -419,7 +462,7 @@
 
 {#snippet datePicker(
   input: unknown,
-  onselect: (raw: string) => void,
+  onselect: (raw: string, picker: HTMLInputElement) => void,
   label: string,
 )}
   <label class="property-date-picker" title={label}>
@@ -428,7 +471,8 @@
       value={datePickerValue(input)}
       readonly={readOnly}
       aria-label={label}
-      onchange={(event) => onselect(event.currentTarget.value)}
+      onchange={(event) =>
+        onselect(event.currentTarget.value, event.currentTarget)}
     />
     <span aria-hidden="true">
       <Icon name="calendar" />
@@ -503,7 +547,8 @@
               const field = event.currentTarget
               field.size = Math.max(2, field.value.length)
             }}
-            onblur={(event) => commitItem(index, event.currentTarget)}
+            onblur={(event) =>
+              commitItem(index, event.currentTarget, event.relatedTarget)}
             onkeydown={(event) => handleItemKeydown(event, index)}
           />
           {#if itemType === 'date'}
@@ -515,9 +560,13 @@
           {/if}
         {/if}
         {#if !readOnly}
+          <!-- A typed item is removed from the keyboard by clearing it, so its
+               remove control does not double the Tab stops of the list. An
+               item picked from a control has no text to clear. -->
           <button
             type="button"
             class="list-chip-remove"
+            tabindex={textLike ? -1 : undefined}
             title="Remove item"
             aria-label={`Remove item ${index + 1}`}
             onclick={() => removeItem(index)}
@@ -548,10 +597,12 @@
           {#if itemType === 'date'}
             {@render datePicker(
               '',
-              (raw) => {
+              (raw, picker) => {
                 if (raw === '') return
-                clearError()
+                dropError('draft')
                 draft = ''
+                // The same date can be picked again for another item.
+                picker.value = ''
                 onchange([...items, raw], itemType)
               },
               'Pick a date for a new list item',

@@ -62,6 +62,48 @@ describe('DictValueEditor', () => {
   })
 
   // FR-PROP-043
+  it('renames once on Enter and moves to the value', async () => {
+    const oninvalid = vi.fn()
+    const { onchange, user } = setup(dict({ owner: text('alice') }), {
+      oninvalid,
+    })
+
+    await user.click(keyField('owner'))
+    await user.keyboard('{End}s{Enter}')
+
+    expect(onchange).toHaveBeenCalledOnce()
+    expect(onchange).toHaveBeenCalledWith(dict({ owners: text('alice') }))
+    expect(valueField('owners')).toHaveFocus()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(oninvalid).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-043
+  it('accepts a key that only an object prototype has', async () => {
+    const { onchange, user } = setup(dict({ owner: text('alice') }))
+
+    await user.click(newKey())
+    await user.keyboard('constructor{Enter}')
+
+    expect(onchange).toHaveBeenCalledWith(
+      dict({ owner: text('alice'), constructor: text('') }),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // FR-PROP-047
+  it('reports done on Enter in the empty new-key field', async () => {
+    const ondone = vi.fn()
+    const { onchange, user } = setup(dict({ owner: text('alice') }), { ondone })
+
+    await user.click(newKey())
+    await user.keyboard('{Enter}')
+
+    expect(ondone).toHaveBeenCalledOnce()
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-043
   it('keeps the value field focused when Tab renames the key', async () => {
     const { user } = setup(dict({ owner: text('alice') }))
 

@@ -110,6 +110,30 @@ describe('dictionary entries', () => {
     expect(dictKeyProblem(entries, 'lead', 'owner')).toBeNull()
   })
 
+  // FR-PROP-043
+  it('counts only the entries of the dictionary itself as taken', () => {
+    expect(dictKeyProblem(entries, 'constructor')).toBeNull()
+    expect(dictKeyProblem(entries, 'toString')).toBeNull()
+    expect(
+      Object.keys(renameDictKey(entries, 'owner', 'constructor')),
+    ).toEqual(['constructor', 'stage'])
+  })
+
+  // FR-PROP-043, FR-PROP-045
+  it('refuses the name that would replace the prototype', () => {
+    expect(dictKeyProblem(entries, '__proto__')).toBe('That key cannot be used.')
+    expect(renameDictKey(entries, 'owner', '__proto__')).toEqual(entries)
+    expect(() => addDictEntries(entries, [['__proto__', 'x']])).toThrow(
+      'That key cannot be used.',
+    )
+  })
+
+  // FR-PROP-043
+  it('leaves the entries alone when the old key is gone or the new one taken', () => {
+    expect(renameDictKey(entries, 'missing', 'lead')).toEqual(entries)
+    expect(renameDictKey(entries, 'owner', 'stage')).toEqual(entries)
+  })
+
   // FR-PROP-045
   it('reads key and value lines with either separator', () => {
     expect(

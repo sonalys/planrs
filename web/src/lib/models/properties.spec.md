@@ -171,16 +171,19 @@ one-field-per-line editors; see the open questions.
   item.
 - **FR-PROP-041** When a writer presses Alt with the Left or Right arrow in a
   list item, the system shall move that item one position and keep focus on
-  it.
-- **FR-PROP-047** When a writer presses Enter in the empty next-item field,
-  the system shall finish editing the value as Enter does in a text value.
+  it; where those keys move the caret by a word, it shall move the item only
+  once the caret is at that end of the item's text.
+- **FR-PROP-047** When a writer presses Enter in the empty next-item field of
+  a list or the empty new-key field of a dictionary, the system shall finish
+  editing the value as Enter does in a text value.
 - **FR-PROP-042** A dictionary shall be edited as one row per entry holding its
   key, its value type, and its value, with the value moving below the key when
   the row is too narrow for both.
 - **FR-PROP-043** When a writer changes an entry's key and commits or leaves
-  it, the system shall rename the entry, keeping its value and its position; a
-  blank key or one that another entry already uses shall leave the entry
-  unchanged, mark the field invalid, and show the reason.
+  it, the system shall rename the entry once, keeping its value and its
+  position; a blank key, one that another entry already uses, or one a
+  dictionary cannot hold shall leave the entry unchanged, mark the field
+  invalid, and show the reason.
 - **FR-PROP-044** When a writer presses Enter in the value field of a
   dictionary entry, the system shall save the value and move focus to the
   new-key field.
@@ -272,14 +275,19 @@ one-field-per-line editors; see the open questions.
   `ListValueEditor.test.ts` adds an item with Enter and with the add control,
   keeps an invalid draft with its reason, pastes three lines, appends the draft
   when the field is left, removes a cleared item and an empty item on
-  Backspace, moves focus with Backspace and the arrows, reorders with
-  Alt+arrow, and reports done on Enter in the empty field; `ListValueEditor.browser.test.ts` lays the items out in a 300px
+  Backspace (once, with focus kept in the list, also when the save takes a
+  round trip), moves focus with Backspace and the arrows, reorders with
+  Alt+arrow (leaving the keys to move by a word where they do), keeps the
+  reason of a refused item while another is saved, and reports done on Enter
+  in the empty field; `ListValueEditor.browser.test.ts` lays the items out in a 300px
   container and expects them to wrap inside it, each field sized to its text.
 - `FR-PROP-042`–`FR-PROP-046` — `compoundValues.test.ts` covers renaming a key
-  in place, the key problems, reading `key: value` lines, and converting a
-  value to another type; `DictValueEditor.test.ts` renames an entry, refuses a
-  blank and a duplicate key, moves focus to the new-key field on Enter in a
-  value, pastes `key: value` lines, and changes an entry's type;
+  in place, the key problems (own entries only, and the prototype name),
+  reading `key: value` lines, and converting a value to another type;
+  `DictValueEditor.test.ts` renames an entry with Tab and, once, with Enter,
+  refuses a blank and a duplicate key, moves focus to the new-key field on
+  Enter in a value, reports done on Enter in the empty new-key field
+  (`FR-PROP-047`), pastes `key: value` lines, and changes an entry's type;
   `DictValueEditor.browser.test.ts` expects the value beside its key in a wide
   container and below it in a 280px one.
 - `FR-PROP-025` — `PropertyValueEditor.test.ts` changes a list of `7` and

@@ -2,7 +2,6 @@ import {
   parsePropertyValue,
   propertyEntry,
   propertyInputValue,
-  renamePropertyKey,
   type ListItemType,
   type PropertyType,
 } from './properties'
@@ -108,17 +107,34 @@ export function dictKeyProblem(
 ): string | null {
   const name = key.trim()
   if (name === '') return 'A key cannot be blank.'
-  if (name !== current && name in entries) return 'That key already exists.'
+  // Assigning this name sets an object's prototype instead of adding an entry.
+  if (name === '__proto__') return 'That key cannot be used.'
+  // Only the dictionary's own entries count: `constructor` is a free name.
+  if (name !== current && Object.hasOwn(entries, name)) {
+    return 'That key already exists.'
+  }
   return null
 }
 
-/** Rename an entry, keeping its value and its place among the entries. */
+/**
+ * Rename an entry, keeping its value and its place among the entries. A name
+ * that cannot be used leaves the entries as they are.
+ */
 export function renameDictKey(
   entries: Record<string, unknown>,
   from: string,
   to: string,
 ): Record<string, unknown> {
-  return renamePropertyKey(entries, from, to.trim()) ?? { ...entries }
+  const name = to.trim()
+  if (!Object.hasOwn(entries, from) || dictKeyProblem(entries, name, from)) {
+    return { ...entries }
+  }
+  return Object.fromEntries(
+    Object.entries(entries).map(([key, value]) => [
+      key === from ? name : key,
+      value,
+    ]),
+  )
 }
 
 /**
