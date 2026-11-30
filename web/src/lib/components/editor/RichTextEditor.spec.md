@@ -123,6 +123,11 @@ section and ends inside a later one.
 - **FR-EDITOR-015** When a writer applies or removes a heading in a page text
   block and then refreshes the page, the system shall show the same heading
   state after the refresh.
+- **FR-EDITOR-041** While the Shift key is held, the system shall not show the
+  floating formatting toolbar, whether the selection is extended with the arrow
+  keys or with a click, and shall hide a toolbar that is already visible; when
+  Shift is released over a selection that still has text, the system shall show
+  the toolbar.
 
 ### Page body collaboration
 
@@ -222,6 +227,10 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   collaborative page and asserts the section save receives the `<h1>` value;
   `RichTextEditor.flow.collab.test.ts` loads a stored `<h1>` text section; a
   manual Firefox run applies Heading 1, refreshes, and still sees the `h1`.
+- `FR-EDITOR-041` — `RichTextEditor.browser.test.ts` holds Shift and extends a
+  selection with the arrow keys and with a click, asserting no toolbar is shown
+  until Shift is released, and presses Shift over a visible toolbar, asserting
+  it hides and returns on release (`bubbleShiftDown` in `RichTextEditor.svelte`).
 - `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
   and its `page-body` Y.Map/fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and

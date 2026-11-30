@@ -1563,6 +1563,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   // Whether the writer changed the content since the editor took focus.
   let editedSinceFocus = false
   let bubblePointerDown = false
+  // True while Shift is held, so a selection that is still being extended
+  // with Shift+Arrow or Shift+click does not raise the toolbar.
+  let bubbleShiftDown = false
 
   function isActive(name: string): boolean {
     revision
@@ -2906,7 +2909,16 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     view?: EditorView,
     element?: HTMLElement,
   ): boolean {
-    if (!editable || bubblePointerDown || referenceOpen || mentionOpen || slashOpen) return false
+    if (
+      !editable ||
+      bubblePointerDown ||
+      bubbleShiftDown ||
+      referenceOpen ||
+      mentionOpen ||
+      slashOpen
+    ) {
+      return false
+    }
     const crossEditorRange = crossEditorSelectionRange()
     if (crossEditorRange && editor) {
       // A range that only covers line breaks or the empty tail of a label has
@@ -4533,6 +4545,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         return
       }
       bubblePointerDown = true
+      // A press reports the modifier too, which covers a Shift key event the
+      // page never saw (pressed or released while another window had focus).
+      bubbleShiftDown = event.shiftKey
       if (!editor.state.selection.empty) bubbleMenuController.hide()
     }
     const handleBubblePointerUp = (): void => {
@@ -4561,6 +4576,50 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
     const handleBubblePointerCancel = (): void => {
       bubblePointerDown = false
+    }
+    const handleBubbleWindowBlur = (): void => {
+      bubblePointerDown = false
+      bubbleShiftDown = false
+    }
+    const handleBubbleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Shift') {
+        // Any key without the modifier proves Shift is up, even when its
+        // keyup was missed.
+        if (bubbleShiftDown && !event.shiftKey) bubbleShiftDown = false
+        return
+      }
+      if (bubbleShiftDown) return
+      // Typing a capital letter in the toolbar's own link field must not hide
+      // the toolbar that holds the field.
+      const target = event.target
+      if (target instanceof globalThis.Node && toolbarElement?.contains(target)) {
+        return
+      }
+      bubbleShiftDown = true
+      bubbleMenuController.hide()
+    }
+    const handleBubbleKeyUp = (event: KeyboardEvent): void => {
+      if (!bubbleShiftDown || event.shiftKey) return
+      bubbleShiftDown = false
+      if (!editor || bubblePointerDown) return
+      if (crossEditorSelectionRange()) {
+        showBubbleForAnchor()
+        return
+      }
+      // Every editor on the page hears this key. Require focus so only the
+      // editor that owns the selection shows its toolbar.
+      if (
+        bubbleMenuVisible ||
+        !shouldShowBubbleMenu(
+          editor.state,
+          editor.isEditable,
+          editor.view,
+          toolbarElement ?? undefined,
+        )
+      ) {
+        return
+      }
+      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'show'))
     }
     function setBubbleFlip(allowed: boolean): void {
       if (!editor || bubbleFlipAllowed === allowed) return
@@ -4597,6 +4656,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     document.addEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
     document.addEventListener('pointerup', handleBubblePointerUp, true)
     document.addEventListener('pointercancel', handleBubblePointerCancel, true)
+    document.addEventListener('keydown', handleBubbleKeyDown, true)
+    document.addEventListener('keyup', handleBubbleKeyUp, true)
     document.addEventListener('selectionchange', syncNativeSelectionToView)
     document.addEventListener(
       'selectionchange',
@@ -4609,7 +4670,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       'planrs-bridge-selectionchange',
       repositionCrossEditorBubbleMenu,
     )
-    window.addEventListener('blur', handleBubblePointerCancel)
+    window.addEventListener('blur', handleBubbleWindowBlur)
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
@@ -4633,6 +4694,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       ready = false
       colorOpen = false
       bubblePointerDown = false
+      bubbleShiftDown = false
       commandUndo = null
       unregisterBubbleMenu()
       document.removeEventListener('pointerdown', handleBubblePointerDown, true)
@@ -4643,6 +4705,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         handleBubblePointerCancel,
         true,
       )
+      document.removeEventListener('keydown', handleBubbleKeyDown, true)
+      document.removeEventListener('keyup', handleBubbleKeyUp, true)
       document.removeEventListener('selectionchange', syncNativeSelectionToView)
       document.removeEventListener(
         'selectionchange',
@@ -4652,7 +4716,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         'planrs-bridge-selectionchange',
         repositionCrossEditorBubbleMenu,
       )
-      window.removeEventListener('blur', handleBubblePointerCancel)
+      window.removeEventListener('blur', handleBubbleWindowBlur)
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)

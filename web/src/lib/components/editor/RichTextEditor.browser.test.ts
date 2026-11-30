@@ -328,3 +328,86 @@ describe('RichTextEditor heading toolbar', () => {
     )
   })
 })
+
+describe('RichTextEditor toolbar while Shift is held', () => {
+  function shownToolbars(): HTMLElement[] {
+    return attachedToolbars().filter(
+      (toolbar) => toolbar.style.visibility === 'visible',
+    )
+  }
+
+  async function renderFocusedEditor(): Promise<HTMLElement> {
+    const result = render(RichTextEditor, {
+      value: '<p>alpha beta gamma delta</p>',
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor missing')
+    await waitFor(() => expect(editor.textContent).toContain('delta'))
+    const text = editor.querySelector('p')?.firstChild
+    if (!text) throw new Error('text missing')
+    editor.focus()
+    selectText(text, 0, 0)
+    return editor
+  }
+
+  // FR-EDITOR-041
+  it('keeps the toolbar hidden while Shift extends a selection with the arrow keys', async () => {
+    await renderFocusedEditor()
+
+    await userEvent.keyboard('{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}')
+    await waitFor(() =>
+      expect(window.getSelection()?.toString()).toBe('alp'),
+    )
+    // Give a wrongly shown toolbar the frames it needs to appear.
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(shownToolbars()).toHaveLength(0)
+
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(window.getSelection()?.toString()).toBe('alpha')
+    expect(shownToolbars()).toHaveLength(0)
+
+    await userEvent.keyboard('{/Shift}')
+    await waitFor(() => expect(shownToolbars()).toHaveLength(1))
+    expect(window.getSelection()?.toString()).toBe('alpha')
+  })
+
+  // FR-EDITOR-041
+  it('hides a visible toolbar when Shift is pressed and shows it on release', async () => {
+    const editor = await renderFocusedEditor()
+    const text = editor.querySelector('p')?.firstChild
+    if (!text) throw new Error('text missing')
+    selectText(text, 0, 5)
+    await waitFor(() => expect(shownToolbars()).toHaveLength(1))
+
+    await userEvent.keyboard('{Shift>}')
+    await waitFor(() => expect(shownToolbars()).toHaveLength(0))
+
+    await userEvent.keyboard('{/Shift}')
+    await waitFor(() => expect(shownToolbars()).toHaveLength(1))
+  })
+
+  // FR-EDITOR-041
+  it('keeps the toolbar hidden after a Shift+click until Shift is released', async () => {
+    const editor = await renderFocusedEditor()
+    const paragraph = editor.querySelector('p')
+    if (!paragraph) throw new Error('paragraph missing')
+
+    await userEvent.keyboard('{Shift>}')
+    await userEvent.pointer([
+      { target: paragraph, coords: { x: 90, y: 10 }, keys: '[MouseLeft>]' },
+      { keys: '[/MouseLeft]' },
+    ])
+    await waitFor(() =>
+      expect(window.getSelection()?.toString().length).toBeGreaterThan(2),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(shownToolbars()).toHaveLength(0)
+
+    await userEvent.keyboard('{/Shift}')
+    await waitFor(() => expect(shownToolbars()).toHaveLength(1))
+  })
+})
