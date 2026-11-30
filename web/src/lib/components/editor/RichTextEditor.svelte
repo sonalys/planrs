@@ -2231,6 +2231,48 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     return true
   }
 
+  /**
+   * FR-SECTION-026: from the start of a text or heading section that follows
+   * an opaque block, step onto the caret target after that block, where
+   * Backspace removes it. An empty text section is left to its own Backspace
+   * handling, which removes the section first.
+   */
+  function focusBlockEndBefore(view: EditorView, backspace: boolean): boolean {
+    const { doc, selection } = view.state
+    const currentId = sectionIdAt(doc, selection.from)
+    if (!currentId) return false
+    const range = sectionTextRange(currentId)
+    if (!range || selection.from > range.from) return false
+    if (backspace) {
+      const section = currentFlowSections().find(
+        (entry) => entry.id === currentId,
+      )
+      if (
+        section?.type === 'text' &&
+        flowSectionValueEmpty(section) &&
+        onBackspaceEmptySection
+      ) {
+        return false
+      }
+    }
+    let previousId: string | null = null
+    let found = false
+    doc.forEach((node) => {
+      if (found) return
+      const id = String(node.attrs.id ?? '')
+      if (id === currentId) found = true
+      else previousId = id
+    })
+    if (!found || previousId === null) return false
+    if (!sectionRange(doc, previousId)?.atom) return false
+    const caret = view.dom.querySelector<HTMLElement>(
+      `[data-block-end="${CSS.escape(previousId)}"]`,
+    )
+    if (!caret) return false
+    caret.focus()
+    return true
+  }
+
   /** Make the editor's selection the one the browser placed in its text. */
   function adoptNativeSelection(view: EditorView): void {
     if (view.isDestroyed || !view.editable || !view.hasFocus()) return
@@ -3914,6 +3956,20 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             view.state.selection.empty &&
             isRichTextEmpty(editor?.getHTML() ?? '') &&
             onBackspaceEmpty()
+          ) {
+            event.preventDefault()
+            return true
+          }
+          if (
+            flowMode &&
+            !readOnly &&
+            (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            view.state.selection.empty &&
+            focusBlockEndBefore(view, event.key === 'Backspace')
           ) {
             event.preventDefault()
             return true

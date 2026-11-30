@@ -9852,6 +9852,9 @@
         if (current) await removeSection(current)
       },
     })
+    // The caret is back in the page text, whose editor has its own history;
+    // the next undo there must restore the block, not an earlier edit.
+    pendingChecklistIndentHistory = 'undo'
   }
 
   function confirmRemoveSection(id: PageSectionKey): void {
@@ -14723,7 +14726,6 @@
               class="table-cell-link-action"
               title="Change linked property"
               aria-label="Change linked property"
-              tabindex="-1"
               onpointerdown={(event) => event.preventDefault()}
               onclick={(event) => {
                 event.stopPropagation()
