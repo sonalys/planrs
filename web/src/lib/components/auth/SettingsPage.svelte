@@ -385,7 +385,7 @@
           </div>
           {#if isAdmin}
             <p class="muted small">
-              Remove users and change roles from the Members tab. Removing an
+              Remove users and change roles from the Members tab. Removing a
               user keeps document history.
             </p>
           {/if}
