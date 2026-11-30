@@ -1682,6 +1682,12 @@ button.folder-icon {
 .page-properties td:first-child {
   width: 1%;
   min-width: 180px;
+  /* A descriptive name still fits on one line; beyond that it is cut short
+     (its full text is the name's tooltip) so it cannot push the type and
+     value columns off the page. */
+  max-width: min(400px, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1705,6 +1711,12 @@ button.folder-icon {
   .page-properties td:nth-child(2) {
     min-width: 84px;
   }
+}
+
+.new-property-row .error {
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  white-space: normal;
 }
 
 /* Name and type size to their content; the value takes what is left and
