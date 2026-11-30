@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -17,10 +17,12 @@ use uuid::Uuid;
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, DocumentActivity, DocumentId, DocumentRepository,
+        AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
+        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository,
         DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
-        InvitationRepository, LoadedDocument, OnboardingRepository, RoleSummary, SessionRepository,
-        SubjectId, User, UserDocumentActivity, UserId, UserRepository, UserSummary,
+        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument, RoleSummary,
+        SessionRepository, SubjectId, User, UserDocumentActivity, UserId, UserRepository,
+        UserSummary, clone_properties, plan_batch_document,
     },
 };
 
@@ -725,22 +727,7 @@ impl DocumentRepository for PostgresRepository {
             .transpose()?
             .flatten();
 
-        let mut merged = source_summary.properties.clone();
-        let requested_placement =
-            properties.get("folder").is_some() || properties.get("parent").is_some();
-        if let Some(target) = merged.as_object_mut() {
-            if requested_placement {
-                // Placement is either folder-based or parent-based; never
-                // inherit the source's other placement key.
-                target.remove("folder");
-                target.remove("parent");
-            }
-            if let Some(overrides) = properties.as_object() {
-                for (key, value) in overrides {
-                    target.insert(key.clone(), value.clone());
-                }
-            }
-        }
+        let merged = clone_properties(&source_summary.properties, properties);
 
         let mut transaction = self
             .pool
@@ -1492,6 +1479,230 @@ impl DocumentRepository for PostgresRepository {
         .await
         .map_err(|error| format!("Failed to purge trash: {error}"))?;
         Ok(result.rows_affected())
+    }
+}
+
+/// A stored clone source, read inside the batch transaction.
+struct StoredBatchSource {
+    state: Vec<u8>,
+    properties: Value,
+    first_author: Option<UserId>,
+}
+
+impl StoredBatchSource {
+    fn as_source(&self) -> DocumentBatchSource<'_> {
+        DocumentBatchSource {
+            state: &self.state,
+            properties: &self.properties,
+            first_author: self.first_author,
+        }
+    }
+}
+
+fn batch_storage(context: &str, error: sqlx::Error) -> DocumentBatchError {
+    DocumentBatchError::Storage(format!("{context}: {error}"))
+}
+
+/// Current state, properties, and first author of a clone source. The row is
+/// share-locked so an update cannot land between reading its snapshot and its
+/// tail, and so the source cannot be purged before the batch commits.
+async fn load_batch_source(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: DocumentId,
+) -> Result<Option<StoredBatchSource>, DocumentBatchError> {
+    let row = sqlx::query(
+        "SELECT snapshot, snapshot_event_id, state_current, properties \
+         FROM documents WHERE id = $1 FOR SHARE",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|error| batch_storage("Failed to load the clone source", error))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let snapshot: Vec<u8> = row.get("snapshot");
+    let snapshot_event_id: i64 = row.get("snapshot_event_id");
+    let state_current: bool = row.get("state_current");
+    let state = if state_current {
+        snapshot
+    } else {
+        let tail = load_updates_after(&mut **transaction, id, snapshot_event_id)
+            .await
+            .map_err(DocumentBatchError::Storage)?
+            .into_iter()
+            .map(|(_, update)| update)
+            .collect::<Vec<_>>();
+        CrdtDocument::restore(&snapshot, &tail)
+            .map_err(|error| {
+                DocumentBatchError::Storage(format!("Stored document is invalid: {error}"))
+            })?
+            .encode_state()
+    };
+    let first_author = sqlx::query(
+        "SELECT actor_id FROM document_updates \
+         WHERE document_id = $1 ORDER BY id ASC LIMIT 1",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|error| batch_storage("Failed to load the source author", error))?
+    .and_then(|row| row.get::<Option<Uuid>, _>("actor_id"))
+    .map(UserId::from);
+    Ok(Some(StoredBatchSource {
+        state,
+        properties: row.get::<Json<Value>, _>("properties").0,
+        first_author,
+    }))
+}
+
+#[async_trait::async_trait]
+impl DocumentBatchWriter for PostgresRepository {
+    /// One transaction covers `documents`, `document_updates`,
+    /// `user_document_activity`, and `access_relations`: returning early
+    /// drops the transaction, which rolls every earlier entry back.
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn apply_document_batch(
+        &self,
+        actor_id: UserId,
+        entries: &[DocumentBatchEntry],
+    ) -> Result<Vec<DocumentSummary>, DocumentBatchError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| batch_storage("Failed to begin the document batch", error))?;
+        let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
+        let mut positions = HashMap::new();
+        // A pasted list often clones one template many times.
+        let mut stored_sources: HashMap<DocumentId, StoredBatchSource> = HashMap::new();
+        let mut summaries = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let plan = match entry.source {
+                None => plan_batch_document(index, entry, actor_id, None)?,
+                Some(source) => {
+                    if let Some(position) = positions.get(&source) {
+                        let earlier: &PlannedDocument = &planned[*position];
+                        plan_batch_document(index, entry, actor_id, Some(earlier.as_source()))?
+                    } else {
+                        let stored = match stored_sources.entry(source) {
+                            Entry::Occupied(stored) => stored.into_mut(),
+                            Entry::Vacant(vacant) => {
+                                let Some(stored) =
+                                    load_batch_source(&mut transaction, source).await?
+                                else {
+                                    return Err(DocumentBatchError::SourceMissing(source));
+                                };
+                                vacant.insert(stored)
+                            }
+                        };
+                        plan_batch_document(index, entry, actor_id, Some(stored.as_source()))?
+                    }
+                }
+            };
+
+            let row = sqlx::query(
+                "INSERT INTO documents (id, snapshot, snapshot_event_id, state_current, properties, author_id) \
+                 VALUES ($1, $2, 0, true, $3, $4) \
+                 RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+            )
+            .bind(entry.id.as_uuid())
+            .bind(&plan.state)
+            .bind(Json(&plan.properties))
+            .bind(plan.author_id.map(|id| id.as_uuid()))
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .is_some_and(|error| error.is_unique_violation())
+                {
+                    DocumentBatchError::IdTaken(entry.id)
+                } else {
+                    batch_storage("Failed to create a batch document", error)
+                }
+            })?;
+            let mut summary =
+                document_summary_from_row(&row).map_err(DocumentBatchError::Storage)?;
+
+            let mut last_event_id = None;
+            for (event_actor, update) in &plan.events {
+                let event_row = sqlx::query(
+                    "INSERT INTO document_updates (document_id, actor_id, update_data) \
+                     VALUES ($1, $2, $3) RETURNING id, created_at",
+                )
+                .bind(entry.id.as_uuid())
+                .bind(event_actor.as_uuid())
+                .bind(update)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|error| batch_storage("Failed to record a batch document event", error))?;
+                let event_id: i64 = event_row.get("id");
+                let created_at: DateTime<Utc> = event_row.get("created_at");
+                sqlx::query(
+                    "INSERT INTO user_document_activity \
+                         (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+                     VALUES ($1, $2, $3, $4, 1) \
+                     ON CONFLICT (actor_id, document_id) DO UPDATE SET \
+                         last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
+                         last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
+                         activity_count = user_document_activity.activity_count + 1",
+                )
+                .bind(event_actor.as_uuid())
+                .bind(entry.id.as_uuid())
+                .bind(event_id)
+                .bind(created_at)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| batch_storage("Failed to update member activity summary", error))?;
+                last_event_id = Some(event_id);
+            }
+            if let Some(event_id) = last_event_id {
+                // The stored snapshot already contains every event above.
+                // `now()` is the transaction start for every row of the
+                // batch, so an applied update takes the wall clock to move
+                // `updated_at` past `created_at`.
+                let row = sqlx::query(
+                    "UPDATE documents SET snapshot_event_id = $2, \
+                     updated_at = CASE WHEN $3 THEN clock_timestamp() ELSE updated_at END \
+                     WHERE id = $1 \
+                     RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
+                )
+                .bind(entry.id.as_uuid())
+                .bind(event_id)
+                .bind(plan.updated)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|error| {
+                    batch_storage("Failed to point a batch document at its state event", error)
+                })?;
+                summary = document_summary_from_row(&row).map_err(DocumentBatchError::Storage)?;
+            }
+
+            for (subject_id, relation) in &entry.relations {
+                sqlx::query(
+                    "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
+                     VALUES ($1, 'document', $2, $3) \
+                     ON CONFLICT (subject_id, object_type, object_id) \
+                     DO UPDATE SET relation = EXCLUDED.relation",
+                )
+                .bind(subject_id.as_str())
+                .bind(entry.id.to_string())
+                .bind(relation)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| batch_storage("Failed to set a batch access relation", error))?;
+            }
+
+            positions.insert(entry.id, index);
+            planned.push(plan);
+            summaries.push(summary);
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| batch_storage("Failed to commit the document batch", error))?;
+        Ok(summaries)
     }
 }
 

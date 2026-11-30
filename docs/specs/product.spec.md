@@ -270,6 +270,24 @@ members or public links.
   remove that document's local copy and tell the user.
 - **FR-SYNC-013** A document that is queued for creation shall not be
   subscribed on the server, and its sockets shall serve the local copy.
+- **FR-SYNC-014** The server shall create and clone several documents in one
+  request, each under a UUIDv7 id supplied by the client and unique within the
+  request, applying the operations in order, so that an operation may name an
+  earlier one of the same request as its parent or as its clone source, with
+  the same placement, authorship, and access rules as creating or cloning
+  each document alone.
+- **FR-SYNC-015** When any operation of such a request is malformed, not
+  permitted, or cannot be stored, the server shall store nothing from the
+  request: no document, no content, no activity, and no access relation.
+- **FR-SYNC-016** When an operation of such a request carries a content
+  update, the server shall apply it to the new document as an edit by the
+  caller, and shall refuse the request when the update cannot be applied.
+- **FR-SYNC-017** When the first document of such a request already exists,
+  the server shall store nothing and shall return the stored documents if the
+  caller owns each created one and can read each cloned one, and shall refuse
+  the request otherwise.
+- **FR-SYNC-018** The server shall refuse such a request that holds more than
+  500 operations.
 
 ## API and deployment
 
@@ -310,7 +328,7 @@ evidence is concentrated in these suites:
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
-| Offline document creation (`FR-SYNC-009`–`013`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` in [`src/controller/router.rs`](../../src/controller/router.rs); the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
+| Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters (the PostgreSQL transaction is covered by review, not by a test); the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

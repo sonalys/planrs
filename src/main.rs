@@ -5,8 +5,8 @@ use planrs::{
         router::{self, Dependencies},
     },
     ports::repository::{
-        AccessRepository, DocumentRepository, InvitationRepository, OnboardingRepository,
-        SessionRepository, UserRepository,
+        AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
+        OnboardingRepository, SessionRepository, UserRepository,
     },
 };
 use std::{env, sync::Arc, time::Duration};
@@ -32,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_repository: Arc<dyn SessionRepository> = postgres.clone();
     let access_repository: Arc<dyn AccessRepository> = postgres.clone();
     let invitation_repository: Arc<dyn InvitationRepository> = postgres.clone();
+    let document_batch_writer: Arc<dyn DocumentBatchWriter> = postgres.clone();
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
     let maintenance_repository = document_repository.clone();
@@ -80,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         access_repository,
         onboarding_repository,
         invitation_repository,
+        document_batch_writer,
     });
     let address = env::var("PLANRS_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await?;
