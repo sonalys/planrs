@@ -1544,6 +1544,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   // Those are not in the editor's history, so the next Ctrl+Z restores them
   // along with the text. Cleared by the next edit.
   let coveredSectionsUndo: (() => void) | null = null
+  // True while a mousedown on this editor's own text is being handled.
+  let pointerPlacingSelection = false
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
@@ -2221,6 +2223,30 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       }
     }
     return true
+  }
+
+  /** Make the editor's selection the one the browser placed in its text. */
+  function adoptNativeSelection(view: EditorView): void {
+    if (view.isDestroyed || !view.editable || !view.hasFocus()) return
+    const range = view.dom.ownerDocument.getSelection()
+    if (!range) return
+    const { anchorNode, focusNode } = range
+    if (!anchorNode || !focusNode) return
+    if (!view.dom.contains(anchorNode) || !view.dom.contains(focusNode)) return
+    let selection: Selection
+    try {
+      const { doc } = view.state
+      selection = TextSelection.between(
+        doc.resolve(view.posAtDOM(anchorNode, range.anchorOffset)),
+        doc.resolve(view.posAtDOM(focusNode, range.focusOffset)),
+      )
+    } catch {
+      return
+    }
+    if (view.state.selection.eq(selection)) return
+    view.dispatch(
+      view.state.tr.setSelection(selection).setMeta('addToHistory', false),
+    )
   }
 
   function flowSectionValueEmpty(section: SerializedFlowSection): boolean {
@@ -3472,6 +3498,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           if (!sectionContext || selection.$from.doc !== view.state.doc) {
             return selection
           }
+          // FR-EDITOR-031: this selection comes from a press on this editor's
+          // own text, not from the DOM. Firefox leaves the DOM selection in
+          // the field that just lost focus, which is no reason to refuse it.
+          if (pointerPlacingSelection) return selection
           const domSelection = window.getSelection()
           if (!domSelection || domSelection.rangeCount === 0) {
             return selection
@@ -3517,18 +3547,38 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
-          mousedown: (view) => {
+          mousedown: (view, event) => {
+            const target = event.target
+            if (
+              target instanceof Element &&
+              target.closest('.rich-text-content') === view.dom
+            ) {
+              // Covers ProseMirror's own handler, which runs right after this
+              // one in the same listener.
+              pointerPlacingSelection = true
+              queueMicrotask(() => {
+                pointerPlacingSelection = false
+              })
+            }
             // Read-only sections share one native selection with the rest of
             // the page. ProseMirror's mousedown handler prevents the browser's
             // selection and clamps drags to this editor, which stopped readers
             // from selecting text across references, headings, and neighboring
             // sections. Let the browser own selection there; ProseMirror still
             // syncs it back from selectionchange for awareness.
-            return (
+            const native =
               readOnly ||
               nativeSelection ||
               Boolean(view.dom.closest('[data-selection-bridge]'))
-            )
+            // FR-EDITOR-030: with its own mousedown handler skipped, the
+            // editor learns the clicked position only from a later selection
+            // change. Firefox places the caret before it focuses the editor,
+            // so no change follows, and the editor then writes its previous
+            // selection back over the click. Hand it the position first.
+            if (native && !readOnly) {
+              setTimeout(() => adoptNativeSelection(view), 0)
+            }
+            return native
           },
           // Reorder drags from checklists and tables move their source item;
           // they must never insert their payload as text here. Refuse to mark
