@@ -174,6 +174,19 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - Confirm the current behavior by reading the test, not by guessing from a
   README summary.
 
+## Working efficiently
+
+- Use the in-app `browser` tools for interactive checks; do not launch Chromium
+  per probe. Keep Playwright for the checked-in browser suite.
+- Instrument the failing transition once before patching, then re-run only the
+  affected test file. Run the full suite and `make check` once near the end.
+- Before attributing a browser-test failure to the current diff, run it at
+  `HEAD` in a temporary worktree. Re-query flow-editor sections after `waitFor`;
+  stale references point at detached, empty nodes.
+- Destructive drag/delete probes dirty the preview database. Use a session-owned
+  database, or reset the preview and recreate the admin before final screenshots.
+- Grep the diff for debug logs and run `git diff --check` before committing.
+
 ## Definition of done
 
 - [ ] Owning spec updated with stable requirement IDs (or a new spec + index row).
