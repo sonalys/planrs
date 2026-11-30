@@ -260,6 +260,7 @@
   import {
     cellFocusKeyFromTarget,
     flashTarget,
+    focusBlockEnd,
     focusChecklistDraftLabel,
     focusChecklistLabel,
     focusElementForKey,
@@ -3467,7 +3468,6 @@
       items: blockChecklistItems(sectionId),
       itemKey: item.key,
       direction,
-      onAddSection: (id) => void addSectionAfter(id),
     })
   }
 
@@ -3496,7 +3496,8 @@
       }
     }
     if (focusAdjacentPageSection(sectionId, direction)) return
-    if (direction > 0) void addSectionAfter(sectionId)
+    // FR-SECTION-029: arrows never add a block; stop after this one instead.
+    if (direction > 0) focusBlockEnd(sectionId)
   }
 
   /** Put the caret at the end of an entry's label. */
@@ -6658,15 +6659,11 @@
         if (sectionId) focusAdjacentPageSection(sectionId, 1)
         return
       }
-      // Moving past the blank draft continues into the next section instead
-      // of creating endless rows.
-      if (trailingDraft) {
-        if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
-          void addSectionAfter(sectionId)
-        }
-        return
+      // FR-SECTION-029: arrows never add a row or a block. Past the last row
+      // the caret moves to the next block, or stops after the table.
+      if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
+        focusBlockEnd(sectionId)
       }
-      void addTableRowAndFocus(column)
     }
   }
 

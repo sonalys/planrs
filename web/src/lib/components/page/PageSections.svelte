@@ -1440,6 +1440,13 @@
       title="Press Backspace to delete this block"
       onkeydown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey) return
+        if (event.key === 'Enter' && !event.shiftKey) {
+          // FR-SECTION-029: Enter after a block starts a new line below it.
+          event.preventDefault()
+          event.stopPropagation()
+          void addSectionAfter(sectionId)
+          return
+        }
         if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
           // FR-SECTION-028: the caret target behaves like a caret position.
           event.preventDefault()
