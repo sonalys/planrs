@@ -179,6 +179,17 @@ remain references.
   place the caret in the neighboring block.
 - **FR-CHECK-038** The buttons of a checklist row shall be visible while one of
   them has keyboard focus, and the reorder grip shall not be a Tab stop.
+- **FR-CHECK-039** When a writer adds a checklist entry, the system shall
+  record it in the page history so undo removes that entry and redo puts it
+  back.
+- **FR-CHECK-040** When a user copies checklist entries, in whole or in part,
+  the clipboard shall carry them in the app's own checklist format with each
+  copied label's text, indentation, and checked state; pasting them shall
+  create new entries holding exactly the copied text, independent of the
+  entries they were copied from.
+- **FR-CHECK-041** A checklist created by pasting into the page text shall be
+  presented and edited as a checklist of that page, not as a view of another
+  page.
 
 ## Out of scope
 
@@ -311,3 +322,14 @@ remain references.
 - `FR-CHECK-038` — `ChecklistBlock.test.ts` asserts the grip's `tabindex`; the
   focus-visible opacity rule in `app.css` was verified in the running app by
   tabbing to "Edit entry" and "Remove checklist item".
+- `FR-CHECK-039` — verified in the running app: repeated undo removes the
+  entries of a new checklist one by one and redo restores them
+  (`createChecklistEntry` in `App.svelte`).
+- `FR-CHECK-040` — `checklistClipboard.test.ts` round-trips the checked state;
+  the live app copies a checked entry and the first three letters of the next
+  and pastes them into the page text: a new checklist holds a checked `Two`
+  and `Thr`, and editing and toggling them leaves the source entries unchanged
+  after a reload.
+- `FR-CHECK-041` — verified in the running app: the pasted block has the
+  `Checklist` label, no view bar, and no unlink control, before and after a
+  reload (`ownsChecklistView` in `App.svelte`).

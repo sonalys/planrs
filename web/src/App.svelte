@@ -101,9 +101,11 @@
     insertChecklistEntriesAfter,
     parseChecklistClipboard,
     removeChecklistEntries,
+    replayChecklistMove,
   } from './lib/editor/checklistClipboard'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
   import type { SerializedFlowSection } from './lib/editor/virtualSections'
+  import { pageUndoTimeline } from './lib/editor/undoTimeline'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
@@ -882,6 +884,7 @@
   // While set, history entries are gathered here instead of pushed, so a
   // multi-part operation can record them as one step.
   let pageHistoryGroup: PageHistoryEntry[] | null = null
+  const pageHistoryOwner = {}
   function pushPageHistory(entry: PageHistoryEntry): void {
     if (replayingPageHistory) return
     if (pageHistoryGroup) {
@@ -891,6 +894,8 @@
     pageHistory = [...pageHistory.slice(-99), entry]
     pageRedoHistory = []
     pendingChecklistIndentHistory = null
+    // FR-SECTION-051: place this step among the text edits around it.
+    pageUndoTimeline.record(pageHistoryOwner, stepPageHistory)
   }
 
   /**
@@ -932,6 +937,8 @@
     const stack = direction === 'undo' ? pageHistory : pageRedoHistory
     const entry = stack.at(-1)
     if (!entry) return
+    // A direct step (not one the timeline asked for) still moves in its order.
+    pageUndoTimeline.moved(pageHistoryOwner, direction)
     replayingPageHistory = true
     try {
       if (direction === 'undo') {
@@ -967,12 +974,11 @@
       target instanceof Element &&
       target.closest('[data-section-widget-frame]') !== null
     if (editable && !blockChrome) return false
-    if (undo ? pageHistory.length === 0 : pageRedoHistory.length === 0) {
-      return false
-    }
+    const direction = undo ? 'undo' : 'redo'
+    if (!pageUndoTimeline.can(direction)) return false
     event.preventDefault()
     event.stopPropagation()
-    void stepPageHistory(undo ? 'undo' : 'redo')
+    void pageUndoTimeline.step(direction)
     return true
   }
   // Bumped when an undo makes the section list authoritative again, so flow
@@ -3401,7 +3407,20 @@
       typeof section === 'string' ? findPageSection(section) : section
     if (!entry) return 'Section'
     if (entry.type === 'heading') return `Heading ${entry.level ?? 2}`
+    if (ownsChecklistView(entry)) return PAGE_SECTION_LABELS.checklist
     return PAGE_SECTION_LABELS[entry.type] ?? 'Text'
+  }
+
+  /**
+   * FR-CHECK-041: a pasted checklist is stored as a view of a list document
+   * that is a child of this page. It is this page's own content, so it is
+   * presented as a checklist, with nothing to unlink.
+   */
+  function ownsChecklistView(section: PageSectionEntry): boolean {
+    if (section.type !== 'view' || section.draft) return false
+    if (section.view?.section !== 'checklist') return false
+    const parent = documentSummary(section.view.$ref)?.properties.parent
+    return selectedId !== null && parent === selectedId
   }
 
   function findPageSection(id: string): PageSectionEntry | null {
@@ -5561,7 +5580,12 @@
         continue
       }
       created.push({
-        ...(await createChecklistDocument(plain, false, parentId, rich)),
+        ...(await createChecklistDocument(
+          plain,
+          entry.done === true,
+          parentId,
+          rich,
+        )),
         ...indentFields,
       })
     }
@@ -5996,6 +6020,24 @@
     }
     const created = tryDocumentId(reference.$ref)
     if (created) draft.afterTargetId = created
+    // FR-CHECK-039: a new entry is one step of the page history. The item
+    // document is kept, so redo puts the same entry back.
+    const sectionId = draft.sectionId
+    pushPageHistory({
+      undo: async () => {
+        await setChecklistList(
+          sectionId,
+          checklistListFor(sectionId).filter(
+            (annotation) => annotation.$ref !== entry.$ref,
+          ),
+        )
+      },
+      redo: async () => {
+        const list = checklistListFor(sectionId)
+        if (list.some((annotation) => annotation.$ref === entry.$ref)) return
+        await setChecklistList(sectionId, placed(list))
+      },
+    })
   }
 
   /** Queues an entry for creation and reports a failure with its text. */
@@ -8316,7 +8358,21 @@
   ): void {
     if (replayingPageHistory) return
     const linked = checklistSourceId !== null
-    const apply = async (list: ReferenceAnnotation[]): Promise<void> => {
+    // The move carries the row's indented descendants with it.
+    const movedRefs = new Set<string>([moved.$ref])
+    const from = before.findIndex((entry) => entry.$ref === moved.$ref)
+    const depth = before[from]?.indent ?? 0
+    for (let index = from + 1; index < before.length; index += 1) {
+      const entry = before[index]
+      if (!entry || (entry.indent ?? 0) <= depth) break
+      movedRefs.add(entry.$ref)
+    }
+    const apply = async (order: ReferenceAnnotation[]): Promise<void> => {
+      // FR-SECTION-053: replay only this move on the list as it is now, so
+      // entries another writer changed meanwhile are left alone.
+      const list = normalizeChecklistIndents(
+        replayChecklistMove(checklistListFor(undefined), order, movedRefs),
+      )
       await setChecklistList(undefined, list)
       // A row's key includes its index, so the moved row is rendered anew;
       // follow it with focus as the reorder itself does.
@@ -8407,13 +8463,34 @@
     if (!next) return
     if (!await setChecklistList(sectionId, next)) return
     if (!replayingPageHistory) {
+      // FR-SECTION-053: replay only the indents this step changed, on the
+      // list as it is now, so another writer's entries are left alone.
+      const indents = (from: ReferenceAnnotation[], to: ReferenceAnnotation[]) => {
+        const was = new Map(from.map((entry) => [entry.$ref, entry.indent ?? 0]))
+        return new Map(
+          to
+            .filter((entry) => was.get(entry.$ref) !== (entry.indent ?? 0))
+            .map((entry) => [entry.$ref, entry.indent ?? 0]),
+        )
+      }
+      const applyIndents = async (changed: Map<string, number>) => {
+        await setChecklistList(
+          sectionId,
+          normalizeChecklistIndents(
+            checklistListFor(sectionId).map((entry) => {
+              const indent = changed.get(entry.$ref)
+              if (indent === undefined) return entry
+              const { indent: _dropped, ...rest } = entry
+              return indent > 0 ? { ...rest, indent } : rest
+            }),
+          ),
+        )
+      }
+      const undoIndents = indents(next, current)
+      const redoIndents = indents(current, next)
       pushPageHistory({
-        undo: async () => {
-          await setChecklistList(sectionId, current)
-        },
-        redo: async () => {
-          await setChecklistList(sectionId, next)
-        },
+        undo: () => applyIndents(undoIndents),
+        redo: () => applyIndents(redoIndents),
       })
       pendingChecklistIndentHistory = 'undo'
     }
@@ -15543,6 +15620,7 @@
               {focusAdjacentPageSection}
               {handleChecklistDraftEnter}
               {navigateChecklistDraft}
+              {ownsChecklistView}
               backspaceEmptyChecklistEntry={(sectionId, item) =>
                 void backspaceEmptyChecklistEntry(sectionId, item)}
               {handleChecklistReorderKeydown}
