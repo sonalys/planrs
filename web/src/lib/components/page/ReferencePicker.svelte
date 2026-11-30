@@ -66,6 +66,7 @@
   let rowList = $state<HTMLDivElement | null>(null)
   let searchElement = $state<HTMLInputElement | null>(null)
   let position = $state<{ x: number; y: number } | null>(null)
+  let positioned = $derived(position !== null)
 
   const loadingRows = [0, 1, 2]
 
@@ -102,7 +103,9 @@
   })
 
   $effect(() => {
-    if (!autofocus) return
+    // The picker stays hidden until it is positioned, and a hidden element
+    // cannot take focus.
+    if (!autofocus || !positioned) return
     void stage
     void tick().then(() => {
       if (stage === 'document') searchElement?.focus()

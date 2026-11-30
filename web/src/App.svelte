@@ -217,6 +217,7 @@
   import {
     applyPropertyPatch,
     defaultTablePropertyValue,
+    isReservedPropertyName,
     nestedPropertyPaths,
     parsePropertyValue,
     propertyEntry,
@@ -8204,6 +8205,9 @@
       )
       const active = document.activeElement
       if (current && active instanceof Node && current.contains(active)) return
+      // A modal opened from the row (the delete confirmation) borrows focus
+      // and returns it to its opener, which must still be there to take it.
+      if (active instanceof Element && active.closest('dialog[open]')) return
       finishPropertyEdit()
     }, 0)
   }
@@ -8214,6 +8218,7 @@
     if (!(target instanceof Node)) return
     const row = document.querySelector<HTMLElement>('tr.property-editing')
     if (row?.contains(target)) return
+    if (target instanceof Element && target.closest('dialog[open]')) return
     const active = document.activeElement
     if (row && active instanceof HTMLElement && row.contains(active)) {
       // Some controls cancel the default focus change on press. Blur the row
@@ -8243,7 +8248,7 @@
       showError('Property names cannot be empty.')
       return
     }
-    if (INTERNAL_PROPERTY_KEYS.has(nextName)) {
+    if (isReservedPropertyName(nextName)) {
       propertyNameDraft = oldName
       showError('That property name is reserved.')
       return
@@ -8361,7 +8366,13 @@
       return { type, value: null }
     }
     if (type === 'boolean') return { type, value: false }
-    return { type, value: parsePropertyValue(type, raw) }
+    try {
+      return { type, value: parsePropertyValue(type, raw) }
+    } catch {
+      // A value the new type cannot read must not block the type change;
+      // start from that type's empty value instead.
+      return { type, value: parsePropertyValue(type, '') }
+    }
   }
 
   async function changePropertyType(
@@ -8383,7 +8394,7 @@
   async function addPageProperty(): Promise<void> {
     const name = newPropertyName.trim()
     if (name === '') return
-    if (INTERNAL_PROPERTY_KEYS.has(name)) {
+    if (isReservedPropertyName(name)) {
       showError('That property name is reserved.')
       return
     }
@@ -8442,6 +8453,14 @@
         delete drafts[name]
         propertyDrafts.value = drafts
         await writePageProperties(next)
+        if (editingProperty === name) finishPropertyEdit()
+        // The row that opened the dialog is gone, so once the dialog has
+        // closed focus continues at the add row instead of the page.
+        setTimeout(() => {
+          document
+            .querySelector<HTMLElement>('.new-property-row input')
+            ?.focus()
+        }, 0)
       },
     })
   }

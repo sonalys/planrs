@@ -181,9 +181,14 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
       throw new Error('Enter a date as YYYY-MM-DD')
     }
+    // `Date` rolls an impossible day over into the next month instead of
+    // failing, so only a value that survives the round trip is a real date.
     const parsed = new Date(`${text}T00:00:00Z`)
-    if (Number.isNaN(parsed.getTime())) {
-      throw new Error('Enter a valid date')
+    if (
+      Number.isNaN(parsed.getTime()) ||
+      parsed.toISOString().slice(0, 10) !== text
+    ) {
+      throw new Error('That date does not exist')
     }
     return text
   }
@@ -236,7 +241,56 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
   if (type === 'integer' && !Number.isInteger(number)) {
     throw new Error('Enter a whole number')
   }
+  // Beyond this range a JSON number cannot hold every integer, so the stored
+  // value would differ from what was typed.
+  if (type === 'integer' && !Number.isSafeInteger(number)) {
+    throw new Error('That whole number is too large to store exactly')
+  }
   return number
+}
+
+export interface NewPropertyProblem {
+  field: 'name' | 'value'
+  message: string
+}
+
+/** Names a writer cannot give a property: the page title and internal keys. */
+export function isReservedPropertyName(name: string): boolean {
+  return name === 'title' || INTERNAL_PROPERTY_KEYS.has(name)
+}
+
+/**
+ * Why a drafted property cannot be added, and which field is at fault, or
+ * `null` when the draft is valid. A blank name is not a problem: it means there
+ * is nothing to add yet.
+ */
+export function newPropertyProblem(
+  rawName: string,
+  type: PropertyType,
+  rawValue: string,
+  existingNames: Iterable<string>,
+): NewPropertyProblem | null {
+  const name = rawName.trim()
+  if (name === '') return null
+  if (isReservedPropertyName(name)) {
+    return { field: 'name', message: 'That property name is reserved.' }
+  }
+  for (const existing of existingNames) {
+    if (existing === name) {
+      return { field: 'name', message: 'That property already exists.' }
+    }
+  }
+  // These types are not drafted as text in the new-property row.
+  if (type === 'list' || type === 'dict' || type === 'reference') return null
+  try {
+    parsePropertyValue(type, rawValue)
+    return null
+  } catch (cause) {
+    return {
+      field: 'value',
+      message: cause instanceof Error ? cause.message : String(cause),
+    }
+  }
 }
 
 export function nestedPropertyPaths(

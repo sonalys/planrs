@@ -319,3 +319,19 @@ describe('PropertyValueDisplay booleans', () => {
     expect(screen.getByRole('link', { name: 'true' })).toBeInTheDocument()
   })
 })
+
+describe('PropertyValueDisplay users', () => {
+  // FR-PROP-027
+  it('shows the empty marker for a user property without a user', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: { type: 'user', value: null },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      onOpenUser: vi.fn(),
+    })
+
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(container).toHaveTextContent('—')
+    expect(container).not.toHaveTextContent('@')
+  })
+})

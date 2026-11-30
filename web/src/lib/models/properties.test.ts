@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyPropertyPatch,
   defaultTablePropertyValue,
+  newPropertyProblem,
   parsePropertyValue,
   PROPERTY_TYPE_OPTIONS,
   propertyInputValue,
@@ -201,5 +202,75 @@ describe('applyPropertyPatch', () => {
       beta: 'two',
       gamma: 'one',
     })
+  })
+})
+
+describe('parsePropertyValue validation', () => {
+  // FR-PROP-026
+  it('rejects a date that is not on the calendar', () => {
+    expect(parsePropertyValue('date', '2026-02-28')).toBe('2026-02-28')
+    expect(parsePropertyValue('date', '2028-02-29')).toBe('2028-02-29')
+    expect(() => parsePropertyValue('date', '2026-02-31')).toThrow(
+      'That date does not exist',
+    )
+    expect(() => parsePropertyValue('date', '2026-13-01')).toThrow(
+      'That date does not exist',
+    )
+    expect(() => parsePropertyValue('date', 'next friday')).toThrow(
+      'Enter a date as YYYY-MM-DD',
+    )
+  })
+
+  // FR-PROP-030
+  it('explains an invalid URL in its own words', () => {
+    expect(() => parsePropertyValue('url', 'example.com')).toThrow(
+      'Enter a valid URL',
+    )
+    expect(() => parsePropertyValue('url', 'ftp://example.com')).toThrow(
+      'URL must start with http:// or https://',
+    )
+  })
+
+  // FR-PROP-031
+  it('rejects an integer that cannot be stored exactly', () => {
+    expect(parsePropertyValue('integer', '9007199254740991')).toBe(
+      Number.MAX_SAFE_INTEGER,
+    )
+    expect(() =>
+      parsePropertyValue('integer', '99999999999999999999'),
+    ).toThrow('That whole number is too large to store exactly')
+    expect(() =>
+      parsePropertyValue('integer', '-9007199254740993'),
+    ).toThrow('That whole number is too large to store exactly')
+  })
+})
+
+describe('newPropertyProblem', () => {
+  it('accepts a valid draft and ignores a blank name', () => {
+    expect(newPropertyProblem('Owner', 'string', 'ana', ['Status'])).toBeNull()
+    expect(newPropertyProblem('  ', 'integer', 'abc', [])).toBeNull()
+  })
+
+  // FR-PROP-033
+  it('reports the title and internal names as reserved', () => {
+    for (const name of ['title', 'folder', 'content_type']) {
+      expect(newPropertyProblem(name, 'string', '', [])).toEqual({
+        field: 'name',
+        message: 'That property name is reserved.',
+      })
+    }
+  })
+
+  // FR-PROP-032
+  it('points at the field that is wrong', () => {
+    expect(newPropertyProblem(' Status ', 'string', '', ['Status'])).toEqual({
+      field: 'name',
+      message: 'That property already exists.',
+    })
+    expect(newPropertyProblem('Count', 'integer', 'abc', [])).toEqual({
+      field: 'value',
+      message: 'Enter a number',
+    })
+    expect(newPropertyProblem('Tags', 'list', 'abc', [])).toBeNull()
   })
 })
