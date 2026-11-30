@@ -85,6 +85,12 @@ section and ends inside a later one.
 - **FR-EDITOR-029** When the system replaces a spanning selection, it shall
   place one collapsed caret at the start of the selection, after any typed
   text.
+- **FR-EDITOR-030** When a user clicks in the text of an editor that does not
+  have focus, the system shall place the caret at the clicked position in every
+  supported browser.
+- **FR-EDITOR-031** When a user clicks in the page text while the caret is in a
+  checklist label, table cell, or another nested editor, the system shall move
+  the caret to the clicked position.
 
 ### Selection formatting toolbar
 
@@ -265,6 +271,15 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   original document; `PageSections.crossSection.browser.test.ts` presses
   `Ctrl+Z` and asserts both sections regain their text and the app's restore
   callback runs for the covered heading.
+- `FR-EDITOR-030` — verified in the running app with real clicks in Firefox
+  and Chromium: a click in the middle of an unfocused checklist label leaves
+  the caret at the clicked offset 400 ms later (`adoptNativeSelection` in
+  `RichTextEditor.svelte`). Firefox is not part of the checked-in browser
+  suite.
+- `FR-EDITOR-031` — verified in the running app with real clicks in Firefox
+  and Chromium: from a focused checklist label, a click in a heading and in a
+  paragraph of the page text lands at the clicked offset
+  (`adjustSelectionFromDOM` in `RichTextEditor.svelte`).
 
 ## Open questions
 

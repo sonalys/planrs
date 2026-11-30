@@ -3484,6 +3484,82 @@
     if (direction > 0) void addSectionAfter(sectionId)
   }
 
+  /** Put the caret at the end of an entry's label. */
+  function focusChecklistLabelEnd(
+    sectionId: string,
+    targetId: DocumentId,
+  ): boolean {
+    const editor = checklistLabelEditor(sectionId, targetId)
+    if (!editor) return false
+    editor.focus({ preventScroll: true })
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.collapse(false)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    return true
+  }
+
+  /** FR-CHECK-037: a checklist block left with no entries goes with them. */
+  async function removeEmptyChecklistBlock(sectionId: string): Promise<void> {
+    const section = findPageSection(sectionId)
+    // A view shows another page's entries; emptying it is no reason to drop it.
+    if (!section || section.type !== 'checklist') return
+    if (!requirePageWrite()) return
+    // Land in a neighboring block first: this one is about to disappear.
+    if (!focusAdjacentPageSection(sectionId, -1)) {
+      focusAdjacentPageSection(sectionId, 1)
+    }
+    await removeBlockAtEnd(sectionId)
+  }
+
+  /**
+   * FR-CHECK-035, FR-CHECK-037: Backspace in an entry that holds no text
+   * removes the entry and moves the caret to the end of the one before it.
+   * `item` is null for the new-entry row, which is only closed.
+   */
+  async function backspaceEmptyChecklistEntry(
+    sectionId: string,
+    item: ChecklistItemState | null,
+  ): Promise<void> {
+    if (item === null) {
+      const draft = checklistDraft
+      if (!draft || draft.creating || draft.sectionId !== sectionId) return
+      // Entries typed just before this may still be on their way to the list.
+      await checklistEntryQueue
+      if (checklistDraft?.key !== draft.key) return
+      const anchorId = checklistDraft.afterTargetId
+      const items = blockChecklistItems(sectionId)
+      checklistDraft = null
+      if (items.length === 0) {
+        await removeEmptyChecklistBlock(sectionId)
+        return
+      }
+      const anchor = anchorId
+        ? items.findIndex((entry) => entry.targetId === anchorId)
+        : -1
+      const previous = items[anchor >= 0 ? anchor : items.length - 1]
+      await tick()
+      if (previous) focusChecklistLabelEnd(sectionId, previous.targetId)
+      return
+    }
+    const items = blockChecklistItems(sectionId)
+    const index = items.findIndex((entry) => entry.key === item.key)
+    if (index < 0) return
+    const neighbor = items[index - 1] ?? items[index + 1]
+    await removeChecklistItem(item, sectionId)
+    const remaining = blockChecklistItems(sectionId)
+    // The removal can be refused (read-only, offline); leave the caret alone.
+    if (remaining.some((entry) => entry.targetId === item.targetId)) return
+    if (!neighbor) {
+      await removeEmptyChecklistBlock(sectionId)
+      return
+    }
+    await tick()
+    focusChecklistLabelEnd(sectionId, neighbor.targetId)
+  }
+
   function pageTitle(id: DocumentId): string {
     const known = pageTitles[id]
     if (known) return known
@@ -15339,6 +15415,8 @@
               {focusAdjacentPageSection}
               {handleChecklistDraftEnter}
               {navigateChecklistDraft}
+              backspaceEmptyChecklistEntry={(sectionId, item) =>
+                void backspaceEmptyChecklistEntry(sectionId, item)}
               {handleChecklistReorderKeydown}
               {handleNewSectionKeydown}
               {openEditChecklistEntryEditor}

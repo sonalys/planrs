@@ -4247,7 +4247,8 @@ tr.property-editing td {
   opacity: 0;
 }
 
-.check-row:hover .row-action {
+.check-row:hover .row-action,
+.check-row .row-action:focus-visible {
   opacity: 1;
 }
 

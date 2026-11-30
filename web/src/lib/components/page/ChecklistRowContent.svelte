@@ -19,6 +19,7 @@
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
     onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
+    onBackspaceEmptyItem?: (item: ChecklistItemState) => void
     onReferencesChange: (
       item: ChecklistItemState,
       references: Parameters<
@@ -43,6 +44,7 @@
     onEdit,
     onRemove,
     onEnterItem,
+    onBackspaceEmptyItem,
     onReferencesChange,
     onPasteEntries,
     onFocusAdjacent,
@@ -113,6 +115,11 @@
           onFocusAdjacent(item, direction === 'previous' ? -1 : 1)}
         onchange={() => {}}
         onEnter={() => onEnterItem(item)}
+        onBackspaceEmpty={() => {
+          if (!onBackspaceEmptyItem) return false
+          onBackspaceEmptyItem(item)
+          return true
+        }}
         onblur={(html) => {
           if (!item.labelIsReference) {
             onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
@@ -154,6 +161,7 @@
       <button
         type="button"
         class="check-drag"
+        tabindex="-1"
         draggable="true"
         data-touch-drag="immediate"
         data-mouse-drag-fallback

@@ -65,6 +65,8 @@ function setup(
   const onDraftBlur = vi.fn()
   const onDraftNavigate = vi.fn()
   const onDraftIndent = vi.fn()
+  const onBackspaceEmptyItem = vi.fn()
+  const onDraftBackspace = vi.fn()
   const onReorderKeydown = vi.fn()
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
@@ -105,6 +107,8 @@ function setup(
     onDraftBlur,
     onDraftNavigate,
     onDraftIndent,
+    onBackspaceEmptyItem,
+    onDraftBackspace,
     onReferencesChange: vi.fn(),
     onPasteEntries: vi.fn(),
     onFocusAdjacent: vi.fn(),
@@ -129,6 +133,8 @@ function setup(
     onDraftBlur,
     onDraftNavigate,
     onDraftIndent,
+    onBackspaceEmptyItem,
+    onDraftBackspace,
     onReorderKeydown,
     onSlotDragOver,
     onSlotDrop,
@@ -431,6 +437,88 @@ describe('ChecklistBlock', () => {
     }
     await fireEvent.keyDown(secondLabel, { key: 'Tab' })
     expect(onIndent).toHaveBeenCalledWith(second, 1)
+  })
+
+  // FR-CHECK-036
+  it('does not indent a row when Tab is pressed on its checkbox', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const second = item({ loaded: true, label: 'Second task', index: 1 })
+    const { onIndent } = setup({ items: [first, second] })
+    const checkbox = screen.getAllByRole('checkbox')[1]
+    if (!checkbox) throw new Error('second checkbox missing')
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    })
+    checkbox.dispatchEvent(event)
+
+    expect(onIndent).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  // FR-CHECK-038
+  it('keeps the reorder grip out of the Tab order', () => {
+    setup({ items: [item({ loaded: true })] })
+
+    expect(
+      screen.getByRole('button', { name: 'Reorder checklist item' }),
+    ).toHaveAttribute('tabindex', '-1')
+  })
+
+  // FR-CHECK-035
+  it('reports Backspace in an entry that holds no text', async () => {
+    const empty = item({ loaded: true, label: '' })
+    const { onBackspaceEmptyItem } = setup({ items: [empty] })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{Backspace}')
+
+    await vi.waitFor(() =>
+      expect(onBackspaceEmptyItem).toHaveBeenCalledWith(empty),
+    )
+  })
+
+  // FR-CHECK-035
+  it('leaves Backspace to the editor while an entry still has text', async () => {
+    const { onBackspaceEmptyItem } = setup({
+      items: [item({ loaded: true, label: 'ab' })],
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{Backspace}')
+
+    expect(onBackspaceEmptyItem).not.toHaveBeenCalled()
+  })
+
+  // FR-CHECK-037
+  it('reports Backspace in the empty new-entry row', async () => {
+    const { onDraftBackspace } = setup({
+      items: [],
+      draft: {
+        key: 'draft:backspace',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: null,
+        sectionId: 'section-one',
+      },
+    })
+    const editor = await screen.findByRole('textbox', {
+      name: 'Checklist item',
+    })
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{Backspace}')
+
+    await vi.waitFor(() => expect(onDraftBackspace).toHaveBeenCalled())
   })
 
   it('outdents the focused row with Shift+Tab', async () => {

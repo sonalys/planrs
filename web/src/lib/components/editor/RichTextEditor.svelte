@@ -1378,6 +1378,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
      */
     onBackspaceEmptySection?: (sectionId: string) => boolean
     /**
+     * Backspace was pressed in this editor while it holds nothing. Return true
+     * when the owner handled it, for example by removing the empty entry.
+     */
+    onBackspaceEmpty?: () => boolean
+    /**
      * A deletion or type-over spanned sections and wholly covered these. The
      * app removes them and returns a callback that puts them back.
      */
@@ -1429,6 +1434,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onFlowSectionsChange,
     onDiscardEmptySection,
     onBackspaceEmptySection,
+    onBackspaceEmpty,
     onRemoveCoveredSections,
     onFlowBlur,
     onchange,
@@ -3894,6 +3900,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             } catch {
               // Fall back to the editor's normal arrow handling.
             }
+          }
+          if (
+            !flowMode &&
+            !readOnly &&
+            onBackspaceEmpty &&
+            event.key === 'Backspace' &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.isComposing &&
+            view.state.selection.empty &&
+            isRichTextEmpty(editor?.getHTML() ?? '') &&
+            onBackspaceEmpty()
+          ) {
+            event.preventDefault()
+            return true
           }
           if (
             flowMode &&

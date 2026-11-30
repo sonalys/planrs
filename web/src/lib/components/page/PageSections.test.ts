@@ -76,6 +76,17 @@ describe('PageSections command menu binding', () => {
     expect(onRemoveBlockEnd).toHaveBeenCalledWith(heading.id)
   })
 
+  // FR-SECTION-025
+  it('keeps the trailing block caret out of the Tab order', async () => {
+    renderHarness(0)
+    await waitFor(() =>
+      expect(document.querySelector('.block-end-caret')).not.toBeNull(),
+    )
+    for (const caret of document.querySelectorAll('.block-end-caret')) {
+      expect(caret).toHaveAttribute('tabindex', '-1')
+    }
+  })
+
   // FR-SECTION-015
   it('renders no drag handle beside a page block', async () => {
     renderHarness(0)
