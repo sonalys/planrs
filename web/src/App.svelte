@@ -261,7 +261,7 @@
     focusKeyFromTarget,
     focusSectionTarget,
     focusTableCell,
-    focusTableCellEditor,
+    focusTableCellEditorOnMount,
     focusTextSection,
     isTextEntryTarget,
     routeFocusKeyFromTarget,
@@ -6229,35 +6229,34 @@
     column: TableColumnConfig,
   ): Promise<void> {
     if (!requirePageWrite()) return
-    const cell = tableCellConfig(rowRef, column)
+    let target = rowRef
+    if (!tableCellConfig(rowRef, column) && isLocalTableRow(rowRef)) {
+      const id = await materializeTableRow(rowRef)
+      if (!id) return
+      // The row page has to be rendered under its new identity before the
+      // edit state names it, otherwise the editor opens on a row that is
+      // about to be replaced.
+      await tick()
+      target = id
+    }
+    const cell = tableCellConfig(target, column)
     if (!cell) {
-      if (isLocalTableRow(rowRef)) {
-        const id = await materializeTableRow(rowRef)
-        if (!id) return
-        await tick()
-        if (!tableCellConfig(id, column)) return
-        await startTableCellEdit(id, column)
-        return
-      }
-      openTableCellSetup(rowRef, column)
+      openTableCellSetup(target, column)
       return
     }
     if (cell.path === '') {
       return
     }
-    if (!tableCellCanWrite(rowRef, column)) {
+    if (!tableCellCanWrite(target, column)) {
       showWarning('You do not have write access to that document.')
       return
     }
     tableCellSetup = null
     tableCellEdit = {
       sectionId: tableSection?.id ?? '',
-      rowRef,
+      rowRef: target,
       columnId: column.id,
     }
-    void tick().then(() =>
-      focusTableCellEditor(rowRef, column.id),
-    )
   }
 
   /** Editing state belongs to one table; switching tables closes it. */
@@ -14084,6 +14083,7 @@
           class="table-cell-editor"
           role="group"
           aria-label="Edit cell value"
+          use:focusTableCellEditorOnMount
           onfocusout={(event) => {
             if (
               !event.currentTarget.contains(event.relatedTarget as Node | null)
