@@ -7,7 +7,7 @@ import {
   serializeChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
-import { documentId, trySectionId } from '@/lib/models/ids'
+import { documentId, newColumnId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
@@ -470,6 +470,60 @@ describe('PageSections selection bridge', () => {
     ).not.toHaveAttribute('contenteditable')
 
     await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+  })
+
+  // FR-SECTION-021, FR-TABLE-008
+  it('keeps a press inside a table widget out of the page selection bridge', async () => {
+    const tableId = '0190a000-0000-7000-8000-000000000807'
+    const tableSections: PageSectionEntry[] = [
+      section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+      section(tableId, {
+        type: 'table',
+        table: {
+          columns: [
+            { id: newColumnId(), name: 'Name', type: 'string' as const },
+          ],
+          rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000808') }],
+          cells: {},
+        },
+      }),
+    ]
+    const { container } = render(PageSectionsHarness, {
+      sections: tableSections,
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+    })
+    const cell = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-page-section="${tableId}"] tbody td`,
+      )
+      if (!element) throw new Error('table cell missing')
+      return element
+    })
+    cell.textContent = 'cell text'
+    // The app's cell is a focusable element inside the widget frame.
+    cell.tabIndex = 0
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+
+    await userEvent.pointer([
+      {
+        target: cell,
+        coords: { x: 4, y: cell.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+    ])
+
+    // A press in the opaque widget must leave the frame and the page editor
+    // alone, or releasing the press moves focus and the caret back to the page.
+    expect(
+      container.querySelector('.page-selection-bridge'),
+    ).not.toHaveAttribute('contenteditable')
+    expect(document.activeElement).toBe(cell)
+
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    expect(document.activeElement).toBe(cell)
   })
 
   // FR-CHECK-007

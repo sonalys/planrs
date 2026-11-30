@@ -4,8 +4,9 @@ Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: dragging and reordering rows in a local table block, and preserving
-reference targets in table cells and linked table views.
+Scope: dragging and reordering rows in a local table block, focusing a cell
+for inline editing, and preserving reference targets in table cells and linked
+table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`, and the table row
 drag handlers in `App.svelte`. `PropertyValueDisplay.svelte` supplies the cell
@@ -74,11 +75,15 @@ therefore has to be scoped to the table where the drag started.
   subject to the reader's access to that target.
 - **FR-TABLE-007** When a linked table view's source table gains or loses a row,
   the system shall render the source's current row list without a reload.
+- **FR-TABLE-008** When a writer presses a table cell in a writable page, the
+  system shall keep focus in that cell and shall not move the page editor's
+  caret, so a following press can start inline editing.
 
 ## Out of scope
 
-- Column reordering, column headers, and cell editing.
-- Cell value rendering and linked view behavior beyond reference-valued cells.
+- Column reordering and column headers.
+- Cell editor value types and validation, which belong to `FR-PROP`; cell value
+  rendering and linked view behavior beyond reference-valued cells.
 
 ## Acceptance criteria
 
@@ -105,3 +110,7 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-007` — `LinkedTableView.test.ts` rerenders the view with a shorter
   source row list and asserts the removed row disappears; `App.svelte` refreshes
   each view config from its source stream on every update.
+- `FR-TABLE-008` — `PageSections.selection.browser.test.ts` presses inside a
+  table widget and asserts the page selection bridge stays non-editable and the
+  page editor is not focused; the live app presses a cell twice and enters
+  inline editing.
