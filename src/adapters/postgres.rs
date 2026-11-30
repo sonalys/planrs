@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -9,11 +9,12 @@ use serde_json::Value;
 use sqlx::{
     PgPool, Row,
     migrate::Migrator,
-    postgres::{PgPoolOptions, PgRow},
+    postgres::{PgDatabaseError, PgPoolOptions, PgRow},
     types::Json,
 };
 use uuid::Uuid;
 
+use super::postgres_copy::BinaryCopy;
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
@@ -1503,206 +1504,442 @@ fn batch_storage(context: &str, error: sqlx::Error) -> DocumentBatchError {
     DocumentBatchError::Storage(format!("{context}: {error}"))
 }
 
-/// Current state, properties, and first author of a clone source. The row is
-/// share-locked so an update cannot land between reading its snapshot and its
-/// tail, and so the source cannot be purged before the batch commits.
-async fn load_batch_source(
+/// Current state, properties, and first author of the stored clone sources
+/// of a batch, in three statements however many sources there are. The rows
+/// are share-locked so an update cannot land between reading a snapshot and
+/// its tail, and so a source cannot be purged before the batch commits. A
+/// missing source is absent from the result.
+async fn load_batch_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    id: DocumentId,
-) -> Result<Option<StoredBatchSource>, DocumentBatchError> {
-    let row = sqlx::query(
-        "SELECT snapshot, snapshot_event_id, state_current, properties \
-         FROM documents WHERE id = $1 FOR SHARE",
+    ids: &[Uuid],
+) -> Result<HashMap<DocumentId, StoredBatchSource>, DocumentBatchError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT id, snapshot, snapshot_event_id, state_current, properties \
+         FROM documents WHERE id = ANY($1) FOR SHARE",
     )
-    .bind(id.as_uuid())
-    .fetch_optional(&mut **transaction)
+    .bind(ids)
+    .fetch_all(&mut **transaction)
     .await
-    .map_err(|error| batch_storage("Failed to load the clone source", error))?;
-    let Some(row) = row else {
-        return Ok(None);
+    .map_err(|error| batch_storage("Failed to load the clone sources", error))?;
+
+    // Read after the locks are held, so no event can be added behind them.
+    let mut first_authors: HashMap<Uuid, Option<Uuid>> = sqlx::query(
+        "SELECT source.id, first_event.actor_id \
+         FROM unnest($1::uuid[]) AS source(id) \
+         CROSS JOIN LATERAL ( \
+             SELECT actor_id FROM document_updates \
+             WHERE document_id = source.id ORDER BY id ASC LIMIT 1 \
+         ) AS first_event",
+    )
+    .bind(ids)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|error| batch_storage("Failed to load the source authors", error))?
+    .into_iter()
+    .map(|row| (row.get("id"), row.get("actor_id")))
+    .collect();
+
+    // Updates newer than a snapshot are replayed on top of it.
+    let (behind_ids, behind_event_ids): (Vec<Uuid>, Vec<i64>) = rows
+        .iter()
+        .filter(|row| !row.get::<bool, _>("state_current"))
+        .map(|row| {
+            (
+                row.get::<Uuid, _>("id"),
+                row.get::<i64, _>("snapshot_event_id"),
+            )
+        })
+        .unzip();
+    let mut tails: HashMap<Uuid, Vec<Vec<u8>>> = HashMap::new();
+    if !behind_ids.is_empty() {
+        let updates = sqlx::query(
+            "SELECT event.document_id, event.update_data \
+             FROM unnest($1::uuid[], $2::bigint[]) AS source(id, snapshot_event_id) \
+             JOIN document_updates event \
+               ON event.document_id = source.id AND event.id > source.snapshot_event_id \
+             ORDER BY event.document_id, event.id",
+        )
+        .bind(&behind_ids)
+        .bind(&behind_event_ids)
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(|error| batch_storage("Failed to load the source updates", error))?;
+        for row in updates {
+            tails
+                .entry(row.get("document_id"))
+                .or_default()
+                .push(row.get("update_data"));
+        }
+    }
+
+    let mut sources = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.get("id");
+        let snapshot: Vec<u8> = row.get("snapshot");
+        let state = if row.get("state_current") {
+            snapshot
+        } else {
+            CrdtDocument::restore(&snapshot, &tails.remove(&id).unwrap_or_default())
+                .map_err(|error| {
+                    DocumentBatchError::Storage(format!("Stored document is invalid: {error}"))
+                })?
+                .encode_state()
+        };
+        sources.insert(
+            DocumentId::from(id),
+            StoredBatchSource {
+                state,
+                properties: row.get::<Json<Value>, _>("properties").0,
+                first_author: first_authors.remove(&id).flatten().map(UserId::from),
+            },
+        );
+    }
+    Ok(sources)
+}
+
+/// `count` ids for new `document_updates` rows, ascending. `COPY` has no
+/// `RETURNING`, so the ids are taken from the sequence first and the rows that
+/// refer to them are written with their final values.
+async fn reserve_event_ids(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    count: usize,
+) -> Result<Vec<i64>, DocumentBatchError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT nextval(pg_get_serial_sequence('document_updates', 'id')) \
+         FROM generate_series(1, $1)",
+    )
+    .bind(count as i64)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|error| batch_storage("Failed to reserve batch event ids", error))?;
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+/// The rows a batch stores, one `COPY` per table, and the summaries it
+/// returns.
+struct BatchRows {
+    documents: BinaryCopy,
+    updates: BinaryCopy,
+    activity: BinaryCopy,
+    relations: BinaryCopy,
+    summaries: Vec<DocumentSummary>,
+}
+
+const COPY_DOCUMENTS: &str = "COPY documents \
+     (id, snapshot, snapshot_event_id, state_current, properties, created_at, updated_at, \
+      author_id) \
+     FROM STDIN WITH (FORMAT binary)";
+const COPY_DOCUMENT_UPDATES: &str = "COPY document_updates \
+     (id, document_id, actor_id, update_data, created_at) \
+     FROM STDIN WITH (FORMAT binary)";
+const COPY_USER_DOCUMENT_ACTIVITY: &str = "COPY user_document_activity \
+     (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+     FROM STDIN WITH (FORMAT binary)";
+const COPY_ACCESS_RELATIONS: &str = "COPY access_relations \
+     (subject_id, object_type, object_id, relation, created_at) \
+     FROM STDIN WITH (FORMAT binary)";
+
+/// Every row of a batch with its final values, so nothing is updated after
+/// it is copied. `event_ids` are the reserved `document_updates` ids,
+/// ascending; they are handed out in entry order. All rows are created at
+/// `created_at`; a document whose entry carried an update was edited at
+/// `edited_at`.
+///
+/// `COPY` cannot resolve conflicts, so rows that share a key are merged
+/// here: the events one member has on one document make one activity
+/// summary, and the last relation given for a subject wins.
+fn batch_rows(
+    entries: &[DocumentBatchEntry],
+    planned: Vec<PlannedDocument>,
+    event_ids: &[i64],
+    created_at: DateTime<Utc>,
+    edited_at: DateTime<Utc>,
+) -> Result<BatchRows, String> {
+    let mut rows = BatchRows {
+        documents: BinaryCopy::new(8),
+        updates: BinaryCopy::new(5),
+        activity: BinaryCopy::new(5),
+        relations: BinaryCopy::new(5),
+        summaries: Vec::with_capacity(entries.len()),
     };
-    let snapshot: Vec<u8> = row.get("snapshot");
-    let snapshot_event_id: i64 = row.get("snapshot_event_id");
-    let state_current: bool = row.get("state_current");
-    let state = if state_current {
-        snapshot
+    let mut event_ids = event_ids.iter().copied();
+    for (entry, plan) in entries.iter().zip(planned) {
+        let id = entry.id.as_uuid();
+
+        // `(member, last_event_id, activity_count)`.
+        let mut members: Vec<(UserId, i64, i64)> = Vec::new();
+        let mut snapshot_event_id = 0;
+        for (event_actor, update) in &plan.events {
+            let event_id = event_ids
+                .next()
+                .ok_or("A batch has more events than reserved ids")?;
+            rows.updates
+                .row()?
+                .int8(event_id)?
+                .uuid(id)?
+                .uuid(event_actor.as_uuid())?
+                .bytea(update)?
+                .timestamptz(created_at)?;
+            match members
+                .iter_mut()
+                .find(|(member, ..)| member == event_actor)
+            {
+                Some((_, last_event_id, activity_count)) => {
+                    *last_event_id = event_id;
+                    *activity_count += 1;
+                }
+                None => members.push((*event_actor, event_id, 1)),
+            }
+            // The stored snapshot already contains every event.
+            snapshot_event_id = event_id;
+        }
+        for (member, last_event_id, activity_count) in members {
+            rows.activity
+                .row()?
+                .uuid(member.as_uuid())?
+                .uuid(id)?
+                .int8(last_event_id)?
+                .timestamptz(created_at)?
+                .int8(activity_count)?;
+        }
+
+        let updated_at = if plan.updated { edited_at } else { created_at };
+        let document = rows
+            .documents
+            .row()?
+            .uuid(id)?
+            .bytea(&plan.state)?
+            .int8(snapshot_event_id)?
+            .bool(true)?
+            .jsonb(&plan.properties)?
+            .timestamptz(created_at)?
+            .timestamptz(updated_at)?;
+        match plan.author_id {
+            Some(author) => document.uuid(author.as_uuid())?,
+            None => document.null()?,
+        };
+
+        let object_id = entry.id.to_string();
+        let mut granted: Vec<(&SubjectId, &str)> = Vec::with_capacity(entry.relations.len());
+        for (subject, relation) in &entry.relations {
+            match granted.iter_mut().find(|(granted, _)| *granted == subject) {
+                Some((_, granted)) => *granted = relation,
+                None => granted.push((subject, relation)),
+            }
+        }
+        for (subject, relation) in granted {
+            rows.relations
+                .row()?
+                .text(subject.as_str())?
+                .text("document")?
+                .text(&object_id)?
+                .text(relation)?
+                .timestamptz(created_at)?;
+        }
+
+        rows.summaries.push(DocumentSummary {
+            id: entry.id,
+            created_at,
+            updated_at,
+            deleted_at: None,
+            deleted_by: None,
+            properties: plan.properties,
+        });
+    }
+    Ok(rows)
+}
+
+/// Sends `rows` through one `COPY` on the transaction's connection.
+async fn copy_batch_rows(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    statement: &str,
+    rows: BinaryCopy,
+) -> Result<(), sqlx::Error> {
+    let expected = rows.rows();
+    if expected == 0 {
+        return Ok(());
+    }
+    let data = rows.finish().map_err(sqlx::Error::Protocol)?;
+    let mut copy = transaction.copy_in_raw(statement).await?;
+    // An error here or in `finish` leaves the copy closed and the transaction
+    // failed; the caller returns and the transaction rolls back.
+    copy.send(data).await?;
+    let copied = copy.finish().await?;
+    if copied == expected {
+        Ok(())
     } else {
-        let tail = load_updates_after(&mut **transaction, id, snapshot_event_id)
-            .await
-            .map_err(DocumentBatchError::Storage)?
-            .into_iter()
-            .map(|(_, update)| update)
-            .collect::<Vec<_>>();
-        CrdtDocument::restore(&snapshot, &tail)
-            .map_err(|error| {
-                DocumentBatchError::Storage(format!("Stored document is invalid: {error}"))
-            })?
-            .encode_state()
-    };
-    let first_author = sqlx::query(
-        "SELECT actor_id FROM document_updates \
-         WHERE document_id = $1 ORDER BY id ASC LIMIT 1",
-    )
-    .bind(id.as_uuid())
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(|error| batch_storage("Failed to load the source author", error))?
-    .and_then(|row| row.get::<Option<Uuid>, _>("actor_id"))
-    .map(UserId::from);
-    Ok(Some(StoredBatchSource {
-        state,
-        properties: row.get::<Json<Value>, _>("properties").0,
-        first_author,
-    }))
+        Err(sqlx::Error::Protocol(format!(
+            "COPY stored {copied} of {expected} rows"
+        )))
+    }
+}
+
+/// The entry a unique violation on `documents` is about, given the error's
+/// detail. Ids are checked when the batch begins, so a violation is a
+/// concurrent request that took an id since, which PostgreSQL names in the
+/// detail, or else a second workspace index.
+fn conflicting_entry(
+    detail: &str,
+    entries: &[DocumentBatchEntry],
+    summaries: &[DocumentSummary],
+) -> Option<DocumentId> {
+    entries
+        .iter()
+        .map(|entry| entry.id)
+        .find(|id| detail.contains(&id.to_string()))
+        .or_else(|| {
+            summaries
+                .iter()
+                .rev()
+                .find(|summary| {
+                    summary
+                        .properties
+                        .get("content_type")
+                        .and_then(Value::as_str)
+                        == Some("workspace-index")
+                })
+                .map(|summary| summary.id)
+        })
+        .or_else(|| entries.first().map(|entry| entry.id))
 }
 
 #[async_trait::async_trait]
 impl DocumentBatchWriter for PostgresRepository {
     /// One transaction covers `documents`, `document_updates`,
     /// `user_document_activity`, and `access_relations`: returning early
-    /// drops the transaction, which rolls every earlier entry back.
+    /// drops the transaction, which rolls everything back. Each table is
+    /// written with one `COPY`, so the number of statements does not grow
+    /// with the batch.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn apply_document_batch(
         &self,
         actor_id: UserId,
         entries: &[DocumentBatchEntry],
     ) -> Result<Vec<DocumentSummary>, DocumentBatchError> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(|error| batch_storage("Failed to begin the document batch", error))?;
+
+        // A source that is not an earlier entry is a stored document.
+        let mut earlier = HashSet::with_capacity(entries.len());
+        let mut stored_source_ids = Vec::new();
+        for entry in entries {
+            if let Some(source) = entry.source
+                && !earlier.contains(&source)
+            {
+                stored_source_ids.push(source.as_uuid());
+            }
+            earlier.insert(entry.id);
+        }
+        // A pasted list often clones one template many times.
+        stored_source_ids.sort_unstable();
+        stored_source_ids.dedup();
+        let stored_sources = load_batch_sources(&mut transaction, &stored_source_ids).await?;
+
+        // `COPY` takes explicit timestamps and cannot say which id it
+        // collided with, so both are read first. `now()` is the transaction
+        // start for every row of the batch. An update is a later edit, so it
+        // takes the wall clock, which moves `updated_at` past `created_at`.
+        let ids = entries
+            .iter()
+            .map(|entry| entry.id.as_uuid())
+            .collect::<Vec<_>>();
+        let row = sqlx::query(
+            "SELECT now() AS created_at, clock_timestamp() AS edited_at, \
+                    ARRAY(SELECT id FROM documents WHERE id = ANY($1)) AS taken",
+        )
+        .bind(&ids)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|error| batch_storage("Failed to begin the document batch", error))?;
+        let created_at: DateTime<Utc> = row.get("created_at");
+        let edited_at = row
+            .get::<DateTime<Utc>, _>("edited_at")
+            .max(created_at + chrono::Duration::microseconds(1));
+        let taken = row
+            .get::<Vec<Uuid>, _>("taken")
+            .into_iter()
+            .collect::<HashSet<_>>();
+
         let mut planned: Vec<PlannedDocument> = Vec::with_capacity(entries.len());
         let mut positions = HashMap::new();
-        // A pasted list often clones one template many times.
-        let mut stored_sources: HashMap<DocumentId, StoredBatchSource> = HashMap::new();
-        let mut summaries = Vec::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
             let plan = match entry.source {
                 None => plan_batch_document(index, entry, actor_id, None)?,
                 Some(source) => {
-                    if let Some(position) = positions.get(&source) {
-                        let earlier: &PlannedDocument = &planned[*position];
-                        plan_batch_document(index, entry, actor_id, Some(earlier.as_source()))?
-                    } else {
-                        let stored = match stored_sources.entry(source) {
-                            Entry::Occupied(stored) => stored.into_mut(),
-                            Entry::Vacant(vacant) => {
-                                let Some(stored) =
-                                    load_batch_source(&mut transaction, source).await?
-                                else {
-                                    return Err(DocumentBatchError::SourceMissing(source));
-                                };
-                                vacant.insert(stored)
-                            }
-                        };
-                        plan_batch_document(index, entry, actor_id, Some(stored.as_source()))?
-                    }
+                    let source = match positions.get(&source) {
+                        Some(position) => {
+                            let earlier: &PlannedDocument = &planned[*position];
+                            earlier.as_source()
+                        }
+                        None => stored_sources
+                            .get(&source)
+                            .ok_or(DocumentBatchError::SourceMissing(source))?
+                            .as_source(),
+                    };
+                    plan_batch_document(index, entry, actor_id, Some(source))?
                 }
             };
-
-            let row = sqlx::query(
-                "INSERT INTO documents (id, snapshot, snapshot_event_id, state_current, properties, author_id) \
-                 VALUES ($1, $2, 0, true, $3, $4) \
-                 RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
-            )
-            .bind(entry.id.as_uuid())
-            .bind(&plan.state)
-            .bind(Json(&plan.properties))
-            .bind(plan.author_id.map(|id| id.as_uuid()))
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|error| {
-                if error
-                    .as_database_error()
-                    .is_some_and(|error| error.is_unique_violation())
-                {
-                    DocumentBatchError::IdTaken(entry.id)
-                } else {
-                    batch_storage("Failed to create a batch document", error)
-                }
-            })?;
-            let mut summary =
-                document_summary_from_row(&row).map_err(DocumentBatchError::Storage)?;
-
-            let mut last_event_id = None;
-            for (event_actor, update) in &plan.events {
-                let event_row = sqlx::query(
-                    "INSERT INTO document_updates (document_id, actor_id, update_data) \
-                     VALUES ($1, $2, $3) RETURNING id, created_at",
-                )
-                .bind(entry.id.as_uuid())
-                .bind(event_actor.as_uuid())
-                .bind(update)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(|error| batch_storage("Failed to record a batch document event", error))?;
-                let event_id: i64 = event_row.get("id");
-                let created_at: DateTime<Utc> = event_row.get("created_at");
-                sqlx::query(
-                    "INSERT INTO user_document_activity \
-                         (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
-                     VALUES ($1, $2, $3, $4, 1) \
-                     ON CONFLICT (actor_id, document_id) DO UPDATE SET \
-                         last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
-                         last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
-                         activity_count = user_document_activity.activity_count + 1",
-                )
-                .bind(event_actor.as_uuid())
-                .bind(entry.id.as_uuid())
-                .bind(event_id)
-                .bind(created_at)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| batch_storage("Failed to update member activity summary", error))?;
-                last_event_id = Some(event_id);
+            // Checked per entry, so the first entry at fault decides the
+            // error whatever its fault is.
+            if taken.contains(&entry.id.as_uuid()) || positions.contains_key(&entry.id) {
+                return Err(DocumentBatchError::IdTaken(entry.id));
             }
-            if let Some(event_id) = last_event_id {
-                // The stored snapshot already contains every event above.
-                // `now()` is the transaction start for every row of the
-                // batch, so an applied update takes the wall clock to move
-                // `updated_at` past `created_at`.
-                let row = sqlx::query(
-                    "UPDATE documents SET snapshot_event_id = $2, \
-                     updated_at = CASE WHEN $3 THEN clock_timestamp() ELSE updated_at END \
-                     WHERE id = $1 \
-                     RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
-                )
-                .bind(entry.id.as_uuid())
-                .bind(event_id)
-                .bind(plan.updated)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(|error| {
-                    batch_storage("Failed to point a batch document at its state event", error)
-                })?;
-                summary = document_summary_from_row(&row).map_err(DocumentBatchError::Storage)?;
-            }
-
-            for (subject_id, relation) in &entry.relations {
-                sqlx::query(
-                    "INSERT INTO access_relations (subject_id, object_type, object_id, relation) \
-                     VALUES ($1, 'document', $2, $3) \
-                     ON CONFLICT (subject_id, object_type, object_id) \
-                     DO UPDATE SET relation = EXCLUDED.relation",
-                )
-                .bind(subject_id.as_str())
-                .bind(entry.id.to_string())
-                .bind(relation)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| batch_storage("Failed to set a batch access relation", error))?;
-            }
-
             positions.insert(entry.id, index);
             planned.push(plan);
-            summaries.push(summary);
         }
+
+        let events = planned.iter().map(|plan| plan.events.len()).sum();
+        let event_ids = reserve_event_ids(&mut transaction, events).await?;
+        let rows = batch_rows(entries, planned, &event_ids, created_at, edited_at)
+            .map_err(DocumentBatchError::Storage)?;
+
+        // Documents first: the other tables refer to them.
+        copy_batch_rows(&mut transaction, COPY_DOCUMENTS, rows.documents)
+            .await
+            .map_err(|error| {
+                let conflict = error
+                    .as_database_error()
+                    .filter(|error| error.is_unique_violation())
+                    .and_then(|error| {
+                        let detail = error
+                            .try_downcast_ref::<PgDatabaseError>()
+                            .and_then(PgDatabaseError::detail)
+                            .unwrap_or_default();
+                        conflicting_entry(detail, entries, &rows.summaries)
+                    });
+                match conflict {
+                    Some(id) => DocumentBatchError::IdTaken(id),
+                    None => batch_storage("Failed to create the batch documents", error),
+                }
+            })?;
+        copy_batch_rows(&mut transaction, COPY_DOCUMENT_UPDATES, rows.updates)
+            .await
+            .map_err(|error| batch_storage("Failed to record the batch document events", error))?;
+        copy_batch_rows(&mut transaction, COPY_USER_DOCUMENT_ACTIVITY, rows.activity)
+            .await
+            .map_err(|error| batch_storage("Failed to update member activity summaries", error))?;
+        copy_batch_rows(&mut transaction, COPY_ACCESS_RELATIONS, rows.relations)
+            .await
+            .map_err(|error| batch_storage("Failed to set the batch access relations", error))?;
+
         transaction
             .commit()
             .await
             .map_err(|error| batch_storage("Failed to commit the document batch", error))?;
-        Ok(summaries)
+        Ok(rows.summaries)
     }
 }
 
@@ -1775,4 +2012,257 @@ where
         .into_iter()
         .map(|row| (row.get("id"), row.get("update_data")))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    use super::*;
+    use crate::adapters::postgres_copy::decode;
+
+    fn entry(relations: &[(&SubjectId, &str)]) -> DocumentBatchEntry {
+        DocumentBatchEntry {
+            id: DocumentId::new(),
+            source: None,
+            properties: json!({}),
+            update: None,
+            relations: relations
+                .iter()
+                .map(|(subject, relation)| ((*subject).clone(), relation.to_string()))
+                .collect(),
+        }
+    }
+
+    /// One encoded field, as `decode` returns it.
+    fn field(
+        write: impl FnOnce(&mut BinaryCopy) -> Result<&mut BinaryCopy, String>,
+    ) -> Option<Vec<u8>> {
+        let mut copy = BinaryCopy::new(1);
+        write(copy.row().unwrap()).unwrap();
+        decode(&copy.finish().unwrap()).remove(0).remove(0)
+    }
+
+    // FR-SYNC-014, FR-SYNC-016
+    #[test]
+    fn batch_rows_carry_final_values_and_merge_rows_that_share_a_key() {
+        let author = UserId::new();
+        let actor = UserId::new();
+        let author_subject = SubjectId::user(author);
+        let actor_subject = SubjectId::user(actor);
+        let created_at = Utc.with_ymd_and_hms(2026, 11, 30, 9, 0, 0).unwrap();
+        let edited_at = created_at + chrono::Duration::microseconds(7);
+
+        let entries = [
+            // Created empty.
+            entry(&[(&actor_subject, "owner")]),
+            // A copy of the author's document, edited by the actor.
+            entry(&[(&author_subject, "owner"), (&actor_subject, "viewer")]),
+            // A copy of the actor's own document, edited by the actor, with
+            // a subject named twice.
+            entry(&[
+                (&actor_subject, "viewer"),
+                (&SubjectId::public(), "viewer"),
+                (&actor_subject, "owner"),
+            ]),
+        ];
+        let planned = vec![
+            PlannedDocument {
+                state: vec![0, 0],
+                properties: json!({ "content_type": "page" }),
+                author_id: None,
+                events: Vec::new(),
+                updated: false,
+            },
+            PlannedDocument {
+                state: vec![1, 0, 92, 10],
+                properties: json!({ "title": "a \"b\"\n" }),
+                author_id: Some(author),
+                events: vec![(author, vec![1]), (actor, vec![2])],
+                updated: true,
+            },
+            PlannedDocument {
+                state: vec![3],
+                properties: json!({}),
+                author_id: Some(actor),
+                events: vec![(actor, vec![3]), (actor, vec![4])],
+                updated: true,
+            },
+        ];
+        let ids = entries
+            .iter()
+            .map(|entry| entry.id.as_uuid())
+            .collect::<Vec<_>>();
+
+        let rows = batch_rows(&entries, planned, &[11, 12, 15, 16], created_at, edited_at).unwrap();
+
+        let uuid = |value: Uuid| field(|copy| copy.uuid(value));
+        let int8 = |value: i64| field(|copy| copy.int8(value));
+        let bytea = |value: &[u8]| field(|copy| copy.bytea(value));
+        let text = |value: &str| field(|copy| copy.text(value));
+        let jsonb = |value: Value| field(|copy| copy.jsonb(&value));
+        let created = field(|copy| copy.timestamptz(created_at));
+        let edited = field(|copy| copy.timestamptz(edited_at));
+        let current = field(|copy| copy.bool(true));
+
+        // id, snapshot, snapshot_event_id, state_current, properties,
+        // created_at, updated_at, author_id
+        assert_eq!(
+            decode(&rows.documents.finish().unwrap()),
+            vec![
+                vec![
+                    uuid(ids[0]),
+                    bytea(&[0, 0]),
+                    int8(0),
+                    current.clone(),
+                    jsonb(json!({ "content_type": "page" })),
+                    created.clone(),
+                    created.clone(),
+                    None,
+                ],
+                vec![
+                    uuid(ids[1]),
+                    bytea(&[1, 0, 92, 10]),
+                    int8(12),
+                    current.clone(),
+                    jsonb(json!({ "title": "a \"b\"\n" })),
+                    created.clone(),
+                    edited.clone(),
+                    uuid(author.as_uuid()),
+                ],
+                vec![
+                    uuid(ids[2]),
+                    bytea(&[3]),
+                    int8(16),
+                    current.clone(),
+                    jsonb(json!({})),
+                    created.clone(),
+                    edited.clone(),
+                    uuid(actor.as_uuid()),
+                ],
+            ]
+        );
+        // id, document_id, actor_id, update_data, created_at
+        assert_eq!(
+            decode(&rows.updates.finish().unwrap()),
+            [
+                (11, ids[1], author, 1),
+                (12, ids[1], actor, 2),
+                (15, ids[2], actor, 3),
+                (16, ids[2], actor, 4),
+            ]
+            .map(|(event_id, document, event_actor, update)| vec![
+                int8(event_id),
+                uuid(document),
+                uuid(event_actor.as_uuid()),
+                bytea(&[update]),
+                created.clone(),
+            ])
+        );
+        // actor_id, document_id, last_event_id, last_activity_at,
+        // activity_count: the actor's two events on the last document are
+        // one summary.
+        assert_eq!(
+            decode(&rows.activity.finish().unwrap()),
+            [
+                (author, ids[1], 11, 1),
+                (actor, ids[1], 12, 1),
+                (actor, ids[2], 16, 2),
+            ]
+            .map(|(member, document, last_event_id, count)| vec![
+                uuid(member.as_uuid()),
+                uuid(document),
+                int8(last_event_id),
+                created.clone(),
+                int8(count),
+            ])
+        );
+        // subject_id, object_type, object_id, relation, created_at: the
+        // subject named twice keeps the later relation.
+        assert_eq!(
+            decode(&rows.relations.finish().unwrap()),
+            [
+                (actor_subject.as_str(), ids[0], "owner"),
+                (author_subject.as_str(), ids[1], "owner"),
+                (actor_subject.as_str(), ids[1], "viewer"),
+                (actor_subject.as_str(), ids[2], "owner"),
+                ("*", ids[2], "viewer"),
+            ]
+            .map(|(subject, document, relation)| vec![
+                text(subject),
+                text("document"),
+                text(&document.to_string()),
+                text(relation),
+                created.clone(),
+            ])
+        );
+
+        assert_eq!(
+            rows.summaries
+                .iter()
+                .map(|summary| (summary.id.as_uuid(), summary.created_at, summary.updated_at))
+                .collect::<Vec<_>>(),
+            vec![
+                (ids[0], created_at, created_at),
+                (ids[1], created_at, edited_at),
+                (ids[2], created_at, edited_at),
+            ]
+        );
+        assert_eq!(
+            rows.summaries[1].properties,
+            json!({ "title": "a \"b\"\n" })
+        );
+    }
+
+    #[test]
+    fn batch_rows_need_an_id_for_every_event() {
+        let actor = UserId::new();
+        let planned = vec![PlannedDocument {
+            state: Vec::new(),
+            properties: json!({}),
+            author_id: Some(actor),
+            events: vec![(actor, vec![1]), (actor, vec![2])],
+            updated: true,
+        }];
+        let now = Utc::now();
+        assert!(batch_rows(&[entry(&[])], planned, &[1], now, now).is_err());
+    }
+
+    // FR-SYNC-015
+    #[test]
+    fn unique_violation_names_the_conflicting_entry() {
+        let entries = [entry(&[]), entry(&[]), entry(&[])];
+        let summary = |index: usize, content_type: &str| DocumentSummary {
+            id: entries[index].id,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            deleted_at: None,
+            deleted_by: None,
+            properties: json!({ "content_type": content_type }),
+        };
+        let pages = [summary(0, "page"), summary(1, "page"), summary(2, "page")];
+        assert_eq!(
+            conflicting_entry(
+                &format!("Key (id)=({}) already exists.", entries[1].id),
+                &entries,
+                &pages
+            ),
+            Some(entries[1].id)
+        );
+        let indexes = [
+            summary(0, "page"),
+            summary(1, "workspace-index"),
+            summary(2, "workspace-index"),
+        ];
+        assert_eq!(
+            conflicting_entry(
+                "Key ((properties ->> 'content_type'::text))=(workspace-index) already exists.",
+                &entries,
+                &indexes
+            ),
+            Some(entries[2].id)
+        );
+        assert_eq!(conflicting_entry("", &entries, &pages), Some(entries[0].id));
+    }
 }

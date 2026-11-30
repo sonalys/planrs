@@ -40,6 +40,7 @@ export const STRUCTURAL_PROPERTY_KEYS = new Set([
 export const INTERNAL_PROPERTY_KEYS = new Set([
   ...STRUCTURAL_PROPERTY_KEYS,
   'checklist_created',
+  'checklist_list_created',
   'table_created',
 ])
 
@@ -49,6 +50,7 @@ const PROPERTY_LABELS: Record<string, string> = {
   folder: 'Folder',
   parent: 'Parent',
   checklist_created: 'Checklist created',
+  checklist_list_created: 'Checklist list created',
   table_created: 'Table created',
   done: 'Done',
 }

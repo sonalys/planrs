@@ -100,7 +100,7 @@ owning spec has the exact requirement IDs.
 | --- | --- | --- |
 | `src/controller/router.rs` | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006, DR-0008 |
 | `src/controller/onboarding.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`); demo seed (`FR-SEED`) in [`seed.spec.md`](../../src/seed.spec.md) | DR-0002, DR-0003 |
-| `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/repository.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `NFR-RELIABILITY`) | DR-0002, DR-0006 |
+| `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/postgres_copy.rs`, `src/adapters/repository.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-SYNC`, `NFR-RELIABILITY`) | DR-0002, DR-0006, DR-0022 |
 | `src/crdt.rs`, `src/workspace_core.rs` | product (`FR-DOC`, `FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0002 |
 | `crates/authz/` | product (`FR-ACCESS`) | DR-0003 |
 | `crates/planrs-auth/` | product (`FR-ACCESS`, `FR-AUTH`) | DR-0003 |

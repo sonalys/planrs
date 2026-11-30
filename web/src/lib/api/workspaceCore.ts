@@ -3,6 +3,7 @@ import {
   readOfflineDocumentIds,
   readWorkspaceCoreSnapshot,
   writeWorkspaceCoreSnapshot,
+  unsyncedDocumentIds,
 } from './offline'
 import {
   accessObjectId,
@@ -118,7 +119,13 @@ export async function seedWorkspaceCore(
   relations: AccessRelation[],
   force = false,
 ): Promise<void> {
-  const storedOfflineSet = readOfflineDocumentIds()
+  const configuredOfflineSet = readOfflineDocumentIds()
+  // Documents made on this device and not yet synced exist nowhere else, so
+  // they are always part of the set (DR-0022).
+  const storedOfflineSet =
+    configuredOfflineSet === null
+      ? null
+      : [...new Set([...configuredOfflineSet, ...unsyncedDocumentIds()])]
   // The core treats an empty set as "no filter", so a configured empty set
   // needs an id that cannot belong to a real page.
   const offlineSet =

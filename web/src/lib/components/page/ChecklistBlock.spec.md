@@ -196,6 +196,9 @@ remain references.
   on the moved entry, and to undo and redo that reorder.
 - **FR-CHECK-043** Pasting checklist entries shall copy all whole entries with
   one request to the server, whatever their number.
+- **FR-CHECK-045** Unlinking a checklist view shall copy the list and all of
+  its entries with one all-or-nothing request, and the copy shall then be a
+  checklist of the page.
 - **FR-CHECK-044** When this session changes the list of a checklist that is
   stored in its own document, the system shall show that list at once and
   shall not replace it with an older list read back from the server.
@@ -350,6 +353,10 @@ remain references.
 - `FR-CHECK-043` — `workspaceSocket.test.ts` asserts one request carrying one
   aliased clone per source; the live app pastes four whole entries with one
   `CreateDocument` (the list) and one `CloneDocuments` mutation.
+- `FR-CHECK-045` — verified in the running app on the "All features" page:
+  unlinking the checklist view sends one `ApplyDocumentBatch`, the block reads
+  as a checklist with no unlink control, and it is the same after a reload
+  (`unlinkChecklistBlock` in `App.svelte`).
 - `FR-CHECK-044` — verified in the running app: six of six pastes followed by
   a keyboard reorder kept every row rendered; before, a read that ran ahead of
   the save emptied the block (`blockChecklistRevisions` and

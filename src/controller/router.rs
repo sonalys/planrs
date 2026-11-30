@@ -1610,18 +1610,30 @@ async fn validate_document_placement(
     principal: &AccessPrincipal,
     properties: &Value,
 ) -> Result<(), ServiceError> {
-    validate_document_placement_among(state, principal, properties, &HashMap::new()).await
+    validate_document_placement_among(state, principal, properties, &HashMap::new(), false).await
 }
 
-/// `validate_document_placement` for a document that is created together with
-/// others. `pending` maps each document created earlier in the same request to
-/// whether the principal will be able to write it; such a document is a valid
-/// parent although it is not stored yet.
+/// What a document made earlier in the same request is as a parent for a
+/// later one. It is not stored yet, so its access is derived from how it is
+/// made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingParent {
+    /// The principal will be able to write it, so anything may go under it.
+    Writable,
+    /// A copy of a document the principal can only read.
+    ReadOnlyCopy,
+}
+
+/// `validate_document_placement` for a document that is made together with
+/// others. `pending` holds the documents made earlier in the same request,
+/// which are valid parents although they are not stored yet; `cloning` says
+/// whether the document being placed is itself a copy.
 async fn validate_document_placement_among(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: &Value,
-    pending: &HashMap<DocumentId, bool>,
+    pending: &HashMap<DocumentId, PendingParent>,
+    cloning: bool,
 ) -> Result<(), ServiceError> {
     let object = properties
         .as_object()
@@ -1658,11 +1670,17 @@ async fn validate_document_placement_among(
         // parent is the creation grant for that path.
         let parent_id = DocumentId::parse(parent)
             .map_err(|_| ServiceError::BadRequest("Invalid parent".to_string()))?;
-        if let Some(writable) = pending.get(&parent_id) {
-            return if *writable {
-                Ok(())
-            } else {
-                Err(ServiceError::Forbidden)
+        if let Some(parent) = pending.get(&parent_id) {
+            return match parent {
+                PendingParent::Writable => Ok(()),
+                // A page is copied together with the documents that are part
+                // of it, also by someone who can only read it (DR-0016):
+                // each copy mirrors its own source's grants, so placing one
+                // copy under another gives the principal nothing they did
+                // not have. A new document under the copy would be theirs,
+                // inside a page they cannot write, so that stays refused.
+                PendingParent::ReadOnlyCopy if cloning => Ok(()),
+                PendingParent::ReadOnlyCopy => Err(ServiceError::Forbidden),
             };
         }
         match document_access_by_id(state, principal, parent_id).await {
@@ -1974,7 +1992,9 @@ async fn replayed_document_batch(
 /// its content, and its access relations are stored, or none are. Operations
 /// apply in order, and a later one may name an earlier one as its parent or
 /// clone source. Each operation has the effect of `createDocument` or
-/// `cloneDocument`, optionally followed by one content update from the caller.
+/// `cloneDocument`, optionally followed by one content update from the caller,
+/// with one addition: a clone may be placed under an earlier clone the caller
+/// cannot write, so a read-only page can be copied with its parts.
 #[tracing::instrument(
     name = "workspace.apply_document_batch",
     skip_all,
@@ -2014,17 +2034,23 @@ async fn apply_document_batch_service(
     }
 
     // Authorize the whole batch before anything is written. For each earlier
-    // operation, keep whether the caller will be able to write its document
-    // and which direct relations it will carry, so later operations can use
-    // it as a parent or as a clone source.
-    let mut writable = HashMap::new();
+    // operation, keep what it is as a parent and which direct relations it
+    // will carry, so later operations can use it as a parent or as a clone
+    // source.
+    let mut pending = HashMap::new();
     let mut relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
     let mut admin_subjects = None;
     let mut entries = Vec::with_capacity(operations.len());
     for operation in operations {
-        validate_document_placement_among(state, principal, &operation.properties, &writable)
-            .await?;
-        let (can_write, direct) = match operation.source_id {
+        validate_document_placement_among(
+            state,
+            principal,
+            &operation.properties,
+            &pending,
+            operation.source_id.is_some(),
+        )
+        .await?;
+        let (parent, direct) = match operation.source_id {
             None => {
                 // The caller owns what they create.
                 let mut direct = vec![(principal.subject_id.clone(), "owner".to_string())];
@@ -2042,12 +2068,12 @@ async fn apply_document_batch_service(
                         direct.push((subject.clone(), "editor".to_string()));
                     }
                 }
-                (true, direct)
+                (PendingParent::Writable, direct)
             }
             // A clone mirrors its source's direct grants, so it is writable
             // exactly when the source is.
-            Some(source_id) => match (writable.get(&source_id), relations.get(&source_id)) {
-                (Some(can_write), Some(direct)) => (*can_write, direct.clone()),
+            Some(source_id) => match (pending.get(&source_id), relations.get(&source_id)) {
+                (Some(parent), Some(direct)) => (*parent, direct.clone()),
                 _ => {
                     let source = state
                         .dependencies
@@ -2071,16 +2097,26 @@ async fn apply_document_batch_service(
                         .into_iter()
                         .map(|relation| (relation.subject_id, relation.relation))
                         .collect();
-                    (access.can_write(), direct)
+                    let parent = if access.can_write() {
+                        PendingParent::Writable
+                    } else {
+                        PendingParent::ReadOnlyCopy
+                    };
+                    (parent, direct)
                 }
             },
         };
-        writable.insert(operation.id, can_write);
+        pending.insert(operation.id, parent);
         relations.insert(operation.id, direct.clone());
         entries.push(ports::repository::DocumentBatchEntry {
             id: operation.id,
             source: operation.source_id,
             properties: operation.properties,
+            // Applied whether or not the caller can write the copy: a copy
+            // refers to the copies of its parts only once its references are
+            // rewritten. Placing the document already took create access,
+            // the update is recorded as the caller's edit, and ownership and
+            // grants still come from the source.
             update: operation.update,
             relations: direct,
         });
@@ -7459,6 +7495,388 @@ mod tests {
                     .dependencies
                     .access_repository
                     .list_subject_relations(&SubjectId::user(caller_id))
+                    .await
+                    .unwrap()
+                    .len(),
+                relations_before
+            );
+        }
+    }
+
+    /// The update a client sends after setting one property on a copy of
+    /// the stored document `id`.
+    async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value) -> Vec<u8> {
+        let mut document = state
+            .dependencies
+            .document_repository
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document;
+        let before = document.state_vector();
+        document.set_property(name, value).unwrap();
+        document.encode_state_since(&before)
+    }
+
+    /// A page by `author` and the documents that are part of it: a checklist
+    /// with two entries, and a table row.
+    struct PageWithParts {
+        page: DocumentId,
+        list: DocumentId,
+        entries: [DocumentId; 2],
+        row: DocumentId,
+    }
+
+    impl PageWithParts {
+        fn ids(&self) -> [DocumentId; 5] {
+            [
+                self.page,
+                self.list,
+                self.entries[0],
+                self.entries[1],
+                self.row,
+            ]
+        }
+    }
+
+    /// `reader` can read the page and each of its parts, write none of them,
+    /// and create documents in the resources folder.
+    async fn read_only_page_fixture(
+        state: &AppState,
+        author_id: UserId,
+        reader_id: UserId,
+    ) -> PageWithParts {
+        grant_admin_relations(state).await;
+        let author = member_principal(author_id);
+        let access = &state.dependencies.access_repository;
+        access
+            .set_relation(
+                &SubjectId::user(author_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(reader_id),
+                "folder",
+                RESOURCES_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (content_type, parent, title) in [
+            ("page", None, "Page"),
+            ("checklist", Some(0), "Groceries"),
+            ("checklist-item", Some(1), "Milk"),
+            ("checklist-item", Some(1), "Bread"),
+            ("table-row", Some(0), "Row"),
+        ] {
+            let placement: (&str, String) = match parent {
+                Some(parent) => ("parent", DocumentId::to_string(&ids[parent])),
+                None => ("folder", PROJECTS_FOLDER.to_string()),
+            };
+            let document = create_document_service(
+                state,
+                &author,
+                json!({ "content_type": content_type, placement.0: placement.1 }),
+            )
+            .await
+            .unwrap();
+            state
+                .dependencies
+                .document_repository
+                .append_update(document.id, author_id, &titled_update(title))
+                .await
+                .unwrap()
+                .unwrap();
+            access
+                .set_relation(
+                    &SubjectId::user(reader_id),
+                    "document",
+                    &document.id.to_string(),
+                    "viewer",
+                )
+                .await
+                .unwrap();
+            ids.push(document.id);
+        }
+        let reader = member_principal(reader_id);
+        for id in &ids {
+            let access = document_access_by_id(state, &reader, *id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(access.can_read() && !access.can_write());
+        }
+        PageWithParts {
+            page: ids[0],
+            list: ids[1],
+            entries: [ids[2], ids[3]],
+            row: ids[4],
+        }
+    }
+
+    // FR-SYNC-030, FR-SYNC-032
+    #[tokio::test]
+    async fn document_batch_deep_copies_a_read_only_page() {
+        let state = test_state();
+        let author_id = UserId::new();
+        let reader_id = UserId::new();
+        let reader = member_principal(reader_id);
+        let source = read_only_page_fixture(&state, author_id, reader_id).await;
+        let copy = PageWithParts {
+            page: DocumentId::new(),
+            list: DocumentId::new(),
+            entries: [DocumentId::new(), DocumentId::new()],
+            row: DocumentId::new(),
+        };
+
+        // The copies refer to each other, not to the parts of the original:
+        // the page and the list are rewritten by the reader as they are made.
+        let page_parts = json!([copy.list.to_string(), copy.row.to_string()]);
+        let list_entries = json!([copy.entries[0].to_string(), copy.entries[1].to_string()]);
+        let mut page = batch_clone(
+            copy.page,
+            source.page,
+            json!({ "folder": RESOURCES_FOLDER }),
+        );
+        page.update = Some(edit_update(&state, source.page, "parts", page_parts.clone()).await);
+        let mut list = batch_clone(
+            copy.list,
+            source.list,
+            json!({ "parent": copy.page.to_string() }),
+        );
+        list.update = Some(edit_update(&state, source.list, "entries", list_entries.clone()).await);
+        let documents = apply_document_batch_service(
+            &state,
+            &reader,
+            vec![
+                page,
+                list,
+                batch_clone(
+                    copy.entries[0],
+                    source.entries[0],
+                    json!({ "parent": copy.list.to_string() }),
+                ),
+                batch_clone(
+                    copy.entries[1],
+                    source.entries[1],
+                    json!({ "parent": copy.list.to_string() }),
+                ),
+                batch_clone(
+                    copy.row,
+                    source.row,
+                    json!({ "parent": copy.page.to_string() }),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            documents
+                .iter()
+                .map(|document| document.id)
+                .collect::<Vec<_>>(),
+            copy.ids()
+        );
+        assert_eq!(documents[0].properties["folder"], json!(RESOURCES_FOLDER));
+        assert!(documents[0].properties.get("parent").is_none());
+        for (document, parent) in documents[1..]
+            .iter()
+            .zip([copy.page, copy.list, copy.list, copy.page])
+        {
+            assert_eq!(document.properties["parent"], json!(parent.to_string()));
+        }
+
+        let repository = &state.dependencies.document_repository;
+        for (copy_id, source_id) in copy.ids().into_iter().zip(source.ids()) {
+            // Every copy mirrors its own source's direct grants, so the
+            // reader owns none of them and can write none of them.
+            let pairs = |relations: Vec<crate::auth::AccessRelation>| {
+                let mut pairs = relations
+                    .into_iter()
+                    .map(|relation| (relation.subject_id.to_string(), relation.relation))
+                    .collect::<Vec<_>>();
+                pairs.sort();
+                pairs
+            };
+            let mirrored = pairs(document_relations(&state, copy_id).await);
+            assert_eq!(mirrored, pairs(document_relations(&state, source_id).await));
+            let mut expected = vec![
+                (author_id.to_string(), "owner".to_string()),
+                (reader_id.to_string(), "viewer".to_string()),
+            ];
+            expected.sort();
+            assert_eq!(mirrored, expected);
+            let access = document_access_by_id(&state, &reader, copy_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(access.can_read() && !access.can_write(), "{copy_id}");
+
+            // Created by the source's author, as any clone is.
+            let activity = repository
+                .get_document_activity(copy_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(activity.author_id, Some(author_id));
+        }
+
+        // The updates are stored although the reader cannot write the
+        // copies, as the reader's edits on top of the author's content.
+        for (copy_id, title, name, value) in [
+            (copy.page, "Page", "parts", &page_parts),
+            (copy.list, "Groceries", "entries", &list_entries),
+        ] {
+            let stored = repository
+                .load_document(copy_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .document
+                .get_properties()
+                .unwrap();
+            assert_eq!(stored.get("title"), Some(&json!(title)));
+            assert_eq!(stored.get(name), Some(value));
+            let events = repository
+                .list_updates(copy_id, None, 10)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .rev()
+                    .map(|event| event.actor_id)
+                    .collect::<Vec<_>>(),
+                vec![author_id, reader_id]
+            );
+        }
+        assert_eq!(documents[0].properties["parts"], page_parts);
+        assert_eq!(
+            stored_title(&state, copy.entries[1]).await,
+            Some(json!("Bread"))
+        );
+
+        // The original is as it was.
+        let original = repository
+            .load_document(source.page)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .get_properties()
+            .unwrap();
+        assert_eq!(original.get("title"), Some(&json!("Page")));
+        assert!(original.get("parts").is_none());
+        assert_eq!(
+            repository
+                .list_updates(source.page, None, 10)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    // FR-SYNC-015, FR-SYNC-031
+    #[tokio::test]
+    async fn document_batch_refuses_a_creation_under_a_read_only_copy() {
+        let state = test_state();
+        let author_id = UserId::new();
+        let reader_id = UserId::new();
+        let reader = member_principal(reader_id);
+        let source = read_only_page_fixture(&state, author_id, reader_id).await;
+        // A document the reader cannot read at all.
+        let hidden = create_document_service(
+            &state,
+            &member_principal(author_id),
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Hidden" }),
+        )
+        .await
+        .unwrap();
+        let documents_before = stored_document_count(&state).await;
+        let relations_before = state
+            .dependencies
+            .access_repository
+            .list_subject_relations(&SubjectId::user(reader_id))
+            .await
+            .unwrap()
+            .len();
+
+        let page_copy = DocumentId::new();
+        let list_copy = DocumentId::new();
+        let last = DocumentId::new();
+        let item = |parent: DocumentId| json!({ "content_type": "checklist-item", "parent": parent.to_string() });
+        let refused = [
+            // A new document would be the reader's own, inside a page the
+            // reader cannot write.
+            (batch_create(last, item(page_copy)), "Forbidden"),
+            (batch_create(last, item(list_copy)), "Forbidden"),
+            // Only what the reader can read is copied.
+            (
+                batch_clone(last, hidden.id, json!({ "parent": page_copy.to_string() })),
+                "Not found",
+            ),
+            // The stored original is still not a place for the reader's
+            // copies.
+            (
+                batch_clone(
+                    last,
+                    source.entries[0],
+                    json!({ "parent": source.list.to_string() }),
+                ),
+                "Forbidden",
+            ),
+        ];
+        for (last_operation, expected) in refused {
+            let error = apply_document_batch_service(
+                &state,
+                &reader,
+                vec![
+                    batch_clone(
+                        page_copy,
+                        source.page,
+                        json!({ "folder": RESOURCES_FOLDER }),
+                    ),
+                    batch_clone(
+                        list_copy,
+                        source.list,
+                        json!({ "parent": page_copy.to_string() }),
+                    ),
+                    last_operation,
+                ],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.message(), expected);
+
+            for id in [page_copy, list_copy, last] {
+                assert!(
+                    state
+                        .dependencies
+                        .document_repository
+                        .get_document_summary(id)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "document {id} was stored by a refused batch"
+                );
+                assert!(document_relations(&state, id).await.is_empty());
+            }
+            assert_eq!(stored_document_count(&state).await, documents_before);
+            assert_eq!(
+                state
+                    .dependencies
+                    .access_repository
+                    .list_subject_relations(&SubjectId::user(reader_id))
                     .await
                     .unwrap()
                     .len(),

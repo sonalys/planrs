@@ -91,8 +91,13 @@ impl WorkspaceCore {
             .collect::<Vec<_>>();
         self.graphql.replace_documents(document_inputs)?;
 
+        // The projection answers document and folder queries only. Other
+        // grants (a workspace admin's `system` relation) still feed the access
+        // model below; passing them here made the whole import fail, so an
+        // admin's offline workspace never loaded.
         let relation_inputs = relations
             .iter()
+            .filter(|relation| matches!(relation.object_type.as_str(), "document" | "folder"))
             .map(|relation| RelationInput {
                 subject_id: relation.subject_id.to_string(),
                 object_type: relation.object_type.clone(),
@@ -420,6 +425,39 @@ mod tests {
                 "folder": ROOT_FOLDER
             }),
         }
+    }
+
+    // FR-SYNC-003
+    #[test]
+    fn core_imports_a_workspace_whose_relations_include_a_system_grant() {
+        let mut core = WorkspaceCore::new();
+        let page = DocumentId::new();
+        let documents = vec![document(page, "page")];
+        let admin = SubjectId::user(UserId::new());
+        let relations = vec![
+            ApiAccessRelation {
+                subject_id: admin.clone(),
+                object_type: "system".to_string(),
+                object_id: "planrs".into(),
+                relation: "admin".to_string(),
+            },
+            ApiAccessRelation {
+                subject_id: admin,
+                object_type: "document".to_string(),
+                object_id: page.to_string().as_str().into(),
+                relation: "owner".to_string(),
+            },
+        ];
+
+        core.import_workspace(
+            &serde_json::to_string(&documents).unwrap(),
+            &serde_json::to_string(&relations).unwrap(),
+            "admin",
+            "[]",
+        )
+        .unwrap();
+
+        assert!(core.can_write(&page.to_string()));
     }
 
     #[test]

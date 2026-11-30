@@ -3,7 +3,6 @@ import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { isDocumentId, type DocumentId } from './ids'
 import type {
-  DocumentSummary,
   PageSectionEntry,
   ReferenceAnnotation,
 } from './types'
@@ -27,7 +26,12 @@ export interface DeepCloneInput {
   rootTitle?: string
   /** Current content of a document, or null when it cannot be read. */
   state: (id: DocumentId) => Promise<Uint8Array | null>
-  summary: (id: DocumentId) => DocumentSummary | null
+  /**
+   * The document a referenced list is placed under, when known. Only asked
+   * for checklist views, to recognise a list pasted into this page before
+   * lists were marked in their own content.
+   */
+  parentOf: (id: DocumentId) => Promise<string | null>
   newId: () => DocumentId
 }
 
@@ -65,39 +69,54 @@ export async function planDeepClone(
   copies.set(input.rootId, rootCopy)
   const children: DocumentBatchOperation[] = []
 
-  /** A document that exists only as part of `container`, not a page. */
-  const partOf = (id: string, container: DocumentId): id is DocumentId => {
-    if (!isDocumentId(id) || copies.has(id)) return false
-    const properties = input.summary(id)?.properties
-    if (!properties) return false
-    return (
-      properties.checklist_created === true ||
-      properties.table_created === true ||
-      properties.parent === container
-    )
-  }
   const copyOf = (id: string): string => copies.get(id) ?? id
-  const placement = (id: DocumentId): Record<string, unknown> => {
-    const parent = input.summary(id)?.properties.parent
-    const copy = typeof parent === 'string' ? copies.get(parent) : undefined
-    return copy ? { parent: copy } : {}
+  /**
+   * Clone the entries that exist only as parts of a list. What a document is
+   * is read from its own content, not from the page list: entries and rows
+   * are not listed there, and a page that is not open has none of them loaded.
+   */
+  const cloneParts = async (
+    refs: readonly string[],
+    container: DocumentId,
+  ): Promise<void> => {
+    for (const ref of refs) {
+      if (!isDocumentId(ref) || copies.has(ref)) continue
+      const state = await input.state(ref)
+      if (!state) continue
+      const part = new WasmCrdtDocument()
+      part.loadSnapshot(state)
+      const { properties } = parseSnapshot(part)
+      if (
+        properties.checklist_created !== true &&
+        properties.table_created !== true
+      ) {
+        // A page the list or table merely links to: stay shared.
+        continue
+      }
+      const id = input.newId()
+      copies.set(ref, id)
+      // A part sits under the copy of the document that holds it. Left where
+      // its source is, it would hang under the original.
+      children.push({
+        id,
+        sourceId: ref,
+        properties: { parent: copies.get(container) ?? rootCopy },
+      })
+    }
   }
-  const cloneEntries = (
+  const cloneEntries = async (
     annotations: ReferenceAnnotation[],
     container: DocumentId,
-  ): ReferenceAnnotation[] =>
-    annotations.map((annotation) => {
-      if (partOf(annotation.$ref, container)) {
-        const id = input.newId()
-        copies.set(annotation.$ref, id)
-        children.push({
-          id,
-          sourceId: annotation.$ref,
-          properties: placement(annotation.$ref),
-        })
-      }
-      return { ...annotation, $ref: copyOf(annotation.$ref) as DocumentId }
-    })
+  ): Promise<ReferenceAnnotation[]> => {
+    await cloneParts(
+      annotations.map((annotation) => annotation.$ref),
+      container,
+    )
+    return annotations.map((annotation) => ({
+      ...annotation,
+      $ref: copyOf(annotation.$ref) as DocumentId,
+    }))
+  }
 
   const updates: Uint8Array[] = []
   if (input.rootTitle !== undefined) {
@@ -105,7 +124,7 @@ export async function planDeepClone(
   }
   const ownList = annotationsOf(snapshot.sections.checklist)
   if (ownList.length > 0) {
-    const copied = cloneEntries(ownList, input.rootId)
+    const copied = await cloneEntries(ownList, input.rootId)
     if (copied.some((entry, index) => entry.$ref !== ownList[index]?.$ref)) {
       updates.push(root.setSection('checklist', JSON.stringify(copied)))
     }
@@ -115,11 +134,17 @@ export async function planDeepClone(
   for (const [index, block] of blocks.entries()) {
     if (block.type === 'view' && block.view?.section === 'checklist') {
       const listId = block.view.$ref
-      if (!partOf(listId, input.rootId)) continue
+      if (!isDocumentId(listId) || copies.has(listId)) continue
       const listState = await input.state(listId)
       if (!listState) continue
       const list = new WasmCrdtDocument()
       list.loadSnapshot(listState)
+      // A list pasted into this page is part of it; a view of another page's
+      // checklist is a link and stays one.
+      const owned =
+        parseSnapshot(list).properties.checklist_list_created === true ||
+        (await input.parentOf(listId)) === input.rootId
+      if (!owned) continue
       const listCopy = input.newId()
       copies.set(listId, listCopy)
       const operation: DocumentBatchOperation = {
@@ -130,7 +155,7 @@ export async function planDeepClone(
       // The list goes before its entries: it is their parent.
       children.push(operation)
       const entries = annotationsOf(parseSnapshot(list).sections.checklist)
-      const copied = cloneEntries(entries, listId)
+      const copied = await cloneEntries(entries, listId)
       const update = merged([
         list.setSection('checklist', JSON.stringify(copied)),
       ])
@@ -145,18 +170,11 @@ export async function planDeepClone(
     }
     if (block.type === 'table' && block.table) {
       const table = block.table
-      let changed = false
-      for (const row of table.rows) {
-        if (!partOf(row.$ref, input.rootId)) continue
-        const id = input.newId()
-        copies.set(row.$ref, id)
-        children.push({
-          id,
-          sourceId: row.$ref,
-          properties: placement(row.$ref),
-        })
-        changed = true
-      }
+      await cloneParts(
+        table.rows.map((row) => row.$ref),
+        input.rootId,
+      )
+      const changed = table.rows.some((row) => copies.has(row.$ref))
       if (!changed) continue
       const cells = Object.fromEntries(
         Object.entries(table.cells).map(([key, cell]) => {
