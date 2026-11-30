@@ -25,6 +25,7 @@
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
     onAddRow?: () => void
+    tableId?: string
   }
 
   let {
@@ -44,6 +45,7 @@
     onRowDragOver,
     onRowDrop,
     onAddRow,
+    tableId,
   }: Props = $props()
 
   const features = tableFeatures({})
@@ -67,6 +69,10 @@
 
 <TableBlock
   {table}
+  {tableId}
+  columnNames={Object.fromEntries(
+    config.columns.map((column) => [column.id, column.name]),
+  )}
   {pageCanWrite}
   {dragEnabled}
   {columnDrag}

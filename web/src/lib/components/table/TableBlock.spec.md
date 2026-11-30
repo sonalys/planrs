@@ -5,12 +5,17 @@ Status: implemented (2026-11-30)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: dragging and reordering rows in a local table block, focusing a cell
-and editing it inline, and preserving reference targets in table cells and
-linked table views.
+and editing it inline, the editor surface that gives a narrow cell room to be
+edited, column widths remembered on the device, and preserving reference
+targets in table cells and linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
-column handlers in `App.svelte`. `virtualSections.ts` mounts the
+column handlers in `App.svelte`. `cellEditorSurface.ts` sizes and places the
+open cell editor, and `cellEditSaves.svelte.ts` orders the saves made from it.
+`ColumnResizer.svelte`, `columnResize.svelte.ts`, and
+`columnWidths.ts` resize columns and remember their widths, for local tables
+and, through `ViewTableBlock.svelte`, for linked table views. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -33,6 +38,11 @@ rather than start a row drag.
 A page may contain more than one local table. Row keys are document ids, so the
 same row key can legitimately appear in more than one table; drag feedback
 therefore has to be scoped to the table where the drag started.
+
+Column widths are a preference of the device, not part of the page: they are
+kept in the browser's local storage per table block, by the product owner's
+decision, so one member's layout never changes what another member sees and a
+reader can arrange a table they cannot edit.
 
 ## Actors
 
@@ -127,6 +137,40 @@ therefore has to be scoped to the table where the drag started.
   column's current type, the system shall mark the cell and say why, and shall
   leave the stored value as it is until the writer replaces it.
 
+### Cell editor surface
+
+- **FR-TABLE-033** When a cell editor opens, the system shall show it as a
+  raised surface over the cell that is at least as large as the cell and at
+  least wide enough to edit the cell's value type, even when the column is
+  narrower, without changing the table's column widths or row heights.
+- **FR-TABLE-034** The cell editor surface shall grow to show all of its
+  content, including every item of a list and every entry of a dictionary,
+  shall stay inside the visible viewport, and shall scroll its own content
+  when that content is taller than the viewport allows.
+- **FR-TABLE-035** While a cell editor is open and the page or the table
+  scrolls, the system shall keep the editor surface on its cell for as long as
+  the cell is in view.
+- **FR-TABLE-039** When a writer turns the wheel over an open cell editor
+  surface that has nothing left to scroll in that direction, the system shall
+  scroll the page or the table as it would over the cell.
+- **FR-TABLE-036** When a writer presses a part of the cell editor surface
+  that is not a control, the system shall keep the editor open.
+- **FR-TABLE-037** When the editor of a list or dictionary cell opens, the
+  system shall place keyboard focus in the field that adds the next item or
+  entry of that value, so typing adds one and changes nothing already stored.
+
+- **FR-TABLE-040** When the content of a cell wraps onto more lines than the
+  row has room for, the system shall grow the row to show all of it, so no
+  cell's content overlaps the rows below.
+- **FR-TABLE-047** When a writer makes several edits in an open cell editor
+  faster than they can be stored, the system shall apply each edit to the
+  result of the one before it and store them in the order they were made, so
+  no edit is lost.
+- **FR-TABLE-038** When a table cell shows a dictionary value, the system
+  shall show each entry as its key followed by its value, wrapping at the
+  cell's width, so a narrow column never breaks a value into one character
+  per line.
+
 ### Rows and columns
 
 - **FR-TABLE-020** When a writer adds a column to a table that already has
@@ -156,6 +200,35 @@ therefore has to be scoped to the table where the drag started.
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
   inside the block.
+
+### Column widths
+
+- **FR-TABLE-041** When a reader or writer drags the right edge of a column
+  header, the system shall make that column as wide as the pointer drags it,
+  between 80 and 960 pixels, and shall leave the widths of the other columns
+  as they were.
+- **FR-TABLE-042** The system shall remember column widths on the device,
+  separately for each local table block and each linked table view, and shall
+  apply them when that block is shown again; it shall not store them in the
+  page or send them to other members or devices.
+- **FR-TABLE-043** When a reader or writer double-clicks the right edge of a
+  column header, or presses Alt, Shift, and Home on one of its cells or its
+  header, the system shall forget that column's width, so the column takes the
+  room the other columns leave.
+- **FR-TABLE-044** When a reader or writer presses Alt and Shift with the Left
+  or Right arrow on a cell or a column header, the system shall narrow or
+  widen that column by one step, remember the result, and announce the new
+  width to assistive technology; in a text field and in an open cell editor
+  the keys shall keep their own meaning.
+- **FR-TABLE-045** While a column edge is being dragged, the system shall not
+  start a column reorder, and shall end the drag when its column is removed.
+- **FR-TABLE-048** When a reader or writer presses a column edge without
+  dragging it, the system shall change no width and shall leave a table that
+  sizes its own columns doing so.
+- **FR-TABLE-046** When a column is narrower than what its cells hold, the
+  system shall wrap the content inside the column, and cut a list item that
+  is wider than the column short with an ellipsis, instead of widening the
+  column or letting the content cover the next one.
 
 ### Keyboard navigation
 
@@ -271,6 +344,71 @@ therefore has to be scoped to the table where the drag started.
   `ViewTableCell.browser.test.ts` covers the arrow keys of a view cell; the
   live app arrows through the demo page's table view and local table, which
   share rows, and each stays in its own block and leaves at its edge.
+- `FR-TABLE-033`, `FR-TABLE-034` — `cellEditorSurface.test.ts` covers the
+  surface geometry: the minimum width per value type, a narrow cell, a cell at
+  the right and bottom edges, and content taller than the viewport;
+  `cellEditorSurface.browser.test.ts` opens an editor on a 120px cell inside a
+  scrolling table in a 414px viewport and asserts the surface is wider than
+  the cell, shows every list item, stays inside the viewport, and leaves the
+  column width and row height unchanged; the live app edits a list cell and a
+  dictionary cell of a narrow column.
+- `FR-TABLE-035` — `cellEditorSurface.browser.test.ts` scrolls the table
+  sideways and asserts the surface follows its cell.
+- `FR-TABLE-039` — `cellEditorSurface.browser.test.ts` sends a wheel over the
+  surface inside a scrolling page and asserts the page scrolled, and that a
+  surface with content left to scroll keeps the wheel; the live app wheels
+  over an open text cell editor and the page moves.
+- `FR-TABLE-036` — verified in the running app: pressing the blank part of an
+  open list cell editor leaves the editor open with its draft.
+- `FR-TABLE-037` — `focusNavigation.browser.test.ts` mounts a list editor and
+  a dictionary editor holding a nested list and asserts focus starts in the
+  outer editor's next-item or new-key field; the live app opens a list cell
+  and a dictionary cell and types straight away.
+- `FR-TABLE-040` — `cellEditorSurface.browser.test.ts` shows a twelve-item
+  list in a 120px cell and asserts the row is as tall as the list and that a
+  short cell beside it still fills the row (`FR-TABLE-011`); run in Chromium
+  by the suite and in Firefox with the throwaway config described in
+  `docs/agents/frontend-browser-testing.md`, where the row used to stay one
+  line tall.
+- `FR-TABLE-047` — `cellEditSaves.test.ts` holds a save back and asserts the
+  editor is offered its own latest value, that three quick edits build on each
+  other with only the last stored, that a cell keeps its latest value while
+  another cell is edited and saved, and that a failed save does not stop the
+  next; the cell an edit is stored in is resolved when the edit is made
+  (`tableCellSaveTarget` in `App.svelte`), not when its save runs; the live app types
+  five list items into a cell without a pause and finds all five stored.
+- `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
+  120px cell and asserts each value stays on one line and the cell stays a few
+  lines tall; the live app shows the demo table's dictionary column.
+- `FR-TABLE-041` — `columnWidths.test.ts` covers the width limits and the
+  table layout for no, some, and all remembered widths;
+  `TableBlock.browser.test.ts` drags a column's edge wider and narrower and
+  asserts its width and that the other columns keep theirs, for a writer and
+  for a reader; the live app drags an edge with the mouse in Chromium and
+  Firefox.
+- `FR-TABLE-042` — `columnWidths.test.ts` covers the stored value per table,
+  pruning of removed columns, and stored values that are not widths;
+  `TableBlock.browser.test.ts` shows the same table again with its widths and
+  another table without them; `LinkedTableView.test.ts` applies a view's
+  remembered widths; `offline.test.ts` drops them with the workspace's other
+  caches; the live app reloads the page and finds the widths kept.
+- `FR-TABLE-043` — `columnWidths.test.ts` forgets a table with no widths left;
+  `TableBlock.browser.test.ts` double-clicks an edge, and presses
+  Alt+Shift+Home, and asserts the column's width is no longer stored.
+- `FR-TABLE-044` — `TableBlock.browser.test.ts` presses Alt+Shift+Right on a
+  header inside an editable page and asserts the wider column, the announced
+  width, that Alt+Right is left alone, and that a text field keeps the keys;
+  the live app presses the keys on a focused cell in Chromium and Firefox.
+- `FR-TABLE-045` — `TableBlock.browser.test.ts` starts a native drag on a
+  header while its edge is held and asserts it is cancelled, that the header
+  drags again once the edge is released, and that removing the column under a
+  held edge ends the drag.
+- `FR-TABLE-048` — `TableBlock.browser.test.ts` presses an edge and releases it
+  a pixel away and asserts nothing is stored and the table keeps sizing
+  itself.
+- `FR-TABLE-046` — verified in the running app: a column dragged narrower than
+  its header and its values wraps both, keeps each list item on one line, and
+  stays at the dragged width.
 - `FR-TABLE-028` — `tableCells.test.ts` covers which values count as empty.
 - `FR-TABLE-029` — `tableCells.test.ts` covers reading stored values as the
   column type and which cells follow the column; the live app changes a text

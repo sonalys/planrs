@@ -312,6 +312,11 @@
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
+  import {
+    cellEditorMinWidth,
+    floatCellEditor,
+  } from './lib/table/cellEditorSurface'
+  import { CellEditSaves } from './lib/table/cellEditSaves.svelte'
   import { avatarColor } from './lib/utils/avatar'
   import {
     applySelectAllScope,
@@ -1270,6 +1275,9 @@
   // refused text. While the field still holds that text the cell editor stays
   // open, so the reason stays in front of the writer.
   let tableCellInvalidDraft: { field: HTMLElement; raw: string } | null = null
+  // FR-TABLE-047: an open editor builds on its own latest value while the
+  // saves before it are still on their way to the row's page.
+  const tableCellSaves = new CellEditSaves()
   let tableCellPointerType: string | null = null
   let tableCellClipboardSnapshot: {
     text: string
@@ -6989,20 +6997,41 @@
     await clearTableCellValue(rowRef, column)
   }
 
+  /**
+   * The property a cell edit is stored in, or `null` when the cell cannot be
+   * written; the writer is told why. It is looked up when the edit is made:
+   * a save can wait behind another one, and by the time it runs a different
+   * table may be the active one.
+   */
+  function tableCellSaveTarget(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): TableCellConfig | null {
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) {
+      openTableCellSetup(rowRef, column)
+      return null
+    }
+    if (!tableCellCanWrite(rowRef, column)) {
+      showWarning('You do not have write access to that document.')
+      return null
+    }
+    return cell
+  }
+
   async function saveTableCell(
     rowRef: TableRowKey,
     column: TableColumnConfig,
     value: unknown,
   ): Promise<void> {
-    const cell = tableCellConfig(rowRef, column)
-    if (!cell) {
-      openTableCellSetup(rowRef, column)
-      return
-    }
-    if (!tableCellCanWrite(rowRef, column)) {
-      showWarning('You do not have write access to that document.')
-      return
-    }
+    const cell = tableCellSaveTarget(rowRef, column)
+    if (cell) await storeTableCell(cell, value)
+  }
+
+  async function storeTableCell(
+    cell: TableCellConfig,
+    value: unknown,
+  ): Promise<void> {
     const existing = tableDocValues[cell.$ref]?.[cell.path]
     const scalar = propertyEntry(value).value
     if (tableCellValueUnchanged(cell.path, existing, value, scalar)) return
@@ -14827,11 +14856,20 @@
         />
       {/if}
       {#if editing}
+        {@const pendingEdit = tableCellSaves.pending(cellSelectionKey)}
+        <!-- The surface is shown before its field is focused: a field in a
+             surface that is not displayed yet cannot take focus. It is
+             focusable itself so a press on its blank part keeps focus inside
+             the editor instead of closing it. -->
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
           class="table-cell-editor"
           role="group"
           aria-label="Edit cell value"
+          tabindex="-1"
+          use:floatCellEditor={cellEditorMinWidth(
+            propertyEntry(tableCellEditorValue(row.$ref, column)).type,
+          )}
           use:focusTableCellEditorOnMount
           onfocusout={(event) => {
             if (
@@ -14848,7 +14886,9 @@
             handleTableCellEditorKeydown(event, row.$ref, column)}
         >
           <PropertyValueEditor
-            value={tableCellEditorValue(row.$ref, column)}
+            value={pendingEdit
+              ? pendingEdit.value
+              : tableCellEditorValue(row.$ref, column)}
             documents={linkOptions}
             users={propertyUserOptions}
             readOnly={!tableCellCanWrite(row.$ref, column)}
@@ -14870,7 +14910,13 @@
               loadReferenceTarget(id as DocumentId)}
             onNavigate={(direction) =>
               focusAdjacentTableCell(row.$ref, column, direction)}
-            onchange={(next) => void saveTableCell(row.$ref, column, next)}
+            onchange={(next) => {
+              const target = tableCellSaveTarget(row.$ref, column)
+              if (!target) return
+              void tableCellSaves.save(cellSelectionKey, next, (value) =>
+                storeTableCell(target, value),
+              )
+            }}
           />
           {#if hasLinkAction}
             <button

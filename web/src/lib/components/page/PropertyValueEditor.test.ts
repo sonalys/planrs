@@ -486,7 +486,7 @@ describe('PropertyValueEditor lists and dictionaries', () => {
 
     const key = screen.getByRole('textbox', { name: 'New dictionary key' })
     await user.type(key, 'owner')
-    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('button', { name: 'Add entry' }))
 
     expect(onchange).toHaveBeenCalledOnce()
     expect(key).toHaveFocus()

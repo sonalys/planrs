@@ -1975,10 +1975,6 @@ button.folder-icon {
   padding-left: 3px;
 }
 
-.property-child-row .reference-value-picker {
-  flex: 1;
-}
-
 .property-display {
   display: inline-flex;
   align-items: center;
@@ -2031,6 +2027,25 @@ button.folder-icon {
   color: var(--muted);
 }
 
+/* A table column can be much narrower than a dictionary's keys. The grid above
+   would leave the value whatever the key column does not take, down to one
+   character per line, so in a cell each entry flows as text and wraps at the
+   cell's width instead (FR-TABLE-038). */
+.table-cell .property-display-dict {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.table-cell .property-display-dict > .property-display-key {
+  margin-right: 6px;
+}
+
+.table-cell .property-display-dict > :not(.property-display-key)::after {
+  content: "\A";
+  white-space: pre;
+}
+
 .property-boolean-field {
   display: inline-flex;
   align-items: center;
@@ -2040,7 +2055,6 @@ button.folder-icon {
 .page-properties input.property-boolean,
 .page-properties .property-editor-shell input.property-boolean,
 .property-value-editor input.property-boolean,
-.property-child-row input.property-boolean,
 .table-cell-editor input.property-boolean {
   flex: none;
   width: 16px;
@@ -2062,34 +2076,382 @@ tr.property-editing td {
   background: color-mix(in srgb, var(--bg) 55%, transparent);
 }
 
-.page-properties .property-children>td {
-  padding: 6px 7px 10px 18px;
-  background: color-mix(in srgb, var(--bg) 55%, transparent);
+/* List values are edited as a wrapping row of item fields, each as wide as
+   its text, with one more field for the next item (FR-PROP-035). The
+   selectors are deliberately specific: the page properties table and the
+   table cell editor both restyle every input they contain. */
+.list-editor,
+.dict-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
 }
 
-.property-children-head {
+.list-editor .list-editor-items {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 0;
+  cursor: text;
+}
+
+.list-editor.read-only .list-editor-items {
+  cursor: default;
+}
+
+.list-editor .list-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 0 3px 0 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+
+.list-editor.read-only .list-chip {
+  padding-right: 8px;
+}
+
+.list-editor .list-chip:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+.list-editor .list-chip.invalid {
+  outline: 2px solid var(--bad);
+  outline-offset: 0;
+}
+
+.list-editor .list-chip input.list-chip-input,
+.list-editor .list-chip input.list-chip-draft-input {
+  width: auto;
+  min-width: 2ch;
+  max-width: 100%;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  outline: none;
+}
+
+.list-editor .list-chip input.list-chip-input {
+  /* Where the browser cannot size a field to its content, the `size`
+     attribute keeps it close. */
+  field-sizing: content;
+}
+
+/* Items picked from a control keep that control's own shape. */
+.list-editor .list-chip.list-chip-control {
+  padding-left: 4px;
+  border-radius: 6px;
+}
+
+.list-editor .list-chip.list-chip-control .reference-value-picker,
+.list-editor .list-chip.list-chip-control .select-control {
+  width: auto;
+  min-width: 120px;
+}
+
+.list-editor .list-chip.list-chip-control select {
+  width: auto;
+  height: 20px;
+  min-height: 0;
+  padding: 0 22px 0 4px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+}
+
+.list-editor .list-chip .property-date-picker {
+  width: 18px;
+  height: 18px;
+}
+
+.list-editor .list-chip-draft {
+  flex: 1 1 96px;
+  padding: 0 2px;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.list-editor .list-chip-draft:focus-within {
+  outline: 0;
+}
+
+.list-editor .list-chip input.list-chip-draft-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 60px;
+}
+
+.list-editor .list-chip-remove,
+.dict-editor .dict-remove {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.dict-editor .dict-remove {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.list-editor .list-chip-remove:hover,
+.dict-editor .dict-remove:hover {
+  background: var(--hover);
+  color: var(--bad);
+  filter: none;
+}
+
+.list-chip-add {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.list-chip-add:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  filter: none;
+}
+
+.list-editor .list-editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
   color: var(--muted);
   font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  white-space: nowrap;
 }
 
-.property-children-head select {
+.list-editor .list-editor-meta .select-control {
+  flex: none;
+}
+
+.list-editor .list-editor-meta .select-control,
+.dict-editor .dict-type .select-control {
   width: auto;
-  min-width: 100px;
-  text-transform: none;
-  letter-spacing: 0;
 }
 
-.property-child-row {
+.list-editor .list-editor-meta select,
+.dict-editor .dict-type select {
+  /* As wide as the chosen type where the browser can size it so; otherwise
+     as wide as the longest type name. */
+  field-sizing: content;
+  width: auto;
+  height: 20px;
+  min-height: 0;
+  padding: 0 20px 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+}
+
+.list-editor .list-editor-meta .select-chevron,
+.dict-editor .dict-type .select-chevron {
+  right: 5px;
+}
+
+/* The surfaces these editors sit in remove the focus ring from every select
+   and checkbox they contain; these small controls need theirs back. */
+.list-editor .list-editor-meta select:focus-visible,
+.dict-editor .dict-type select:focus-visible,
+.list-editor .list-chip-control select:focus-visible,
+.list-editor input.property-boolean:focus-visible,
+.dict-editor input.property-boolean:focus-visible,
+.list-editor .list-chip-remove:focus-visible,
+.dict-editor .dict-remove:focus-visible,
+.list-chip-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.list-editor .error,
+.dict-editor > .error {
+  margin: 2px 0 0;
+  padding: 4px 8px;
+}
+
+/* A dictionary entry is one row: key and value type, then the value. The
+   value drops below the key when the row is too narrow for both
+   (FR-PROP-042), and a list or dictionary value always takes its own line. */
+.dict-editor .dict-entry {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 5px;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.dict-editor .dict-head {
+  display: flex;
+  flex: 1 1 170px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 300px;
+}
+
+.dict-editor .dict-entry input.dict-key {
+  flex: 1 1 60px;
+  width: auto;
+  /* Below this the key is unreadable; the type control wraps under it. */
+  min-width: 56px;
+  height: 22px;
+  min-height: 0;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--code);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.dict-editor .dict-entry input.dict-key:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.dict-editor .dict-entry input.dict-key[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.dict-editor .dict-type {
+  flex: none;
+}
+
+.dict-editor .dict-body {
+  display: flex;
+  flex: 3 1 170px;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dict-editor .dict-value {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dict-editor .dict-entry.compound > .dict-head {
+  max-width: none;
+}
+
+.dict-editor .dict-entry.compound > .dict-body {
+  flex-basis: 100%;
+  align-items: flex-start;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+
+.dict-editor .dict-value .property-value-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+}
+
+.dict-editor .dict-value .property-value-editor > input[type="text"],
+.dict-editor .dict-value .property-value-editor > input:not([type]),
+.dict-editor .dict-value .property-date-editor > input[type="text"] {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  min-height: 0;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+}
+
+.dict-editor .dict-value .property-value-editor > input:focus-visible,
+.dict-editor .dict-value .property-date-editor > input[type="text"]:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.dict-editor .dict-value .property-value-editor > input[aria-invalid="true"],
+.dict-editor .dict-value .property-date-editor > input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.dict-editor .dict-value .property-value-editor > .error {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  padding: 4px 8px;
+}
+
+.dict-editor .dict-entry.dict-draft input.dict-key {
+  flex: 0 1 164px;
+  background: transparent;
+  border-color: var(--border);
+  border-style: dashed;
+}
+
+/* A pointer that cannot hover never reveals a control, and a finger needs a
+   bigger target than a cursor does. */
+@media (hover: none),
+(pointer: coarse) {
+  .list-editor .list-chip {
+    min-height: 28px;
+  }
+
+  .list-editor .list-chip-remove {
+    width: 22px;
+    height: 22px;
+  }
+
+  .list-chip-add,
+  .dict-editor .dict-remove {
+    width: 28px;
+    height: 28px;
+  }
+
+  .dict-editor .dict-entry input.dict-key,
+  .dict-editor .dict-value .property-value-editor > input,
+  .dict-editor .dict-value .property-date-editor > input[type="text"] {
+    height: 28px;
+  }
 }
 
 .property-date-editor {
@@ -2148,20 +2510,6 @@ tr.property-editing td {
   width: 15px;
   height: 15px;
   pointer-events: none;
-}
-
-.property-child-row input,
-.property-child-row select {
-  flex: 1;
-}
-
-.property-child-row .property-key {
-  min-width: 110px;
-  color: var(--muted);
-}
-
-.new-dict-row {
-  margin-top: 8px;
 }
 
 .page-loading {
@@ -4414,6 +4762,116 @@ tr.property-editing td {
   min-width: 120px;
 }
 
+/* Once a column has a remembered width the table lays its columns out from
+   those widths alone, so content can no longer push a column wider than it
+   was dragged (FR-TABLE-041). Content that does not fit wraps instead. */
+.data-table.fixed-columns {
+  table-layout: fixed;
+}
+
+.data-table.fixed-columns th:not(.table-tools-head),
+.data-table.fixed-columns td:not(.table-tools-cell) {
+  min-width: 0;
+}
+
+.data-table.fixed-columns .table-cell,
+.data-table.fixed-columns .table-column-button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A chip is one value: in a column too narrow for it, it is cut short rather
+   than broken across lines letter by letter. */
+.data-table.fixed-columns .property-display-list {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.data-table.fixed-columns .property-display-chip {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The right edge of a column header resizes the column. */
+.table-column-resizer {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  bottom: 0;
+  z-index: 3;
+  width: 9px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.table-column-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.table-column-resizer:hover,
+.table-column-resizer:hover:not(:disabled) {
+  filter: none;
+}
+
+.table-column-resizer:hover::after,
+.table-column-resizer.active::after {
+  background: var(--accent);
+}
+
+/* The last column's edge stays inside the table, or it would add a strip the
+   wrapper scrolls to and hide half the handle. */
+.data-table thead th:last-child .table-column-resizer {
+  right: 0;
+}
+
+.data-table thead th:last-child .table-column-resizer::after {
+  right: 0;
+  left: auto;
+}
+
+/* Says what a keyboard resize did; it is read out, never shown. */
+.table-width-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.data-table-wrap.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* A finger needs a wider edge to catch than a cursor does. */
+@media (hover: none),
+(pointer: coarse) {
+  .table-column-resizer {
+    right: -10px;
+    width: 20px;
+  }
+
+  .table-column-resizer::after {
+    left: 9px;
+  }
+}
+
 .data-table th:first-child,
 .data-table td:first-child {
   border-left: 0;
@@ -4648,6 +5106,42 @@ tr.property-editing td {
   overflow: hidden;
 }
 
+/* The open editor is a surface laid over its cell. `floatCellEditor` sizes and
+   places it, so a narrow column does not decide how much room there is to
+   edit in (FR-TABLE-033, FR-TABLE-034). */
+.table-cell-editor.floating {
+  position: fixed;
+  inset: auto;
+  z-index: 30;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: 0 0 0 2px var(--accent), var(--shadow);
+  overflow: auto;
+}
+
+.table-cell-editor.floating:focus {
+  outline: none;
+}
+
+.table-cell-editor .list-editor,
+.table-cell-editor .dict-editor {
+  padding: 5px 8px;
+}
+
+.table-cell-editor .dict-editor .list-editor {
+  padding: 0;
+}
+
+.table-cell-editor .property-value-editor > .error {
+  flex-basis: 100%;
+  margin: 0 8px 6px;
+  padding: 4px 8px;
+}
+
 .table-cell-editor .property-value-editor {
   display: flex;
   flex: 1 1 auto;
@@ -4702,6 +5196,20 @@ tr.property-editing td {
      when a sibling cell is taller, so the blank area is still part of the
      clickable cell. Table layout stretches the cell to the row height. */
   height: 1px;
+}
+
+/* Firefox sizes a row from that 1px instead of from the wrapped content, so a
+   cell taller than one line would spill over the rows below it. There the
+   same fill comes from a percentage height resolved against a table that has
+   a height of its own; the table still grows to its content (FR-TABLE-040). */
+@supports (-moz-appearance: none) {
+  .data-table {
+    height: 1px;
+  }
+
+  .data-table tbody td {
+    height: 100%;
+  }
 }
 
 /* Zebra rows keep wide tables readable; drop placeholders and the header stay
@@ -4909,6 +5417,12 @@ tr.property-editing td {
 
 .table-cell.is-editing.has-link-action .table-cell-editor {
   padding-right: 28px;
+}
+
+/* The surface can be much taller than one row; the action stays on the first. */
+.table-cell-editor.floating .table-cell-link-action {
+  top: 5px;
+  transform: none;
 }
 
 .table-cell-link-action:hover {

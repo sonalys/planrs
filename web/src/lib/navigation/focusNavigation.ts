@@ -229,14 +229,26 @@ export function focusChecklistLabel(targetId: string): boolean {
   return true
 }
 
+const COMPOUND_EDITOR = '.list-editor, .dict-editor'
+
 /**
  * Action for a table cell editor: focuses its field as soon as the editor is
  * in the document, so focus never depends on guessing when it has rendered.
  */
 export function focusTableCellEditorOnMount(editor: HTMLElement): void {
-  const field = editor.querySelector<HTMLElement>(
-    'textarea, input:not([type="hidden"]), select',
-  )
+  // A list or dictionary editor names the field a writer starts in: the one
+  // that adds the next item or entry. A list nested in a dictionary names one
+  // too, so only the outermost editor's field counts. Any other editor starts
+  // in its first field.
+  const compound = editor.querySelector<HTMLElement>(COMPOUND_EDITOR)
+  const start = [
+    ...(compound?.querySelectorAll<HTMLElement>('[data-editor-start]') ?? []),
+  ].find((candidate) => candidate.closest(COMPOUND_EDITOR) === compound)
+  const field =
+    start ??
+    editor.querySelector<HTMLElement>(
+      'textarea, input:not([type="hidden"]), select',
+    )
   if (!field) return
   field.focus()
   // Only text-like fields have a caret; a checkbox or date input throws.

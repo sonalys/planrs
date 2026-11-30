@@ -11,9 +11,10 @@
     config: TableSectionConfig
     status?: 'idle' | 'loading' | 'ready' | 'error'
     error?: string
+    tableId?: string
   }
 
-  let { config, status = 'ready', error = '' }: Props = $props()
+  let { config, status = 'ready', error = '', tableId }: Props = $props()
   const features = tableFeatures({})
 </script>
 
@@ -37,6 +38,7 @@
 
 <LinkedTableView
   {config}
+  {tableId}
   {status}
   {error}
   headerSnippet={headerSnippet}

@@ -6,12 +6,14 @@ Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
 Scope: the typed property model used by page properties, table columns, and
 table cells, including how a boolean value is chosen, stored, displayed, and
-edited.
+edited, and how a list or a dictionary value is edited.
 
 Implemented by: `web/src/lib/models/properties.ts`,
 `web/src/lib/components/page/PageProperties.svelte`,
-`PropertyValueEditor.svelte`, `PropertyValueDisplay.svelte`,
-`ReferenceValuePicker.svelte`, `ReferencePicker.svelte`, the
+`PropertyValueEditor.svelte`, `ListValueEditor.svelte`,
+`DictValueEditor.svelte`, `web/src/lib/models/compoundValues.ts`,
+`PropertyValueDisplay.svelte`, `ReferenceValuePicker.svelte`,
+`ReferencePicker.svelte`, the
 `.page-properties` rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
@@ -141,6 +143,57 @@ cells, and lets a writer change the value in one gesture.
 - **FR-PROP-034** When a writer leaves an edited property value without
   changing its text, the system shall not write the property.
 
+### List and dictionary editing
+
+These requirements describe a proof of concept that replaces the stacked
+one-field-per-line editors; see the open questions.
+
+- **FR-PROP-035** A list whose items are text, numbers, dates, URLs, or
+  coordinates shall be edited as a wrapping row of item fields, each sized to
+  its text, followed by one field for the next item.
+- **FR-PROP-036** When a writer presses Enter in the next-item field or
+  activates the add control with a draft in it, the system shall append the
+  draft as an item and keep focus in the emptied next-item field; a draft that
+  is not valid for the item type shall stay in the field, marked invalid, with
+  the reason shown.
+- **FR-PROP-037** When a writer pastes text of several lines into the
+  next-item field, the system shall append one item per non-blank line, and
+  shall append nothing and show the reason when a line is not valid for the
+  item type.
+- **FR-PROP-038** When a writer leaves the next-item field with a draft in it,
+  the system shall append the draft as an item.
+- **FR-PROP-039** When a writer clears a list item's text and commits or leaves
+  it, or presses Backspace in an item that is already empty, the system shall
+  remove that item and keep focus in the list.
+- **FR-PROP-040** When a writer presses Backspace in the empty next-item field,
+  or the Left or Right arrow at the matching end of an item field's text, the
+  system shall move focus to the neighboring item field without changing any
+  item.
+- **FR-PROP-041** When a writer presses Alt with the Left or Right arrow in a
+  list item, the system shall move that item one position and keep focus on
+  it; where those keys move the caret by a word, it shall move the item only
+  once the caret is at that end of the item's text.
+- **FR-PROP-047** When a writer presses Enter in the empty next-item field of
+  a list or the empty new-key field of a dictionary, the system shall finish
+  editing the value as Enter does in a text value.
+- **FR-PROP-042** A dictionary shall be edited as one row per entry holding its
+  key, its value type, and its value, with the value moving below the key when
+  the row is too narrow for both.
+- **FR-PROP-043** When a writer changes an entry's key and commits or leaves
+  it, the system shall rename the entry once, keeping its value and its
+  position; a blank key, one that another entry already uses, or one a
+  dictionary cannot hold shall leave the entry unchanged, mark the field
+  invalid, and show the reason.
+- **FR-PROP-044** When a writer presses Enter in the value field of a
+  dictionary entry, the system shall save the value and move focus to the
+  new-key field.
+- **FR-PROP-045** When a writer pastes several `key: value` lines into the
+  new-key field, the system shall add one text entry per line, and shall add
+  nothing and show the reason when a key is blank, repeated, or already used.
+- **FR-PROP-046** When a writer changes the value type of a dictionary entry,
+  the system shall apply the new type, keeping a value that can be read as
+  that type and otherwise starting from the type's empty value.
+
 ### Value validation
 
 - **FR-PROP-026** A date value shall be accepted only when it is a `YYYY-MM-DD`
@@ -217,6 +270,26 @@ cells, and lets a writer change the value in one gesture.
 - `FR-PROP-023`, `FR-PROP-024` — `PropertyValueEditor.test.ts` adds a
   dictionary entry with Enter and with the add control and follows focus to the
   new value field, and saves a list item on Enter with focus kept in it.
+- `FR-PROP-035`–`FR-PROP-041`, `FR-PROP-047` — `compoundValues.test.ts` covers splitting
+  pasted lines, parsing them as the item type, and moving an item;
+  `ListValueEditor.test.ts` adds an item with Enter and with the add control,
+  keeps an invalid draft with its reason, pastes three lines, appends the draft
+  when the field is left, removes a cleared item and an empty item on
+  Backspace (once, with focus kept in the list, also when the save takes a
+  round trip), moves focus with Backspace and the arrows, reorders with
+  Alt+arrow (leaving the keys to move by a word where they do), keeps the
+  reason of a refused item while another is saved, and reports done on Enter
+  in the empty field; `ListValueEditor.browser.test.ts` lays the items out in a 300px
+  container and expects them to wrap inside it, each field sized to its text.
+- `FR-PROP-042`–`FR-PROP-046` — `compoundValues.test.ts` covers renaming a key
+  in place, the key problems (own entries only, and the prototype name),
+  reading `key: value` lines, and converting a value to another type;
+  `DictValueEditor.test.ts` renames an entry with Tab and, once, with Enter,
+  refuses a blank and a duplicate key, moves focus to the new-key field on
+  Enter in a value, reports done on Enter in the empty new-key field
+  (`FR-PROP-047`), pastes `key: value` lines, and changes an entry's type;
+  `DictValueEditor.browser.test.ts` expects the value beside its key in a wide
+  container and below it in a 280px one.
 - `FR-PROP-025` — `PropertyValueEditor.test.ts` changes a list of `7` and
   `alpha` to integers and expects `7` and the integer default; the property
   type change in `App.svelte` (`propertyValueFor`) is checked in the running
@@ -235,4 +308,8 @@ cells, and lets a writer change the value in one gesture.
 
 ## Open questions
 
-- None.
+- The list and dictionary editing requirements (`FR-PROP-035`–`FR-PROP-047`)
+  are a proof of concept awaiting the product owner's review. Still open:
+  whether commas should also split typed or pasted list items, whether items
+  should be reorderable by dragging, and whether pasted dictionary values
+  should have their type inferred instead of being stored as text.

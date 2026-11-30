@@ -1341,6 +1341,7 @@
             config={viewTableConfigs[link.$ref] ?? null}
             status={viewTableStatuses[link.$ref] ?? 'idle'}
             error={viewTableErrors[link.$ref] ?? ''}
+            tableId={section.id}
             headerSnippet={viewTableHeaderSnippet}
             cellSnippet={viewTableCellSnippet}
           />
