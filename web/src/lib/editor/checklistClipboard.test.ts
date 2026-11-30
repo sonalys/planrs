@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   insertChecklistEntriesAfter,
+  parseChecklistClipboard,
   removeChecklistEntries,
+  replayChecklistMove,
+  serializeChecklistClipboard,
 } from './checklistClipboard'
 
 /*
@@ -51,6 +54,59 @@ describe('checklist paste order', () => {
     expect(removeChecklistEntries(current, new Set(['x']))).toEqual([
       entry('a'),
       entry('b'),
+    ])
+  })
+})
+
+describe('replayChecklistMove', () => {
+  const entry = (
+    $ref: string,
+    indent?: number,
+  ): { $ref: string; indent?: number } => (indent ? { $ref, indent } : { $ref })
+
+  // FR-SECTION-053
+  it('moves only the given entries back, keeping entries added meanwhile', () => {
+    const before = [entry('a'), entry('b'), entry('c')]
+    // The writer moved c to the top; someone else then added x and removed b.
+    const current = [entry('c'), entry('a'), entry('x')]
+
+    expect(
+      replayChecklistMove(current, before, new Set(['c'])).map((e) => e.$ref),
+    ).toEqual(['a', 'c', 'x'])
+  })
+
+  // FR-SECTION-053
+  it('moves a row together with its indented descendants', () => {
+    const order = [entry('a'), entry('b'), entry('b1', 1), entry('c')]
+    const current = [entry('b'), entry('b1', 1), entry('a'), entry('c')]
+
+    expect(
+      replayChecklistMove(current, order, new Set(['b', 'b1'])).map(
+        (e) => e.$ref,
+      ),
+    ).toEqual(['a', 'b', 'b1', 'c'])
+  })
+
+  it('leaves the list alone when the moved entry is gone', () => {
+    const current = [entry('a'), entry('x')]
+
+    expect(
+      replayChecklistMove(current, [entry('c'), entry('a')], new Set(['c'])),
+    ).toEqual(current)
+  })
+})
+
+describe('checklist clipboard entries', () => {
+  // FR-CHECK-040
+  it('keeps the checked state of a copied entry', () => {
+    const raw = serializeChecklistClipboard([
+      { html: '<p>Done</p>', text: 'Done', done: true },
+      { html: '<p>Open</p>', text: 'Open', done: false },
+    ])
+
+    expect(parseChecklistClipboard(raw)?.map((e) => e.done)).toEqual([
+      true,
+      false,
     ])
   })
 })

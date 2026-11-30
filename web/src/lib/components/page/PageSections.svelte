@@ -185,6 +185,11 @@
       html: string,
     ) => 'clear' | undefined
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
+    /**
+     * Whether a checklist view shows a list that belongs to this page (a
+     * pasted checklist), which reads as a plain checklist, not as a view.
+     */
+    ownsChecklistView?: (section: PageSectionEntry) => boolean
     /** Backspace in an empty entry, or in the empty new-entry row (null). */
     backspaceEmptyChecklistEntry?: (
       sectionId: string,
@@ -330,6 +335,7 @@
     handleChecklistDraftEnter,
     navigateChecklistDraft,
     backspaceEmptyChecklistEntry,
+    ownsChecklistView,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
     openEditChecklistEntryEditor,
@@ -1200,7 +1206,8 @@
       section.view?.section !== 'table')}
     <section
       class="block checklist-block page-block"
-      class:view-block={section.type === 'view'}
+      class:view-block={section.type === 'view' &&
+        !ownsChecklistView?.(section)}
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
@@ -1291,7 +1298,7 @@
           editorPanel={checklistEntryEditorPanel}
         />
       </div>
-      {#if pageCanWrite && section.type === 'view' && section.view?.section === 'checklist'}
+      {#if pageCanWrite && section.type === 'view' && section.view?.section === 'checklist' && !ownsChecklistView?.(section)}
         <button
           type="button"
           class="checklist-unlink"
