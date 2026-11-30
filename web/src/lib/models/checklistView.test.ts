@@ -81,6 +81,38 @@ describe('checklistViewItems', () => {
     })
   })
 
+  // FR-CHECK-025
+  it('reads a typed boolean done property as the checked state', () => {
+    const items = checklistViewItems(
+      'view-section',
+      [annotation(first), annotation(second)],
+      new Map([
+        [
+          first,
+          {
+            properties: {
+              title: 'Typed done',
+              done: { type: 'boolean', value: true },
+            },
+          },
+        ],
+        [
+          second,
+          {
+            properties: {
+              title: 'Legacy done',
+              done: true,
+            },
+          },
+        ],
+      ]),
+      new Set(),
+      [],
+    )
+
+    expect(items.map((item) => item.done)).toEqual([true, true])
+  })
+
   // FR-CHECK-021
   it('marks an unreadable source entry as redacted without a done state', () => {
     const items = checklistViewItems(
