@@ -39,8 +39,8 @@ export const STRUCTURAL_PROPERTY_KEYS = new Set([
 
 export const INTERNAL_PROPERTY_KEYS = new Set([
   ...STRUCTURAL_PROPERTY_KEYS,
-  'checklist_created',
-  'checklist_list_created',
+  // Set on a document made to back a table row, as opposed to a page a row
+  // points at.
   'table_created',
 ])
 
@@ -49,8 +49,6 @@ const PROPERTY_LABELS: Record<string, string> = {
   content_type: 'Content type',
   folder: 'Folder',
   parent: 'Parent',
-  checklist_created: 'Checklist created',
-  checklist_list_created: 'Checklist list created',
   table_created: 'Table created',
   done: 'Done',
 }

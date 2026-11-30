@@ -14,6 +14,9 @@ import type {
  * its own copy, so the duplicate shares nothing editable with the original.
  * Pages that the original merely links to are left shared.
  *
+ * A checklist entry or list is a part of the document it is placed under, and
+ * of no other (DR-0023): a view of another page's checklist is a link.
+ *
  * The result is one all-or-nothing batch: the page first, then the documents
  * inside it, each cloned under a new id, with the references between them
  * rewritten to the copies.
@@ -27,9 +30,8 @@ export interface DeepCloneInput {
   /** Current content of a document, or null when it cannot be read. */
   state: (id: DocumentId) => Promise<Uint8Array | null>
   /**
-   * The document a referenced list is placed under, when known. Only asked
-   * for checklist views, to recognise a list pasted into this page before
-   * lists were marked in their own content.
+   * The document a checklist entry or list is placed under, or null when it
+   * has none or is not known. Not asked for table rows.
    */
   parentOf: (id: DocumentId) => Promise<string | null>
   newId: () => DocumentId
@@ -71,51 +73,52 @@ export async function planDeepClone(
 
   const copyOf = (id: string): string => copies.get(id) ?? id
   /**
-   * Clone the entries that exist only as parts of a list. What a document is
-   * is read from its own content, not from the page list: entries and rows
-   * are not listed there, and a page that is not open has none of them loaded.
+   * Clone `source` as a part of the copy of `container`. Left where its
+   * source is, the copy would hang under the original.
    */
-  const cloneParts = async (
-    refs: readonly string[],
-    container: DocumentId,
-  ): Promise<void> => {
-    for (const ref of refs) {
-      if (!isDocumentId(ref) || copies.has(ref)) continue
-      const state = await input.state(ref)
-      if (!state) continue
-      const part = new WasmCrdtDocument()
-      part.loadSnapshot(state)
-      const { properties } = parseSnapshot(part)
-      if (
-        properties.checklist_created !== true &&
-        properties.table_created !== true
-      ) {
-        // A page the list or table merely links to: stay shared.
-        continue
-      }
-      const id = input.newId()
-      copies.set(ref, id)
-      // A part sits under the copy of the document that holds it. Left where
-      // its source is, it would hang under the original.
-      children.push({
-        id,
-        sourceId: ref,
-        properties: { parent: copies.get(container) ?? rootCopy },
-      })
-    }
+  const clonePart = (source: DocumentId, container: DocumentId): void => {
+    const id = input.newId()
+    copies.set(source, id)
+    children.push({
+      id,
+      sourceId: source,
+      properties: { parent: copies.get(container) ?? rootCopy },
+    })
   }
+  /**
+   * FR-CHECK-048: clone the entries placed under `list`. An entry that points
+   * at another page is a link and keeps pointing at it (FR-CHECK-050).
+   */
   const cloneEntries = async (
     annotations: ReferenceAnnotation[],
-    container: DocumentId,
+    list: DocumentId,
   ): Promise<ReferenceAnnotation[]> => {
-    await cloneParts(
-      annotations.map((annotation) => annotation.$ref),
-      container,
-    )
+    const refs = annotations
+      .map((annotation): string => annotation.$ref)
+      .filter(isDocumentId)
+    const parents = await Promise.all(refs.map((ref) => input.parentOf(ref)))
+    for (const [index, ref] of refs.entries()) {
+      if (parents[index] === list && !copies.has(ref)) clonePart(ref, list)
+    }
     return annotations.map((annotation) => ({
       ...annotation,
       $ref: copyOf(annotation.$ref) as DocumentId,
     }))
+  }
+  /**
+   * Clone the rows made for a table of the page. A row that is a page of its
+   * own stays shared. Rows are told apart by their content, not placement.
+   */
+  const cloneRows = async (refs: readonly string[]): Promise<void> => {
+    for (const ref of refs) {
+      if (!isDocumentId(ref) || copies.has(ref)) continue
+      const state = await input.state(ref)
+      if (!state) continue
+      const row = new WasmCrdtDocument()
+      row.loadSnapshot(state)
+      if (parseSnapshot(row).properties.table_created !== true) continue
+      clonePart(ref, input.rootId)
+    }
   }
 
   const updates: Uint8Array[] = []
@@ -134,17 +137,27 @@ export async function planDeepClone(
   for (const [index, block] of blocks.entries()) {
     if (block.type === 'view' && block.view?.section === 'checklist') {
       const listId = block.view.$ref
-      if (!isDocumentId(listId) || copies.has(listId)) continue
+      if (!isDocumentId(listId)) continue
+      const viewOf = (list: DocumentId): Uint8Array =>
+        root.setPageBlock(
+          index,
+          JSON.stringify({ ...block, view: { ...block.view, $ref: list } }),
+        )
+      const earlier = copies.get(listId)
+      if (earlier) {
+        // A second block showing a list that was already copied.
+        updates.push(viewOf(earlier))
+        continue
+      }
+      // FR-CHECK-049: a list pasted into this page is part of it; a view of
+      // another page's checklist is a link and stays one.
+      if ((await input.parentOf(listId)) !== input.rootId) continue
       const listState = await input.state(listId)
-      if (!listState) continue
+      // A list of the page that cannot be read cannot be copied, and a copy
+      // that kept showing the original's list would not be a duplicate.
+      if (!listState) return null
       const list = new WasmCrdtDocument()
       list.loadSnapshot(listState)
-      // A list pasted into this page is part of it; a view of another page's
-      // checklist is a link and stays one.
-      const owned =
-        parseSnapshot(list).properties.checklist_list_created === true ||
-        (await input.parentOf(listId)) === input.rootId
-      if (!owned) continue
       const listCopy = input.newId()
       copies.set(listId, listCopy)
       const operation: DocumentBatchOperation = {
@@ -160,20 +173,12 @@ export async function planDeepClone(
         list.setSection('checklist', JSON.stringify(copied)),
       ])
       if (update) operation.update = update
-      updates.push(
-        root.setPageBlock(
-          index,
-          JSON.stringify({ ...block, view: { ...block.view, $ref: listCopy } }),
-        ),
-      )
+      updates.push(viewOf(listCopy))
       continue
     }
     if (block.type === 'table' && block.table) {
       const table = block.table
-      await cloneParts(
-        table.rows.map((row) => row.$ref),
-        input.rootId,
-      )
+      await cloneRows(table.rows.map((row) => row.$ref))
       const changed = table.rows.some((row) => copies.has(row.$ref))
       if (!changed) continue
       const cells = Object.fromEntries(

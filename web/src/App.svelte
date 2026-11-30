@@ -1235,7 +1235,6 @@
   let checklistEntryQueue: Promise<void> = Promise.resolve()
   // The label save an Enter in an existing entry must wait for.
   let checklistLabelSave: Promise<void> = Promise.resolve()
-  const ownedChecklistPages = new Set<DocumentId>()
   let tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   let tableDocRedacted = $state<Record<DocumentId, boolean>>({})
   const tableDocSockets = new Map<DocumentId, DocumentSocket>()
@@ -5075,15 +5074,9 @@
           JSON.stringify(checklistDoneProperty(done)),
         )
         if (doneUpdate.length > 0) checklistSocket.sendUpdate(doneUpdate)
-        const createdUpdate = checklistDocument.setProperty(
-          'checklist_created',
-          JSON.stringify(true),
-        )
-        if (createdUpdate.length > 0) checklistSocket.sendUpdate(createdUpdate)
       },
       'properties',
     )
-    ownedChecklistPages.add(document.id)
     documents = [
       {
         ...document,
@@ -5092,7 +5085,6 @@
           title,
           ...(richLabel ? { [labelPath]: richLabel } : {}),
           done: checklistDoneProperty(done),
-          checklist_created: true,
         },
       },
       ...documents.filter((entry) => entry.id !== document.id),
@@ -5497,7 +5489,6 @@
           'done',
           JSON.stringify(checklistDoneProperty(entry.done === true)),
         ),
-        item.setProperty('checklist_created', JSON.stringify(true)),
       ])
       operations.push({ id, properties: placement, ...(update ? { update } : {}) })
       annotations.push({
@@ -5515,7 +5506,6 @@
     titles: Array<[DocumentId, string]>,
   ): void {
     const ids = new Set(created.map((document) => document.id))
-    for (const id of ids) ownedChecklistPages.add(id)
     documents = [
       ...created,
       ...documents.filter((document) => !ids.has(document.id)),
@@ -5579,8 +5569,6 @@
       const update = mergedUpdate([
         list.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS)),
         list.setProperty('title', JSON.stringify(title)),
-        // Read by a later duplication of the page: this list is part of it.
-        list.setProperty('checklist_list_created', JSON.stringify(true)),
         list.setSection('checklist', JSON.stringify(annotations)),
       ])
       const operations: DocumentBatchOperation[] = [
@@ -5607,7 +5595,6 @@
       created = await workspace.applyDocumentBatch(planned.operations)
     }
     adoptBatchDocuments(created, [[listId, title], ...planned.titles])
-    ownedChecklistPages.delete(listId)
     return { id: listId, annotations: planned.annotations }
   }
 
@@ -5711,7 +5698,6 @@
         cloned.push({ ...annotation, $ref: id })
       }
       const update = mergedUpdate([
-        list.setProperty('checklist_list_created', JSON.stringify(true)),
         list.setSection(oldView.section, JSON.stringify(cloned)),
       ])
       const created = await workspace.applyDocumentBatch([
@@ -5807,7 +5793,12 @@
     }
 
     const work = (async () => {
-      const created = await createPastedChecklistEntries(entries, sourceId || pageId || undefined)
+      // FR-CHECK-048: an entry is placed under the checklist that receives it,
+      // which for a pasted checklist block is its list, not the page.
+      const created = await createPastedChecklistEntries(
+        entries,
+        blockState?.sourceId || sourceId || pageId || undefined,
+      )
       if (undone || !sameChecklist() || created.length === 0) return []
       if ('afterSection' in target && !pageSections.some((section) =>
         section.type === 'checklist' ||
@@ -13242,10 +13233,12 @@
         documentId === id
           ? Promise.resolve(state)
           : readPageState(documentId).catch(() => null),
+      // A lookup that fails rejects, and the duplication with it: guessing
+      // "not a part" would leave the copy sharing entries with the original.
       parentOf: async (documentId) => {
         const known =
           documentSummary(documentId) ??
-          (await workspace.getDocument(documentId).catch(() => null))
+          (await workspace.getDocument(documentId))
         const parent = known?.properties.parent
         return typeof parent === 'string' ? parent : null
       },

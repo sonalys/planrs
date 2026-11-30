@@ -38,6 +38,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0020](0020-typed-boolean-checklist-state.md) | Checklist checked state uses typed boolean properties; legacy bare booleans stay readable and are rewritten on toggle | `FR-CHECK`, `FR-PROP` |
 | [DR-0021](0021-unified-selection-block.md) | One ordered, block-keyed selection report in awareness; references are binary opaque parts | `FR-PRESENCE`, `FR-COLLAB` |
 | [DR-0022](0022-offline-document-creation.md) | Client-chosen document ids; offline create and clone replayed from a FIFO queue | `FR-SYNC`, `FR-CHECK` |
+| [DR-0023](0023-checklist-ownership-by-parent.md) | A checklist entry or pasted list is a part of its `parent`; the `checklist_created` markers are removed | `FR-CHECK`, `FR-DOC` |
 
 ## Conventions
 
