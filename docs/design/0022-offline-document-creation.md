@@ -107,6 +107,11 @@ writers cannot drift apart on clone or projection rules.
 
 ## Code anchors
 
+- `web/src/lib/api/workspaceSocket.ts` — `applyDocumentBatch`: online request,
+  offline batch queued and replayed as one request.
+- `web/src/lib/models/deepClone.ts` — the batch that duplicates a page with
+  the documents inside it (`FR-DOC-011`).
+
 - `src/controller/router.rs` — `create_document_with_id_service`,
   `clone_document_with_id_service`, and their test.
 - `src/ports/repository.rs`, `src/adapters/` — `create_document_with_id`,
