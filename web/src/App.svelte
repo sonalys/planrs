@@ -82,6 +82,7 @@
   import ChecklistEntryEditorPanel from './lib/components/page/ChecklistEntryEditorPanel.svelte'
   import TableColumnEditorPanel from './lib/components/table/TableColumnEditorPanel.svelte'
   import TableCellSetupPanel from './lib/components/table/TableCellSetupPanel.svelte'
+  import ViewTableCell from './lib/components/table/ViewTableCell.svelte'
   import ViewSourceEditorPanel from './lib/components/table/ViewSourceEditorPanel.svelte'
   import SettingsPage from './lib/components/auth/SettingsPage.svelte'
   import DevToolsDrawer from './lib/components/common/DevToolsDrawer.svelte'
@@ -13913,14 +13914,16 @@
     {@const cellSelections = cellRedacted
       ? []
       : (remoteSelections[cellSelectionKey] ?? [])}
+    {@const cellFocusUsers = remoteCellFocus[cellSelectionKey] ?? []}
     {@const cellSelectionText = tableCellSelectionText(cellValue, {
       documents: propertyDocumentOptions,
       users: propertyUserOptions,
     })}
-    <div
-      class="table-cell"
-      data-selection-key={cellSelectionKey}
-      data-selection-private="true"
+    <ViewTableCell
+      rowRef={row.$ref}
+      columnId={column.id}
+      remoteFocused={cellFocusUsers.length > 0}
+      remoteFocusColor={cellFocusUsers[0]?.color}
     >
       {#if cellSelections.length > 0}
         <RemoteTextSelection
@@ -13948,7 +13951,7 @@
           onOpenUser={openUserProfile}
         />
       {/if}
-    </div>
+    </ViewTableCell>
   {/if}
 {/snippet}
 
