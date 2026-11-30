@@ -214,6 +214,9 @@ the editor-side section nodes. Design: DR-0013.
   wherever on the page the touch started.
 - **FR-SECTION-036** When a touch on page text or a checklist label lifts
   without moving, the system shall place the caret at the touched position.
+- **FR-SECTION-062** When a touch on a view lifts without moving, the system
+  shall not move the page caret into the text beside the view: a view is
+  read-only (`FR-CHECK-046`), so it has no caret of its own to place.
 
 ### Withdrawn requirements
 
@@ -412,3 +415,13 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-036` — verified in the running app in touch-emulated Chromium: a
   tap on a checklist label and a tap on page text each leave one caret at the
   tapped position.
+- `FR-SECTION-062` — `PageSections.view.browser.test.ts` puts the page caret in
+  the text below a view, sends a real touch tap to an entry of the view
+  through the browser's input pipeline, and asserts the selection is not in
+  the text above the view and that a key typed afterwards changes neither that
+  text nor the entry. Verified in the running app in touch-emulated Chromium
+  (414×896) on the "All features" page: after a tap on a checklist view entry
+  and on a table view cell the selection rests inside the view and the focused
+  element is not editable. The report that prompted this, a caret landing
+  above the view on a phone, was not reproduced in Chromium before or after
+  `FR-CHECK-046`; other mobile browsers were not available to check.

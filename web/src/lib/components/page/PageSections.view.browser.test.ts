@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
@@ -51,6 +51,34 @@ const items: ChecklistItemState[] = ['first entry', 'second entry'].map(
     status: 'live',
   }),
 )
+
+/** Viewport point of the test frame as the browser's input pipeline sees it. */
+function framePoint(x: number, y: number): { x: number; y: number } {
+  const frame = window.frameElement?.getBoundingClientRect()
+  const scale =
+    frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+  return {
+    x: (frame?.left ?? 0) + x * scale,
+    y: (frame?.top ?? 0) + y * scale,
+  }
+}
+
+/** One finger down and up at a point, through the browser's touch input. */
+async function tap(x: number, y: number): Promise<void> {
+  const point = framePoint(x, y)
+  // The provider's session type is only declared for its own test context.
+  const session = cdp() as unknown as {
+    send: (method: string, params: object) => Promise<unknown>
+  }
+  await session.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: point.x, y: point.y, id: 1 }],
+  })
+  await session.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: [],
+  })
+}
 
 async function rows(container: HTMLElement): Promise<HTMLElement[]> {
   return waitFor(() => {
@@ -245,5 +273,62 @@ describe('PageSections checklist view', () => {
     expect(
       container.querySelector('[aria-label="Change view source"]'),
     ).toBeNull()
+  })
+
+  // FR-SECTION-062
+  it('leaves the page caret where it is when a view is pressed', async () => {
+    const text = (suffix: string, value: string): PageSectionEntry => ({
+      id: trySectionId(
+        `0190a000-0000-7000-8000-0000000004${suffix}`,
+      ) as PageSectionEntry['id'],
+      type: 'text',
+      value,
+    })
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        text('31', '<p>text above the view</p>'),
+        view,
+        text('32', '<p>text below the view</p>'),
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      checklistItems: items,
+      checklistSupported: true,
+    })
+    const [first] = await rows(container)
+    const paragraph = (value: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === value,
+      )
+      if (!found) throw new Error(`paragraph "${value}" missing`)
+      return found
+    }
+    const above = paragraph('text above the view')
+    const below = paragraph('text below the view')
+
+    // The page caret is in the text below the view.
+    await userEvent.click(below)
+    await waitFor(() =>
+      expect(below.contains(window.getSelection()?.focusNode ?? null)).toBe(
+        true,
+      ),
+    )
+
+    // A real touch on a read-only entry of the view.
+    const label = first?.querySelector<HTMLElement>('.rich-text-content')
+    if (!label) throw new Error('label missing')
+    const box = label.getBoundingClientRect()
+    await tap(box.left + 40, box.top + box.height / 2)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+
+    // The caret did not jump to the text above the view, and no key typed
+    // now lands there.
+    expect(above.contains(window.getSelection()?.focusNode ?? null)).toBe(
+      false,
+    )
+    await userEvent.keyboard('x')
+    expect(above.textContent).toBe('text above the view')
+    expect(first?.textContent).toContain('first entry')
+    expect(first?.textContent).not.toContain('x')
   })
 })
