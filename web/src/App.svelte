@@ -5066,10 +5066,7 @@
     force = false,
   ): Promise<boolean> {
     if (path === '') return false
-    if (!checklistItemCanWrite(item)) {
-      showWarning('You have read-only access to this checklist item.')
-      return false
-    }
+    if (!checklistItemCanWrite(item)) return false
     const isProperty = checklistEntryPathIsProperty(item, path)
     const next = isProperty
       ? checklistPropertyValue(item, path, value)
@@ -5564,10 +5561,7 @@
 
   function openEditChecklistEntryEditor(item: ChecklistItemState): void {
     if (!requirePageWrite()) return
-    if (!checklistItemCanWrite(item)) {
-      showWarning('You have read-only access to this checklist item.')
-      return
-    }
+    if (!checklistItemCanWrite(item)) return
     if (
       checklistEntryEditor?.mode === 'edit' &&
       checklistEntryEditor.key === item.key
@@ -13512,6 +13506,7 @@
           class="table-column-drag"
           draggable={tableCellEdit === null}
           data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
+          data-mouse-drag-fallback
           data-table-column-drag={column.id}
           title={`Reorder column ${column.name} (Alt+←/→)`}
           aria-label={`Reorder column ${column.name}`}
@@ -13594,6 +13589,7 @@
       class="table-row-drag table-row-drag-outside"
       draggable={tableCellEdit === null}
       data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
+      data-mouse-drag-fallback
       data-table-row-drag={row.$ref}
       title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
       aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
@@ -14177,7 +14173,11 @@
     ></button>
   {/if}
 
-  <main class="main" ondragover={handlePageDragOver} ondrop={handlePageDrop}>
+  <main
+    class="main"
+    ondragovercapture={handlePageDragOver}
+    ondropcapture={handlePageDrop}
+  >
     <Topbar
       {mobileSidebarOpen}
       {breadcrumbItems}

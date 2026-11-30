@@ -23,6 +23,8 @@ interface DragCandidate {
   startY: number
   timer: ReturnType<typeof setTimeout> | null
   armed: boolean
+  /** A mouse fallback for drag sources the browser's native drag refuses. */
+  mouse: boolean
 }
 
 interface ActiveDrag {
@@ -149,10 +151,21 @@ export function installTouchDrag(): () => void {
     drag.lastY = y
     moveDragPreview(x, y)
     let general: Element | null = null
-    const element = document.elementFromPoint(x, y)
-    const ownElement =
-      element !== null &&
-      (drag.handle.contains(element) || element.contains(drag.handle))
+    // jsdom only implements `elementFromPoint`; browsers that support pointer
+    // events also expose `elementsFromPoint`, which lets the preview be skipped
+    // without hiding the element underneath it.
+    const stack =
+      typeof document.elementsFromPoint === 'function'
+        ? document.elementsFromPoint(x, y)
+        : [document.elementFromPoint(x, y)].filter(
+            (entry): entry is Element => entry !== null,
+          )
+    const element =
+      stack.find((entry) => entry.closest('.drag-preview') === null) ?? null
+    // Ignore only the drag source itself and its descendants. An ancestor that
+    // contains the handle is still a valid drop target: a table row handle is
+    // inside the row, and the row must receive dragover/drop while reordering.
+    const ownElement = element !== null && drag.handle.contains(element)
     if (element && !ownElement) {
       const event = dragEvent('dragover', x, y, drag.dataTransfer)
       element.dispatchEvent(event)
@@ -249,7 +262,30 @@ export function installTouchDrag(): () => void {
   }
 
   const onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType === 'mouse' || event.button !== 0) return
+    if (event.pointerType === 'mouse') {
+      if (event.button !== 0 || active || candidate) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const handle = target.closest<HTMLElement>(
+        '[data-mouse-drag-fallback]',
+      )
+      if (!handle) return
+      // Native HTML5 drag is unreliable for a handle positioned in a table's
+      // scroll gutter. Take over the mouse gesture and emit the same drag
+      // events the native path would.
+      event.preventDefault()
+      candidate = {
+        handle,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        timer: null,
+        armed: true,
+        mouse: true,
+      }
+      return
+    }
+    if (event.button !== 0) return
     if (active || candidate) return
     const target = event.target
     if (!(target instanceof Element)) return
@@ -259,8 +295,12 @@ export function installTouchDrag(): () => void {
     // their inputs or editors; a tap still reaches the control because the
     // gesture only becomes a drag after the long press and movement.
     const hold = handle.dataset.touchDrag === 'hold'
+    // An explicit grip is rendered inside the page editor, so its ancestor
+    // chain always contains the editable flow. The grip itself owns the
+    // gesture; otherwise a grip wrapped by an editor could never start a drag.
+    const explicit = !hold && handle.dataset.touchDrag !== undefined
     if (hold && target.closest(HOLD_IGNORE_SELECTOR)) return
-    if (!hold && target.closest(INTERACTIVE_SELECTOR)) return
+    if (!hold && !explicit && target.closest(INTERACTIVE_SELECTOR)) return
     const control = target.closest<HTMLElement>(CONTROL_SELECTOR)
     if (
       !hold &&
@@ -281,6 +321,7 @@ export function installTouchDrag(): () => void {
       startX: event.clientX,
       startY: event.clientY,
       armed: false,
+      mouse: false,
       timer: setTimeout(() => {
         if (!candidate) return
         candidate.armed = true

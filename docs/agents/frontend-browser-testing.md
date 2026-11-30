@@ -10,7 +10,7 @@ efficiently and avoid the traps that have wasted time before.
 | --- | --- | --- |
 | jsdom unit/component tests | Logic, props, rendering, events that do not need layout or a real selection | `bun run --cwd web test <path>` |
 | Browser component tests | Real hit testing, selection, focus, drag, z-index, toolbar placement | `bun run --cwd web test:browser` |
-| Running app + Playwright | Routes, the real app shell, real GraphQL/WebSocket data, seeded demo pages, service worker, anything that depends on collaboration | see below |
+| Running app + browser tool | Routes, the real app shell, real GraphQL/WebSocket data, seeded demo pages, service worker, anything that depends on collaboration | see below |
 
 Do not build a separate preview page for a regression you can reproduce in the
 running app. The live app is the acceptance venue. Use the harness only when a
@@ -93,9 +93,33 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
    and seeds the demo workspace. Usernames accept only letters, numbers,
    hyphens, and underscores. On later visits the app shows the sign-in form.
 
-## Drive the app with Playwright
+## Drive the app with the in-app browser tool
 
-Import the app's Playwright build and use real input APIs:
+Use the in-app `browser` tools for interactive inspection: `tabs.open`, `wait`,
+`snapshot`, `click`, `fill`, `evaluate`, and `screenshot`. The user can see the
+tab beside the conversation, and it reuses the session already open.
+
+Do **not** launch a separate Chromium through Playwright for one-off probes,
+measurements, or screenshots. A fresh `chromium.launch(...)` per check is slow,
+loses the signed-in tab, and hides the work from the user. Keep Playwright for
+checked-in browser tests and for repeatable scripted automation where the
+in-app tool cannot express the gesture.
+
+Load the `browser` skill before the first call. Useful calls: `tabs.open`,
+`wait` (selector/text/delay), `evaluate`, `screenshot`, `snapshot`, `find`.
+
+- Tabs are **session-scoped**. A tab ID from another session or a closed tab
+  fails with `tab_unavailable`; open a new tab instead.
+- Close extra tabs on the same page before taking screenshots. Each tab
+  publishes awareness, and a second tab's caret/selection decorations will
+  appear in your screenshot and look like a bug.
+- `browser.evaluate` returns DOM facts; `browser.screenshot` is for the user's
+  judgment. Use both.
+- Sign in through the visible form with `snapshot`/`fill`, or use `evaluate`
+  only when the form has no accessible label.
+
+If a check truly needs Playwright (for example a real multi-step mouse drag in a
+checked-in test), import the app's Playwright build and use real input APIs:
 
 ```js
 import { chromium, firefox } from './web/node_modules/playwright/index.mjs'
@@ -169,19 +193,6 @@ held, and after. For a caret, type a character into the clicked label, read the
 label text, then undo it (`Control+z` or `Backspace`) and verify the original
 text is back. Take a screenshot of the final state; do not rely on the numbers
 alone when the requirement is visual.
-
-### Use the in-app browser tool
-
-Load the `browser` skill before the first call. Useful calls: `tabs.open`,
-`wait` (selector/text/delay), `evaluate`, `screenshot`, `snapshot`, `find`.
-
-- Tabs are **session-scoped**. A tab ID from another session or a closed tab
-  fails with `tab_unavailable`; open a new tab instead.
-- Close extra tabs on the same page before taking screenshots. Each tab
-  publishes awareness, and a second tab's caret/selection decorations will
-  appear in your screenshot and look like a bug.
-- `browser.evaluate` returns DOM facts; `browser.screenshot` is for the user's
-  judgment. Use both.
 
 ## Editor modes: why a fix may not show up
 

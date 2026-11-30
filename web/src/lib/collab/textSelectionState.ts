@@ -67,9 +67,7 @@ function activeInputSelection(): CollabTextSelection | null {
 
 function activeDomSelection(): CollabTextSelection | null {
   const selection = window.getSelection()
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-    return null
-  }
+  if (!selection || selection.rangeCount === 0) return null
   const anchorNode = selection.anchorNode
   const focusNode = selection.focusNode
   if (!anchorNode || !focusNode) return null

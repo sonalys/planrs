@@ -63,7 +63,9 @@ the browser's native drag and must never receive a synthetic one.
   conditions as a touch pointer.
 - **FR-DRAG-004** When a pen pointer presses an immediate drag source, the
   system shall start the drag without waiting for the hold interval.
-- **FR-DRAG-005** A mouse pointer shall not start a synthetic drag.
+- **FR-DRAG-005** A mouse pointer shall use the browser's native drag; a grip
+  that opts into `data-mouse-drag-fallback` shall instead start the synthetic
+  path so a handle placed in a table's scroll gutter still drags.
 - **FR-DRAG-006** When a touch pointer presses an immediate drag source, the
   system shall start the drag without waiting for the hold interval.
 - **FR-DRAG-007** A press on an ignored control inside a hold drag source shall
@@ -78,7 +80,9 @@ the browser's native drag and must never receive a synthetic one.
   its scroll container, the system shall auto-scroll the container.
 - **FR-DRAG-010** After a completed synthetic drag, the system shall suppress
   the click that follows the gesture.
-- **FR-DRAG-011** A synthetic drag shall not drop onto the drag source itself.
+- **FR-DRAG-011** A synthetic drag shall not target the grip itself or its
+  descendants; an ancestor that contains the grip shall remain a valid drop
+  target so a table row can receive its own row-handle drag.
 - **FR-DRAG-012** While a synthetic drag is active, the system shall render a
   preview of the dragged surface that follows the pointer.
 - **FR-DRAG-013** While a native mouse drag of a surface that opts in is
@@ -88,6 +92,13 @@ the browser's native drag and must never receive a synthetic one.
   when the grab point lies outside the dragged surface's box.
 - **FR-DRAG-015** When the dragged surface is taller than the preview limit,
   the system shall clip it around the grab point and keep that point visible.
+- **FR-DRAG-016** When a touch or pen pointer presses an immediate drag source
+  nested inside an editable ancestor, the system shall start the drag instead
+  of treating that ancestor as an interactive control.
+- **FR-DRAG-017** While an internal checklist or table-row drag is active, the
+  system shall choose its drop slot from the pointer's height alone; moving the
+  pointer left or right outside the source block shall not cancel or redirect
+  the drop.
 
 ## Out of scope
 
@@ -102,8 +113,18 @@ the browser's native drag and must never receive a synthetic one.
 - `FR-DRAG-001`, `FR-DRAG-002`, `FR-DRAG-003`, `FR-DRAG-004`, `FR-DRAG-005`,
   `FR-DRAG-006`, `FR-DRAG-007`, `FR-DRAG-009`, `FR-DRAG-010`, and
   `FR-DRAG-011` — `touchDrag.test.ts`.
+- `FR-DRAG-005` — `touchDrag.test.ts` covers the native mouse path;
+  `touchDrag.browser.test.ts` covers the explicit `data-mouse-drag-fallback`
+  grip. Table row and checklist grips both opt into that fallback.
 - `FR-DRAG-008` — `touchDrag.test.ts` and `touchDrag.browser.test.ts`; the
   browser suite replays pointer events as real drag events.
+- `FR-DRAG-016` — `touchDrag.browser.test.ts` starts a grip nested inside a
+  `contenteditable` page flow.
+- `FR-DRAG-017` — the live app drags a checklist row and a table row sideways
+  into the page gutter and verifies the drop still lands at the pointer height;
+  `arrange.test.ts` covers the y-only row/slot target helpers.
+- `FR-DRAG-011` — `touchDrag.browser.test.ts` drops a row grip on the row
+  ancestor that contains it.
 - `FR-DRAG-012` — `dragPreview.test.ts` covers the floating clone, its pointer
   anchor, movement, removal, and table-row wrapper; `beginChecklistDrag` in
   `App.svelte` passes the dragged `.check-row` as the surface; `touchDrag.test.ts`

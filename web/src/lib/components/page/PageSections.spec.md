@@ -89,6 +89,14 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-017** While a page is collaborative, the system shall render a
   loading placeholder instead of the page body editor until the page
   collaboration document and awareness are available.
+- **FR-SECTION-018** Making a widget frame temporarily editable for a selection
+  gesture shall not change the widget's whitespace handling or the height of
+  its rows.
+- **FR-SECTION-019** When a pointer drags a selection across page text and an
+  opaque widget, the system shall keep one continuous range without a visible
+  collapse to the widget's first entry while the gesture moves.
+- **FR-SECTION-020** A checklist view's unlink control shall be a chain icon in
+  the page gutter, outside the checklist content and its row grips.
 
 ### Withdrawn requirements
 
@@ -146,3 +154,12 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-017` — `PageSections.flow.browser.test.ts` renders a collaborative
   page without a collaboration document and asserts the body shows the loading
   placeholder instead of an editor.
+- `FR-SECTION-018` — `widgetFrameWhitespace.browser.test.ts` turns a widget frame
+  editable and asserts a table row keeps its height while the frame keeps normal
+  whitespace.
+- `FR-SECTION-019` — `PageSections.selection.browser.test.ts` drags a selection
+  from page text into a checklist and asserts the visible range grows without
+  collapsing back to the checklist's own text.
+- `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
+  view, asserts the unlink control is a chain icon with no label text, and
+  checks its right edge stays outside the block content.

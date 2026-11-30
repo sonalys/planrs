@@ -149,17 +149,20 @@
     >
       <Icon name="trash" />
     </button>
-    <button
-      type="button"
-      class="check-drag"
-      draggable="true"
-      data-touch-drag="immediate"
-      data-checklist-handle={item.targetId}
-      title="Drag to reorder (Alt+↑/↓)"
-      aria-label="Reorder checklist item"
-    >
-      <Icon name="grip" />
-    </button>
+    {#if row.reorderable}
+      <button
+        type="button"
+        class="check-drag"
+        draggable="true"
+        data-touch-drag="immediate"
+        data-mouse-drag-fallback
+        data-checklist-handle={item.targetId}
+        title="Drag to reorder (Alt+↑/↓)"
+        aria-label="Reorder checklist item"
+      >
+        <Icon name="grip" />
+      </button>
+    {/if}
   </div>
 {/if}
 {#if row.editor?.mode === 'edit' && row.editor.key === item.key}

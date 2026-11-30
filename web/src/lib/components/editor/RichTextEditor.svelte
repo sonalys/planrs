@@ -1352,6 +1352,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   function syncNativeSelectionToView(): void {
     if (!editor) return
     const view = editor.view
+    // The page selection bridge owns a range that crosses widget frames. If an
+    // editor syncs that range to its own ProseMirror selection, it snaps the
+    // DOM anchor to the widget boundary and the visible selection collapses
+    // until the next pointer move. Let the bridge keep the native range.
     if (view.hasFocus() || !view.dom.isConnected) return
     const selection = window.getSelection()
     if (!selection || selection.rangeCount === 0) return

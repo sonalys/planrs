@@ -123,6 +123,9 @@ remain references.
 - **FR-CHECK-019** When a user presses Tab or Shift+Tab while editing a new
   checklist entry, the system shall adjust that draft's level within the same
   limits, and the committed entry shall keep the chosen level.
+- **FR-CHECK-020** A checklist view shall render the mirrored entries without
+  reorder slots, drag grips, or row drag handling; reordering belongs to the
+  checklist that owns the entries.
 
 ## Out of scope
 
@@ -190,3 +193,6 @@ remain references.
   and asserts the draft indentation callback, and presses Tab at the limit to
   assert it is clamped; the live app shows the draft row shifting and the
   committed entry retaining its depth.
+- `FR-CHECK-020` — `ChecklistBlock.test.ts` renders a non-reorderable view and
+  asserts no drop slots or reorder grips; `PageSections.view.browser.test.ts`
+  renders the view block in the real page flow and confirms the same.

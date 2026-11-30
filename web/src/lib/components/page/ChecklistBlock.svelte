@@ -44,6 +44,8 @@
     dragKey: string | null
     drop: { index: number } | null
     dropActive: boolean
+    /** A view mirrors its source; it owns no reorder slots or grips. */
+    reorderable?: boolean
     canWriteSource: () => boolean
     itemCanWrite: (item: ChecklistItemState) => boolean
     collaborationFor: (key: string) => RichTextEditorProps['collaboration']
@@ -102,6 +104,7 @@
     dragKey,
     drop,
     dropActive,
+    reorderable = true,
     canWriteSource,
     itemCanWrite,
     collaborationFor,
@@ -184,6 +187,7 @@
     dragKey: string | null
     drop: { index: number } | null
     dropActive: boolean
+    reorderable: boolean
     editor: ChecklistEntryEditor | null
   }
 
@@ -196,6 +200,7 @@
     dragKey: null,
     drop: null,
     dropActive: false,
+    reorderable: true,
     editor: null,
   }
 
@@ -209,6 +214,7 @@
       dragKey,
       drop,
       dropActive,
+      reorderable,
       editor,
     }
   }
@@ -264,7 +270,7 @@
     li.dataset.checklistKey = item.key
     li.dataset.checklistTarget = item.targetId
     li.dataset.indent = String(item.indent)
-    if (writable) li.dataset.touchDrag = 'hold'
+    if (writable && latest.reorderable) li.dataset.touchDrag = 'hold'
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
     li.classList.toggle('redacted', isRedacted(item))
@@ -301,6 +307,7 @@
         dragKey: latest.dragKey,
         drop: latest.drop,
         dropActive: latest.dropActive,
+        reorderable: latest.reorderable,
         editor: latest.editor,
         remoteSelections: latest.remoteSelections,
         referenceValues: latest.referenceValues,
@@ -352,7 +359,7 @@
     const writable = itemEditable(item)
     li.dataset.checklistTarget = item.targetId
     li.dataset.indent = String(item.indent)
-    if (writable) li.dataset.touchDrag = 'hold'
+    if (writable && latest.reorderable) li.dataset.touchDrag = 'hold'
     else delete li.dataset.touchDrag
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
@@ -391,6 +398,9 @@
     if (state.drop !== latest.drop) state.drop = latest.drop
     if (state.dropActive !== latest.dropActive) {
       state.dropActive = latest.dropActive
+    }
+    if (state.reorderable !== latest.reorderable) {
+      state.reorderable = latest.reorderable
     }
     if (state.editor !== latest.editor) state.editor = latest.editor
   }
@@ -487,7 +497,7 @@
   function renderSignature(): string {
     const keys = items.map((item) => item.key).join('|')
     const draftKey = draft && canWriteSource() ? draft.key : ''
-    return `${keys}|${draftKey}`
+    return `${keys}|${draftKey}|${reorderable ? 'reorder' : 'view'}`
   }
 
   function renderRows(): void {
@@ -528,7 +538,7 @@
     slots = []
     const children: HTMLLIElement[] = []
     items.forEach((item, index) => {
-      children.push(createSlot(index))
+      if (reorderable) children.push(createSlot(index))
       let li = rowElements.get(item.key)
       if (!li) {
         li = generated.get(item.key) ?? document.createElement('li')
@@ -540,12 +550,15 @@
       }
       children.push(li)
     })
-    children.push(createSlot(items.length))
+    if (reorderable) children.push(createSlot(items.length))
     const draftRow = ensureDraft()
     if (draftRow) {
       const anchor = draftAfterIndex()
-      if (anchor >= 0) children.splice(anchor * 2 + 2, 0, draftRow)
-      else children.push(draftRow)
+      if (anchor >= 0) {
+        children.splice(reorderable ? anchor * 2 + 2 : anchor + 1, 0, draftRow)
+      } else {
+        children.push(draftRow)
+      }
     }
     list.replaceChildren(...children)
     renderedKeys = renderSignature()

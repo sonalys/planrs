@@ -312,6 +312,12 @@ describe('RichTextEditor flow mode', () => {
 
   it('does not delete virtual section nodes from a cross-section selection', async () => {
     const { editor } = renderFlow()
+    await waitFor(() =>
+      expect(
+        editor.querySelector('[data-section-id="0190a000-0000-7000-8000-000000000101"]')
+          ?.textContent,
+      ).toContain('Reference Label'),
+    )
     const first = editor.querySelector<HTMLElement>(
       '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
     )
@@ -319,7 +325,6 @@ describe('RichTextEditor flow mode', () => {
       '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
     )
     if (!first || !heading) throw new Error('sections missing')
-    await waitFor(() => expect(first.textContent).toContain('Reference Label'))
 
     const editorRect = editor.getBoundingClientRect()
     const firstRect = first.getBoundingClientRect()
@@ -472,6 +477,12 @@ describe('RichTextEditor flow mode', () => {
 
   it('uses the nearest section when the browser caret falls back to the editor root', async () => {
     const { editor } = renderFlow()
+    await waitFor(() =>
+      expect(
+        editor.querySelector('[data-section-id="0190a000-0000-7000-8000-000000000102"]')
+          ?.textContent,
+      ).toContain('Neighbor'),
+    )
     const first = editor.querySelector<HTMLElement>(
       '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
     )
@@ -479,7 +490,6 @@ describe('RichTextEditor flow mode', () => {
       '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
     )
     if (!first || !heading) throw new Error('sections missing')
-    await waitFor(() => expect(heading.textContent).toContain('Neighbor'))
 
     const editorRect = editor.getBoundingClientRect()
     const firstRect = first.getBoundingClientRect()
@@ -682,6 +692,12 @@ describe('RichTextEditor flow mode', () => {
 
   it('keeps the caret column when focus moves into a heading section', async () => {
     const { editor } = renderFlow()
+    await waitFor(() =>
+      expect(
+        editor.querySelector('[data-section-id="0190a000-0000-7000-8000-000000000101"]')
+          ?.textContent,
+      ).toContain('Reference Label'),
+    )
     const first = editor.querySelector<HTMLElement>(
       '[data-section-id="0190a000-0000-7000-8000-000000000101"]',
     )
@@ -689,7 +705,6 @@ describe('RichTextEditor flow mode', () => {
       '[data-section-id="0190a000-0000-7000-8000-000000000102"]',
     )
     if (!first || !heading) throw new Error('sections missing')
-    await waitFor(() => expect(first.textContent).toContain('Reference Label'))
 
     const paragraph = first.querySelector('p')
     const text = paragraph?.firstChild
