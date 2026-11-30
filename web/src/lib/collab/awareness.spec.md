@@ -106,6 +106,10 @@ pausing should not erase it while the same person is still on the page.
   blocks shall be reported as one selection report containing a part for every
   block in the range, including blocks fully covered by the selection and any
   opaque reference parts between them.
+- **FR-PRESENCE-014** A selection report that touches several content blocks
+  shall show the collaborator's name label at most once, on the first block in
+  document order; every other touched block shall draw its highlight without a
+  duplicate name label.
 
 ## Non-functional requirements
 
@@ -164,6 +168,10 @@ pausing should not erase it while the same person is still on the page.
   `textSelectionState.browser.test.ts` cover a selection that starts in a text
   section, crosses a checklist label, and ends in a later text section,
   asserting one report with ordered parts for every touched block.
+- `FR-PRESENCE-014` — `awareness.test.ts` marks only the first block of a
+  grouped report as topmost; `RemoteTextSelection.test.ts` and
+  `ChecklistBlock.test.ts` draw a non-topmost highlight without a name label,
+  and the editor cursor only creates its label when its block is topmost.
 
 ## Open questions
 

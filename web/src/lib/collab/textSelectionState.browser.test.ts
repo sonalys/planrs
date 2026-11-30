@@ -202,6 +202,24 @@ describe('selection report from a native selection', () => {
     expect(JSON.stringify(parts)).not.toContain('Related page')
   })
 
+  // FR-PRESENCE-011
+  it('records a backward selection without reordering its block range', () => {
+    const { root } = holder({ private: false })
+    const text = root.firstChild as Text
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.setBaseAndExtent(text, 10, text, 6)
+
+    const report = activeSelectionReport()
+
+    expect(report?.backward).toBe(true)
+    expect(report?.parts[0]).toMatchObject({
+      kind: 'text',
+      anchor: 6,
+      head: 10,
+    })
+  })
+
   // FR-PRESENCE-010
   it('keeps the block identity when a block is inserted before the selection', () => {
     const page = document.createElement('div')

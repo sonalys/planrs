@@ -66,6 +66,8 @@ export type AwarenessSelectionPart =
 
 export interface AwarenessSelectionReport {
   parts: AwarenessSelectionPart[]
+  /** True when the native selection anchor sits after its focus. */
+  backward?: boolean
 }
 
 /** A remote report grouped under one stable block key. */
@@ -74,6 +76,8 @@ export interface AwarenessBlockSelection extends AwarenessPresence {
   references: AwarenessOpaqueReference[]
   /** True when a live collaborative editor draws this block's parts itself. */
   editorOwned?: boolean
+  /** True for the first block of the report; only it shows the name label. */
+  topmost?: boolean
 }
 
 export interface AwarenessPresenceResult {
@@ -209,14 +213,15 @@ export function normalizeSelectionReport(
   value: unknown,
 ): AwarenessSelectionReport | null {
   if (!value || typeof value !== 'object') return null
-  const partsValue = (value as { parts?: unknown }).parts
-  if (!Array.isArray(partsValue)) return null
+  const record = value as { parts?: unknown; backward?: unknown }
+  if (!Array.isArray(record.parts)) return null
   const parts: AwarenessSelectionPart[] = []
-  for (const valuePart of partsValue.slice(0, MAX_SELECTION_PARTS)) {
+  for (const valuePart of record.parts.slice(0, MAX_SELECTION_PARTS)) {
     const part = normalizeSelectionPart(valuePart)
     if (part) parts.push(part)
   }
-  return parts.length > 0 ? { parts } : null
+  if (parts.length === 0) return null
+  return record.backward === true ? { parts, backward: true } : { parts }
 }
 
 function nearestOccurrence(
@@ -392,11 +397,17 @@ export function collectAwarenessPresence(
     if (report) {
       // One client can touch several blocks in one gesture. Group the ordered
       // parts by stable block key so each block resolves only its own slice.
+      const topBlock = report.parts[0]?.block ?? ''
       const grouped = new Map<string, AwarenessBlockSelection>()
       for (const part of report.parts) {
         let entry = grouped.get(part.block)
         if (!entry) {
-          entry = { ...presence, ranges: [], references: [] }
+          entry = {
+            ...presence,
+            ranges: [],
+            references: [],
+            topmost: part.block === topBlock,
+          }
           grouped.set(part.block, entry)
         }
         if (part.payload) entry.editorOwned = true

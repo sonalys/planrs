@@ -63,7 +63,8 @@ is scoped to that editor.
   selections from new clients (no compatibility layer is kept).
 - **Invariants** — one `selection` field per client (`FR-PRESENCE-010`); parts
   are ordered and block-keyed (`FR-PRESENCE-011`); references are binary and
-  text-free (`FR-PRESENCE-012`); a new activation replaces the whole report
+  text-free (`FR-PRESENCE-012`); the name label appears once on the first block
+  (`FR-PRESENCE-014`); a new activation replaces the whole report
   (`FR-PRESENCE-006`); awareness stays ephemeral (`NFR-PRESENCE-001`).
 - **Follow-up** — only the blocks that already publish selections participate.
   New block kinds must provide a serializer or a `data-selection-key` holder;

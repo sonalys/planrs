@@ -711,7 +711,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
   }
 
-  type CaretUser = { name: string; color: string }
+  type CaretUser = { name: string; color: string; showLabel?: boolean }
   type EditorSelectionPayload = {
     scope: string
     anchor: Y.RelativePosition
@@ -743,22 +743,43 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     awareness: Awareness,
     scope: string,
   ): Awareness {
-    const cursorFor = (
-      state: Record<string, unknown> | null,
-    ): { anchor: Y.RelativePosition; head: Y.RelativePosition } | null => {
-      if (!state) return null
+    const stateFor = (
+      state: Record<string, unknown>,
+    ): Record<string, unknown> => {
       const report = normalizeSelectionReport(state[SELECTION_FIELD])
-      if (!report) return null
-      const parts = report.parts
-        .map((part) => ({ part, payload: editorPartPayload(part) }))
-        .filter(
-          (entry): entry is { part: AwarenessSelectionPart; payload: EditorSelectionPayload } =>
-            entry.payload !== null && entry.payload.scope === scope,
-        )
+      const parts = report
+        ? report.parts
+            .map((part) => ({ part, payload: editorPartPayload(part) }))
+            .filter(
+              (entry): entry is {
+                part: AwarenessSelectionPart
+                payload: EditorSelectionPayload
+              } => entry.payload !== null && entry.payload.scope === scope,
+            )
+        : []
       const first = parts[0]
       const last = parts[parts.length - 1]
-      if (!first || !last) return null
-      return { anchor: first.payload.anchor, head: last.payload.head }
+      // Put the remote caret at the start of this editor's slice. The name tag
+      // rides on the caret, so a multi-block selection labels its topmost part
+      // instead of the boundary with the next block.
+      const cursor =
+        first && last
+          ? { anchor: last.payload.head, head: first.payload.anchor }
+          : null
+      const topBlock = report?.parts[0]?.block ?? ''
+      const topmost =
+        report !== null &&
+        topBlock !== '' &&
+        report.parts.some(
+          (part) =>
+            part.block === topBlock &&
+            editorPartPayload(part)?.scope === scope,
+        )
+      const user =
+        state.user && typeof state.user === 'object'
+          ? { ...(state.user as Record<string, unknown>), showLabel: topmost }
+          : state.user
+      return { ...state, user, cursor }
     }
     return new Proxy(awareness, {
       get(target, property, receiver) {
@@ -767,7 +788,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             const states = new Map<number, Record<string, unknown>>()
             for (const [client, state] of target.getStates()) {
               const value = state as Record<string, unknown>
-              states.set(client, { ...value, cursor: cursorFor(value) })
+              states.set(client, stateFor(value))
             }
             return states
           }
@@ -778,8 +799,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               string,
               unknown
             > | null
-            if (!state) return null
-            return { ...state, cursor: cursorFor(state) }
+            return state ? stateFor(state) : null
           }
         }
         const value = Reflect.get(target, property, receiver)
@@ -1192,12 +1212,16 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               const cursor = document.createElement('span')
               cursor.classList.add('collaboration-caret')
               cursor.style.setProperty('--collab-caret-color', color)
-              const label = document.createElement('span')
-              label.className = 'collaboration-caret-label'
-              label.style.backgroundColor = color
-              label.textContent = user.name ?? 'Guest'
               cursor.appendChild(document.createTextNode('\u2060'))
-              cursor.appendChild(label)
+              // Only the topmost block of a continuous report shows the name
+              // tag; later blocks draw the selection without a duplicate label.
+              if (user.showLabel !== false) {
+                const label = document.createElement('span')
+                label.className = 'collaboration-caret-label'
+                label.style.backgroundColor = color
+                label.textContent = user.name ?? 'Guest'
+                cursor.appendChild(label)
+              }
               cursor.appendChild(document.createTextNode('\u2060'))
               return cursor
             },

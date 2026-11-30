@@ -264,17 +264,20 @@ export function buildSelectionReport(
   selection: Selection | null,
 ): AwarenessSelectionReport | null {
   const active = document.activeElement
-  const inputPart = inputSelectionPart(active)
-  if (inputPart) {
-    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-    const belongsToInput =
-      !range ||
-      selection?.isCollapsed === true ||
-      (active instanceof Node && range !== null
-        ? active.contains(range.startContainer) ||
-          active.contains(range.endContainer)
-        : false)
-    if (belongsToInput) return { parts: [inputPart] }
+  if (
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement
+  ) {
+    const inputPart = inputSelectionPart(active)
+    // A focused text field owns the selection. If it cannot expose one, do not
+    // fall back to a stale document range left by a previous gesture.
+    if (!inputPart) return null
+    return {
+      parts: [inputPart],
+      ...(active.selectionDirection === 'backward'
+        ? { backward: true }
+        : {}),
+    }
   }
   if (!selection || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
@@ -298,7 +301,12 @@ export function buildSelectionReport(
     parts.push(...holderSelectionParts(holder, range))
   }
   if (parts.length === 0) return null
+  const backward =
+    !range.collapsed &&
+    selection.anchorNode === range.endContainer &&
+    selection.anchorOffset === range.endOffset
   return {
     parts: orderSelectionParts(parts.slice(0, MAX_SELECTION_PARTS)),
+    ...(backward ? { backward: true } : {}),
   }
 }

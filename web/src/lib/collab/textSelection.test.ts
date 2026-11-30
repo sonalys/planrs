@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   mapTextOffset,
   preserveTextSelection,
+  referenceAtom,
   selectAllScope,
   selectAllSelectionScope,
   selectAllWithin,
@@ -9,6 +10,53 @@ import {
   selectionOffsetWithin,
   withoutRemoteOverlays,
 } from './textSelection'
+import { documentId, userId } from '@/lib/models/ids'
+
+describe('referenceAtom', () => {
+  it('matches an atom by identity when the ordinal points elsewhere', () => {
+    const first = '0190a000-0000-7000-8000-000000000701'
+    const second = '0190a000-0000-7000-8000-000000000702'
+    const holder = document.createElement('div')
+    holder.innerHTML =
+      `<span data-doc-ref="${first}" data-doc-property="title">A</span>` +
+      `<span data-doc-ref="${second}" data-doc-property="title">B</span>`
+    const atoms = [...holder.querySelectorAll<HTMLElement>('[data-doc-ref]')]
+
+    expect(
+      referenceAtom(atoms, {
+        kind: 'document',
+        index: 0,
+        docId: documentId(second),
+        property: 'title',
+      }),
+    ).toBe(atoms[1])
+    expect(
+      referenceAtom(atoms, {
+        kind: 'document',
+        index: 1,
+        docId: documentId(second),
+        property: 'title',
+      }),
+    ).toBe(atoms[1])
+  })
+
+  it('matches a mention by user id', () => {
+    const alice = '0190a000-0000-7000-8000-000000000703'
+    const holder = document.createElement('div')
+    holder.innerHTML =
+      '<span data-user-id="0190a000-0000-7000-8000-000000000704">A</span>' +
+      `<span data-user-id="${alice}">B</span>`
+    const atoms = [...holder.querySelectorAll<HTMLElement>('[data-user-id]')]
+
+    expect(
+      referenceAtom(atoms, {
+        kind: 'user',
+        index: 0,
+        userId: userId(alice),
+      }),
+    ).toBe(atoms[1])
+  })
+})
 
 function textField(): HTMLInputElement {
   const input = document.createElement('input')

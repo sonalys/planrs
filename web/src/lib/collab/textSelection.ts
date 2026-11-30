@@ -1,5 +1,6 @@
 import {
   type AwarenessBlockSelection,
+  type AwarenessOpaqueReference,
   MAX_SELECTION_CONTEXT,
   resolveTextSelection,
 } from './awareness'
@@ -148,6 +149,40 @@ export function opaqueAtomElements(root: HTMLElement): HTMLElement[] {
     ...root.querySelectorAll<HTMLElement>(OPAQUE_ATOM_SELECTOR),
   ].filter(
     (element) => element.closest(IGNORED_SELECTION_SELECTOR) === null,
+  )
+}
+
+function atomMatchesReference(
+  atom: HTMLElement,
+  reference: AwarenessOpaqueReference,
+): boolean {
+  if (reference.kind === 'user') {
+    return atom.getAttribute('data-user-id') === reference.userId
+  }
+  return (
+    atom.getAttribute('data-doc-ref') === reference.docId &&
+    (atom.getAttribute('data-doc-section') ?? '') ===
+      (reference.section ?? '') &&
+    (atom.getAttribute('data-doc-property') ?? '') ===
+      (reference.property ?? '')
+  )
+}
+
+/**
+ * Resolve an opaque part against the locally rendered atoms. The ordinal is
+ * usually right, but a reader can omit or reorder an unreadable reference, so
+ * prefer the ordinal only while it still matches the published identity.
+ */
+export function referenceAtom(
+  atoms: readonly HTMLElement[],
+  reference: AwarenessOpaqueReference,
+): HTMLElement | null {
+  const indexed = atoms[reference.index]
+  if (indexed && atomMatchesReference(indexed, reference)) return indexed
+  return (
+    atoms.find((atom) => atomMatchesReference(atom, reference)) ??
+    indexed ??
+    null
   )
 }
 
@@ -392,6 +427,7 @@ export function remoteSelectionRects(
     selection: AwarenessBlockSelection,
     rects: DOMRect[],
     collapsed: boolean,
+    showLabel: boolean,
     labelIndex: number,
   ): void => {
     if (rects.length === 0) return
@@ -408,6 +444,7 @@ export function remoteSelectionRects(
       block.style.height = `${rect.height}px`
       overlay.appendChild(block)
     }
+    if (!showLabel) return
     const first = rects[0]
     if (!first) return
     const label = document.createElement('span')
@@ -428,6 +465,13 @@ export function remoteSelectionRects(
     for (const selection of selections) {
       // A live editor owns its block and draws the parts itself.
       if (selection.editorOwned) continue
+      // Only the topmost block of the report shows the name tag, and only once.
+      let labeled = false
+      const nextLabel = (): boolean => {
+        if (selection.topmost === false || labeled) return false
+        labeled = true
+        return true
+      }
       for (const range of selection.ranges) {
         if (range.payload !== undefined) continue
         const resolved = resolveTextSelection(text, range)
@@ -447,15 +491,16 @@ export function remoteSelectionRects(
           selection,
           rects,
           resolved.start === resolved.end,
+          nextLabel(),
           labelIndex++,
         )
       }
       for (const reference of selection.references) {
-        const atom = atoms[reference.index]
+        const atom = referenceAtom(atoms, reference)
         if (!atom) continue
         const rect = atom.getBoundingClientRect()
         if (!rect.width && !rect.height) continue
-        drawRects(selection, [rect], false, labelIndex++)
+        drawRects(selection, [rect], false, nextLabel(), labelIndex++)
       }
     }
   }

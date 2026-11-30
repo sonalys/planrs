@@ -100,6 +100,34 @@ describe('buildSelectionReport', () => {
     }
   })
 
+  // FR-PRESENCE-012
+  it('does not select a leading reference for a caret at the holder start', () => {
+    const holder = document.createElement('div')
+    holder.dataset.selectionKey = 'section-1'
+    holder.innerHTML =
+      '<span data-doc-ref="0190a000-0000-7000-8000-000000000903">Secret</span>' +
+      ' tail'
+    document.body.append(holder)
+    const range = document.createRange()
+    range.setStart(holder, 0)
+    range.collapse(true)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+
+    const parts = buildSelectionReport(selection)?.parts ?? []
+
+    expect(parts).toEqual([
+      expect.objectContaining({
+        block: 'section-1',
+        kind: 'text',
+        anchor: 0,
+        head: 0,
+      }),
+    ])
+    expect(parts.some((part) => part.kind === 'opaque')).toBe(false)
+  })
+
   it('reports a cross-block selection with binary opaque references', () => {
     const page = document.createElement('div')
     page.innerHTML =

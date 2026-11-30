@@ -157,6 +157,9 @@ describe('collectAwarenessPresence', () => {
       'checklist:item-1',
       'section-2',
     ])
+    expect(result.selections['section-1']?.[0]?.topmost).toBe(true)
+    expect(result.selections['checklist:item-1']?.[0]?.topmost).toBeFalsy()
+    expect(result.selections['section-2']?.[0]?.topmost).toBeFalsy()
     expect(result.selections['section-1']?.[0]?.ranges).toHaveLength(1)
     expect(result.selections['section-1']?.[0]?.references[0]).toMatchObject({
       kind: 'document',
@@ -325,6 +328,21 @@ describe('normalizeSelectionReport', () => {
         ],
       })?.parts,
     ).toHaveLength(1)
+  })
+
+  it('keeps an explicit backward direction only when it is a boolean', () => {
+    expect(
+      normalizeSelectionReport({
+        parts: [textPart('a', 0, 1)],
+        backward: true,
+      })?.backward,
+    ).toBe(true)
+    expect(
+      normalizeSelectionReport({
+        parts: [textPart('a', 0, 1)],
+        backward: 'yes',
+      })?.backward,
+    ).toBeUndefined()
   })
 
   it('caps the number of parts in one report', () => {

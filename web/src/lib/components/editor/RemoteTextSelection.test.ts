@@ -141,6 +141,51 @@ describe('RemoteTextSelection', () => {
     expect(container.textContent).not.toContain('Secret label')
   })
 
+  // FR-PRESENCE-014
+  it('draws the highlight without a name tag on a non-topmost block', () => {
+    const { container } = render(RemoteTextSelection, {
+      text: 'Hello world',
+      selections: [
+        selection(
+          { anchor: 6, head: 11, text: 'world' },
+          { topmost: false },
+        ),
+      ],
+    })
+
+    expect(container.querySelector('.remote-selection-highlight')).toHaveTextContent(
+      'world',
+    )
+    expect(container.querySelector('.remote-selection-label')).toBeNull()
+  })
+
+  // FR-PRESENCE-014
+  it('omits the name from a non-topmost reference chip', () => {
+    const { container } = render(RemoteTextSelection, {
+      text: 'Hello',
+      fallback: 'chip',
+      selections: [
+        selection(
+          { anchor: 0, head: 0, text: '' },
+          {
+            topmost: false,
+            references: [
+              {
+                kind: 'document',
+                index: 0,
+                docId: documentId('0190a000-0000-7000-8000-000000000503'),
+              },
+            ],
+          },
+        ),
+      ],
+    })
+
+    const chip = container.querySelector('.remote-selection-chip')
+    expect(chip).toHaveTextContent('reference')
+    expect(chip?.querySelector('strong')).toBeNull()
+  })
+
   // FR-PRESENCE-009
   it('skips a block that a live collaborative editor draws itself', () => {
     const { container } = render(RemoteTextSelection, {

@@ -170,6 +170,45 @@ describe('ChecklistBlock', () => {
     ).toBeInTheDocument()
   })
 
+  // FR-PRESENCE-014
+  it('draws a non-topmost block range without its name tag', () => {
+    const linked = item({ labelIsProperty: true })
+    setup({
+      items: [linked],
+      remoteSelections: {
+        [`checklist:${linked.targetId}`]: [
+          {
+            clientId: 7,
+            name: 'Alice',
+            color: '#123456',
+            topmost: false,
+            ranges: [
+              {
+                block: `checklist:${linked.targetId}`,
+                kind: 'text',
+                anchor: 0,
+                head: 4,
+                text: '',
+                prefix: '',
+                suffix: '',
+              },
+            ],
+            references: [],
+          },
+        ],
+      },
+    })
+
+    expect(
+      document.querySelector('.check-label-editor .remote-selection-rects'),
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector(
+        '.check-label-editor .remote-selection-label',
+      ),
+    ).toBeNull()
+  })
+
   it('renders items with their checked state and plain-text labels', () => {
     const items = [
       item({ label: 'First task', done: false }),
