@@ -307,3 +307,16 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
   }
   return target.closest('textarea, [contenteditable="true"]') !== null
 }
+
+/**
+ * Put the caret after a page block (FR-SECTION-010). Only writers have that
+ * position; returns false when the block offers none.
+ */
+export function focusBlockEnd(sectionId: string): boolean {
+  const caret = document.querySelector<HTMLElement>(
+    `[data-block-end="${CSS.escape(sectionId)}"]`,
+  )
+  if (!caret) return false
+  caret.focus()
+  return true
+}

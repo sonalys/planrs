@@ -2297,14 +2297,15 @@ tr.property-editing td {
   outline-offset: 1px;
 }
 
-/* A caret placed after the last block: focus it and press Backspace to remove
-   the block without entering its editor. */
+/* The caret position after a block: Backspace there removes the block. It
+   stands just past the block's content, as tall as the block, and blinks like
+   a text caret while it has focus. */
 .block-end-caret {
   position: absolute;
-  top: 0.15em;
-  right: calc(var(--rail-size) + var(--rail-gap));
+  top: 0;
+  bottom: 0;
+  left: calc(100% + 3px);
   width: 2px;
-  height: 1.3em;
   padding: 0;
   border: 0;
   border-radius: 1px;
@@ -2316,6 +2317,18 @@ tr.property-editing td {
 .block-end-caret:hover {
   background: var(--text);
   outline: none;
+}
+
+@keyframes block-end-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .block-end-caret:focus {
+    animation: block-end-caret-blink 1.06s steps(1) infinite;
+  }
 }
 
 /* Reorder mode reserves matching grip and action lanes on both sides. */

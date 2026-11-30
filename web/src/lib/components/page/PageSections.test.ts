@@ -99,6 +99,24 @@ describe('PageSections command menu binding', () => {
     expect(onRemoveBlockEnd).not.toHaveBeenCalled()
   })
 
+  // FR-SECTION-029
+  it('adds a block below when Enter is pressed on the trailing block caret', async () => {
+    const onAddSectionAfter = vi.fn()
+    const onRemoveBlockEnd = vi.fn()
+    renderHarness(0, { onAddSectionAfter, onRemoveBlockEnd })
+    const caret = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('.block-end-caret')
+      if (!element) throw new Error('Missing block end caret')
+      return element
+    })
+    caret.focus()
+
+    await fireEvent.keyDown(caret, { key: 'Enter' })
+
+    expect(onAddSectionAfter).toHaveBeenCalledWith(heading.id)
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+
   // FR-SECTION-025
   it('keeps the trailing block caret out of the Tab order', async () => {
     renderHarness(0)

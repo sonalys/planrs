@@ -1,6 +1,10 @@
 import type { PageSectionEntry } from '@/lib/models/types'
 import { caretColumnX } from './caretColumn'
-import { focusSectionTarget, scrollToTarget } from './focusNavigation'
+import {
+  focusBlockEnd,
+  focusSectionTarget,
+  scrollToTarget,
+} from './focusNavigation'
 
 /**
  * Move focus from one page section into its neighbor.
@@ -80,7 +84,6 @@ interface ChecklistNavigationOptions {
   items: readonly ChecklistFocusItem[]
   itemKey: string
   direction: -1 | 1
-  onAddSection: (sectionId: string) => void
 }
 
 /**
@@ -90,18 +93,14 @@ interface ChecklistNavigationOptions {
 export function focusAdjacentChecklistEntry(
   options: ChecklistNavigationOptions,
 ): void {
-  const { sections, sectionId, items, itemKey, direction, onAddSection } =
-    options
+  const { sections, sectionId, items, itemKey, direction } = options
   const index = items.findIndex((item) => item.key === itemKey)
   const target = items[index + direction]
   if (!target) {
     if (focusAdjacentPageSection(sections, sectionId, direction)) return
-    const sectionIndex = sections.findIndex(
-      (section) => section.id === sectionId,
-    )
-    if (direction > 0 && !sections[sectionIndex + direction]) {
-      onAddSection(sectionId)
-    }
+    // FR-SECTION-029: an arrow key never adds a block. Past the last block
+    // the caret stops after it, where Enter starts a new line.
+    if (direction > 0) focusBlockEnd(sectionId)
     return
   }
   const editor = checklistLabelEditor(sectionId, target.targetId)
