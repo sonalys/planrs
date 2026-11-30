@@ -26,6 +26,7 @@ import {
   cacheDocumentInitial,
 } from './offline'
 import { WorkspaceClient } from './workspaceSocket'
+import { initWasm, WasmCrdtDocument } from './wasm'
 import {
   workspaceCoreFolderRelations,
   workspaceCoreRelations,
@@ -513,5 +514,71 @@ describe('documents made offline', () => {
     expect(rejected).toEqual([refused.id])
     expect(readDocumentMutations().map((entry) => entry.id)).toEqual([kept.id])
     expect(online).toBe(false)
+  })
+
+  // FR-SYNC-014
+  it('applies a bulk operation offline as one queued batch', async () => {
+    await initWasm()
+    const source = documentId('0190a000-0000-7000-8000-00000000e010')
+    const list = documentId('0190a000-0000-7000-8000-00000000e011')
+    const entry = documentId('0190a000-0000-7000-8000-00000000e012')
+    const item = new WasmCrdtDocument()
+    item.setProperty('title', JSON.stringify('Buy milk'))
+    await cacheDocumentInitial(source, item.encodeState())
+    const fresh = new WasmCrdtDocument()
+    const update = fresh.setProperty('title', JSON.stringify('Copied list'))
+    let online = false
+    const client = new WorkspaceClient({ isOnline: () => online })
+
+    const [madeList, madeEntry] = await client.applyDocumentBatch([
+      { id: list, properties: { parent: page }, update },
+      { id: entry, sourceId: source, properties: { parent: list } },
+    ])
+
+    expect(madeList?.properties).toEqual({ parent: page, title: 'Copied list' })
+    expect(madeEntry?.properties).toMatchObject({ parent: list })
+    expect(await readCachedState(entry)).toEqual(item.encodeState())
+    const queued = readDocumentMutations()
+    expect(queued.map((entry) => entry.id)).toEqual([list, entry])
+    expect(queued[0]?.batch).toBeTruthy()
+    expect(queued[1]?.batch).toBe(queued[0]?.batch)
+
+    online = true
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      applyDocumentBatch: [serverDocument(list), serverDocument(entry)],
+    })
+    await client.flushDocumentMutations()
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    const [query, variables] = vi.mocked(graphqlRequest).mock.calls[0] ?? []
+    expect(String(query)).toContain('applyDocumentBatch')
+    expect(variables?.operations).toMatchObject([
+      { id: list, sourceId: null, propertiesJson: JSON.stringify({ parent: page }) },
+      { id: entry, sourceId: source, updateBase64: null },
+    ])
+    expect(
+      (variables?.operations as Array<{ updateBase64: string | null }>)[0]
+        ?.updateBase64,
+    ).toBeTruthy()
+    expect(readDocumentMutations()).toEqual([])
+  })
+
+  // FR-SYNC-014
+  it('stores nothing from an offline bulk operation when a source is not cached', async () => {
+    await initWasm()
+    const list = documentId('0190a000-0000-7000-8000-00000000e021')
+    const entry = documentId('0190a000-0000-7000-8000-00000000e022')
+    const missing = documentId('0190a000-0000-7000-8000-00000000e023')
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    await expect(
+      client.applyDocumentBatch([
+        { id: list, properties: { parent: page } },
+        { id: entry, sourceId: missing, properties: { parent: list } },
+      ]),
+    ).rejects.toThrow(/not saved on this device/)
+
+    expect(await readCachedState(list)).toBeNull()
+    expect(readDocumentMutations()).toEqual([])
   })
 })

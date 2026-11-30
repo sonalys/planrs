@@ -791,6 +791,13 @@ export interface DocumentMutation {
   /** The document a clone copies. */
   sourceId?: DocumentId
   properties: Record<string, unknown>
+  /**
+   * Entries queued by one bulk operation share this, and are replayed as one
+   * all-or-nothing request.
+   */
+  batch?: string
+  /** Base64 content update the bulk operation applies to the new document. */
+  update?: string
   queuedAt: number
 }
 
