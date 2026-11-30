@@ -166,9 +166,6 @@ remain references.
 - **FR-CHECK-034** When a writer reorders a checklist row by dragging it or
   with the keyboard, the system shall undo and redo that reorder from the page
   history with the editor's usual keyboard shortcuts.
-- **FR-CHECK-035** When focus leaves a checklist label whose text and
-  formatting the writer did not change, the system shall neither rewrite the
-  stored label nor add a page history step.
 
 ## Out of scope
 
@@ -286,6 +283,3 @@ remain references.
   row with Alt+ArrowUp from its label, then uses `Ctrl+Z`/`Ctrl+Shift+Z` in
   Chromium and Firefox; `App.svelte` records both orders through
   `recordChecklistReorder` and `pushPageHistory`.
-- `FR-CHECK-035` — `checklist.test.ts` asserts that the paragraph form of a
-  stored plain-text label counts as unchanged while edited or formatted labels
-  do not; `App.svelte` skips the save and its history step for that case.

@@ -351,7 +351,6 @@
     checklistEntryMapping,
     checklistEntryPathIsProperty,
     checklistEntryValue,
-    checklistLabelUnchanged,
     checklistLabelValue,
     checklistPropertyValue,
     checklistValueIsProperty,
@@ -6166,14 +6165,7 @@
     value: string,
     sectionId?: string,
   ): Promise<void> {
-    // Leaving a label untouched must not rewrite it or take a history step,
-    // or the next undo would miss the reorder or indent that moved focus.
-    if (
-      item.mapping.label === '' ||
-      checklistLabelUnchanged(item.label, value)
-    ) {
-      return
-    }
+    if (item.mapping.label === '' || item.label === value) return
     // A cut removes the entry and then blurs its label editor. Do not save a
     // label for an entry that is no longer in the list; that would push a late
     // history entry and become the target of the next Ctrl+Z.
@@ -7899,15 +7891,28 @@
   function recordChecklistReorder(
     before: ReferenceAnnotation[],
     after: ReferenceAnnotation[],
+    moved: ReferenceAnnotation,
   ): void {
     if (replayingPageHistory) return
+    const linked = checklistSourceId !== null
+    const apply = async (list: ReferenceAnnotation[]): Promise<void> => {
+      await setChecklistList(undefined, list)
+      // A row's key includes its index, so the moved row is rendered anew;
+      // follow it with focus as the reorder itself does.
+      const index = list.findIndex(
+        (annotation) => annotation.$ref === moved.$ref,
+      )
+      if (index < 0) return
+      pendingChecklistReorderFocus = {
+        targetId: moved.$ref,
+        key: linked
+          ? `linked:${index}:${moved.$ref}`
+          : referenceKey('checklist', index, moved),
+      }
+    }
     pushPageHistory({
-      undo: async () => {
-        await setChecklistList(undefined, before)
-      },
-      redo: async () => {
-        await setChecklistList(undefined, after)
-      },
+      undo: () => apply(before),
+      redo: () => apply(after),
     })
     // Focus returns to the moved row's label, whose editor has its own history.
     pendingChecklistIndentHistory = 'undo'
@@ -7930,7 +7935,7 @@
       )
       if (!items || moved === undefined) return
       void updateLinkedChecklistArray(items)
-      recordChecklistReorder(linkedChecklistAnnotations, items)
+      recordChecklistReorder(linkedChecklistAnnotations, items, moved)
       const newIndex = items.findIndex(
         (annotation) => annotation.$ref === moved.$ref,
       )
@@ -7950,7 +7955,7 @@
     const items = moveChecklistSubtree(current, sourceIndex, insertIndex)
     if (!items || moved === undefined) return
     applySectionValues([['checklist', items]])
-    recordChecklistReorder(current, items)
+    recordChecklistReorder(current, items, moved)
     const newIndex = items.findIndex(
       (annotation) => annotation.$ref === moved.$ref,
     )
@@ -8072,7 +8077,7 @@
       if (!items || moved === undefined) return
       const current = linkedChecklistAnnotations
       await updateLinkedChecklistArray(items)
-      recordChecklistReorder(current, items)
+      recordChecklistReorder(current, items, moved)
       const newIndex = items.indexOf(moved)
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
@@ -8087,7 +8092,7 @@
       const items = moveItemByOffset(current, index, offset)
       if (!items || moved === undefined) return
       applySectionValues([['checklist', items]])
-      recordChecklistReorder(current, items)
+      recordChecklistReorder(current, items, moved)
       const newIndex = items.indexOf(moved)
       if (newIndex >= 0) {
         pendingChecklistReorderFocus = {
