@@ -37,21 +37,31 @@ export const STRUCTURAL_PROPERTY_KEYS = new Set([
   'parent',
 ])
 
+/**
+ * Set on a document made for a block of its parent: the id of that block.
+ * With `parent` it names the one block the document is a part of (DR-0023).
+ * A page of its own has none.
+ */
+const SOURCE_PROPERTY_KEY = 'source'
+
 export const INTERNAL_PROPERTY_KEYS = new Set([
   ...STRUCTURAL_PROPERTY_KEYS,
-  'checklist_created',
-  'checklist_list_created',
-  'table_created',
+  SOURCE_PROPERTY_KEY,
 ])
+
+/** The block of its parent that a document was made for, if any. */
+export function partSource(
+  properties: Record<string, unknown> | undefined,
+): string | null {
+  const source = properties?.[SOURCE_PROPERTY_KEY]
+  return typeof source === 'string' && source !== '' ? source : null
+}
 
 const PROPERTY_LABELS: Record<string, string> = {
   title: 'Title',
   content_type: 'Content type',
   folder: 'Folder',
   parent: 'Parent',
-  checklist_created: 'Checklist created',
-  checklist_list_created: 'Checklist list created',
-  table_created: 'Table created',
   done: 'Done',
 }
 

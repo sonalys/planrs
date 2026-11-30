@@ -620,11 +620,7 @@ impl Seeder<'_> {
             .await?;
         self.record_owner(item.id).await?;
         let mut document = CrdtDocument::new();
-        for (key, value) in [
-            ("title", json!(label)),
-            ("done", json!(done)),
-            ("checklist_created", json!(true)),
-        ] {
+        for (key, value) in [("title", json!(label)), ("done", json!(done))] {
             document
                 .set_property(key, value)
                 .map_err(|error| error.to_string())?;

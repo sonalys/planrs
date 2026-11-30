@@ -237,6 +237,7 @@
     renamePropertyKey,
     tableColumnType,
     INTERNAL_PROPERTY_KEYS,
+    partSource,
     STRUCTURAL_PROPERTY_KEYS,
     type PropertyType,
   } from './lib/models/properties'
@@ -1235,7 +1236,6 @@
   let checklistEntryQueue: Promise<void> = Promise.resolve()
   // The label save an Enter in an existing entry must wait for.
   let checklistLabelSave: Promise<void> = Promise.resolve()
-  const ownedChecklistPages = new Set<DocumentId>()
   let tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   let tableDocRedacted = $state<Record<DocumentId, boolean>>({})
   const tableDocSockets = new Map<DocumentId, DocumentSocket>()
@@ -1290,9 +1290,8 @@
   const viewTableDocuments = new Map<DocumentId, WasmCrdtDocument>()
   let viewSourceEditor = $state<ViewSourceEditorState | null>(null)
   let viewDraftSection = $state<string | null>(null)
-  const ownedTablePages = new Set<DocumentId>()
-  // Pages created only to back table rows keep normal value rendering. Every
-  // field pulled from any other page renders as a reference to that page.
+  // Documents made for a table row keep normal value rendering. Every field
+  // pulled from a page of its own renders as a reference to that page.
   let tableRowPageIds = $derived(
     tableOwnedPageIds(documents, tableDocValues),
   )
@@ -5075,15 +5074,9 @@
           JSON.stringify(checklistDoneProperty(done)),
         )
         if (doneUpdate.length > 0) checklistSocket.sendUpdate(doneUpdate)
-        const createdUpdate = checklistDocument.setProperty(
-          'checklist_created',
-          JSON.stringify(true),
-        )
-        if (createdUpdate.length > 0) checklistSocket.sendUpdate(createdUpdate)
       },
       'properties',
     )
-    ownedChecklistPages.add(document.id)
     documents = [
       {
         ...document,
@@ -5092,7 +5085,6 @@
           title,
           ...(richLabel ? { [labelPath]: richLabel } : {}),
           done: checklistDoneProperty(done),
-          checklist_created: true,
         },
       },
       ...documents.filter((entry) => entry.id !== document.id),
@@ -5497,7 +5489,6 @@
           'done',
           JSON.stringify(checklistDoneProperty(entry.done === true)),
         ),
-        item.setProperty('checklist_created', JSON.stringify(true)),
       ])
       operations.push({ id, properties: placement, ...(update ? { update } : {}) })
       annotations.push({
@@ -5515,7 +5506,6 @@
     titles: Array<[DocumentId, string]>,
   ): void {
     const ids = new Set(created.map((document) => document.id))
-    for (const id of ids) ownedChecklistPages.add(id)
     documents = [
       ...created,
       ...documents.filter((document) => !ids.has(document.id)),
@@ -5579,8 +5569,6 @@
       const update = mergedUpdate([
         list.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS)),
         list.setProperty('title', JSON.stringify(title)),
-        // Read by a later duplication of the page: this list is part of it.
-        list.setProperty('checklist_list_created', JSON.stringify(true)),
         list.setSection('checklist', JSON.stringify(annotations)),
       ])
       const operations: DocumentBatchOperation[] = [
@@ -5607,7 +5595,6 @@
       created = await workspace.applyDocumentBatch(planned.operations)
     }
     adoptBatchDocuments(created, [[listId, title], ...planned.titles])
-    ownedChecklistPages.delete(listId)
     return { id: listId, annotations: planned.annotations }
   }
 
@@ -5711,7 +5698,6 @@
         cloned.push({ ...annotation, $ref: id })
       }
       const update = mergedUpdate([
-        list.setProperty('checklist_list_created', JSON.stringify(true)),
         list.setSection(oldView.section, JSON.stringify(cloned)),
       ])
       const created = await workspace.applyDocumentBatch([
@@ -5807,7 +5793,12 @@
     }
 
     const work = (async () => {
-      const created = await createPastedChecklistEntries(entries, sourceId || pageId || undefined)
+      // FR-CHECK-048: an entry is placed under the checklist that receives it,
+      // which for a pasted checklist block is its list, not the page.
+      const created = await createPastedChecklistEntries(
+        entries,
+        blockState?.sourceId || sourceId || pageId || undefined,
+      )
       if (undone || !sameChecklist() || created.length === 0) return []
       if ('afterSection' in target && !pageSections.some((section) =>
         section.type === 'checklist' ||
@@ -7338,18 +7329,41 @@
     return savePageSection({ id: section.id, type: 'table', table: config })
   }
 
+  /**
+   * DR-0023: a row's document is a part of one table. It is placed under the
+   * page, and its `source` names the table block, since a page can hold
+   * several tables.
+   */
+  function tableRowSource(id: DocumentId): string | null {
+    return (
+      partSource(tableDocValues[id]) ??
+      partSource(documentSummary(id)?.properties)
+    )
+  }
+
+  /**
+   * The document `id` is placed under. Asks when no summary is held, as
+   * happens offline, and rejects when that lookup fails.
+   */
+  async function documentParent(id: DocumentId): Promise<string | null> {
+    const known = documentSummary(id) ?? (await workspace.getDocument(id))
+    const parent = known?.properties.parent
+    return typeof parent === 'string' ? parent : null
+  }
+
   async function createTableRowDocument(
-    parentId?: DocumentId,
-    columns: TableColumnConfig[] = tableConfig.columns,
+    pageId: DocumentId,
+    sectionId: string,
+    columns: TableColumnConfig[],
   ): Promise<{ id: DocumentId; properties: Record<string, unknown> }> {
     const document = await workspace.createDocument({
       content_type: PAGE_CONTENT_TYPE,
-      ...(parentId ? { parent: parentId } : {}),
+      parent: pageId,
     })
     const binding = tableRowBinding(document.id, columns)
     const properties: Record<string, unknown> = {
       title: '',
-      table_created: true,
+      source: sectionId,
       ...binding.properties,
     }
     await withDocumentSocket(
@@ -7362,7 +7376,6 @@
       },
       'properties',
     )
-    ownedTablePages.add(document.id)
     documents = [
       {
         ...document,
@@ -7381,11 +7394,22 @@
     rowRef: LocalRowId,
   ): Promise<DocumentId | null> {
     if (!requirePageWrite()) return null
+    const pageId = selectedId
+    const section = tableSection
+    if (!pageId || !section) return null
     try {
       const { id, properties } = await createTableRowDocument(
-        selectedId ?? undefined,
+        pageId,
+        section.id,
         tableConfig.columns,
       )
+      if (selectedId !== pageId || tableSection?.id !== section.id) {
+        // The user moved to another table or page meanwhile. Listed there,
+        // the row would be a part of neither table.
+        await workspace.deleteDocument(id).catch(() => undefined)
+        documents = documents.filter((document) => document.id !== id)
+        return null
+      }
       const binding = tableRowBinding(id, tableConfig.columns)
       const prefix = `${rowRef}|`
       const cells: TableSectionConfig['cells'] = {}
@@ -7514,6 +7538,13 @@
 
   async function removeTableRow(row: TableRowConfig): Promise<void> {
     if (!requirePageWrite()) return
+    // FR-TABLE-059, FR-TABLE-060: only a document made for this table goes
+    // with its row. Read before the save, which drops the row's values.
+    const pageId = selectedId
+    const madeHere =
+      isDocumentId(row.$ref) &&
+      tableSection !== null &&
+      tableRowSource(row.$ref) === tableSection.id
     const cells = Object.fromEntries(
       Object.entries(tableConfig.cells).filter(
         ([key]) => !key.startsWith(`${row.$ref}|`),
@@ -7525,24 +7556,19 @@
     // Keep one blank draft so an emptied table can still be continued with
     // the arrow-key row flow.
     const rows = remaining.length > 0 ? remaining : [{ $ref: newLocalRowId() }]
-    await saveTableConfig({
+    const saved = await saveTableConfig({
       ...tableConfig,
       rows,
       cells,
     })
     if (tableCellEdit?.rowRef === row.$ref) tableCellEdit = null
     if (tableCellSetup?.rowRef === row.$ref) tableCellSetup = null
-    const properties = isDocumentId(row.$ref)
-      ? (tableDocValues[row.$ref] ?? {})
-      : {}
-    const ownsPage =
-      isDocumentId(row.$ref) &&
-      (ownedTablePages.has(row.$ref) || properties.table_created === true)
-    if (!ownsPage) return
+    // A row that is still listed keeps its document.
+    if (!saved || !madeHere) return
     try {
       if (!isDocumentId(row.$ref)) return
+      if ((await documentParent(row.$ref)) !== pageId) return
       await workspace.deleteDocument(row.$ref)
-      ownedTablePages.delete(row.$ref)
       documents = documents.filter((document) => document.id !== row.$ref)
       const titles = { ...pageTitles }
       delete titles[row.$ref]
@@ -13242,16 +13268,14 @@
         documentId === id
           ? Promise.resolve(state)
           : readPageState(documentId).catch(() => null),
-      parentOf: async (documentId) => {
-        const known =
-          documentSummary(documentId) ??
-          (await workspace.getDocument(documentId).catch(() => null))
-        const parent = known?.properties.parent
-        return typeof parent === 'string' ? parent : null
-      },
+      // A lookup that fails rejects, and the duplication with it: guessing
+      // "not a part" would leave the copy sharing entries with the original.
+      parentOf: documentParent,
       newId: newDocumentId,
     })
-    if (!plan) throw new Error('The source page could not be read')
+    if (!plan) {
+      throw new Error('The page or one of its parts could not be read')
+    }
     const created = await workspace.applyDocumentBatch(plan.operations)
     const createdIds = new Set(created.map((document) => document.id))
     documents = [
