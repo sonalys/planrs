@@ -1352,7 +1352,12 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       sectionId?: string,
     ) => void
     onEnterAtEnd?: (sectionId?: string) => void
-    onEnter?: (html: string) => void
+    /**
+     * Enter in a single-line editor. Return `'keep'` to leave focus and
+     * content as they are, `'clear'` to empty the editor and keep focus for
+     * the next value, or nothing to blur as before.
+     */
+    onEnter?: (html: string) => 'keep' | 'clear' | undefined | void
     onNavigateSection?: (
       direction: 'previous' | 'next',
       sectionId?: string,
@@ -1529,6 +1534,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
+  // Whether the writer changed the content since the editor took focus.
+  let editedSinceFocus = false
   let bubblePointerDown = false
 
   function isActive(name: string): boolean {
@@ -3838,7 +3845,12 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           if (singleLine && event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault()
             const html = editor?.getHTML() ?? view.dom.innerHTML
-            onEnter?.(html)
+            const outcome = onEnter?.(html)
+            if (outcome === 'keep') return true
+            if (outcome === 'clear') {
+              editor?.commands.clearContent(true)
+              return true
+            }
             view.dom.blur()
             return true
           }
@@ -3866,6 +3878,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           return
         }
         if (!syncing) {
+          if (transaction.docChanged && current.isFocused) editedSinceFocus = true
           if (flowMode) emitFlowSections()
           else onchange?.(current.getHTML())
         }
@@ -3937,6 +3950,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         trackFlowSectionFocus(current)
       },
       onFocus: ({ editor: current }) => {
+        editedSinceFocus = false
         lastSelectionSection = flowMode
           ? sectionIdAt(current.state.doc, current.state.selection.from)
           : null
@@ -3947,8 +3961,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           if (!editorIsYBound()) setFlowContent(pendingFlowValue)
           pendingFlowValue = null
         }
+        // FR-EDITOR-021: a refresh that arrived while the writer was typing
+        // must not replace what they typed; the blur below reports their text.
         if (
           pendingExternalValue !== null &&
+          !editedSinceFocus &&
           pendingExternalValue !== current.getHTML()
         ) {
           syncing = true

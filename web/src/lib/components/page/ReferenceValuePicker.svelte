@@ -133,6 +133,17 @@
   }
 
   function closePicker(): void {
+    // Focus inside the picker would be lost with it; hand it back to the
+    // control that opened it so the keyboard stays in the same field.
+    const active = document.activeElement
+    if (
+      open &&
+      active instanceof Node &&
+      active !== trigger &&
+      root?.contains(active)
+    ) {
+      trigger?.focus()
+    }
     open = false
     stage = 'document'
     query = ''
@@ -270,6 +281,8 @@
       aria-label="Clear reference"
       onclick={() => {
         closePicker()
+        // This button goes away with the reference it clears.
+        trigger?.focus()
         onchange(null)
       }}
     >

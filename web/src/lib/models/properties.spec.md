@@ -11,6 +11,8 @@ edited.
 Implemented by: `web/src/lib/models/properties.ts`,
 `web/src/lib/components/page/PageProperties.svelte`,
 `PropertyValueEditor.svelte`, `PropertyValueDisplay.svelte`,
+`ReferenceValuePicker.svelte`, `ReferencePicker.svelte`, the
+`.page-properties` rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
 cell snippets in `web/src/App.svelte`.
@@ -97,6 +99,63 @@ cells, and lets a writer change the value in one gesture.
 - **FR-PROP-013** The new-property row shall not show a separate add control;
   a writer adds the property by leaving the row or pressing Enter.
 
+- **FR-PROP-014** While a writer is choosing a reference for the new-property
+  row, the system shall not add the property; it shall add it with the chosen
+  reference once the writer leaves the row.
+- **FR-PROP-015** When a writer presses Escape in an edited property value, the
+  system shall close the row and keep the stored value.
+- **FR-PROP-016** When a writer presses Escape in an edited property name, the
+  system shall close the row and keep the stored name.
+- **FR-PROP-017** When a writer commits or leaves an edited property value that
+  is not valid for its type, the system shall keep the row open, mark the field
+  invalid, show the reason beside it, and leave the stored value unchanged; it
+  shall not move focus back into the field when the writer leaves it.
+- **FR-PROP-018** A property name too long for the name column shall be cut
+  short with an ellipsis without displacing the type and value columns, and
+  its full text shall be available as the name's tooltip.
+- **FR-PROP-019** When a writer opens the reference picker of a property value,
+  the system shall move focus to the picker's search field.
+- **FR-PROP-020** When Enter saves or Escape cancels an edited property row,
+  the system shall move focus to that row's edit control.
+- **FR-PROP-021** When a writer dismisses the delete confirmation of a
+  property, focus shall return to that row's delete control; when the writer
+  confirms it, focus shall move to the new-property name field.
+- **FR-PROP-022** When the reference picker of a property value closes while it
+  holds focus, the system shall return focus to the control that opened it.
+- **FR-PROP-023** When a writer presses Enter in a dictionary's new-key field
+  or activates its add control, the system shall add the entry, keep the row
+  open, and move focus to the new entry's value field.
+- **FR-PROP-024** When a writer presses Enter in a list item of an edited page
+  property, the system shall save the item and keep focus in it.
+- **FR-PROP-025** When a writer changes a property's type or a list's item
+  type, the system shall apply the new type, replacing a value that cannot be
+  read as that type with the new type's empty value.
+- **FR-PROP-028** When Enter adds a property from the new-property row, the
+  system shall move focus to the new-property name field.
+- **FR-PROP-029** When a writer presses Enter on the boolean checkbox of the
+  new-property row, the system shall add the property.
+- **FR-PROP-032** When the new-property draft cannot be added, the system shall
+  mark the field at fault invalid and show the reason beside it.
+- **FR-PROP-033** When a writer names a property `title` or another name the
+  page keeps for itself, the system shall reject it as a reserved name.
+- **FR-PROP-034** When a writer leaves an edited property value without
+  changing its text, the system shall not write the property.
+
+### Value validation
+
+- **FR-PROP-026** A date value shall be accepted only when it is a `YYYY-MM-DD`
+  date that exists on the calendar, on every surface that edits a date.
+- **FR-PROP-030** A URL value that cannot be read as an `http` or `https`
+  address shall be rejected with the application's own message on every
+  surface that edits a URL.
+- **FR-PROP-031** An integer value outside the range that can be stored
+  exactly shall be rejected instead of being saved as a different number.
+
+### User display
+
+- **FR-PROP-027** A user property with no user shall display the empty-value
+  marker rather than a user mention.
+
 ## Out of scope
 
 - Table row ordering and drag gestures, owned by
@@ -133,6 +192,46 @@ cells, and lets a writer change the value in one gesture.
   expects the editor to emit the committed value.
 - `FR-PROP-013` — `PageBlocks.test.ts` asserts the draft row has no `Add`
   button and that Enter on the name adds the property.
+- `FR-PROP-014` — `PageBlocks.test.ts` loses focus to nowhere inside the draft
+  row and chooses a reference through the picker, expecting no add until the
+  row is left and then one add carrying the chosen reference.
+- `FR-PROP-015`, `FR-PROP-034` — `PropertyValueEditor.test.ts` presses Escape
+  on a changed value and blurs an unchanged one, expecting no emitted value;
+  `PageBlocks.test.ts` closes an edited row with Escape and finds the old value.
+- `FR-PROP-016` — `PageBlocks.test.ts` presses Escape on a changed name and
+  expects the following focus loss to rename to the unchanged name.
+- `FR-PROP-017` — `PropertyValueEditor.test.ts` commits `abc` to an integer and
+  expects the alert, `aria-invalid`, and no emitted value; `PageBlocks.test.ts`
+  leaves the row and expects it still open with the message, the draft, and
+  focus left where the writer put it.
+- `FR-PROP-018` — `PageBlocks.test.ts` asserts the name's `title`;
+  `propertyTable.browser.test.ts` lays out a 120-character name and expects the
+  name cell to clip it while the value cell stays inside the table.
+- `FR-PROP-019`, `FR-PROP-021`, `FR-PROP-022` — checked in the running app:
+  opening the picker focuses its search field, closing it focuses its trigger,
+  and the delete confirmation returns focus to the delete control or moves it
+  to the new-property name field.
+- `FR-PROP-020` — `PropertyValueEditor.test.ts` expects one emitted value and
+  the done callback on Enter; `PageBlocks.test.ts` expects focus on the row's
+  edit button after Enter and after Escape.
+- `FR-PROP-023`, `FR-PROP-024` — `PropertyValueEditor.test.ts` adds a
+  dictionary entry with Enter and with the add control and follows focus to the
+  new value field, and saves a list item on Enter with focus kept in it.
+- `FR-PROP-025` — `PropertyValueEditor.test.ts` changes a list of `7` and
+  `alpha` to integers and expects `7` and the integer default; the property
+  type change in `App.svelte` (`propertyValueFor`) is checked in the running
+  app.
+- `FR-PROP-026`, `FR-PROP-030`, `FR-PROP-031` — `properties.test.ts` covers the
+  shared parser; `PropertyValueEditor.test.ts` expects the same messages in the
+  editor.
+- `FR-PROP-027` — `PropertyValueDisplay.test.ts` renders a user property with
+  no user and expects the empty marker and no mention button.
+- `FR-PROP-028`, `FR-PROP-029` — `PageBlocks.test.ts` adds with Enter from the
+  value field and from the boolean checkbox and expects focus in the name
+  field.
+- `FR-PROP-032`, `FR-PROP-033` — `properties.test.ts` covers
+  `newPropertyProblem`; `PageBlocks.test.ts` expects `aria-invalid` and the
+  described message on the name and value fields.
 
 ## Open questions
 

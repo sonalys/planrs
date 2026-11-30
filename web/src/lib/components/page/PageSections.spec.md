@@ -100,6 +100,12 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
   shall leave the widget frame non-editable and shall not move focus or the
   caret to the page editor.
+- **FR-SECTION-022** When a writer creates a page, the system shall focus the
+  page title with its placeholder text selected, so typing replaces it.
+- **FR-SECTION-023** When a writer presses Enter in the page title, the system
+  shall save the title and move the caret to the first block of the page.
+- **FR-SECTION-024** When a writer inserts a table block with a section
+  command, the system shall move focus to the table's first cell.
 
 ### Withdrawn requirements
 
@@ -169,3 +175,11 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.
+- `FR-SECTION-022` — verified in the running app: after "New page" the title
+  input is focused with its whole value selected (`selectPageTitleText` in
+  `App.svelte`).
+- `FR-SECTION-023` — `PageTitle.test.ts` presses Enter and asserts the commit,
+  the hand-off callback, and that the title lost focus; the running app types a
+  title, presses Enter, and types into the first block.
+- `FR-SECTION-024` — verified in the running app: after `/table` the active
+  element is the first table cell (`insertBuiltInBlockAfter` in `App.svelte`).

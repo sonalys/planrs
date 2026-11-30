@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Self from './PropertyValueEditor.svelte'
   import ReferenceValuePicker from './ReferenceValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -8,6 +9,7 @@
     type ReferenceTargetDetails,
     type ReferenceValue,
   } from '@/lib/models/referencePicker'
+  import { parsePropertyValue } from '@/lib/models/properties'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
 
   const PROPERTY_TYPES = [
@@ -65,6 +67,15 @@
     showType?: boolean
     multiline?: boolean
     onNavigate?: (direction: -1 | 1) => void
+    /**
+     * Enter saves the draft without leaving its field, so an invalid draft
+     * stays in front of the writer instead of being dropped on blur.
+     */
+    commitInPlace?: boolean
+    /** Called after Enter saved the top-level value with `commitInPlace`. */
+    ondone?: () => void
+    /** Called with the field whose draft could not be saved. */
+    oninvalid?: (field: HTMLElement, message: string) => void
     loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>
     onchange: (value: unknown) => void
   }
@@ -77,12 +88,22 @@
     showType = true,
     multiline = false,
     onNavigate,
+    commitInPlace = false,
+    ondone,
+    oninvalid,
     loadReferenceTarget,
     onchange,
   }: Props = $props()
 
+  type TextField = HTMLInputElement | HTMLTextAreaElement
+
   let newKey = $state('')
   let error = $state('')
+  let invalidField = $state<string | null>(null)
+  let root = $state<HTMLDivElement | null>(null)
+  let newKeyInput = $state<HTMLInputElement | null>(null)
+  let pendingFocusKey = $state<string | null>(null)
+  let enterCommit: { input: TextField; raw: string } | null = null
 
   function entryOf(input: unknown): {
     type: PropertyType
@@ -141,9 +162,17 @@
     const target = event.currentTarget as
       | HTMLInputElement
       | HTMLTextAreaElement
+    if (event.key === 'Escape') {
+      revertText('value', target, rootText())
+      return
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      target.blur()
+      if (!commitInPlace) {
+        target.blur()
+        return
+      }
+      if (commitRoot(target, true)) ondone?.()
       return
     }
     if (
@@ -176,66 +205,6 @@
       event.preventDefault()
       onNavigate(1)
     }
-  }
-
-  function parseScalar(type: ListItemType, raw: string): unknown {
-    const text = raw.trim()
-    if (type === 'string') return raw
-    if (type === 'url') {
-      if (text === '') return ''
-      const url = new URL(text)
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error('URL must start with http:// or https://')
-      }
-      return url.toString()
-    }
-    if (type === 'reference') {
-      return text === '' ? null : { $ref: text }
-    }
-    if (type === 'user') {
-      return text === '' ? null : { $user: text }
-    }
-    if (type === 'date') {
-      if (text === '') return ''
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-        throw new Error('Enter a date as YYYY-MM-DD')
-      }
-      return text
-    }
-    if (type === 'boolean') {
-      const value = text.toLowerCase()
-      if (value === '' || value === 'false' || value === '0' || value === 'no') {
-        return false
-      }
-      if (value === 'true' || value === '1' || value === 'yes') return true
-      throw new Error('Enter true or false')
-    }
-    if (type === 'coordinates') {
-      if (text === '') return null
-      const [lat, lng, ...rest] = text.split(',').map((part) => part.trim())
-      if (rest.length > 0 || lat === undefined || lng === undefined) {
-        throw new Error('Enter coordinates as "lat, lng"')
-      }
-      const latitude = Number(lat)
-      const longitude = Number(lng)
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error('Enter numeric coordinates')
-      }
-      if (latitude < -90 || latitude > 90) {
-        throw new Error('Latitude must be between -90 and 90')
-      }
-      if (longitude < -180 || longitude > 180) {
-        throw new Error('Longitude must be between -180 and 180')
-      }
-      return { lat: latitude, lng: longitude }
-    }
-    if (text === '') return null
-    const number = Number(text)
-    if (!Number.isFinite(number)) throw new Error('Enter a number')
-    if (type === 'integer' && !Number.isInteger(number)) {
-      throw new Error('Enter a whole number')
-    }
-    return number
   }
 
   function defaultValue(type: PropertyType): unknown {
@@ -288,22 +257,116 @@
       : {}
   }
 
+  function clearError(): void {
+    error = ''
+    invalidField = null
+  }
+
+  /**
+   * Save a text field's draft. An unchanged draft saves nothing, and an
+   * invalid one marks the field and reports it instead of being dropped.
+   */
+  function commitText(
+    field: string,
+    input: TextField,
+    committed: string,
+    apply: (raw: string) => void,
+    viaEnter = false,
+  ): boolean {
+    const raw = input.value
+    // Enter already saved this text; the blur that follows when the field
+    // closes must not save it a second time.
+    if (enterCommit?.input === input && enterCommit.raw === raw) return true
+    if (raw === committed) {
+      if (invalidField === field) clearError()
+      return true
+    }
+    try {
+      apply(raw)
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
+      invalidField = field
+      oninvalid?.(input, error)
+      return false
+    }
+    clearError()
+    if (viaEnter) enterCommit = { input, raw }
+    return true
+  }
+
+  /** Escape abandons the draft, so the blur that follows has nothing to save. */
+  function revertText(field: string, input: TextField, committed: string): void {
+    input.value = committed
+    if (invalidField === field) clearError()
+  }
+
+  function rootText(): string {
+    return scalarText(entry.type as ListItemType, entry.value)
+  }
+
+  function commitRoot(input: TextField, viaEnter = false): boolean {
+    return commitText(
+      'value',
+      input,
+      rootText(),
+      (raw) => emit(entry.type, parsePropertyValue(entry.type, raw)),
+      viaEnter,
+    )
+  }
+
+  function itemText(index: number): string {
+    return scalarText(entry.itemType, listValues(entry.value)[index])
+  }
+
+  function commitItem(
+    index: number,
+    input: TextField,
+    viaEnter = false,
+  ): boolean {
+    return commitText(
+      `item-${index}`,
+      input,
+      itemText(index),
+      (raw) => {
+        const values = [...listValues(entry.value)]
+        values[index] = parsePropertyValue(entry.itemType, raw)
+        emit('list', values, entry.itemType)
+      },
+      viaEnter,
+    )
+  }
+
+  function handleItemKeydown(event: KeyboardEvent, index: number): void {
+    const target = event.currentTarget as HTMLInputElement
+    if (event.key === 'Escape') {
+      revertText(`item-${index}`, target, itemText(index))
+      return
+    }
+    if (event.key !== 'Enter') return
+    if (!commitInPlace) {
+      target.blur()
+      return
+    }
+    event.preventDefault()
+    commitItem(index, target, true)
+  }
+
   function setScalar(raw: string): void {
     try {
-      error = ''
-      emit(entry.type, parseScalar(entry.type as ListItemType, raw))
+      clearError()
+      emit(entry.type, parsePropertyValue(entry.type, raw))
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause)
     }
   }
 
   function setBoolean(next: boolean): void {
-    error = ''
+    clearError()
     emit('boolean', next)
   }
 
   function setListBoolean(index: number, next: boolean): void {
-    error = ''
+    clearError()
     const values = [...listValues(entry.value)]
     values[index] = next
     emit('list', values, entry.itemType)
@@ -311,9 +374,9 @@
 
   function setListValue(index: number, raw: string): void {
     try {
-      error = ''
+      clearError()
       const values = [...listValues(entry.value)]
-      values[index] = parseScalar(entry.itemType, raw)
+      values[index] = parsePropertyValue(entry.itemType, raw)
       emit('list', values, entry.itemType)
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause)
@@ -321,7 +384,7 @@
   }
 
   function setListReference(index: number, value: ReferenceValue | null): void {
-    error = ''
+    clearError()
     const values = [...listValues(entry.value)]
     values[index] = value
     emit('list', values, entry.itemType)
@@ -336,6 +399,9 @@
   }
 
   function removeListItem(index: number): void {
+    // Item fields are keyed by position, so a pending error would otherwise
+    // move to whichever item takes the removed one's place.
+    clearError()
     emit(
       'list',
       listValues(entry.value).filter((_, itemIndex) => itemIndex !== index),
@@ -344,15 +410,17 @@
   }
 
   function changeListItemType(type: ListItemType): void {
-    try {
-      error = ''
-      const converted = listValues(entry.value).map((item) =>
-        parseScalar(type, scalarText(entry.itemType, item)),
-      )
-      emit('list', converted, type)
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause)
-    }
+    clearError()
+    // The type change always applies: an item that cannot be read as the new
+    // type starts over from that type's default instead of blocking it.
+    const converted = listValues(entry.value).map((item) => {
+      try {
+        return parsePropertyValue(type, scalarText(entry.itemType, item))
+      } catch {
+        return defaultScalar(type)
+      }
+    })
+    emit('list', converted, type)
   }
 
   function updateDictEntry(key: string, next: unknown): void {
@@ -370,12 +438,39 @@
     if (key === '') return
     if (key in dictValues(entry.value)) {
       error = 'That key already exists.'
+      invalidField = 'new-key'
       return
     }
-    error = ''
+    clearError()
+    // Clearing the key disables Add, and a disabled button drops focus to the
+    // page. Hold focus on the key until the new entry is there to take it.
+    newKeyInput?.focus()
     emit('dict', { ...dictValues(entry.value), [key]: { type: 'string', value: '' } })
     newKey = ''
+    pendingFocusKey = key
   }
+
+  $effect.pre(() => {
+    void value
+    enterCommit = null
+  })
+
+  $effect(() => {
+    const key = pendingFocusKey
+    if (key === null || !(key in dictValues(entry.value))) return
+    pendingFocusKey = null
+    void tick().then(() => {
+      const active = document.activeElement
+      // Leave focus alone if the writer has already moved on.
+      if (active !== newKeyInput && active !== document.body) return
+      const added = [...(root?.children ?? [])].find(
+        (child) => (child as HTMLElement).dataset.dictKey === key,
+      )
+      added
+        ?.querySelector<HTMLElement>('input[aria-label="Property value"]')
+        ?.focus()
+    })
+  })
 
   function userOptions(current: unknown): UserOption[] {
     const user = current as { $user?: unknown } | null
@@ -397,7 +492,7 @@
   }
 </script>
 
-<div class="property-value-editor">
+<div class="property-value-editor" bind:this={root}>
   {#snippet datePicker(
     input: unknown,
     onselect: (raw: string) => void,
@@ -510,11 +605,10 @@
               readonly={readOnly}
               placeholder="YYYY-MM-DD"
               aria-label={`List item ${index + 1}`}
+              aria-invalid={invalidField === `item-${index}` ? 'true' : undefined}
               use:preserveTextSelection
-              onblur={(event) => setListValue(index, event.currentTarget.value)}
-              onkeydown={(event) => {
-                if (event.key === 'Enter') event.currentTarget.blur()
-              }}
+              onblur={(event) => commitItem(index, event.currentTarget)}
+              onkeydown={(event) => handleItemKeydown(event, index)}
             />
             {@render datePicker(
               item,
@@ -528,11 +622,10 @@
             value={scalarText(entry.itemType, item)}
             readonly={readOnly}
             aria-label={`List item ${index + 1}`}
+            aria-invalid={invalidField === `item-${index}` ? 'true' : undefined}
             use:preserveTextSelection
-            onblur={(event) => setListValue(index, event.currentTarget.value)}
-            onkeydown={(event) => {
-              if (event.key === 'Enter') event.currentTarget.blur()
-            }}
+            onblur={(event) => commitItem(index, event.currentTarget)}
+            onkeydown={(event) => handleItemKeydown(event, index)}
           />
         {/if}
         {#if !readOnly}
@@ -550,13 +643,15 @@
       <span>Dictionary entries</span>
     </div>
     {#each Object.entries(dictValues(entry.value)) as [key, item] (key)}
-      <div class="property-dict-entry">
+      <div class="property-dict-entry" data-dict-key={key}>
         <code class="property-key">{key}</code>
         <Self
           value={item}
           {documents}
           {users}
           {readOnly}
+          {commitInPlace}
+          {oninvalid}
           {loadReferenceTarget}
           onchange={(next) => updateDictEntry(key, next)}
         />
@@ -572,7 +667,18 @@
     {/each}
     {#if !readOnly}
       <div class="property-child-row new-dict-row">
-        <input bind:value={newKey} placeholder="key" aria-label="New dictionary key" />
+        <input
+          bind:this={newKeyInput}
+          bind:value={newKey}
+          placeholder="key"
+          aria-label="New dictionary key"
+          aria-invalid={invalidField === 'new-key' ? 'true' : undefined}
+          onkeydown={(event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            addDictEntry()
+          }}
+        />
         <button
           class="secondary small"
           onclick={addDictEntry}
@@ -586,8 +692,9 @@
       readonly={readOnly}
       placeholder="lat, lng"
       aria-label="Coordinates"
+      aria-invalid={invalidField === 'value' ? 'true' : undefined}
       use:preserveTextSelection
-      onblur={(event) => setScalar(event.currentTarget.value)}
+      onblur={(event) => commitRoot(event.currentTarget)}
       onkeydown={handleTextKeydown}
     />
   {:else if entry.type === 'date'}
@@ -598,8 +705,9 @@
         readonly={readOnly}
         placeholder="YYYY-MM-DD"
         aria-label="Property value"
+        aria-invalid={invalidField === 'value' ? 'true' : undefined}
         use:preserveTextSelection
-        onblur={(event) => setScalar(event.currentTarget.value)}
+        onblur={(event) => commitRoot(event.currentTarget)}
         onkeydown={handleTextKeydown}
       />
       {@render datePicker(entry.value, setScalar, 'Pick a date')}
@@ -611,8 +719,9 @@
       value={scalarText(entry.type as ListItemType, entry.value)}
       readonly={readOnly}
       aria-label="Property value"
+      aria-invalid={invalidField === 'value' ? 'true' : undefined}
       use:preserveTextSelection
-      onblur={(event) => setScalar(event.currentTarget.value)}
+      onblur={(event) => commitRoot(event.currentTarget)}
       onkeydown={handleTextKeydown}
     ></textarea>
   {:else}
@@ -621,10 +730,11 @@
       value={scalarText(entry.type as ListItemType, entry.value)}
       readonly={readOnly}
       aria-label="Property value"
+      aria-invalid={invalidField === 'value' ? 'true' : undefined}
       use:preserveTextSelection
-      onblur={(event) => setScalar(event.currentTarget.value)}
+      onblur={(event) => commitRoot(event.currentTarget)}
       onkeydown={handleTextKeydown}
     />
   {/if}
-  {#if error}<p class="error small">{error}</p>{/if}
+  {#if error}<p class="error small" role="alert">{error}</p>{/if}
 </div>

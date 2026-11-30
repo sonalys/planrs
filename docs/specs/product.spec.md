@@ -216,6 +216,12 @@ members or public links.
 - **FR-COLLAB-013** The client shall flush coalesced document updates when the
   editor loses focus, the document becomes hidden or unloaded, or the
   collaboration session is torn down.
+- **FR-COLLAB-014** When a document frame arrives while the client is still
+  installing the first state of that subscription, the client shall apply it as
+  an update after that state instead of treating it as another first state.
+- **FR-COLLAB-015** When a document update arrives after the first state of an
+  opening page but before the page has installed it, the client shall apply the
+  update once the page is installed.
 
 ## Offline and synchronization
 

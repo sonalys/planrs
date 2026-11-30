@@ -1,4 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PropertyValueEditor from './PropertyValueEditor.svelte'
 import PropertyValueEditorPairHarness from '@/test/PropertyValueEditorPairHarness.svelte'
@@ -277,5 +279,216 @@ describe('PropertyValueEditor booleans', () => {
     )
 
     expect(onchange).toHaveBeenCalledWith({ type: 'boolean', value: false })
+  })
+})
+
+describe('PropertyValueEditor drafts', () => {
+  // FR-PROP-015
+  it('abandons the draft on Escape instead of saving it on blur', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'string', value: 'draft' },
+      documents: [],
+      onchange,
+    })
+
+    const input = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(input, { target: { value: 'published' } })
+    await fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input).toHaveValue('draft')
+    await fireEvent.blur(input)
+
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-034
+  it('saves nothing when the field is left unchanged', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'integer', value: 42 },
+      documents: [],
+      onchange,
+    })
+
+    await fireEvent.blur(screen.getByRole('textbox', { name: 'Property value' }))
+
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-017
+  it('keeps an invalid draft in the field with its reason', async () => {
+    const onchange = vi.fn()
+    const ondone = vi.fn()
+    const oninvalid = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'integer', value: 42 },
+      documents: [],
+      commitInPlace: true,
+      ondone,
+      oninvalid,
+      onchange,
+    })
+
+    const input = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(input, { target: { value: 'abc' } })
+    await fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a number')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveValue('abc')
+    expect(ondone).not.toHaveBeenCalled()
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent.blur(input)
+    expect(oninvalid).toHaveBeenCalledWith(input, 'Enter a number')
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input).toHaveValue('42')
+    expect(input).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // FR-PROP-020
+  it('saves once on Enter and reports that the edit is done', async () => {
+    const onchange = vi.fn()
+    const ondone = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'integer', value: 42 },
+      documents: [],
+      commitInPlace: true,
+      ondone,
+      onchange,
+    })
+
+    const input = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(input, { target: { value: '43' } })
+    await fireEvent.keyDown(input, { key: 'Enter' })
+    // Closing the row removes the field, which blurs it.
+    await fireEvent.blur(input)
+
+    expect(onchange).toHaveBeenCalledOnce()
+    expect(onchange).toHaveBeenCalledWith({ type: 'integer', value: 43 })
+    expect(ondone).toHaveBeenCalledOnce()
+  })
+
+  // FR-PROP-026, FR-PROP-030
+  it('rejects impossible dates and invalid URLs with the shared messages', async () => {
+    const onchange = vi.fn()
+    const { unmount } = render(PropertyValueEditor, {
+      value: { type: 'date', value: '2026-11-26' },
+      documents: [],
+      onchange,
+    })
+    const date = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(date, { target: { value: '2026-02-31' } })
+    await fireEvent.blur(date)
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'That date does not exist',
+    )
+    unmount()
+
+    render(PropertyValueEditor, {
+      value: { type: 'url', value: 'https://example.com/' },
+      documents: [],
+      onchange,
+    })
+    const url = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(url, { target: { value: 'example.com' } })
+    await fireEvent.blur(url)
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid URL')
+    expect(onchange).not.toHaveBeenCalled()
+  })
+})
+
+describe('PropertyValueEditor lists and dictionaries', () => {
+  // FR-PROP-024
+  it('saves a list item on Enter and keeps focus in it', async () => {
+    const user = userEvent.setup()
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'list', item_type: 'string', value: [''] },
+      documents: [],
+      commitInPlace: true,
+      onchange,
+    })
+
+    const item = screen.getByRole('textbox', { name: 'List item 1' })
+    await user.click(item)
+    await user.keyboard('alpha{Enter}')
+
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'list',
+      item_type: 'string',
+      value: ['alpha'],
+    })
+    expect(item).toHaveFocus()
+  })
+
+  // FR-PROP-025
+  it('always applies a list item type change', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'list', item_type: 'string', value: ['7', 'alpha'] },
+      documents: [],
+      onchange,
+    })
+
+    await fireEvent.change(
+      screen.getByRole('combobox', { name: 'List item type' }),
+      { target: { value: 'integer' } },
+    )
+
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'list',
+      item_type: 'integer',
+      value: [7, 0],
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // FR-PROP-023
+  it('adds a dictionary entry on Enter and moves to its value', async () => {
+    const user = userEvent.setup()
+    const onchange = vi.fn()
+    const { rerender } = render(PropertyValueEditor, {
+      value: { type: 'dict', value: {} },
+      documents: [],
+      onchange,
+    })
+
+    const key = screen.getByRole('textbox', { name: 'New dictionary key' })
+    await user.click(key)
+    await user.keyboard('owner{Enter}')
+
+    const added = {
+      type: 'dict',
+      value: { owner: { type: 'string', value: '' } },
+    }
+    expect(onchange).toHaveBeenCalledWith(added)
+    expect(key).toHaveValue('')
+    expect(key).toHaveFocus()
+
+    await rerender({ value: added })
+    await tick()
+    expect(screen.getByRole('textbox', { name: 'Property value' })).toHaveFocus()
+  })
+
+  // FR-PROP-023
+  it('keeps focus in the editor when Add is clicked', async () => {
+    const user = userEvent.setup()
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'dict', value: {} },
+      documents: [],
+      onchange,
+    })
+
+    const key = screen.getByRole('textbox', { name: 'New dictionary key' })
+    await user.type(key, 'owner')
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(onchange).toHaveBeenCalledOnce()
+    expect(key).toHaveFocus()
   })
 })

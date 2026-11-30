@@ -1041,6 +1041,8 @@ const hub = new DocumentHub()
  */
 export class DocumentSocket {
   private initialBytes: Uint8Array | null = null
+  private installingInitial = false
+  private framesDuringInitial: Uint8Array[] = []
   private initialWaiters: Waiter<Uint8Array>[] = []
   private sectionWaiters = new Map<string, Waiter<SectionMessage>[]>()
   private pendingEvents: DocumentEventMessage[] = []
@@ -1290,9 +1292,23 @@ export class DocumentSocket {
   hubBinary(_documentId: string, update: Uint8Array): void {
     if (this.closedByUser) return
     if (this.mode.kind === 'sections') return
+    // FR-COLLAB-014: installing the first state is asynchronous. A frame that
+    // arrives meanwhile is an update on top of it, not a second first state;
+    // treating it as one would hand subscribers whichever frame resolved
+    // first and drop the other.
+    if (this.installingInitial) {
+      this.framesDuringInitial.push(update)
+      return
+    }
     if (!this.initialBytes || this.awaitingResync) {
       this.awaitingResync = false
-      void this.handleServerInitial(update)
+      this.installingInitial = true
+      void this.handleServerInitial(update).finally(() => {
+        this.installingInitial = false
+        for (const frame of this.framesDuringInitial.splice(0)) {
+          this.hubBinary(this.documentId, frame)
+        }
+      })
       return
     }
     const event = this.pendingEvents.shift() ?? null

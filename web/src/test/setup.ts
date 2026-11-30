@@ -39,6 +39,11 @@ if (!Range.prototype.getClientRects) {
 if (!Range.prototype.getBoundingClientRect) {
   Range.prototype.getBoundingClientRect = () => new DOMRect()
 }
+// ProseMirror extends a backwards DOM selection with Selection.modify, which
+// jsdom does not implement.
+if (typeof Selection.prototype.modify !== 'function') {
+  Selection.prototype.modify = () => {}
+}
 if (!document.elementFromPoint) {
   document.elementFromPoint = () => null
 }

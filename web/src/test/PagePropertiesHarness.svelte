@@ -1,0 +1,87 @@
+<script lang="ts">
+  import { tick } from 'svelte'
+  import PageProperties from '@/lib/components/page/PageProperties.svelte'
+  import { parsePropertyValue, type PropertyType } from '@/lib/models/properties'
+
+  /*
+   * Owns the state the page keeps for the properties table, so tests can
+   * follow a draft through being added and a row through being edited.
+   */
+  interface Props {
+    initial?: Record<string, unknown>
+    onadd?: (name: string, value: unknown) => void
+  }
+
+  let { initial = {}, onadd }: Props = $props()
+
+  // svelte-ignore state_referenced_locally
+  let properties = $state<Record<string, unknown>>({ ...initial })
+  let editingProperty = $state<string | null>(null)
+  let propertyNameDraft = $state('')
+  let newPropertyName = $state('')
+  let newPropertyType = $state<PropertyType>('string')
+  let newPropertyValue = $state('')
+  let newPropertyReference = $state<unknown>(null)
+
+  async function addPageProperty(): Promise<void> {
+    const name = newPropertyName.trim()
+    if (name === '' || name === 'title' || name in properties) return
+    let value: unknown
+    try {
+      value =
+        newPropertyType === 'reference'
+          ? newPropertyReference
+          : parsePropertyValue(newPropertyType, newPropertyValue)
+    } catch {
+      return
+    }
+    await tick()
+    properties[name] = { type: newPropertyType, value }
+    onadd?.(name, properties[name])
+    newPropertyName = ''
+    newPropertyValue = ''
+    newPropertyReference = null
+    newPropertyType = 'string'
+  }
+</script>
+
+<PageProperties
+  bind:propertyNameDraft
+  bind:newPropertyName
+  bind:newPropertyType
+  bind:newPropertyValue
+  bind:newPropertyReference
+  properties={Object.entries(properties)}
+  pageCanWrite
+  propertiesOpen
+  {editingProperty}
+  linkOptions={[
+    { id: 'doc-1', title: 'Roadmap' },
+    { id: 'doc-2', title: 'Release notes' },
+  ]}
+  propertyUserOptions={[]}
+  propertyDocumentOptions={[]}
+  referenceValues={{}}
+  onOpenDocument={() => {}}
+  onOpenUser={() => {}}
+  loadReferenceTarget={async () => ({ properties: [], sections: [] })}
+  toggleProperties={() => {}}
+  beginPropertyRowEdit={() => {}}
+  handlePropertyRowFocusOut={() => {}}
+  finishPropertyEdit={() => {
+    editingProperty = null
+    propertyNameDraft = ''
+  }}
+  renamePageProperty={async () => {}}
+  changePropertyType={async () => {}}
+  savePageProperties={async (patch) => {
+    Object.assign(properties, patch)
+    return true
+  }}
+  confirmRemovePageProperty={() => {}}
+  startPropertyEdit={async (name) => {
+    editingProperty = name
+    propertyNameDraft = name
+  }}
+  {addPageProperty}
+/>

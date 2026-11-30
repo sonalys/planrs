@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
   import type { ComponentProps, Snippet } from 'svelte'
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
   import { isRichTextEmpty } from '@/lib/editor/richText'
@@ -7,17 +8,17 @@
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+  import type RichTextEditorComponent from '@/lib/components/editor/RichTextEditor.svelte'
   import type { ChecklistRowState } from './checklistRowState.svelte'
 
-  type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
+  type RichTextEditorProps = ComponentProps<typeof RichTextEditorComponent>
 
   interface Props {
     row: ChecklistRowState
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
-    onEnterItem: (item: ChecklistItemState) => void
+    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined | void
     onReferencesChange: (
       item: ChecklistItemState,
       references: Parameters<
@@ -48,6 +49,8 @@
     onRegisterSelectionHandle,
     editorPanel,
   }: Props = $props()
+
+  const RichTextEditor = $derived(loadedRichTextEditor())
 
   const item = $derived(row.item)
   const selectionKey = $derived(`checklist:${row.item.targetId}`)
@@ -80,9 +83,7 @@
       {REDACTED_REFERENCE}
     </div>
   {:else if item.loaded}
-    {#await import('@/lib/components/editor/RichTextEditor.svelte')}
-      <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-    {:then { default: RichTextEditor }}
+    {#if RichTextEditor}
       <RichTextEditor
         value={item.label}
         collaboration={item.labelIsProperty
@@ -118,7 +119,9 @@
           }
         }}
       />
-    {/await}
+    {:else}
+      <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+    {/if}
   {:else}
     <div class="rich-text-loading skeleton" aria-hidden="true"></div>
   {/if}

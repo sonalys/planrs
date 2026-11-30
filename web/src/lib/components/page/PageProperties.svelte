@@ -1,11 +1,17 @@
 <script lang="ts">
-  import type { ComponentProps } from 'svelte'
+  import { tick, type ComponentProps } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PropertyValueDisplay from './PropertyValueDisplay.svelte'
   import PropertyValueEditor from './PropertyValueEditor.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-  import { PROPERTY_TYPE_OPTIONS, propertyEntry, type PropertyType } from '@/lib/models/properties'
+  import {
+    newPropertyProblem,
+    PROPERTY_TYPE_OPTIONS,
+    propertyEntry,
+    type NewPropertyProblem,
+    type PropertyType,
+  } from '@/lib/models/properties'
   import type { ReferenceTargetDetails } from '@/lib/models/referencePicker'
 
   const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
@@ -82,16 +88,88 @@
     startPropertyEdit,
     addPageProperty,
   }: Props = $props()
+
+  let section = $state<HTMLElement | null>(null)
+  let newNameInput = $state<HTMLInputElement | null>(null)
+  let draftProblem = $state<NewPropertyProblem | null>(null)
+  let invalidValueField: HTMLElement | null = null
+
+  /**
+   * Add the drafted property. The problem is shown on the field at fault here;
+   * the add callback still runs so its own validation and message stay in
+   * charge of what is saved.
+   */
+  async function addDraftProperty(viaKeyboard: boolean): Promise<void> {
+    draftProblem = newPropertyProblem(
+      newPropertyName,
+      newPropertyType,
+      newPropertyValue,
+      properties.map(([name]) => name),
+    )
+    await addPageProperty()
+    // A cleared draft means the property was added; the next name goes here.
+    if (viaKeyboard && newPropertyName === '') newNameInput?.focus()
+  }
+
   function handleNewPropertyFocusOut(event: FocusEvent): void {
     const row = event.currentTarget as HTMLElement
     const related = event.relatedTarget as Node | null
-    if (related !== null && row.contains(related)) return
-    if (newPropertyName.trim() === '') return
-    void addPageProperty()
+    if (related !== null) {
+      if (!row.contains(related) && newPropertyName.trim() !== '') {
+        void addDraftProperty(false)
+      }
+      return
+    }
+    // No destination usually means the focused control was removed, as when
+    // the reference picker changes stage. Let focus settle before deciding
+    // that the row was left.
+    setTimeout(() => {
+      if (!row.isConnected || newPropertyName.trim() === '') return
+      const active = document.activeElement
+      if (active instanceof Node && row.contains(active)) return
+      if (row.querySelector('.reference-picker')) return
+      void addDraftProperty(false)
+    }, 0)
+  }
+
+  function propertyRow(name: string): HTMLElement | undefined {
+    return [
+      ...(section?.querySelectorAll<HTMLElement>('tr[data-property-row]') ??
+        []),
+    ].find((row) => row.dataset.propertyRow === name)
+  }
+
+  /** Close the row from the keyboard and keep focus on it. */
+  async function closePropertyEdit(name: string): Promise<void> {
+    finishPropertyEdit()
+    await tick()
+    propertyRow(name)
+      ?.querySelector<HTMLElement>('.property-row-edit')
+      ?.focus()
+  }
+
+  function handleRowFocusOut(event: FocusEvent, name: string): void {
+    const row = event.currentTarget as HTMLElement
+    const related = event.relatedTarget as Node | null
+    const field = invalidValueField
+    if (field && !(related !== null && row.contains(related))) {
+      if (
+        field.isConnected &&
+        field.getAttribute('aria-invalid') === 'true'
+      ) {
+        // Closing the row would drop a draft that could not be saved, with its
+        // message. Keep the row open instead, but let the writer go: pulling
+        // focus back would trap them in the field until they fix it.
+        return
+      }
+      invalidValueField = null
+    }
+    handlePropertyRowFocusOut(event, name)
   }
 </script>
 
 <section
+  bind:this={section}
   class="page-properties"
   class:collapsed={!propertiesOpen}
   aria-label="Page properties"
@@ -128,15 +206,14 @@
             class:property-row-editable={pageCanWrite &&
               editingProperty !== name}
             onclick={(event) => beginPropertyRowEdit(event, name)}
-            onfocusout={(event) =>
-              handlePropertyRowFocusOut(event, name)}
+            onfocusout={(event) => handleRowFocusOut(event, name)}
             onkeydown={(event) => {
               if (
                 editingProperty === name &&
                 event.key === 'Escape'
               ) {
                 event.preventDefault()
-                finishPropertyEdit()
+                void closePropertyEdit(name)
               }
             }}
           >
@@ -172,14 +249,16 @@
                         true,
                       )
                     } else if (event.key === 'Escape') {
-                      event.preventDefault()
+                      // Closing the row removes this input, and its focus
+                      // loss renames from what the field holds. Put the name
+                      // back first; the row's own handler then closes it.
+                      event.currentTarget.value = name
                       propertyNameDraft = name
-                      finishPropertyEdit()
                     }
                   }}
                 />
               {:else}
-                <code>{name}</code>
+                <code title={name}>{name}</code>
               {/if}
             </td>
             <td>
@@ -217,6 +296,9 @@
                     users={propertyUserOptions}
                     readOnly={!pageCanWrite}
                     showType={false}
+                    commitInPlace
+                    ondone={() => void closePropertyEdit(name)}
+                    oninvalid={(field) => (invalidValueField = field)}
                     loadReferenceTarget={(id) =>
                       loadReferenceTarget(id as DocumentId)}
                     onchange={(next) =>
@@ -272,17 +354,28 @@
           <tr class="new-property-row" onfocusout={handleNewPropertyFocusOut}>
             <td>
               <input
+                bind:this={newNameInput}
                 bind:value={newPropertyName}
                 size="1"
                 placeholder="Name"
                 aria-label="New property name"
+                aria-invalid={draftProblem?.field === 'name' ? 'true' : undefined}
+                aria-describedby={draftProblem?.field === 'name'
+                  ? 'new-property-problem'
+                  : undefined}
+                oninput={() => (draftProblem = null)}
                 onkeydown={(event) => {
                   if (event.key === 'Enter') {
                     event.preventDefault()
-                    void addPageProperty()
+                    void addDraftProperty(true)
                   }
                 }}
               />
+              {#if draftProblem?.field === 'name'}
+                <p id="new-property-problem" class="error small">
+                  {draftProblem.message}
+                </p>
+              {/if}
             </td>
             <td>
               <span class="property-type-cell">
@@ -294,8 +387,10 @@
                   variant="inline"
                   value={newPropertyType}
                   options={PROPERTY_TYPE_OPTIONS}
-                  onchange={(value) =>
-                    (newPropertyType = value as PropertyType)}
+                  onchange={(value) => {
+                    draftProblem = null
+                    newPropertyType = value as PropertyType
+                  }}
                 />
               </span>
             </td>
@@ -334,7 +429,10 @@
                       label: `@${option.username}`,
                     })),
                   ]}
-                  onchange={(value) => (newPropertyValue = value)}
+                  onchange={(value) => {
+                    draftProblem = null
+                    newPropertyValue = value
+                  }}
                 />
               {:else if newPropertyType === 'boolean'}
                 <label class="property-boolean-field">
@@ -344,9 +442,18 @@
                     checked={newPropertyValue === 'true'}
                     aria-label="New property value"
                     onchange={(event) => {
+                      draftProblem = null
                       newPropertyValue = event.currentTarget.checked
                         ? 'true'
                         : 'false'
+                    }}
+                    onkeydown={(event) => {
+                      // A checkbox has no use for Enter of its own, so it
+                      // adds the property like the text fields do.
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        void addDraftProperty(true)
+                      }
                     }}
                   />
                 </label>
@@ -362,13 +469,25 @@
                   bind:value={newPropertyValue}
                   placeholder="value"
                   aria-label="New property value"
+                  aria-invalid={draftProblem?.field === 'value'
+                    ? 'true'
+                    : undefined}
+                  aria-describedby={draftProblem?.field === 'value'
+                    ? 'new-property-problem'
+                    : undefined}
+                  oninput={() => (draftProblem = null)}
                   onkeydown={(event) => {
                     if (event.key === 'Enter') {
                       event.preventDefault()
-                      void addPageProperty()
+                      void addDraftProperty(true)
                     }
                   }}
                 />
+              {/if}
+              {#if draftProblem?.field === 'value'}
+                <p id="new-property-problem" class="error small">
+                  {draftProblem.message}
+                </p>
               {/if}
             </td>
             <td></td>
