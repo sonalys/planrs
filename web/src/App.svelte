@@ -14407,7 +14407,7 @@
     {selectedFolder}
     {selectedFolderId}
     {selectedFolderIds}
-    {selectedId}
+    selectedId={settingsOpen ? null : selectedId}
     {selectedPageIds}
     {session}
     sidebarRows={sidebarRenderRows}

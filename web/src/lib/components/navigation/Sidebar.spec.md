@@ -41,6 +41,10 @@ for the folder dialog actions.
   multi-selection shall drag only that entry.
 - **FR-SIDEBAR-015** Starting a drag shall not change the sidebar
   multi-selection.
+- **FR-SIDEBAR-063** The sidebar shall mark the page the app is showing as the
+  current page, visually and for assistive technology.
+- **FR-SIDEBAR-064** While the settings page is shown, the sidebar shall mark no
+  page as current.
 
 ### Exiting multi-selection
 
@@ -118,6 +122,9 @@ for the folder dialog actions.
 - **FR-SIDEBAR-061** A folder with no visible pages or children shall reserve
   the collapse-control width so its icon and title stay horizontally aligned
   with folders that have a collapse chevron.
+- **FR-SIDEBAR-065** The folder collapse button and the folder icon button
+  shall each offer a pointer target of at least 24 by 24 CSS pixels without
+  changing where the chevron, icon, and title sit in the row.
 - **FR-SIDEBAR-062** When the sidebar uses a synthetic public folder without a
   page filter, the system shall list only standalone pages and shall omit
   checklist items and pages created only to back a table row.
@@ -133,6 +140,12 @@ for the folder dialog actions.
   ids for selected and unselected entries.
 - `FR-SIDEBAR-015` — the drag starters in `App.svelte` only assign the drag
   payload and leave selection state untouched.
+- `FR-SIDEBAR-063` — `Sidebar.test.ts` asserts the current-page mark on the
+  selected page row only.
+- `FR-SIDEBAR-064` — `App.svelte` passes no selected page to the sidebar while
+  settings are open; verified in the running app.
+- `FR-SIDEBAR-065` — verified in the running app: both buttons measure 24 by
+  24 CSS pixels and the row geometry matches the previous layout.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `App.svelte` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

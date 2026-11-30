@@ -521,6 +521,7 @@
               >
                 <button
                   class="page-list-item"
+                  aria-current={row.page.id === selectedId ? 'page' : undefined}
                   style={rowIndent(row.depth)}
                   draggable={isAdmin ||
                     (!!session && canWriteReference(row.page.id))}

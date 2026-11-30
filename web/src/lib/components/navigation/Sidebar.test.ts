@@ -3,7 +3,8 @@ import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import Sidebar from './Sidebar.svelte'
 import type { ResolvedFolder } from '@/lib/models/folders'
-import { userId } from '@/lib/models/ids'
+import type { DocumentSummary } from '@/lib/models/types'
+import { tryDocumentId, userId } from '@/lib/models/ids'
 
 /*
  * Requirements: the sidebar shows the "New page" action only when the selected
@@ -130,5 +131,35 @@ describe('Sidebar', () => {
   it('disables the new-page action only while a page is being created', () => {
     render(Sidebar, props({ creatingPage: true }))
     expect(screen.getByRole('button', { name: /Creating page/ })).toBeDisabled()
+  })
+
+  // FR-SIDEBAR-063
+  it('marks only the selected page as the current page', () => {
+    const first = tryDocumentId('0190a000-0000-7000-8000-000000000021')
+    const second = tryDocumentId('0190a000-0000-7000-8000-000000000022')
+    if (!first || !second) throw new Error('invalid test ids')
+    const titles: Record<string, string> = { [first]: 'First', [second]: 'Second' }
+    const row = (id: typeof first) => ({
+      kind: 'page' as const,
+      id,
+      depth: 1,
+      folderId: 'workspace',
+      page: { id } as DocumentSummary,
+    })
+    render(
+      Sidebar,
+      props({
+        sidebarRows: [row(first), row(second)],
+        selectedId: second,
+        pageTitle: (id) => titles[id] ?? 'Page',
+      }),
+    )
+    expect(screen.getByRole('button', { name: 'Second' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(screen.getByRole('button', { name: 'First' })).not.toHaveAttribute(
+      'aria-current',
+    )
   })
 })

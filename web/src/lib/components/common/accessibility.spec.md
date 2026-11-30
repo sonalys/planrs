@@ -5,12 +5,13 @@ Status: implemented (2026-11-30)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: keyboard, focus, naming, and contrast behavior shared by the modal
-dialogs, the signed-out forms, and the default buttons. Behavior specific to one
+dialogs, the signed-out forms, the default buttons, and the properties table. Behavior specific to one
 feature stays in that feature's spec.
 
 Implemented by: `modalDialog.ts`, `ConfirmDialog.svelte`,
 `ShareDialog.svelte`, `SetupScreen.svelte`, `InvitationScreen.svelte`,
-`authForm.ts`, and the `--on-accent` / `--on-bad` tokens in `app.css`.
+`authForm.ts`, `PageProperties.svelte`, and the `--accent`, `--on-accent`, and
+`--on-bad` tokens in `app.css`.
 
 Related specs: [ShareDialog.spec.md](../auth/ShareDialog.spec.md) (what the
 share dialog loads and saves) and
@@ -61,7 +62,12 @@ share dialog loads and saves) and
 
 - **FR-ASSISTIVE-011** The system shall render the label of a default button and of a
   destructive button with a contrast ratio of at least 4.5:1 against the button
-  background in the dark color scheme.
+  background in the light and dark color schemes.
+
+### Tables
+
+- **FR-ASSISTIVE-012** The page properties table shall name every column,
+  including the column that holds the edit action.
 
 ## Implementation notes
 
@@ -94,16 +100,17 @@ are verified in the running app, not in jsdom.
 - `FR-ASSISTIVE-003`, `FR-ASSISTIVE-008`, `FR-ASSISTIVE-011` — verified in the running app:
   Tab cycles inside the open dialog, Escape in the share dialog leaves the
   sidebar unchanged, and the button label contrast is measured from the
-  computed colors.
+  computed colors in both color schemes.
+- `FR-ASSISTIVE-012` — verified in the running app with the Lighthouse
+  accessibility audit, which reports no data cell without a header.
 
 ## Out of scope
 
 - Non-modal overlays: context menus, pickers, the emoji picker, and the presence
   popover.
-- Button contrast in the light color scheme, which depends on the accent color.
-- Pointer target sizes in the sidebar.
+- Pointer target sizes in the sidebar: `FR-SIDEBAR-065` in
+  [Sidebar.spec.md](../navigation/Sidebar.spec.md).
 
 ## Open questions
 
-- Should the light-scheme accent be darkened so white button labels reach
-  4.5:1? They measure about 3.9:1 today.
+- None.
