@@ -171,6 +171,7 @@ describe('TableBlock', () => {
     expect(onRowDrop).toHaveBeenCalledWith(expect.anything(), documentRow)
   })
 
+  // FR-TABLE-003, FR-TABLE-055
   it('does not forward drag events for read-only pages', async () => {
     const {
       onColumnDragOver,

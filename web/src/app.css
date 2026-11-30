@@ -5034,6 +5034,27 @@ tr.property-editing td {
   background: var(--bad-bg);
 }
 
+.table-column-menu:focus {
+  outline: none;
+}
+
+/* The highlight above is a background, which forced colors drop. */
+@media (forced-colors: active) {
+  .table-column-menu button:focus-visible {
+    outline: 2px solid;
+    outline-offset: -2px;
+  }
+}
+
+/* A header that is not a control does not look like one. */
+div.table-column-button {
+  cursor: default;
+}
+
+div.table-column-button:hover {
+  background: transparent;
+}
+
 .table-cell {
   position: relative;
   min-height: 30px;

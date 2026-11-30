@@ -116,7 +116,9 @@ the browser's native drag and must never receive a synthetic one.
   `FR-DRAG-011` — `touchDrag.test.ts`.
 - `FR-DRAG-005` — `touchDrag.test.ts` covers the native mouse path;
   `touchDrag.browser.test.ts` covers the explicit `data-mouse-drag-fallback`
-  grip. Table row and checklist grips both opt into that fallback.
+  grip. Table row and checklist grips opt into that fallback, and so does a
+  table column header, whose mouse drag is verified in the running app
+  (`FR-TABLE-053`).
 - `FR-DRAG-008` — `touchDrag.test.ts` and `touchDrag.browser.test.ts`; the
   browser suite replays pointer events as real drag events.
 - `FR-DRAG-016` — `touchDrag.browser.test.ts` starts a grip nested inside a

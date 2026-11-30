@@ -84,10 +84,22 @@ describe('TableColumnMenu', () => {
   })
 
   // FR-TABLE-050
-  it('leaves focus where it is when opened with a pointer', () => {
+  it('takes focus itself when opened with a pointer, and Down enters it', async () => {
     header.focus()
-    setup({ enter: false })
-    expect(header).toHaveFocus()
+    const { user } = setup({ enter: false })
+    expect(screen.getByRole('menu')).toHaveFocus()
+
+    await user.keyboard('{ArrowDown}')
+    expect(action('Edit name and type…')).toHaveFocus()
+  })
+
+  // FR-TABLE-052
+  it('asks to close on Escape before any action has focus', async () => {
+    const { onclose, user } = setup({ enter: false })
+
+    await user.keyboard('{Escape}')
+
+    expect(onclose).toHaveBeenCalledWith(true)
   })
 
   // FR-TABLE-050

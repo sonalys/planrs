@@ -7673,13 +7673,11 @@
   ): void {
     if (!pageCanWrite) return
     if (tableColumnMenu?.columnId === columnId) {
-      tableColumnMenu = null
+      // Focus is inside the menu that is going away.
+      closeTableColumnMenu(true)
       return
     }
     if (tableColumnEditor) closeTableColumnEditor()
-    // A press that may become a drag does not move focus to the header; the
-    // menu's keys start from it all the same.
-    header.focus()
     const cell = header.closest('th')
     tableColumnMenu = {
       columnId,
@@ -7688,6 +7686,38 @@
       hasWidth: cell !== null && cell.style.width !== '',
       anyWidth: header.closest('table')?.classList.contains('fixed-columns') === true,
     }
+  }
+
+  // A menu whose column is gone, or whose page can no longer be written, has
+  // nothing left to act on.
+  $effect(() => {
+    const menu = tableColumnMenu
+    if (!menu) return
+    if (
+      !pageCanWrite ||
+      !tableConfig.columns.some((column) => column.id === menu.columnId)
+    ) {
+      tableColumnMenu = null
+    }
+  })
+
+  /**
+   * Close the column dialog from inside it (Cancel or Escape) and hand focus
+   * back to the control it was opened from. A dialog that closed because
+   * focus already went elsewhere leaves focus there.
+   */
+  function dismissTableColumnEditor(): void {
+    const editor = tableColumnEditor
+    const inside =
+      document.activeElement?.closest('.table-column-editor') != null
+    closeTableColumnEditor()
+    if (!editor || !inside) return
+    const anchor = editor.anchor
+    // Once the dialog is gone: moving focus while it is still there would
+    // run its own focus handling against state that was just cleared.
+    void tick().then(() => {
+      document.querySelector<HTMLElement>(anchor)?.focus()
+    })
   }
 
   function closeTableColumnMenu(restoreFocus: boolean): void {
@@ -7745,7 +7775,7 @@
     event: KeyboardEvent,
     columnId: ColumnId,
   ): void {
-    const header = event.currentTarget as HTMLElement
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.altKey) {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       event.preventDefault()
@@ -7757,27 +7787,11 @@
       )
       return
     }
-    if (event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (event.key === 'Escape' && tableColumnMenu?.columnId === columnId) {
-      event.preventDefault()
-      event.stopPropagation()
-      tableColumnMenu = null
-      return
-    }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-    // The arrows open the menu and enter it, or enter one a press opened.
+    // Down opens the menu on its first action, as Enter and Space do.
+    if (event.key !== 'ArrowDown') return
     event.preventDefault()
-    if (tableColumnMenu?.columnId !== columnId) {
-      if (event.key === 'ArrowUp') return
-      toggleTableColumnMenu(header, columnId, true)
-      return
-    }
-    const actions = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        '.table-column-menu [role="menuitem"]:not(:disabled)',
-      ),
-    ]
-    actions.at(event.key === 'ArrowUp' ? -1 : 0)?.focus()
+    if (tableColumnMenu?.columnId === columnId) return
+    toggleTableColumnMenu(event.currentTarget as HTMLElement, columnId, true)
   }
 
   function tableColumnEditorUnpublished(
@@ -7873,6 +7887,7 @@
   function removeTableColumn(
     columnId: ColumnId | null = tableColumnEditor?.columnId ?? null,
   ): void {
+    if (!requirePageWrite()) return
     const section = tableSection
     if (!columnId || !section) return
     if (tableConfig.columns.length <= 1) {
@@ -7885,6 +7900,13 @@
       })
       return
     }
+    const position = tableConfig.columns.findIndex(
+      (column) => column.id === columnId,
+    )
+    const neighbor =
+      tableConfig.columns[position + 1]?.id ??
+      tableConfig.columns[position - 1]?.id ??
+      null
     requestConfirm({
       title: 'Remove column?',
       message:
@@ -7908,6 +7930,13 @@
         }
         if (tableCellSetup?.columnId === columnId) tableCellSetup = null
         if (tableCellEdit?.columnId === columnId) tableCellEdit = null
+        // The header the confirmation would return focus to is gone with its
+        // column; the column that took its place gets it instead.
+        if (neighbor) {
+          setTimeout(() => {
+            void refocusInTable(section.id, tableColumnHeaderSelector(neighbor))
+          }, 0)
+        }
       },
     })
   }
@@ -7935,6 +7964,8 @@
   ): void {
     if (!requirePageWrite()) return
     if (!tableConfig.columns.some((column) => column.id === columnId)) return
+    // A menu left open would stay where its header was.
+    tableColumnMenu = null
     tableColumnDrag = columnId
     tableColumnDrop = null
     beginInternalDrag(event.dataTransfer)
@@ -14668,21 +14699,12 @@
           data-mouse-drag-fallback={tableCellEdit === null ? '' : undefined}
           aria-haspopup="menu"
           aria-expanded={tableColumnMenu?.columnId === column.id}
-          title="Column actions; drag to reorder (Alt+←/→)"
+          aria-controls={tableColumnMenu?.columnId === column.id
+            ? 'table-column-menu'
+            : undefined}
+          title="Column actions"
           onkeydown={(event) =>
             handleTableColumnHeaderKeydown(event, column.id)}
-          onblur={(event) => {
-            // Focus that moves on past an open menu, instead of into it,
-            // leaves the menu behind.
-            const next = event.relatedTarget
-            if (
-              tableColumnMenu?.columnId === column.id &&
-              next instanceof Element &&
-              !next.closest('.table-column-menu')
-            ) {
-              tableColumnMenu = null
-            }
-          }}
           onclick={(event) =>
             toggleTableColumnMenu(
               event.currentTarget,
@@ -15049,7 +15071,7 @@
     <TableColumnEditorPanel
       editor={tableColumnEditor}
       unpublished={tableColumnEditorUnpublished(tableColumnEditor)}
-      onclose={closeTableColumnEditor}
+      onclose={dismissTableColumnEditor}
       onchange={(draft) => {
         if (!tableColumnEditor) return
         Object.assign(tableColumnEditor, draft, { error: '' })
@@ -15292,6 +15314,10 @@
       }
       if (checklistEntryEditor) {
         closeChecklistEntryEditor()
+        return
+      }
+      if (tableColumnMenu) {
+        closeTableColumnMenu(true)
         return
       }
       if (tableColumnEditor) {

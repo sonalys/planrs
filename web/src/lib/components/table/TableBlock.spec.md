@@ -211,16 +211,21 @@ reader can arrange a table they cannot edit.
   open a menu of that column's actions: edit its name and type, insert a
   column to its left or to its right, move it left or right, reset its width
   while it has one, reset all widths while any column has one, and delete it.
-- **FR-TABLE-050** When the menu is opened from the keyboard, the system shall
-  move focus to its first action; the Up and Down arrows shall move through
-  the actions and wrap at the ends, and Home and End shall move to the first
-  and the last.
+- **FR-TABLE-050** When the menu opens, the system shall move focus into it:
+  to its first action when it was opened from the keyboard, and to the menu
+  itself otherwise; the Up and Down arrows shall move through the actions and
+  wrap at the ends, and Home and End shall move to the first and the last.
 - **FR-TABLE-051** When a writer chooses an action from the menu, the system
   shall close the menu and perform the action; moving a column past the
   table's first or last position shall not be offered.
-- **FR-TABLE-052** When a writer presses Escape in the menu, the system shall
-  close it and return focus to the column header; pressing Tab, pressing
-  outside the menu, or activating the header again shall close it as well.
+- **FR-TABLE-052** When a writer presses Escape in the menu or activates the
+  header again, the system shall close it and return focus to the column
+  header; pressing Tab, pressing outside the menu, starting to drag a column,
+  or the column being removed by someone else shall close it as well.
+- **FR-TABLE-057** When a writer cancels the column dialog, the system shall
+  return focus to the control it was opened from; when a writer confirms
+  deleting a column, the system shall move focus to the header of the column
+  that takes its place.
 - **FR-TABLE-053** When a writer presses a column header and drags it, or on
   touch holds it and then drags, the system shall move the column to where it
   is dropped and shall not open the menu.
@@ -412,11 +417,18 @@ reader can arrange a table they cannot edit.
   lines tall; the live app shows the demo table's dictionary column.
 - `FR-TABLE-049`–`FR-TABLE-052` — `TableColumnMenu.test.ts` covers the listed
   actions, the width actions appearing only while there is a width, focus on
-  the first action for a keyboard open and not for a pointer open, the arrow,
-  Home, and End keys, an action closing the menu before it runs, the move
-  actions being unavailable at the table's ends, and Escape, Tab, and an
-  outside press closing it; the live app opens the menu with the mouse and
-  the keyboard and runs every action in Chromium and Firefox.
+  the first action for a keyboard open and on the menu for a pointer open, the
+  arrow, Home, and End keys, each action being reported, the move actions
+  being unavailable at the table's ends, and Escape, Tab, an outside press,
+  and focus moving elsewhere asking to close. Closing the menu before an
+  action runs, a second press on the header, and a drag closing it are wired
+  in `App.svelte` (`runTableColumnMenuAction`, `toggleTableColumnMenu`,
+  `beginTableColumnDrag`) and verified in the running app, which opens the
+  menu with the mouse and the keyboard and runs every action in Chromium and
+  Firefox.
+- `FR-TABLE-057` — verified in the running app: Escape in the column dialog
+  opened from the menu focuses the header, and a confirmed delete focuses the
+  neighboring header.
 - `FR-TABLE-053` — verified in the running app: a header is dragged onto
   another with the mouse in Chromium and Firefox and held then dragged on
   touch, and the column moves without the menu opening; `touchDrag.test.ts`
@@ -426,7 +438,8 @@ reader can arrange a table they cannot edit.
   column and asserts its menu mark stays inside it; the live app finds no grip
   and no insert control in a header and resizes from the edge.
 - `FR-TABLE-055` — `TableBlock.test.ts` covers the read-only table having no
-  drag sources; the live app shows a reader's header as plain text.
+  drag sources; the live app, opened as a guest through the public link,
+  shows headers that are plain text with no menu mark.
 - `FR-TABLE-056` — `TableBlock.browser.test.ts` asks a resized table to reset
   one width and then all of them and asserts the stored widths and the
   automatic layout.

@@ -18,7 +18,11 @@
     anchor: string
     /** Column name, for the menu's accessible name. */
     name: string
-    /** Opened from the keyboard: focus starts on the first action. */
+    /**
+     * Opened from the keyboard: focus starts on the first action. Otherwise
+     * it starts on the menu itself, so the arrows, Escape, and assistive
+     * technology all start from inside it however it was opened.
+     */
     enter: boolean
     canMoveLeft: boolean
     canMoveRight: boolean
@@ -101,6 +105,7 @@
 
   onMount(() => {
     if (enter) items()[0]?.focus()
+    else menu?.focus({ preventScroll: true })
     // A press anywhere else closes the menu. The header is left to its own
     // click, which closes the menu it opened.
     const onPress = (event: PointerEvent) => {
@@ -168,6 +173,7 @@
 
 <div
   bind:this={menu}
+  id="table-column-menu"
   class="context-menu table-column-menu"
   role="menu"
   aria-label={`Column ${name}`}
@@ -200,6 +206,7 @@
     type="button"
     role="menuitem"
     disabled={!canMoveLeft}
+    aria-keyshortcuts="Alt+ArrowLeft"
     onclick={() => onaction('move-left')}
   >
     Move left
@@ -209,6 +216,7 @@
     type="button"
     role="menuitem"
     disabled={!canMoveRight}
+    aria-keyshortcuts="Alt+ArrowRight"
     onclick={() => onaction('move-right')}
   >
     Move right
