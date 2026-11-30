@@ -2,6 +2,7 @@ import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   serializeChecklistClipboard,
@@ -177,6 +178,45 @@ describe('PageSections selection bridge', () => {
     expect(data.getData('text/plain')).toBe(selected)
     expect(paragraph).toHaveTextContent('alpha beta gamma delta')
     expect(secondLabel).toHaveTextContent('second checklist label')
+  })
+
+  // FR-PRESENCE-010, FR-PRESENCE-012, FR-PRESENCE-013
+  it('builds one ordered report across a text section and checklist labels', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const paragraph = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-page-section="${textA}"] p`,
+      )
+      if (!element) throw new Error('text paragraph missing')
+      return element
+    })
+    const secondLabel = labels[1]
+    const nestedReference =
+      secondLabel?.querySelector<HTMLElement>('[data-doc-ref]')
+    if (!paragraph.firstChild || !secondLabel || !nestedReference) {
+      throw new Error('target missing')
+    }
+    const range = document.createRange()
+    range.setStart(paragraph.firstChild, 0)
+    range.setEndAfter(nestedReference)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+
+    const parts = activeSelectionReport()?.parts ?? []
+
+    expect(parts.map((part) => part.block)).toEqual([
+      textA,
+      `checklist:${firstItem}`,
+      `checklist:${secondItem}`,
+      `checklist:${secondItem}`,
+    ])
+    expect(parts.at(-1)).toMatchObject({
+      kind: 'opaque',
+      reference: { kind: 'document', index: 0 },
+    })
+    expect(JSON.stringify(parts)).not.toContain('Related page')
   })
 
   // FR-SECTION-019

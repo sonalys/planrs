@@ -6,7 +6,7 @@
     type ComponentProps,
     type Snippet,
   } from 'svelte'
-  import type { AwarenessSelection } from '@/lib/collab/awareness'
+  import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
   import { richTextToPlainText } from '@/lib/editor/richText'
   import type {
     ChecklistDraft,
@@ -49,7 +49,7 @@
     canWriteSource: () => boolean
     itemCanWrite: (item: ChecklistItemState) => boolean
     collaborationFor: (key: string) => RichTextEditorProps['collaboration']
-    remoteSelections: Record<string, AwarenessSelection[]>
+    remoteSelections: Record<string, AwarenessBlockSelection[]>
     linkOptions: RichTextEditorProps['referenceOptions']
     currentUser: RichTextEditorProps['currentUser']
     users: RichTextEditorProps['users']
@@ -182,7 +182,7 @@
     items: ChecklistItemState[]
     canWriteSource: boolean
     itemCanWrite: (item: ChecklistItemState) => boolean
-    remoteSelections: Record<string, AwarenessSelection[]>
+    remoteSelections: Record<string, AwarenessBlockSelection[]>
     referenceValues: Record<string, string>
     dragKey: string | null
     drop: { index: number } | null

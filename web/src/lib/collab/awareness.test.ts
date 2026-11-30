@@ -1,30 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import {
   CELL_FOCUS_FIELD,
-  awarenessFocusKey,
-  clearOtherTextAwarenessFields,
-  collectAwarenessPresence,
+  MAX_SELECTION_CONTEXT,
+  MAX_SELECTION_PARTS,
   MAX_SELECTION_TEXT,
-  normalizeTextSelection,
+  SELECTION_FIELD,
+  awarenessFocusKey,
+  collectAwarenessPresence,
+  normalizeSelectionPart,
+  normalizeSelectionReport,
   resolveTextSelection,
-  selectionField,
 } from './awareness'
-import { userId } from '@/lib/models/ids'
+import { documentId, userId } from '@/lib/models/ids'
 
 /*
- * Requirements: cursors and selections use the Yjs awareness protocol. Each
- * editor writes to a section-specific awareness key (`cursor:<section-id>`,
- * `cursor:checklist:<item-id>`, etc.) and reads the same key from every client,
- * so several rich-text sections show independent remote cursors. Awareness
- * labels use the signed-in username; the local client is skipped and users are
- * deduplicated. Selections are mapped through edits when their text still
- * exists, with coarse focus keys for table cells and non-text sections.
- * Awareness is relayed by the server, never persisted, and discarded when a
- * client disconnects or times out.
+ * Requirements: cursors and selections travel in one ordered `selection`
+ * report. Each part is keyed by a stable block identity and grouped back per
+ * block for readers; inline references are binary opaque parts. Presence labels
+ * use the signed-in username; the local client is skipped and users are
+ * deduplicated. Awareness is relayed by the server, never persisted, and
+ * discarded when a client disconnects or times out.
  */
 
 const alice = userId('0190a000-0000-7000-8000-000000000401')
 const bob = userId('0190a000-0000-7000-8000-000000000402')
+const pageId = documentId('0190a000-0000-7000-8000-000000000501')
 
 function state(
   name: string,
@@ -34,6 +34,27 @@ function state(
   return {
     user: { id, name, color: '#123456' },
     ...extra,
+  }
+}
+
+function report(parts: unknown[]): Record<string, unknown> {
+  return { [SELECTION_FIELD]: { parts } }
+}
+
+function textPart(
+  block: string,
+  anchor: number,
+  head: number,
+  text = '',
+): Record<string, unknown> {
+  return {
+    block,
+    kind: 'text',
+    anchor,
+    head,
+    text,
+    prefix: '',
+    suffix: '',
   }
 }
 
@@ -52,17 +73,18 @@ describe('collectAwarenessPresence', () => {
     expect(result.users[0]?.id).toBe(alice)
   })
 
-  it('maps focused sections to the remote users without a text caret', () => {
+  it('maps focused sections to the remote users without a selection report', () => {
     const result = collectAwarenessPresence(
       [
         [1, state('Alice', alice, { focus: { key: 'section-1' } })],
         [2, state('Bob', bob, { focus: { key: 'section-1' } })],
         [
           3,
-          state('Cara', bob, {
-            focus: { key: 'section-2' },
-            'cursor:section-2': { anchor: 1, head: 1 },
-          }),
+          state(
+            'Cara',
+            bob,
+            report([textPart('section-2', 1, 1)]),
+          ),
         ],
       ],
       99,
@@ -74,29 +96,21 @@ describe('collectAwarenessPresence', () => {
     expect(result.focused['section-2']).toBeUndefined()
   })
 
-  it('reports text selections instead of a coarse section marker', () => {
+  it('reports text selection parts instead of a coarse section marker', () => {
     const result = collectAwarenessPresence(
       [
         [
           1,
           state('Alice', alice, {
             focus: { key: 'section-1' },
-            [selectionField('section-1')]: {
-              anchor: 2,
-              head: 7,
-              text: 'hello',
-            },
+            ...report([textPart('section-1', 2, 7, 'hello')]),
           }),
         ],
         [
           2,
           state('Bob', bob, {
             focus: { key: 'table|status' },
-            [selectionField('table|status')]: {
-              anchor: 0,
-              head: 0,
-              text: '',
-            },
+            ...report([textPart('table|status', 0, 0)]),
           }),
         ],
       ],
@@ -104,20 +118,55 @@ describe('collectAwarenessPresence', () => {
     )
     expect(result.focused).toEqual({})
     expect(result.cells).toEqual({})
-    expect(result.selections['section-1']).toEqual([
-      {
-        clientId: 1,
-        id: alice,
-        name: 'Alice',
-        color: '#123456',
-        anchor: 2,
-        head: 7,
-        text: 'hello',
-        prefix: '',
-        suffix: '',
-      },
+    expect(result.selections['section-1']).toHaveLength(1)
+    expect(result.selections['section-1']?.[0]?.ranges[0]).toMatchObject({
+      block: 'section-1',
+      anchor: 2,
+      head: 7,
+      text: 'hello',
+      prefix: '',
+      suffix: '',
+    })
+    expect(result.selections['section-1']?.[0]?.references).toEqual([])
+    expect(result.selections['table|status']?.[0]?.ranges[0]?.anchor).toBe(0)
+  })
+
+  it('groups one continuous report by stable block key', () => {
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          state('Alice', alice, {
+            ...report([
+              textPart('section-1', 4, 8, 'tail'),
+              {
+                block: 'section-1',
+                kind: 'opaque',
+                reference: { kind: 'document', index: 0, docId: pageId },
+              },
+              textPart('checklist:item-1', 0, 5),
+              textPart('section-2', 0, 3, 'end'),
+            ]),
+          }),
+        ],
+      ],
+      99,
+    )
+    expect(Object.keys(result.selections)).toEqual([
+      'section-1',
+      'checklist:item-1',
+      'section-2',
     ])
-    expect(result.selections['table|status']?.[0]?.anchor).toBe(0)
+    expect(result.selections['section-1']?.[0]?.topmost).toBe(true)
+    expect(result.selections['checklist:item-1']?.[0]?.topmost).toBeFalsy()
+    expect(result.selections['section-2']?.[0]?.topmost).toBeFalsy()
+    expect(result.selections['section-1']?.[0]?.ranges).toHaveLength(1)
+    expect(result.selections['section-1']?.[0]?.references[0]).toMatchObject({
+      kind: 'document',
+      index: 0,
+      docId: pageId,
+    })
+    expect(result.selections['checklist:item-1']?.[0]?.ranges[0]?.head).toBe(5)
   })
 
   it('maps focused table cells and hides the coarse section marker', () => {
@@ -147,18 +196,14 @@ describe('collectAwarenessPresence', () => {
     ])
   })
 
-  it('prefers text awareness over a stale cell focus marker', () => {
+  it('prefers a text selection over a stale cell focus marker', () => {
     const result = collectAwarenessPresence(
       [
         [
           1,
           state('Alice', alice, {
             [CELL_FOCUS_FIELD]: { key: 'row-1|status' },
-            [selectionField('row-1|status')]: {
-              anchor: 0,
-              head: 2,
-              text: '',
-            },
+            ...report([textPart('row-1|status', 0, 2)]),
           }),
         ],
       ],
@@ -168,43 +213,26 @@ describe('collectAwarenessPresence', () => {
     expect(result.selections['row-1|status']).toBeDefined()
   })
 
-  it('ignores malformed and empty presence', () => {
+  it('ignores malformed, legacy, and empty presence', () => {
     const result = collectAwarenessPresence(
       [
         [1, { user: { name: '   ' } }],
         [2, { user: { name: 'Alice' }, focus: { key: '   ' } }],
-        [3, { user: { name: 'Bob' }, 'selection:': { anchor: 0, head: 0 } }],
-        [4, { user: { name: 'Cara' }, 'selection:key': { anchor: 'x' } }],
+        [3, { user: { name: 'Bob' }, 'selection:section-1': { anchor: 0 } }],
+        [4, { user: { name: 'Cara' }, [SELECTION_FIELD]: { parts: [] } }],
+        [
+          5,
+          {
+            user: { name: 'Dan' },
+            [SELECTION_FIELD]: { parts: [{ block: 'x', kind: 'text' }] },
+          },
+        ],
       ],
       99,
     )
-    expect(result.users).toHaveLength(3)
+    expect(result.users).toHaveLength(4)
     expect(result.focused).toEqual({})
     expect(result.selections).toEqual({})
-  })
-})
-
-describe('clearOtherTextAwarenessFields', () => {
-  // FR-PRESENCE-006
-  it('keeps the active field and ignores presence or focus fields', () => {
-    const keep = selectionField('section-2')
-    expect(
-      clearOtherTextAwarenessFields(
-        {
-          user: { name: 'Alice' },
-          focus: { key: 'section-1' },
-          [CELL_FOCUS_FIELD]: { key: 'row|status' },
-          [selectionField('section-1')]: { anchor: 0, head: 1 },
-          [keep]: { anchor: 2, head: 3 },
-          'cursor:flow:run': { anchor: [], head: [] },
-        },
-        keep,
-      ),
-    ).toEqual([selectionField('section-1'), 'cursor:flow:run'])
-  })
-
-  it('returns nothing without local state', () => {
-    expect(clearOtherTextAwarenessFields(null, selectionField('a'))).toEqual([])
   })
 })
 
@@ -217,20 +245,113 @@ describe('awareness focus keys', () => {
   })
 })
 
-describe('normalizeTextSelection', () => {
-  it('rejects malformed payloads and caps the selected text', () => {
-    expect(normalizeTextSelection(null)).toBeNull()
-    expect(normalizeTextSelection({ anchor: 1 })).toBeNull()
-    expect(normalizeTextSelection({ head: 2 })).toBeNull()
+describe('normalizeSelectionPart', () => {
+  it('rejects malformed parts and caps block, text, and context', () => {
+    expect(normalizeSelectionPart(null)).toBeNull()
+    expect(normalizeSelectionPart({ kind: 'text', anchor: 0, head: 0 })).toBeNull()
+    expect(normalizeSelectionPart({ block: ' ', kind: 'text' })).toBeNull()
+    expect(normalizeSelectionPart({ block: 'a', kind: 'text', anchor: 1 })).toBeNull()
+    expect(normalizeSelectionPart({ block: 'a', kind: 'wat' })).toBeNull()
     expect(
-      normalizeTextSelection({ anchor: -2, head: 1.9, text: 'x'.repeat(400) }),
+      normalizeSelectionPart({
+        block: 'a',
+        kind: 'text',
+        anchor: -2,
+        head: 1.9,
+        text: 'x'.repeat(400),
+        prefix: 'p'.repeat(100),
+        suffix: 's'.repeat(100),
+      }),
     ).toEqual({
+      block: 'a',
+      kind: 'text',
       anchor: 0,
       head: 1,
       text: 'x'.repeat(MAX_SELECTION_TEXT),
-      prefix: '',
-      suffix: '',
+      prefix: 'p'.repeat(MAX_SELECTION_CONTEXT),
+      suffix: 's'.repeat(MAX_SELECTION_CONTEXT),
     })
+  })
+
+  it('keeps a block-owned payload and validates opaque references', () => {
+    expect(
+      normalizeSelectionPart({
+        block: 'flow:run',
+        kind: 'text',
+        anchor: 1,
+        head: 2,
+        payload: { scope: 'page-body', anchor: { type: 1 }, head: { type: 1 } },
+      })?.payload,
+    ).toEqual({ scope: 'page-body', anchor: { type: 1 }, head: { type: 1 } })
+    expect(
+      normalizeSelectionPart({
+        block: 'section-1',
+        kind: 'opaque',
+        reference: { kind: 'document', index: 0, docId: pageId },
+      }),
+    ).toMatchObject({ kind: 'opaque', reference: { kind: 'document', index: 0 } })
+    expect(
+      normalizeSelectionPart({
+        block: 'section-1',
+        kind: 'opaque',
+        reference: { kind: 'document', index: 0 },
+      }),
+    ).toBeNull()
+    expect(
+      normalizeSelectionPart({
+        block: 'section-1',
+        kind: 'opaque',
+        reference: { kind: 'user', index: 0, userId: bob },
+      }),
+    ).toMatchObject({ kind: 'opaque', reference: { kind: 'user', userId: bob } })
+    expect(
+      normalizeSelectionPart({
+        block: 'section-1',
+        kind: 'opaque',
+        reference: { kind: 'user', index: 0 },
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('normalizeSelectionReport', () => {
+  it('requires a parts array and drops invalid parts', () => {
+    expect(normalizeSelectionReport(null)).toBeNull()
+    expect(normalizeSelectionReport({})).toBeNull()
+    expect(normalizeSelectionReport({ parts: [] })).toBeNull()
+    expect(
+      normalizeSelectionReport({
+        parts: [
+          textPart('a', 0, 1),
+          { block: 'b', kind: 'nope' },
+          textPart('', 0, 1),
+        ],
+      })?.parts,
+    ).toHaveLength(1)
+  })
+
+  it('keeps an explicit backward direction only when it is a boolean', () => {
+    expect(
+      normalizeSelectionReport({
+        parts: [textPart('a', 0, 1)],
+        backward: true,
+      })?.backward,
+    ).toBe(true)
+    expect(
+      normalizeSelectionReport({
+        parts: [textPart('a', 0, 1)],
+        backward: 'yes',
+      })?.backward,
+    ).toBeUndefined()
+  })
+
+  it('caps the number of parts in one report', () => {
+    const parts = Array.from({ length: MAX_SELECTION_PARTS + 10 }, (_, index) =>
+      textPart(`block-${index}`, 0, 1),
+    )
+    expect(normalizeSelectionReport({ parts })?.parts).toHaveLength(
+      MAX_SELECTION_PARTS,
+    )
   })
 })
 

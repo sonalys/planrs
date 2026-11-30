@@ -1,7 +1,10 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import type { AwarenessSelection } from '@/lib/collab/awareness'
-import { activeTextSelection } from '@/lib/collab/textSelectionState'
+import type {
+  AwarenessBlockSelection,
+  AwarenessTextSelectionPart,
+} from '@/lib/collab/awareness'
+import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { documentId } from '@/lib/models/ids'
 import { REDACTED_REFERENCE } from '@/lib/models/references'
@@ -34,20 +37,27 @@ function item(targetId: string, label: string): ChecklistItemState {
 
 function remoteSelection(
   targetId: string,
-  options: Partial<AwarenessSelection> = {},
-): Record<string, AwarenessSelection[]> {
+  options: Partial<AwarenessTextSelectionPart> = {},
+): Record<string, AwarenessBlockSelection[]> {
   return {
     [`checklist:${targetId}`]: [
       {
         clientId: 7,
         name: 'Alice',
         color: '#123456',
-        anchor: 0,
-        head: 5,
-        text: '',
-        prefix: '',
-        suffix: '',
-        ...options,
+        ranges: [
+          {
+            block: `checklist:${targetId}`,
+            kind: 'text',
+            anchor: 0,
+            head: 5,
+            text: '',
+            prefix: '',
+            suffix: '',
+            ...options,
+          },
+        ],
+        references: [],
       },
     ],
   }
@@ -57,7 +67,7 @@ function setup(options: {
   items?: ChecklistItemState[]
   canWriteSource?: boolean
   itemCanWrite?: boolean
-  remoteSelections?: Record<string, AwarenessSelection[]>
+  remoteSelections?: Record<string, AwarenessBlockSelection[]>
 }) {
   return render(ChecklistBlock, {
     items: options.items ?? [item(firstItem, 'alpha beta gamma')],
@@ -132,17 +142,20 @@ describe('checklist label awareness', () => {
     selection?.removeAllRanges()
     selection?.addRange(range)
 
-    const active = activeTextSelection()
+    const part = activeSelectionReport()?.parts[0]
 
-    expect(active).toMatchObject({
-      key: `checklist:${firstItem}`,
+    expect(part).toMatchObject({
+      block: `checklist:${firstItem}`,
+      kind: 'text',
       anchor: 0,
       head: 5,
     })
     // The label can belong to a source page the receiver sees as redacted.
-    expect(active?.text).toBe('')
-    expect(active?.prefix).toBe('')
-    expect(active?.suffix).toBe('')
+    if (part?.kind === 'text') {
+      expect(part.text).toBe('')
+      expect(part.prefix).toBe('')
+      expect(part.suffix).toBe('')
+    }
   })
 
   // FR-PRESENCE-003
@@ -156,8 +169,9 @@ describe('checklist label awareness', () => {
     selection?.removeAllRanges()
     selection?.addRange(range)
 
-    expect(activeTextSelection()).toMatchObject({
-      key: `checklist:${firstItem}`,
+    expect(activeSelectionReport()?.parts[0]).toMatchObject({
+      block: `checklist:${firstItem}`,
+      kind: 'text',
       anchor: 4,
       head: 4,
     })

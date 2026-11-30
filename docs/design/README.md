@@ -36,6 +36,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0018](0018-incremental-page-updates.md) | One page Y.Doc; text/heading edits stay in CRDT fragments and coalesced updates are merged before persistence | `FR-DOC`, `FR-COLLAB`, `FR-SYNC` |
 | [DR-0019](0019-page-body-fragment.md) | Live pages render one editor bound to the `page-body` fragment; structure reconciliation preserves live content and legacy data is pruned | `FR-DOC`, `FR-SECTION`, `FR-EDITOR`, `FR-SYNC` |
 | [DR-0020](0020-typed-boolean-checklist-state.md) | Checklist checked state uses typed boolean properties; legacy bare booleans stay readable and are rewritten on toggle | `FR-CHECK`, `FR-PROP` |
+| [DR-0021](0021-unified-selection-block.md) | One ordered, block-keyed selection report in awareness; references are binary opaque parts | `FR-PRESENCE`, `FR-COLLAB` |
 
 ## Conventions
 

@@ -46,11 +46,17 @@
   import { onMount } from 'svelte'
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
-  import { clearOtherTextAwarenessFields } from '@/lib/collab/awareness'
   import {
-    CARET_ACTIVATED_EVENT,
-    caretPublishingAllowed,
-  } from '@/lib/collab/caretActivation'
+    MAX_SELECTION_PARTS,
+    SELECTION_FIELD,
+    normalizeSelectionReport,
+    type AwarenessOpaqueReference,
+    type AwarenessOpaqueSelectionPart,
+    type AwarenessSelectionPart,
+    type AwarenessTextSelectionPart,
+  } from '@/lib/collab/awareness'
+  import { registerSelectionBlockSerializer } from '@/lib/collab/selectionReport'
+
   import {
     isInternalDrag,
     suppressInternalDrag,
@@ -705,10 +711,76 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
   }
 
-  function cursorAwareness(
+  type CaretUser = { name: string; color: string; showLabel?: boolean }
+  type EditorSelectionPayload = {
+    scope: string
+    anchor: Y.RelativePosition
+    head: Y.RelativePosition
+  }
+
+  function editorPartPayload(
+    part: AwarenessSelectionPart,
+  ): EditorSelectionPayload | null {
+    const payload = part.payload
+    if (!payload) return null
+    const scope = payload.scope
+    const anchor = payload.anchor
+    const head = payload.head
+    if (typeof scope !== 'string' || !anchor || !head) return null
+    return {
+      scope,
+      anchor: anchor as Y.RelativePosition,
+      head: head as Y.RelativePosition,
+    }
+  }
+
+  /**
+   * The stock collaboration cursor reads one `cursor` field. The app now
+   * publishes one ordered report, so merge the parts scoped to this editor into
+   * the cursor pair the decoration builder expects.
+   */
+  function selectionAwareness(
     awareness: Awareness,
-    cursorSection: string,
+    scope: string,
   ): Awareness {
+    const stateFor = (
+      state: Record<string, unknown>,
+    ): Record<string, unknown> => {
+      const report = normalizeSelectionReport(state[SELECTION_FIELD])
+      const parts = report
+        ? report.parts
+            .map((part) => ({ part, payload: editorPartPayload(part) }))
+            .filter(
+              (entry): entry is {
+                part: AwarenessSelectionPart
+                payload: EditorSelectionPayload
+              } => entry.payload !== null && entry.payload.scope === scope,
+            )
+        : []
+      const first = parts[0]
+      const last = parts[parts.length - 1]
+      // Put the remote caret at the start of this editor's slice. The name tag
+      // rides on the caret, so a multi-block selection labels its topmost part
+      // instead of the boundary with the next block.
+      const cursor =
+        first && last
+          ? { anchor: last.payload.head, head: first.payload.anchor }
+          : null
+      const topBlock = report?.parts[0]?.block ?? ''
+      const topmost =
+        report !== null &&
+        topBlock !== '' &&
+        report.parts.some(
+          (part) =>
+            part.block === topBlock &&
+            editorPartPayload(part)?.scope === scope,
+        )
+      const user =
+        state.user && typeof state.user === 'object'
+          ? { ...(state.user as Record<string, unknown>), showLabel: topmost }
+          : state.user
+      return { ...state, user, cursor }
+    }
     return new Proxy(awareness, {
       get(target, property, receiver) {
         if (property === 'getStates') {
@@ -716,10 +788,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             const states = new Map<number, Record<string, unknown>>()
             for (const [client, state] of target.getStates()) {
               const value = state as Record<string, unknown>
-              states.set(client, {
-                ...value,
-                cursor: value[cursorSection] ?? null,
-              })
+              states.set(client, stateFor(value))
             }
             return states
           }
@@ -730,8 +799,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               string,
               unknown
             > | null
-            if (!state) return null
-            return { ...state, cursor: state[cursorSection] ?? null }
+            return state ? stateFor(state) : null
           }
         }
         const value = Reflect.get(target, property, receiver)
@@ -740,42 +808,317 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }) as Awareness
   }
 
-  type CaretUser = { name: string; color: string }
+  function referencePartFor(
+    node: ProseMirrorNode,
+    index: number,
+  ): AwarenessOpaqueReference | null {
+    if (node.type.name === 'documentReference') {
+      const docId = node.attrs.docId
+      if (!isDocumentId(docId)) return null
+      const section =
+        typeof node.attrs.docSection === 'string'
+          ? node.attrs.docSection.trim()
+          : ''
+      const property =
+        typeof node.attrs.docProperty === 'string'
+          ? node.attrs.docProperty.trim()
+          : ''
+      return {
+        kind: 'document',
+        index,
+        docId,
+        ...(section ? { section } : {}),
+        ...(property ? { property } : {}),
+      }
+    }
+    if (node.type.name === 'userMention') {
+      const userId = node.attrs.userId
+      if (!isUserId(userId)) return null
+      return { kind: 'user', index, userId }
+    }
+    return null
+  }
 
-  function sameCursor(
-    current: unknown,
-    next: { anchor: Y.RelativePosition; head: Y.RelativePosition },
-  ): boolean {
-    if (!current || typeof current !== 'object') return false
-    const record = current as { anchor?: unknown; head?: unknown }
-    if (!record.anchor || !record.head) return false
+  function editorTextPart(
+    ystate: NonNullable<ReturnType<typeof ySyncPluginKey.getState>>,
+    block: string,
+    offsetBase: number,
+    from: number,
+    to: number,
+    scope: string,
+  ): AwarenessTextSelectionPart | null {
     try {
-      return (
-        Y.compareRelativePositions(
-          Y.createRelativePositionFromJSON(record.anchor),
-          next.anchor,
-        ) &&
-        Y.compareRelativePositions(
-          Y.createRelativePositionFromJSON(record.head),
-          next.head,
-        )
+      const anchor = absolutePositionToRelativePosition(
+        from,
+        ystate.type,
+        ystate.binding.mapping,
       )
+      const head = absolutePositionToRelativePosition(
+        to,
+        ystate.type,
+        ystate.binding.mapping,
+      )
+      return {
+        block,
+        kind: 'text',
+        anchor: from - offsetBase,
+        head: to - offsetBase,
+        text: '',
+        prefix: '',
+        suffix: '',
+        payload: { scope, anchor, head },
+      }
     } catch {
-      return false
+      return null
     }
   }
 
+  function editorOpaquePart(
+    ystate: NonNullable<ReturnType<typeof ySyncPluginKey.getState>>,
+    block: string,
+    scope: string,
+    reference: AwarenessOpaqueReference,
+    from: number,
+    to: number,
+  ): AwarenessOpaqueSelectionPart | null {
+    try {
+      const anchor = absolutePositionToRelativePosition(
+        from,
+        ystate.type,
+        ystate.binding.mapping,
+      )
+      const head = absolutePositionToRelativePosition(
+        to,
+        ystate.type,
+        ystate.binding.mapping,
+      )
+      return {
+        block,
+        kind: 'opaque',
+        reference,
+        payload: { scope, anchor, head },
+      }
+    } catch {
+      return null
+    }
+  }
+
+  function serializeEditorBlock(
+    view: EditorView,
+    ystate: NonNullable<ReturnType<typeof ySyncPluginKey.getState>>,
+    block: string,
+    offsetBase: number,
+    blockFrom: number,
+    blockTo: number,
+    from: number,
+    to: number,
+    scope: string,
+  ): AwarenessSelectionPart[] {
+    const references: Array<{
+      start: number
+      end: number
+      node: ProseMirrorNode
+      index: number
+    }> = []
+    let index = 0
+    view.state.doc.nodesBetween(blockFrom, blockTo, (node, position) => {
+      if (
+        node.type.name !== 'documentReference' &&
+        node.type.name !== 'userMention'
+      ) {
+        return true
+      }
+      references.push({
+        start: position,
+        end: position + node.nodeSize,
+        node,
+        index: index++,
+      })
+      return false
+    })
+
+    const parts: AwarenessSelectionPart[] = []
+    let cursor = from
+    for (const reference of references) {
+      if (reference.end <= from || reference.start >= to) continue
+      const textEnd = Math.min(reference.start, to)
+      if (cursor < textEnd) {
+        const part = editorTextPart(
+          ystate,
+          block,
+          offsetBase,
+          cursor,
+          textEnd,
+          scope,
+        )
+        if (part) parts.push(part)
+      }
+      const opaque = referencePartFor(reference.node, reference.index)
+      if (opaque) {
+        const part = editorOpaquePart(
+          ystate,
+          block,
+          scope,
+          opaque,
+          reference.start,
+          reference.end,
+        )
+        if (part) parts.push(part)
+      }
+      cursor = Math.max(cursor, reference.end)
+    }
+    if (cursor < to || parts.length === 0) {
+      const part = editorTextPart(
+        ystate,
+        block,
+        offsetBase,
+        cursor,
+        to,
+        scope,
+      )
+      if (part) parts.push(part)
+    }
+    return parts
+  }
+
+  function widgetFrameAt(
+    view: EditorView,
+    node: globalThis.Node | null,
+  ): HTMLElement | null {
+    const element = node instanceof Element ? node : (node?.parentElement ?? null)
+    const frame = element?.closest<HTMLElement>('[data-section-widget-frame]')
+    return frame && view.dom.contains(frame) ? frame : null
+  }
+
   /**
-   * Local caret publishing with two rules the stock plugin does not cover:
-   * a touch scroll must not create a remote caret, and a caret that was
-   * deliberately placed stays on the page while its writer is still present,
-   * even after the editor loses focus or goes idle.
+   * A cross-block selection can start or end inside an opaque widget frame,
+   * which is not part of the ProseMirror document. Map such a boundary to the
+   * widget atom edge: after it for a start, before it for an end.
+   */
+  function editorPosition(
+    view: EditorView,
+    node: globalThis.Node,
+    offset: number,
+    edge: 'start' | 'end',
+  ): number | null {
+    const frame = widgetFrameAt(view, node)
+    try {
+      if (frame) {
+        const position = view.posAtDOM(frame, 0)
+        return edge === 'start' ? position + 1 : position
+      }
+      return view.posAtDOM(node, offset)
+    } catch {
+      return null
+    }
+  }
+
+  function serializeEditorSelection(
+    view: EditorView,
+    selection: globalThis.Selection,
+    scope: string,
+    flow: boolean,
+  ): AwarenessSelectionPart[] {
+    const ystate = ySyncPluginKey.getState(view.state)
+    if (!ystate || selection.rangeCount === 0) return []
+    const range = selection.getRangeAt(0)
+    const bounds = document.createRange()
+    bounds.selectNodeContents(view.dom)
+    let from = 0
+    let to = view.state.doc.content.size
+    try {
+      const startPoint = bounds.comparePoint(
+        range.startContainer,
+        range.startOffset,
+      )
+      const endPoint = bounds.comparePoint(
+        range.endContainer,
+        range.endOffset,
+      )
+      if (endPoint < 0 || startPoint > 0) return []
+      const startFrame = widgetFrameAt(view, range.startContainer)
+      const endFrame = widgetFrameAt(view, range.endContainer)
+      if (startFrame && startFrame === endFrame) return []
+      if (startPoint >= 0) {
+        const position = editorPosition(
+          view,
+          range.startContainer,
+          range.startOffset,
+          'start',
+        )
+        if (position === null) return []
+        from = position
+      }
+      if (endPoint <= 0) {
+        const position = editorPosition(
+          view,
+          range.endContainer,
+          range.endOffset,
+          'end',
+        )
+        if (position === null) return []
+        to = position
+      }
+    } catch {
+      return []
+    }
+    const size = view.state.doc.content.size
+    from = Math.max(0, Math.min(size, from))
+    to = Math.max(0, Math.min(size, to))
+    if (to < from) [from, to] = [to, from]
+
+    const parts: AwarenessSelectionPart[] = []
+    if (!flow) {
+      return serializeEditorBlock(
+        view,
+        ystate,
+        scope,
+        0,
+        0,
+        size,
+        from,
+        to,
+        scope,
+      ).slice(0, MAX_SELECTION_PARTS)
+    }
+    view.state.doc.forEach((section, offset) => {
+      if (parts.length >= MAX_SELECTION_PARTS) return
+      if (section.type.name !== 'flowSection') return
+      const block = String(section.attrs.id ?? '')
+      if (block === '') return
+      const contentFrom = offset + 1
+      const contentTo = offset + section.nodeSize - 1
+      const localFrom = Math.max(from, contentFrom)
+      const localTo = Math.min(to, contentTo)
+      if (localTo < localFrom) return
+      parts.push(
+        ...serializeEditorBlock(
+          view,
+          ystate,
+          block,
+          contentFrom,
+          contentFrom,
+          contentTo,
+          localFrom,
+          localTo,
+          scope,
+        ),
+      )
+    })
+    return parts.slice(0, MAX_SELECTION_PARTS)
+  }
+
+  /**
+   * A rich-text editor owns only its own block parts; the app publisher calls
+   * this serializer and remains the single writer of the selection report.
    */
   function collaborationCursorPlugin(
     awareness: Awareness,
     cursorSection: string,
+    scope: string,
     cursorBuilder: (user: CaretUser) => HTMLElement,
     selectionBuilder: (user: CaretUser) => { style: string; class: string },
+    flow: boolean,
   ): Plugin<DecorationSet> {
     const pluginKey = new PluginKey<DecorationSet>(
       `collaboration-cursor-${cursorSection}`,
@@ -815,65 +1158,39 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           pluginKey.getState(state) ?? DecorationSet.empty,
       },
       view: (editorView) => {
-        let publishing = false
-        const publish = (): void => {
-          if (publishing || !caretPublishingAllowed()) return
-          const ystate = ySyncPluginKey.getState(editorView.state)
-          const localState = awareness.getLocalState()
-          if (!ystate || !localState || !editorView.hasFocus()) return
-          publishing = true
-          try {
-            const selection = editorView.state.selection
-            const cursor = {
-              anchor: absolutePositionToRelativePosition(
-                selection.anchor,
-                ystate.type,
-                ystate.binding.mapping,
-              ),
-              head: absolutePositionToRelativePosition(
-                selection.head,
-                ystate.type,
-                ystate.binding.mapping,
-              ),
+        const unregister = registerSelectionBlockSerializer({
+          handles: (holder) => {
+            if (!flow) {
+              return holder === editorView.dom.closest('[data-selection-key]')
             }
-            if (sameCursor(localState[cursorSection], cursor)) return
-            for (const older of clearOtherTextAwarenessFields(
-              localState,
-              cursorSection,
-            )) {
-              awareness.setLocalStateField(older, null)
-            }
-            awareness.setLocalStateField(cursorSection, cursor)
-          } finally {
-            publishing = false
-          }
-        }
-        const onFocus = () => publish()
+            return (
+              holder.closest('.flow-section') !== null &&
+              holder.closest('[data-section-widget-frame]') === null &&
+              editorView.dom.contains(holder)
+            )
+          },
+          serialize: (selection) =>
+            serializeEditorSelection(editorView, selection, scope, flow),
+        })
         const onAwarenessChange = () => {
           if (!editorView.isDestroyed) {
             setMeta(editorView, pluginKey, { awarenessUpdated: true })
           }
         }
-        const onActivated = () => publish()
         awareness.on('change', onAwarenessChange)
-        editorView.dom.addEventListener('focusin', onFocus)
-        document.addEventListener(CARET_ACTIVATED_EVENT, onActivated)
         return {
-          update: () => publish(),
           destroy: () => {
+            unregister()
             awareness.off('change', onAwarenessChange)
-            editorView.dom.removeEventListener('focusin', onFocus)
-            document.removeEventListener(CARET_ACTIVATED_EVENT, onActivated)
-            awareness.setLocalStateField(cursorSection, null)
           },
         }
       },
     })
   }
 
-  function collaborationCaret(config: CollaborationConfig) {
+  function collaborationCaret(config: CollaborationConfig, flow: boolean) {
     const cursorSection = `cursor:${config.section}`
-    const caretAwareness = cursorAwareness(config.awareness, cursorSection)
+    const caretAwareness = selectionAwareness(config.awareness, config.section)
     return Extension.create({
       name: 'collaborationCaret',
       priority: 999,
@@ -883,27 +1200,28 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             key: new PluginKey(`collaboration-caret-${config.section}`),
             view: () => {
               config.awareness.setLocalStateField('user', config.user)
-              return {
-                destroy: () => {
-                  config.awareness.setLocalStateField(cursorSection, null)
-                },
-              }
+              return {}
             },
           }),
           collaborationCursorPlugin(
             caretAwareness,
             cursorSection,
+            config.section,
             (user: CaretUser) => {
               const color = user.color ?? '#888888'
               const cursor = document.createElement('span')
               cursor.classList.add('collaboration-caret')
               cursor.style.setProperty('--collab-caret-color', color)
-              const label = document.createElement('span')
-              label.className = 'collaboration-caret-label'
-              label.style.backgroundColor = color
-              label.textContent = user.name ?? 'Guest'
               cursor.appendChild(document.createTextNode('\u2060'))
-              cursor.appendChild(label)
+              // Only the topmost block of a continuous report shows the name
+              // tag; later blocks draw the selection without a duplicate label.
+              if (user.showLabel !== false) {
+                const label = document.createElement('span')
+                label.className = 'collaboration-caret-label'
+                label.style.backgroundColor = color
+                label.textContent = user.name ?? 'Guest'
+                cursor.appendChild(label)
+              }
               cursor.appendChild(document.createTextNode('\u2060'))
               return cursor
             },
@@ -911,6 +1229,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               style: `background-color: ${user.color ?? '#888888'}70`,
               class: 'collaboration-selection',
             }),
+            flow,
           ),
         ]
       },
@@ -3026,7 +3345,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
                 document: collaboration.doc,
                 field: collaboration.section,
               }),
-              collaborationCaret(collaboration),
+              collaborationCaret(collaboration, flowMode),
             ]
           : []),
       ],

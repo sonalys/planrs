@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'svelte'
-import type { AwarenessSelection } from '@/lib/collab/awareness'
+import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import type {
   ChecklistEntryEditor,
@@ -45,7 +45,7 @@ export interface ChecklistRowInitial {
   dropActive: boolean
   reorderable: boolean
   editor: ChecklistEntryEditor | null
-  remoteSelections: Record<string, AwarenessSelection[]>
+  remoteSelections: Record<string, AwarenessBlockSelection[]>
   referenceValues: Record<string, string>
   config: ChecklistRowConfig
 }
@@ -60,7 +60,7 @@ export class ChecklistRowState {
   dropActive: boolean
   reorderable: boolean
   editor: ChecklistEntryEditor | null
-  remoteSelections: Record<string, AwarenessSelection[]>
+  remoteSelections: Record<string, AwarenessBlockSelection[]>
   referenceValues: Record<string, string>
   config: ChecklistRowConfig
 

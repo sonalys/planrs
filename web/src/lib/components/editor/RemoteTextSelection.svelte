@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { AwarenessSelection } from '@/lib/collab/awareness'
+  import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
   import { resolveTextSelection } from '@/lib/collab/awareness'
 
   interface Props {
     text: string
-    selections: AwarenessSelection[]
+    selections: AwarenessBlockSelection[]
     /**
      * Show a compact chip for selections whose range no longer maps onto the
      * rendered text. Complex table cells use this instead of a broken
@@ -26,23 +26,68 @@
   }: Props = $props()
 
   interface RangeLayer {
-    selection: AwarenessSelection
+    key: string
+    selection: AwarenessBlockSelection
     start: number
     end: number
+    showLabel: boolean
   }
 
   interface ChipLayer {
-    selection: AwarenessSelection
+    key: string
+    selection: AwarenessBlockSelection
+    label: string
+    kind: 'range' | 'reference'
+    showName: boolean
   }
 
   let layers = $derived.by(() => {
     const ranges: RangeLayer[] = []
     const chips: ChipLayer[] = []
     for (const selection of selections) {
-      const range =
-        mode === 'chip' ? null : resolveTextSelection(text, selection)
-      if (range) ranges.push({ selection, ...range })
-      else if (fallback === 'chip') chips.push({ selection })
+      // A live collaborative editor owns its block and draws the parts itself.
+      // Drawing them here again would show two carets or duplicate references.
+      if (selection.editorOwned) continue
+      // The name tag belongs to the topmost block of the whole report and is
+      // shown at most once, even when one block has several parts.
+      let labeled = false
+      const nextLabel = (): boolean => {
+        if (selection.topmost === false || labeled) return false
+        labeled = true
+        return true
+      }
+      const rangesForSelection = selection.ranges.filter(
+        (range) => range.payload === undefined,
+      )
+      for (const [index, range] of rangesForSelection.entries()) {
+        const resolved =
+          mode === 'chip' ? null : resolveTextSelection(text, range)
+        if (resolved) {
+          ranges.push({
+            key: `${selection.clientId}-${index}`,
+            selection,
+            ...resolved,
+            showLabel: nextLabel(),
+          })
+        } else if (fallback === 'chip') {
+          chips.push({
+            key: `${selection.clientId}-${index}`,
+            selection,
+            label: range.text || 'selecting',
+            kind: 'range',
+            showName: nextLabel(),
+          })
+        }
+      }
+      for (const [index, reference] of selection.references.entries()) {
+        chips.push({
+          key: `${selection.clientId}-ref-${index}`,
+          selection,
+          label: reference.kind === 'user' ? 'mention' : 'reference',
+          kind: 'reference',
+          showName: nextLabel(),
+        })
+      }
     }
     return { ranges, chips }
   })
@@ -50,12 +95,12 @@
 
 {#if layers.ranges.length > 0}
   <div class="remote-text-selections" aria-hidden="true">
-    {#each layers.ranges as layer, index (layer.selection.clientId)}
+    {#each layers.ranges as layer, index (layer.key)}
       <div
         class="remote-text-selection"
         style={`--remote-selection-color: ${layer.selection.color}; --remote-selection-index: ${index}`}
       >
-        {#if layer.start > 0}{text.slice(0, layer.start)}{/if}{#if layer.end > layer.start}<span class="remote-selection-highlight">{text.slice(layer.start, layer.end)}<span class="remote-selection-label">{layer.selection.name}</span></span>{:else}<span class="remote-selection-caret"><span class="remote-selection-label">{layer.selection.name}</span></span>{/if}{#if layer.end < text.length}{text.slice(layer.end)}{/if}
+        {#if layer.start > 0}{text.slice(0, layer.start)}{/if}{#if layer.end > layer.start}<span class="remote-selection-highlight">{text.slice(layer.start, layer.end)}{#if layer.showLabel}<span class="remote-selection-label">{layer.selection.name}</span>{/if}</span>{:else}<span class="remote-selection-caret">{#if layer.showLabel}<span class="remote-selection-label">{layer.selection.name}</span>{/if}</span>{/if}{#if layer.end < text.length}{text.slice(layer.end)}{/if}
       </div>
     {/each}
   </div>
@@ -67,19 +112,19 @@
     class:inline={chipLayout === 'inline'}
     aria-hidden="true"
   >
-    {#each layers.chips as layer, index (layer.selection.clientId)}
+    {#each layers.chips as layer, index (layer.key)}
       <span
         class="remote-selection-chip"
         style={`--remote-selection-color: ${layer.selection.color}; --remote-selection-index: ${index}`}
-        title={layer.selection.text || layer.selection.name}
+        title={layer.showName ? layer.selection.name : undefined}
       >
-        <strong>{layer.selection.name}</strong>
+        {#if layer.showName}<strong>{layer.selection.name}</strong>{/if}
         <span class="remote-selection-quote">
-          {layer.selection.text
-            ? `“${layer.selection.text}”`
-            : layer.selection.anchor === layer.selection.head
-              ? 'caret'
-              : 'selecting'}
+          {#if layer.kind === 'reference' || layer.label === 'selecting'}
+            {layer.label}
+          {:else}
+            “{layer.label}”
+          {/if}
         </span>
       </span>
     {/each}

@@ -142,6 +142,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
             'div',
             {
               class: kind === 'heading' ? 'heading-input' : 'rich-text-section',
+              'data-selection-key': node.attrs.id,
               ...(level ? { 'data-heading-level': String(level) } : {}),
             },
             0,
@@ -239,6 +240,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
         dom.dataset.sectionKind = kind
         dom.dataset.pageSection = String(next.attrs.id ?? '')
         dom.dataset.focusKey = String(next.attrs.id ?? '')
+        contentDOM.dataset.selectionKey = String(next.attrs.id ?? '')
         dom.setAttribute('role', 'group')
         dom.setAttribute(
           'aria-label',
