@@ -7,8 +7,7 @@ import { documentId, type DocumentId } from '@/lib/models/ids'
 /*
  * Requirements: the folder landing view shows the folder's subfolders and
  * documents, hides "New page" when the folder key is not writable, and falls
- * back to the empty-workspace message when no folder resolved. The dev tools
- * entry only appears with `?devtools`.
+ * back to the empty-workspace message when no folder resolved.
  */
 
 function summary(id: string) {
@@ -42,7 +41,6 @@ function setup(
   const onopenfolder = vi.fn()
   const onopenpage = vi.fn()
   const onkeydown = vi.fn()
-  const onopendevtools = vi.fn()
   const pageTitle = (id: DocumentId) => `Title ${id.slice(-4)}`
   render(FolderView, {
     folder: folderValue,
@@ -51,13 +49,11 @@ function setup(
     canCreatePage: true,
     indexError: '',
     treeError: '',
-    devToolsEnabled: false,
     pageTitle,
     onnewpage,
     onopenfolder,
     onopenpage,
     onkeydown,
-    onopendevtools,
     ...overrides,
   })
   return {
@@ -65,7 +61,6 @@ function setup(
     onopenfolder,
     onopenpage,
     onkeydown,
-    onopendevtools,
     pageTitle,
   }
 }
@@ -89,7 +84,6 @@ describe('FolderView', () => {
 
     expect(screen.getByRole('heading', { name: 'Workspace' })).toBeVisible()
     expect(screen.getAllByText('1 document')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'Edit page index' })).toBeNull()
     expect(screen.getByText('Projects')).toBeVisible()
     expect(screen.getByText('Title 0001')).toBeVisible()
 
@@ -112,13 +106,5 @@ describe('FolderView', () => {
       screen.getByRole('heading', { name: 'No folders yet' }),
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: '+ New page' })).toBeNull()
-  })
-
-  it('exposes the page index editor when dev tools are enabled', async () => {
-    const { onopendevtools } = setup(folder(), { devToolsEnabled: true })
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Edit page index' }),
-    )
-    expect(onopendevtools).toHaveBeenCalledOnce()
   })
 })

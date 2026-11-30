@@ -1588,15 +1588,3 @@ export function markTransportOffline(): void {
 export function markTransportOnline(): void {
   hub.markTransportOnline()
 }
-
-export function parseSections(text: string): string[] {
-  const seen = new Set<string>()
-  const sections: string[] = []
-  for (const part of text.split(',')) {
-    const section = part.trim()
-    if (section === '' || seen.has(section)) continue
-    seen.add(section)
-    sections.push(section)
-  }
-  return sections
-}

@@ -1,4 +1,4 @@
-export const CHUNK_SIZE = 256 * 1024
+const CHUNK_SIZE = 256 * 1024
 const CHUNK_HEADER_SIZE = 40
 const MAX_UPDATE_SIZE = 256 * 1024 * 1024
 

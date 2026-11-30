@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
   import { formatTime } from '@/lib/utils/format'
   import type { ResolvedFolder } from '@/lib/models/folders'
   import type { DocumentId } from '@/lib/models/ids'
@@ -11,13 +10,11 @@
     canCreatePage: boolean
     indexError: string
     treeError: string
-    devToolsEnabled: boolean
     pageTitle: (id: DocumentId) => string
     onnewpage: () => void
     onopenfolder: (folder: ResolvedFolder) => void
     onopenpage: (id: DocumentId) => void
     onkeydown: (event: KeyboardEvent, index: number) => void
-    onopendevtools: () => void
   }
 
   let {
@@ -27,13 +24,11 @@
     canCreatePage,
     indexError,
     treeError,
-    devToolsEnabled,
     pageTitle,
     onnewpage,
     onopenfolder,
     onopenpage,
     onkeydown,
-    onopendevtools,
   }: Props = $props()
 </script>
 
@@ -120,17 +115,6 @@
     {#if treeError}
       <p class="error">{treeError}</p>
     {/if}
-    {#if devToolsEnabled}
-      <div class="folder-view-actions">
-        <button
-          class="secondary button-with-icon"
-          onclick={onopendevtools}
-        >
-          <Icon name="pencil" />
-          Edit page index
-        </button>
-      </div>
-    {/if}
   </section>
 {:else}
   <div class="empty-workspace">
@@ -145,14 +129,6 @@
     {/if}
     {#if treeError}
       <p class="error">{treeError}</p>
-    {/if}
-    {#if devToolsEnabled}
-      <div class="row">
-        <button class="secondary button-with-icon" onclick={onopendevtools}>
-          <Icon name="pencil" />
-          Edit page index
-        </button>
-      </div>
     {/if}
   </div>
 {/if}

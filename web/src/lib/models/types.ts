@@ -8,7 +8,7 @@ import type {
   UserId,
 } from './ids'
 
-export type SimpleSectionType =
+type SimpleSectionType =
   | 'string'
   | 'number'
   | 'boolean'
@@ -41,17 +41,6 @@ export function isChecklistView(
   type: SectionType | null | undefined,
 ): type is ViewSectionType {
   return isViewSectionType(type) && type.content_type === 'checklist'
-}
-
-export function sectionTypeLabel(type: SectionType): string {
-  if (!isViewSectionType(type)) return type
-  const sections = Object.entries(type.sections)
-    .map(
-      ([role, section]) =>
-        `${role}: ${section.name} → ${section.target} (${section.type})`,
-    )
-    .join(', ')
-  return `view (${type.content_type}${sections ? `, ${sections}` : ''})`
 }
 
 export interface DocumentSummary {
@@ -223,28 +212,6 @@ export interface ReferenceAnnotation {
   indent?: number
 }
 
-export const SIMPLE_SECTION_TYPES: SimpleSectionType[] = [
-  'string',
-  'number',
-  'boolean',
-  'array',
-  'reference',
-  'date',
-  'datetime_tz',
-]
-
-export const SECTION_TYPES: SectionType[] = [
-  ...SIMPLE_SECTION_TYPES,
-  {
-    type: 'view',
-    content_type: 'checklist',
-    sections: {
-      label: { name: 'Label', type: 'string', target: 'label' },
-      done: { name: 'Done', type: 'boolean', target: 'done' },
-    },
-  },
-]
-
 const REFERENCE_ANNOTATION_KEYS = new Set([
   '$ref',
   'section',
@@ -336,12 +303,4 @@ export interface PageTemplateOptions {
   includeChecklist?: boolean
   properties?: Record<string, string>
   userProperties?: Record<string, unknown>
-}
-
-export type ModeKind = 'stream' | 'document' | 'sections'
-
-export interface WatchedSection {
-  id: number
-  present: boolean
-  value?: unknown
 }

@@ -36,7 +36,6 @@ function setup(overrides: Record<string, unknown> = {}) {
     onsharefolder: vi.fn(),
     oncopyfolderlink: vi.fn(),
     ondeletefolder: vi.fn(),
-    onopendevtools: vi.fn(),
   }
   render(Topbar, {
     mobileSidebarOpen: false,
@@ -56,7 +55,6 @@ function setup(overrides: Record<string, unknown> = {}) {
     bulkBusy: false,
     folder: null,
     isAdmin: false,
-    devToolsEnabled: false,
     ...handlers,
     ...overrides,
   })
@@ -120,13 +118,11 @@ describe('Topbar', () => {
     expect(handlers.ondeletefolder).toHaveBeenCalledWith(folderValue)
   })
 
-  it('toggles the mobile sidebar and exposes dev tools only when enabled', async () => {
-    const handlers = setup({ devToolsEnabled: true })
+  it('toggles the mobile sidebar', async () => {
+    const handlers = setup()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }))
-    await fireEvent.click(screen.getByRole('button', { name: 'Dev tools' }))
 
     expect(handlers.onmobiletoggle).toHaveBeenCalledOnce()
-    expect(handlers.onopendevtools).toHaveBeenCalledOnce()
   })
 })

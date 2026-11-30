@@ -27,7 +27,6 @@
     bulkBusy: boolean
     folder: ResolvedFolder | null
     isAdmin: boolean
-    devToolsEnabled: boolean
     onmobiletoggle: () => void
     onnavigatebreadcrumb: (item: BreadcrumbItem) => void
     onopenbreadcrumbpage: (pageId: DocumentId) => void
@@ -39,7 +38,6 @@
     onsharefolder: (folder: ResolvedFolder) => void
     oncopyfolderlink: (folder: ResolvedFolder) => void
     ondeletefolder: (folder: ResolvedFolder) => void
-    onopendevtools: () => void
   }
 
   let {
@@ -60,7 +58,6 @@
     bulkBusy,
     folder,
     isAdmin,
-    devToolsEnabled,
     onmobiletoggle,
     onnavigatebreadcrumb,
     onopenbreadcrumbpage,
@@ -72,7 +69,6 @@
     onsharefolder,
     oncopyfolderlink,
     ondeletefolder,
-    onopendevtools,
   }: Props = $props()
 </script>
 
@@ -175,9 +171,6 @@
           <Icon name="trash" />
         </button>
       {/if}
-    {/if}
-    {#if devToolsEnabled}
-      <button class="topbar-button" onclick={onopendevtools}>Dev tools</button>
     {/if}
   </div>
 </header>
