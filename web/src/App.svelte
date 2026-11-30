@@ -2273,6 +2273,12 @@
     )
   }
 
+  // The sidebar asks about a folder for every row it draws. Building the model
+  // serializes every document, so share one model per change of its inputs
+  // instead of building one per row: with a few hundred pages the per-row
+  // builds froze the page for seconds after each edit.
+  const folderAccessControl = $derived.by(() => createAccessControl())
+
   function rebuildAccessControl(): void {
     invalidateReferenceAccess()
     accessControl = createAccessControl()
@@ -3241,7 +3247,7 @@
 
   function canCreateFolderKey(key: string | null | undefined): boolean {
     if (!key || !isUuidFolderPath(key)) return false
-    const control = createAccessControl()
+    const control = folderAccessControl
     if (!control) return false
     try {
       return control.canCreateFolder(key)
