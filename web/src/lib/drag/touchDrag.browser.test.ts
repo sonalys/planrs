@@ -5,15 +5,27 @@ function pointer(
   type: string,
   x: number,
   y: number,
+  pointerType = 'touch',
 ): PointerEvent {
   return new PointerEvent(type, {
     bubbles: true,
     cancelable: true,
     pointerId: 1,
-    pointerType: 'touch',
+    pointerType,
     button: 0,
     clientX: x,
     clientY: y,
+  })
+}
+
+function stubHitTest(
+  cleanups: Array<() => void>,
+  ...elements: Element[]
+): void {
+  const original = document.elementsFromPoint
+  document.elementsFromPoint = () => elements
+  cleanups.push(() => {
+    document.elementsFromPoint = original
   })
 }
 
@@ -47,12 +59,8 @@ describe('touch drag', () => {
     })
     document.body.append(handle, target)
 
-    const originalElementFromPoint = document.elementFromPoint
-    document.elementFromPoint = () => target
     cleanups.push(installTouchDrag())
-    cleanups.push(() => {
-      document.elementFromPoint = originalElementFromPoint
-    })
+    stubHitTest(cleanups, target)
 
     handle.dispatchEvent(pointer('pointerdown', 10, 10))
     document.dispatchEvent(pointer('pointermove', 10, 20))
@@ -61,5 +69,87 @@ describe('touch drag', () => {
 
     expect(events).toEqual(['start:true', 'over', 'drop', 'end'])
     expect(document.querySelector('.drag-preview')).toBeNull()
+  })
+
+  // FR-TABLE-001, FR-DRAG-008
+  it('takes over a mouse drag for a table row handle in a scroll gutter', () => {
+    const wrap = document.createElement('div')
+    wrap.className = 'data-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'data-table'
+    const body = document.createElement('tbody')
+    const row = document.createElement('tr')
+    row.dataset.tableRowRef = 'row-1'
+    const cell = document.createElement('td')
+    cell.className = 'table-tools-cell'
+    const handle = document.createElement('button')
+    handle.className = 'table-row-drag table-row-drag-outside'
+    handle.draggable = true
+    handle.dataset.touchDrag = 'immediate'
+    handle.dataset.mouseDragFallback = ''
+    cell.append(handle)
+    row.append(cell)
+    body.append(row)
+    table.append(body)
+    wrap.append(table)
+    const events: string[] = []
+    handle.addEventListener('dragstart', (event) => {
+      events.push('start')
+      event.dataTransfer?.setData('text/plain', 'row')
+    })
+    handle.addEventListener('dragend', () => events.push('end'))
+    row.addEventListener('dragover', (event) => {
+      event.preventDefault()
+      events.push('over')
+    })
+    row.addEventListener('drop', (event) => {
+      event.preventDefault()
+      events.push('drop')
+    })
+    document.body.append(wrap)
+
+    cleanups.push(installTouchDrag())
+    stubHitTest(cleanups, row)
+
+    handle.dispatchEvent(pointer('pointerdown', 10, 10, 'mouse'))
+    document.dispatchEvent(pointer('pointermove', 10, 20, 'mouse'))
+    document.dispatchEvent(pointer('pointerup', 10, 20, 'mouse'))
+
+    expect(events).toEqual(['start', 'over', 'drop', 'end'])
+  })
+
+  // FR-DRAG-008
+  it('starts an explicit grip inside the editable page flow', () => {
+    const editor = document.createElement('div')
+    editor.contentEditable = 'true'
+    const frame = document.createElement('div')
+    frame.className = 'page-section-widget-frame'
+    const handle = document.createElement('button')
+    handle.draggable = true
+    handle.dataset.touchDrag = 'immediate'
+    frame.append(handle)
+    editor.append(frame)
+    const target = document.createElement('div')
+    const events: string[] = []
+    handle.addEventListener('dragstart', () => events.push('start'))
+    handle.addEventListener('dragend', () => events.push('end'))
+    target.addEventListener('dragover', (event) => {
+      event.preventDefault()
+      events.push('over')
+    })
+    target.addEventListener('drop', (event) => {
+      event.preventDefault()
+      events.push('drop')
+    })
+    document.body.append(editor, target)
+
+    cleanups.push(installTouchDrag())
+    stubHitTest(cleanups, target)
+
+    handle.dispatchEvent(pointer('pointerdown', 10, 10))
+    document.dispatchEvent(pointer('pointermove', 10, 20))
+    document.dispatchEvent(pointer('pointerup', 10, 20))
+
+    expect(events).toEqual(['start', 'over', 'drop', 'end'])
   })
 })

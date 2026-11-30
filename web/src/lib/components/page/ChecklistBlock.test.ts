@@ -50,6 +50,7 @@ function setup(
     canWriteSource?: boolean
     itemCanWrite?: boolean
     dropActive?: boolean
+    reorderable?: boolean
     remoteSelections?: Record<string, AwarenessSelection[]>
   } = {},
 ) {
@@ -79,6 +80,7 @@ function setup(
     dragKey: null,
     drop: null,
     dropActive: options.dropActive ?? false,
+    reorderable: options.reorderable ?? true,
     canWriteSource: () => options.canWriteSource ?? true,
     itemCanWrite: () => options.itemCanWrite ?? true,
     collaborationFor: () => null,
@@ -805,5 +807,21 @@ describe('ChecklistBlock', () => {
       screen.getByText(/uses an older checklist format/i),
     ).toBeInTheDocument()
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
+  })
+
+  // FR-CHECK-020
+  it('renders a view without reorder slots or drag grips', () => {
+    setup({ reorderable: false })
+
+    expect(document.querySelector('.check-slot')).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Reorder checklist item' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Edit entry' }),
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector<HTMLElement>('.check-row')?.dataset.touchDrag,
+    ).toBeUndefined()
   })
 })

@@ -68,6 +68,10 @@ describe('seed page rendering', () => {
       ['🚀 Launch checklist', '🚀', 'Launch checklist'],
       ['📊 Release tracker', '📊', 'Release tracker'],
       ['🌐 Shared resources', '🌐', 'Shared resources'],
+      ['🔒 Read-only checklist', '🔒', 'Read-only checklist'],
+      ['🔒 Read-only table entry', '🔒', 'Read-only table entry'],
+      ['🔐 Private notes', '🔐', 'Private notes'],
+      ['🧪 All features', '🧪', 'All features'],
     ] as const
 
     for (const [value, icon, title] of pages) {

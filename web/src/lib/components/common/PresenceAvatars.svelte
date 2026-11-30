@@ -38,12 +38,46 @@
     const node = host
     if (!node) return
     const update = () => {
-      available = node.getBoundingClientRect().width
+      const parent = node.parentElement
+      const parentRect = parent?.getBoundingClientRect()
+      if (!parent || !parentRect) {
+        available = node.getBoundingClientRect().width
+        return
+      }
+      const previous = node.previousElementSibling
+      if (!(previous instanceof HTMLElement)) {
+        available = parentRect.width
+        return
+      }
+      const previousRect = previous.getBoundingClientRect()
+      // The breadcrumb fills the row, so its box width is not the room the
+      // avatars can use. Its hidden measure element holds the intrinsic path
+      // width; leave that much space and let the avatars take the rest.
+      const measure = previous.querySelector<HTMLElement>(
+        '.breadcrumb-measure',
+      )
+      const contentWidth = Math.min(
+        measure?.getBoundingClientRect().width ?? previousRect.width,
+        previousRect.width,
+      )
+      const gap = Number.parseFloat(
+        getComputedStyle(parent).columnGap || getComputedStyle(parent).gap,
+      )
+      const start = previousRect.left + contentWidth + (gap || 0)
+      available = Math.max(0, parentRect.right - start)
     }
     update()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(update)
     observer.observe(node)
+    if (node.parentElement) observer.observe(node.parentElement)
+    if (node.previousElementSibling instanceof HTMLElement) {
+      observer.observe(node.previousElementSibling)
+    }
+    const measure = node.parentElement?.querySelector<HTMLElement>(
+      '.breadcrumb-measure',
+    )
+    if (measure) observer.observe(measure)
     return () => observer.disconnect()
   })
 

@@ -174,6 +174,19 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - Confirm the current behavior by reading the test, not by guessing from a
   README summary.
 
+## Working efficiently
+
+- Use the in-app `browser` tools for interactive checks; do not launch Chromium
+  per probe. Keep Playwright for the checked-in browser suite.
+- Instrument the failing transition once before patching, then re-run only the
+  affected test file. Run the full suite and `make check` once near the end.
+- Before attributing a browser-test failure to the current diff, run it at
+  `HEAD` in a temporary worktree. Re-query flow-editor sections after `waitFor`;
+  stale references point at detached, empty nodes.
+- Destructive drag/delete probes dirty the preview database. Use a session-owned
+  database, or reset the preview and recreate the admin before final screenshots.
+- Grep the diff for debug logs and run `git diff --check` before committing.
+
 ## Definition of done
 
 - [ ] Owning spec updated with stable requirement IDs (or a new spec + index row).
@@ -199,8 +212,10 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - Agent LSP tooling: `bash scripts/setup-agent-lsp.sh` installs it under
   `.opencode/tools/`; `make lsp-check` verifies Rust, TypeScript, and Svelte.
   See DR-0012.
-- Browser testing: see
+- Browser testing: use the in-app `browser` tools for interactive inspection
+  (open the running app, snapshot, click, fill, evaluate, screenshot). Do not
+  launch Chromium through Playwright for one-off probes. See
   [`docs/agents/frontend-browser-testing.md`](docs/agents/frontend-browser-testing.md)
-  for starting the app, Playwright login/selectors, real-gesture measurements,
-  Firefox runs, and the page-root opt-in trap.
+  for starting the app, sign-in selectors, real-gesture measurements, Playwright
+  test runs, Firefox runs, and the page-root opt-in trap.
 - Run commands from the repository root unless a spec says otherwise.

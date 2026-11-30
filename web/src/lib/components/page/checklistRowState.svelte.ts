@@ -43,6 +43,7 @@ export interface ChecklistRowInitial {
   dragKey: string | null
   drop: { index: number } | null
   dropActive: boolean
+  reorderable: boolean
   editor: ChecklistEntryEditor | null
   remoteSelections: Record<string, AwarenessSelection[]>
   referenceValues: Record<string, string>
@@ -57,6 +58,7 @@ export class ChecklistRowState {
   dragKey: string | null
   drop: { index: number } | null
   dropActive: boolean
+  reorderable: boolean
   editor: ChecklistEntryEditor | null
   remoteSelections: Record<string, AwarenessSelection[]>
   referenceValues: Record<string, string>
@@ -70,6 +72,7 @@ export class ChecklistRowState {
     this.dragKey = $state.raw(initial.dragKey)
     this.drop = $state.raw(initial.drop)
     this.dropActive = $state.raw(initial.dropActive)
+    this.reorderable = $state.raw(initial.reorderable)
     this.editor = $state.raw(initial.editor)
     this.remoteSelections = $state.raw(initial.remoteSelections)
     this.referenceValues = $state.raw(initial.referenceValues)

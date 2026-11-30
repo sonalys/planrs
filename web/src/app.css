@@ -2209,16 +2209,21 @@ tr.property-editing td {
 /* Break a referenced checklist into an owned clone. */
 .checklist-unlink {
   position: absolute;
+  /* Keep the action in the page gutter, never over the checklist rows or the
+     row grips. The left gutter is empty for a checklist view. */
   top: 2px;
-  right: calc(var(--rail-size) + var(--rail-gap));
+  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  right: auto;
   z-index: 3;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  width: var(--rail-size);
+  height: var(--rail-size);
+  padding: 0;
+  border: 1px solid transparent;
   border-radius: 4px;
-  background: var(--surface);
+  background: transparent;
   color: var(--muted);
-  font: inherit;
-  font-size: 11px;
   cursor: pointer;
   opacity: 0;
 }
@@ -2231,6 +2236,11 @@ tr.property-editing td {
 .checklist-unlink:hover {
   color: var(--text);
   background: var(--hover);
+}
+
+.checklist-unlink:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* A caret placed after the last block: focus it and press Backspace to remove
@@ -2678,11 +2688,20 @@ tr.property-editing td {
   position: relative;
 }
 
+/* A selection bridge can temporarily make an opaque frame editable. Tiptap's
+   editor CSS only resets `white-space` on `[contenteditable="false"]`, so the
+   editable frame would inherit `break-spaces` and render the whitespace text
+   nodes between widget elements as line boxes. That inflates table and
+   checklist rows as soon as a gesture starts. Widgets are custom UI, not prose,
+   so they keep normal whitespace in both states. */
+.page-section-widget-frame {
+  white-space: normal;
+}
+
 .page-section-widget-frame .rich-text-section {
-  /* A selection bridge can temporarily make an opaque frame editable. In an
-     editable context the template's whitespace text nodes between the toolbar
-     and the editor would render as line boxes and inflate a checklist row; a
-     flex column drops whitespace-only anonymous items. */
+  /* In an editable context the template's whitespace text nodes between the
+     toolbar and the editor would render as line boxes and inflate a checklist
+     row; a flex column drops whitespace-only anonymous items. */
   display: flex;
   flex-direction: column;
 }
@@ -4185,6 +4204,11 @@ tr.property-editing td {
   .check-row .row-action {
     pointer-events: none;
   }
+  .check-row:hover .row-action,
+  .check-row:focus-within .row-action,
+  .check-row .row-action:focus-visible {
+    pointer-events: auto;
+  }
 }
 
 .row-action:hover {
@@ -4735,6 +4759,20 @@ tr.property-editing td {
   height: 100%;
   min-height: 0;
   border-radius: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* The row tools cell is mostly blank space. Only the visible icon should
+     own a click; clicking the surrounding gap must not remove the row. */
+  .table-tools-cell .table-row-delete {
+    inset: auto;
+    top: 50%;
+    left: 50%;
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    transform: translate(-50%, -50%);
+  }
 }
 
 .table-empty-row-cell {

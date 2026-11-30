@@ -297,10 +297,184 @@ impl Seeder<'_> {
             })
             .await?;
 
+        // Shared fixtures for the read-only and redaction scenarios. They live
+        // in the public folder so a guest can open the gallery through its
+        // public link and see the same content without write access.
+        let read_only_checklist = self
+            .create_page(PageSpec {
+                folder: RESOURCES_FOLDER,
+                title: "Read-only checklist",
+                icon: "🔒",
+                sections: vec![
+                    text("<p>This checklist is shared as a <strong>viewer</strong>. Its checkboxes stay disabled outside the owner's session.</p>"),
+                    checklist_section(),
+                ],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Open this page through the public link", true),
+                    ("Try to toggle this item as a guest", false),
+                    ("Confirm the checkbox stays read-only", false),
+                ]),
+                user_properties: properties(json!({
+                    "Status": { "type": "string", "value": "Viewer access" },
+                    "Due": { "type": "date", "value": "2026-12-20" },
+                    "Tags": {
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["checklist", "read-only", "shared"]
+                    },
+                })),
+            })
+            .await?;
+
+        let read_only_entry = self
+            .create_page(PageSpec {
+                folder: RESOURCES_FOLDER,
+                title: "Read-only table entry",
+                icon: "🔒",
+                sections: vec![text("<p>This page is a <strong>viewer-only</strong> row in the feature table. Its cells link back to these properties and cannot be edited outside the owner's session.</p>")],
+                checklist: ChecklistSpec::Hidden,
+                user_properties: properties(json!({
+                    "Status": { "type": "string", "value": "Blocked" },
+                    "Due": { "type": "date", "value": "2026-12-31" },
+                    "Tags": {
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["table", "read-only", "shared"]
+                    },
+                })),
+            })
+            .await?;
+
+        let private_notes = self
+            .create_page(PageSpec {
+                folder: PROJECTS_FOLDER,
+                title: "Private notes",
+                icon: "🔐",
+                sections: vec![text("<p>This page is workspace-only. Guests never learn its title, so references to it render as <strong>Redacted</strong>.</p>")],
+                checklist: ChecklistSpec::Hidden,
+                user_properties: properties(json!({
+                    "Status": { "type": "string", "value": "Private" },
+                })),
+            })
+            .await?;
+
+        for id in [read_only_checklist.id, read_only_entry.id] {
+            self.access
+                .set_relation(&SubjectId::public(), "document", &id.to_string(), "viewer")
+                .await?;
+            self.access
+                .set_relation(
+                    &SubjectId::role("member"),
+                    "document",
+                    &id.to_string(),
+                    "viewer",
+                )
+                .await?;
+        }
+
+        let title_column = new_id();
+        let status_column = new_id();
+        let due_column = new_id();
+        let tags_column = new_id();
+        let feature_rows = [read_only_checklist.id, read_only_entry.id, private_notes.id];
+        let mut feature_cells = Map::new();
+        for row in feature_rows {
+            for (column, path) in [
+                (&title_column, "title"),
+                (&status_column, "Status"),
+                (&due_column, "Due"),
+                (&tags_column, "Tags"),
+            ] {
+                feature_cells.insert(
+                    format!("{row}|{column}"),
+                    json!({ "$ref": row.to_string(), "path": path }),
+                );
+            }
+        }
+        let feature_table = json!({
+            "columns": [
+                { "id": title_column, "name": "Title", "type": "reference" },
+                { "id": status_column, "name": "Status", "type": "string" },
+                { "id": due_column, "name": "Due", "type": "date" },
+                { "id": tags_column, "name": "Tags", "type": "list" },
+            ],
+            "rows": feature_rows
+                .iter()
+                .map(|row| json!({ "$ref": row.to_string() }))
+                .collect::<Vec<_>>(),
+            "cells": Value::Object(feature_cells),
+        });
+        // The checklist page also owns the table the gallery views, so the
+        // source page carries both a checklist and a table section.
+        self.set_sections(
+            read_only_checklist.id,
+            vec![
+                text("<p>This page is the shared source for the gallery's checklist and table views.</p>"),
+                checklist_section(),
+                heading(2, "Shared table"),
+                table_section(feature_table.clone()),
+            ],
+        )
+        .await?;
+
+        let gallery_intro = format!(
+            "<p>One page for every page feature. The checklist and table below are <strong>views</strong>: they read the {} page and stay in sync with it. The local table and checklist beneath them are owned by this page. <strong>Tags</strong> are the list property in the page properties.</p><p>Open this page through its public link as a guest to try a read-only checklist, a read-only table entry, and one redacted reference. The {} is workspace-only, so guests see it redacted. Ask {} or type <code>@</code> to mention a teammate.</p>",
+            reference(read_only_checklist.id, "🔒 Read-only checklist", None),
+            reference(private_notes.id, "🔐 Private notes", None),
+            mention(self.actor_id, &self.owner),
+        );
+        let gallery = self
+            .create_page(PageSpec {
+                folder: RESOURCES_FOLDER,
+                title: "All features",
+                icon: "🧪",
+                sections: vec![
+                    heading(2, "Views, tags, tables, and checklists"),
+                    text(&gallery_intro),
+                    heading(2, "Checklist view"),
+                    text("<p>This block is a view of the read-only checklist page. Editing the source updates this block, and the block never owns a second copy.</p>"),
+                    checklist_view(read_only_checklist.id),
+                    heading(2, "Table view"),
+                    text("<p>This block is a view of the source page's table. Its cells link to the source properties and stay read-only outside the owner's session.</p>"),
+                    table_view(read_only_checklist.id),
+                    heading(2, "Local table"),
+                    text("<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>"),
+                    table_section(feature_table.clone()),
+                    heading(2, "Local checklist"),
+                    text("<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>"),
+                    checklist_section(),
+                ],
+                checklist: ChecklistSpec::Items(vec![
+                    ("Open the public link as a guest", false),
+                    ("Confirm the checklist is read-only", false),
+                    ("Check the redacted private reference", false),
+                ]),
+                user_properties: properties(json!({
+                    "Status": { "type": "string", "value": "Showcase" },
+                    "Tags": {
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["views", "tags", "tables", "checklists", "read-only"]
+                    },
+                    "Related pages": {
+                        "type": "list",
+                        "item_type": "reference",
+                        "value": [
+                            { "$ref": read_only_checklist.id.to_string() },
+                            { "$ref": read_only_entry.id.to_string() }
+                        ]
+                    },
+                    "Owner": { "type": "user", "value": { "$user": self.actor_id.to_string() } },
+                    "Visibility": { "type": "string", "value": "Public read-only" },
+                })),
+            })
+            .await?;
+
         let welcome_intro = format!(
-            "<p>This workspace shows the full page model: opaque page blocks, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The Project hub is currently {} and its checklist is a live view of the {}.</p>",
+            "<p>This workspace shows the full page model: opaque page blocks, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The {} collects views, tags, tables, checklists, read-only sharing, and redaction on one page. The Project hub is currently {} and its checklist is a live view of the {}.</p>",
             reference(tour.id, "🧭 Feature tour", None),
             reference(project.id, "📚 Project hub", None),
+            reference(gallery.id, "🧪 All features", None),
             reference(project.id, "Active", Some("Status")),
             reference(launch.id, "🚀 Launch checklist", None),
         );
@@ -314,7 +488,8 @@ impl Seeder<'_> {
                     text(&welcome_intro),
                     heading(2, "Try these features"),
                     text(&format!(
-                        "<ul><li>Type <code>#</code> at the start of a line for a heading, or <code>/</code> for a checklist or table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>",
+                        "<ul><li>Type <code>#</code> at the start of a line for a heading, or <code>/</code> for a checklist or table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the {} to see views, tags, tables, checklists, read-only sharing, and redaction in one place.</li><li>Open the {} to see table cells linking properties from different documents.</li><li>Open the {} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>",
+                        reference(gallery.id, "🧪 All features", None),
                         reference(tracker.id, "📊 Release tracker", None),
                         reference(shared.id, "🌐 Shared resources", None),
                     )),
@@ -475,6 +650,16 @@ impl Seeder<'_> {
         self.append(&id, document).await
     }
 
+    /// Replace the page's ordered block summary after the page already exists.
+    /// Used when a block needs ids of documents created later in the seed.
+    async fn set_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), String> {
+        let mut document = CrdtDocument::new();
+        document
+            .set_page_blocks(Value::Array(sections))
+            .map_err(|error| error.to_string())?;
+        self.append(&id, document).await
+    }
+
     async fn create_index(&self) -> Result<DocumentSummary, String> {
         let index = self
             .documents
@@ -607,6 +792,22 @@ fn view_section() -> Value {
     json!({ "id": new_id(), "type": "view" })
 }
 
+fn checklist_view(source: DocumentId) -> Value {
+    json!({
+        "id": new_id(),
+        "type": "view",
+        "view": { "$ref": source.to_string(), "section": "checklist" },
+    })
+}
+
+fn table_view(source: DocumentId) -> Value {
+    json!({
+        "id": new_id(),
+        "type": "view",
+        "view": { "$ref": source.to_string(), "section": "table" },
+    })
+}
+
 fn table_section(table: Value) -> Value {
     json!({ "id": new_id(), "type": "table", "table": table })
 }
@@ -616,6 +817,10 @@ fn reference(id: DocumentId, label: &str, property: Option<&str>) -> String {
     format!(
         "<span data-doc-ref=\"{id}\" data-doc-property=\"{property}\" class=\"document-reference\">{label}</span>"
     )
+}
+
+fn mention(user: UserId, label: &str) -> String {
+    format!("<span data-user-id=\"{user}\" class=\"user-mention\">@{label}</span>")
 }
 
 #[cfg(test)]
@@ -714,7 +919,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(pages.len(), 20);
+        assert_eq!(pages.len(), 30);
 
         let public_relations = access
             .list_subject_relations(&SubjectId::public())
@@ -779,6 +984,10 @@ mod tests {
                 "🚀 Launch checklist".to_string(),
                 "📊 Release tracker".to_string(),
                 "🌐 Shared resources".to_string(),
+                "🔒 Read-only checklist".to_string(),
+                "🔒 Read-only table entry".to_string(),
+                "🔐 Private notes".to_string(),
+                "🧪 All features".to_string(),
             ])
         );
 
@@ -829,9 +1038,12 @@ mod tests {
             ("👋 Welcome to planrs", "🚀 Launch checklist", "title"),
             ("👋 Welcome to planrs", "📊 Release tracker", "title"),
             ("👋 Welcome to planrs", "🌐 Shared resources", "title"),
+            ("👋 Welcome to planrs", "🧪 All features", "title"),
             ("👋 Welcome to planrs", "📚 Project hub", "Status"),
             ("🧭 Feature tour", "🚀 Launch checklist", "title"),
             ("📚 Project hub", "🧭 Feature tour", "title"),
+            ("🧪 All features", "🔒 Read-only checklist", "title"),
+            ("🧪 All features", "🔐 Private notes", "title"),
         ] {
             let target_id = titles[target].to_string();
             assert!(
@@ -873,10 +1085,62 @@ mod tests {
             assert!(known_ids.contains(target));
         }
 
+        let gallery = &snapshots[&titles["🧪 All features"]];
+        let gallery_id = titles["🧪 All features"];
+        let read_only_checklist = titles["🔒 Read-only checklist"];
+        let read_only_entry = titles["🔒 Read-only table entry"];
+        let private_notes = titles["🔐 Private notes"];
+        let views = gallery
+            .blocks
+            .iter()
+            .filter(|section| section["type"] == json!("view"))
+            .collect::<Vec<_>>();
+        assert_eq!(views.len(), 2, "gallery needs a checklist and a table view");
+        assert!(views.iter().any(|section| {
+            section["view"]["$ref"] == json!(read_only_checklist)
+                && section["view"]["section"] == json!("checklist")
+        }));
+        assert!(views.iter().any(|section| {
+            section["view"]["$ref"] == json!(read_only_checklist)
+                && section["view"]["section"] == json!("table")
+        }));
+        let gallery_table = gallery
+            .blocks
+            .iter()
+            .find(|section| section["type"] == json!("table"))
+            .expect("gallery local table");
+        let rows = gallery_table["table"]["rows"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["$ref"] == json!(read_only_entry)));
+        assert!(rows.iter().any(|row| row["$ref"] == json!(private_notes)));
+        assert!(
+            gallery
+                .blocks
+                .iter()
+                .any(|section| section["type"] == json!("checklist"))
+        );
+        assert_eq!(
+            gallery.properties["Tags"]["value"],
+            json!(["views", "tags", "tables", "checklists", "read-only"])
+        );
+        assert_eq!(
+            gallery.properties["Related pages"]["value"],
+            json!([
+                { "$ref": read_only_checklist },
+                { "$ref": read_only_entry },
+            ])
+        );
+
         let public_relations = access
             .list_subject_relations(&SubjectId::public())
             .await
             .unwrap();
+        for id in [&read_only_checklist, &read_only_entry] {
+            assert!(public_relations.iter().any(|relation| {
+                relation.object_type == "document"
+                    && relation.object_id.as_str() == id.to_string()
+                    && relation.relation == "viewer"
+            }));
+        }
         let public_control = AccessControl::new(
             Role::Public,
             public_relations,
@@ -887,6 +1151,13 @@ mod tests {
         let shared = titles["🌐 Shared resources"];
         assert!(public_control.can_read_document_id(shared));
         assert!(!public_control.can_write_document_id(shared));
+        assert!(public_control.can_read_document_id(gallery_id));
+        assert!(!public_control.can_write_document_id(gallery_id));
+        assert!(public_control.can_read_document_id(read_only_checklist));
+        assert!(!public_control.can_write_document_id(read_only_checklist));
+        assert!(public_control.can_read_document_id(read_only_entry));
+        assert!(!public_control.can_write_document_id(read_only_entry));
+        assert!(!public_control.can_read_document_id(private_notes));
         assert!(!public_control.can_read_document_id(titles["👋 Welcome to planrs"]));
     }
 }

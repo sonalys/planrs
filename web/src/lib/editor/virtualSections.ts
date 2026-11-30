@@ -1,5 +1,6 @@
 import type { Extensions } from '@tiptap/core'
 import { mergeAttributes, Node } from '@tiptap/core'
+import { isChangeOrigin } from '@tiptap/extension-collaboration'
 import { generateJSON } from '@tiptap/html'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
@@ -89,13 +90,28 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
   isolating: true,
   addAttributes() {
     return {
-      id: { default: null },
-      kind: { default: 'text' },
-      level: { default: null },
+      id: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-section-id'),
+      },
+      kind: {
+        default: 'text',
+        parseHTML: (element) =>
+          element.getAttribute('data-section-kind') === 'heading'
+            ? 'heading'
+            : 'text',
+      },
+      level: {
+        default: null,
+        parseHTML: (element) => {
+          const level = Number(element.getAttribute('data-heading-level'))
+          return level >= 1 && level <= 3 ? level : null
+        },
+      },
     }
   },
   parseHTML() {
-    return [{ tag: '[data-section-id]' }]
+    return [{ tag: 'section[data-section-id]:not([data-section-widget])' }]
   },
   renderHTML({ node, HTMLAttributes }) {
     const kind = node.attrs.kind === 'heading' ? 'heading' : 'text'
@@ -259,7 +275,8 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
         contentDOM,
         stopEvent: (event) =>
           event.target instanceof globalThis.Node &&
-          (dropzoneHost?.dom.contains(event.target) === true ||
+          (menu.contains(event.target) ||
+            dropzoneHost?.dom.contains(event.target) === true ||
             draftHost?.dom.contains(event.target) === true ||
             caretHost?.dom.contains(event.target) === true),
         ignoreMutation: (mutation) =>
@@ -303,6 +320,9 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
         key,
         filterTransaction: (transaction) => {
           if (!transaction.docChanged) return true
+          // Remote Yjs structure changes are authoritative. Only local keyboard
+          // edits must preserve the app-owned section list.
+          if (isChangeOrigin(transaction)) return true
           const uiEvent = transaction.getMeta('uiEvent')
           if (this.options.context) {
             if (transaction.getMeta(flowStructureUpdate)) return true
@@ -339,12 +359,19 @@ export const SectionWidgetNode = Node.create<SectionChromeOptions>({
   },
   addAttributes() {
     return {
-      id: { default: null },
-      kind: { default: 'checklist' },
+      id: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-section-id'),
+      },
+      kind: {
+        default: 'checklist',
+        parseHTML: (element) =>
+          element.getAttribute('data-section-widget') ?? 'checklist',
+      },
     }
   },
   parseHTML() {
-    return [{ tag: 'section[data-section-widget]' }]
+    return [{ tag: 'section[data-section-widget]', priority: 60 }]
   },
   renderHTML({ node, HTMLAttributes }) {
     const id = String(node.attrs.id ?? '')

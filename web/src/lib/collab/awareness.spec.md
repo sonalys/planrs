@@ -60,8 +60,9 @@ pausing should not erase it while the same person is still on the page.
 ### Text awareness
 
 - **FR-PRESENCE-003** Each text editor shall publish its caret or selection
-  under a section-specific awareness field, and readers shall resolve the same
-  field onto their locally rendered text.
+  under a section-specific awareness field, including a caret or selection
+  inside an opaque checklist label or table cell, and readers shall resolve the
+  same field onto their locally rendered text.
 - **FR-PRESENCE-004** When a touch or pen pointer starts a gesture, the system
   shall withhold focus, caret, and selection awareness until the gesture ends
   as a tap without movement, expands a native text selection, or is followed by
@@ -75,6 +76,9 @@ pausing should not erase it while the same person is still on the page.
 - **FR-PRESENCE-007** A remote selection whose selected text and surrounding
   context no longer exist in the local rendering shall not be drawn; a range
   that publishes offsets only shall be drawn at those offsets.
+- **FR-PRESENCE-008** The presence control shall show an avatar for every
+  collaborator that fits in the free space beside the page breadcrumb, and shall
+  collapse only the remaining collaborators into a counter.
 
 ## Non-functional requirements
 
@@ -97,7 +101,9 @@ pausing should not erase it while the same person is still on the page.
   exclusion, name deduplication, ordering, and the eight-user limit.
 - `FR-PRESENCE-003`, `FR-PRESENCE-007` — `awareness.test.ts` covers
   normalization, context-aware relocation, offset-only ranges, and stale-range
-  rejection; `socket.test.ts` covers relay to read-only subscribers.
+  rejection; `textSelectionState.browser.test.ts` covers carets and selections
+  inside an opaque widget frame, including offset-only payloads;
+  `socket.test.ts` covers relay to read-only subscribers.
 - `FR-PRESENCE-004` — `caretActivation.test.ts` covers touch, pen, mouse, tap,
   scroll, native selection after a cancelled pointer, and keyboard activation in
   a text target; `RichTextEditor.caret.browser.test.ts` proves a scrolling swipe
@@ -107,6 +113,9 @@ pausing should not erase it while the same person is still on the page.
   editor blur.
 - `FR-PRESENCE-006` — `awareness.test.ts` covers
   `clearOtherTextAwarenessFields`.
+- `FR-PRESENCE-008` — `PresenceAvatars.browser.test.ts` gives the control a
+  wide and a narrow slot beside a breadcrumb and asserts the counter appears
+  only for avatars that do not fit.
 
 ## Open questions
 

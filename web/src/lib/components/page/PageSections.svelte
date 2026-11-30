@@ -338,6 +338,54 @@
     offset: number
     editor: Element
   } | null = null
+  /** The focus the bridge should hold once the browser settles its range. */
+  let bridgeFocus: { node: Node; offset: number } | null = null
+  let bridgePoint: { x: number; y: number } | null = null
+  /**
+   * The browser can clamp a cross-editor range once the editable ancestor
+   * appears: the anchor snaps to the widget boundary and the visible selection
+   * jumps to the widget's first entry until the next pointer move. Put the
+   * intended range back inside the same `selectionchange` turn.
+   */
+  function restoreBridgeSelection(): void {
+    const start = bridgeStart
+    if (!selectionBridgeActive || !start || !bridgeFocus) return
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0) return
+    if (
+      selection.anchorNode === start.node &&
+      selection.anchorOffset === start.offset &&
+      selection.focusNode === bridgeFocus.node &&
+      selection.focusOffset === bridgeFocus.offset
+    ) {
+      return
+    }
+    try {
+      selection.setBaseAndExtent(
+        start.node,
+        start.offset,
+        bridgeFocus.node,
+        bridgeFocus.offset,
+      )
+      return
+    } catch {
+      // The focus text node may have been replaced by the clamp.
+    }
+    if (!bridgePoint) return
+    const focus = caretRangeAtPoint(bridgePoint.x, bridgePoint.y)
+    if (!focus) return
+    bridgeFocus = { node: focus.startContainer, offset: focus.startOffset }
+    try {
+      selection.setBaseAndExtent(
+        start.node,
+        start.offset,
+        bridgeFocus.node,
+        bridgeFocus.offset,
+      )
+    } catch {
+      // The widget is between renders; the next pointer move retries.
+    }
+  }
 
   function registerFlowSelectionHandle(
     key: string,
@@ -377,23 +425,33 @@
    * nested editors keep their own content and sync their ProseMirror state from
    * the DOM selection.
    */
-  function openPageSelectionBridge(): void {
-    if (!bridgeStart || selectionBridgeActive) return
-    selectionBridgeElement?.setAttribute('contenteditable', 'true')
-    selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
+  function openPageSelectionBridge(focusNode?: Node | null): void {
+    if (!bridgeStart) return
+    if (!selectionBridgeActive) {
+      selectionBridgeElement?.setAttribute('contenteditable', 'true')
+      selectionBridgeElement?.setAttribute('data-selection-bridge', 'true')
+      selectionBridgeActive = true
+      bridgeAnchor = {
+        node: bridgeStart.node,
+        offset: bridgeStart.offset,
+        editor: bridgeStart.editor,
+      }
+    }
     // Opaque NodeViews keep their content behind a non-editable frame so the
     // nested editors stay focusable and keep their own keyboard handling. A
     // selection that crosses that frame needs it open for the gesture only.
-    for (const frame of selectionBridgeElement?.querySelectorAll<HTMLElement>(
-      '[data-section-widget-frame]',
-    ) ?? []) {
-      frame.setAttribute('contenteditable', 'true')
+    // Open the frames the range actually touches instead of every widget on
+    // the page: each frame that becomes editable lets the browser re-seat the
+    // native range, and opening unrelated frames multiplies that flicker.
+    const frames = new Set<Element>()
+    for (const node of [bridgeStart.node, focusNode]) {
+      const element =
+        node instanceof Element ? node : (node?.parentElement ?? null)
+      const frame = element?.closest('[data-section-widget-frame]')
+      if (frame) frames.add(frame)
     }
-    selectionBridgeActive = true
-    bridgeAnchor = {
-      node: bridgeStart.node,
-      offset: bridgeStart.offset,
-      editor: bridgeStart.editor,
+    for (const frame of frames) {
+      frame.setAttribute('contenteditable', 'true')
     }
   }
 
@@ -431,7 +489,9 @@
     const opensForPageChrome =
       !usePageRoot ||
       sourceEditor.closest('[data-section-widget-frame]') === null
-    if (!insideTextBlock && opensForPageChrome) openPageSelectionBridge()
+    if (!insideTextBlock && opensForPageChrome) {
+      openPageSelectionBridge(start?.startContainer ?? target)
+    }
   }
 
   /**
@@ -455,20 +515,34 @@
     if (!focusEditor || focusEditor === start.editor) return
     // Open the editable ancestor only once the gesture actually crosses into a
     // different editor, so clicks and same-editor selections stay native.
-    openPageSelectionBridge()
-    if (!selectionBridgeElement?.contains(focus.startContainer)) return
+    openPageSelectionBridge(focus.startContainer)
+    // Opening the frames makes the browser re-seat the native range inside the
+    // newly editable widget (it jumps to the first checklist item) before this
+    // listener resumes. Resolve the caret again against the opened DOM so the
+    // explicit range replaces that transient one in the same gesture step.
+    const settled = caretRangeAtPoint(event.clientX, event.clientY) ?? focus
+    if (!selectionBridgeElement?.contains(settled.startContainer)) return
     const selection = window.getSelection()
     if (!selection) return
-    try {
-      selection.setBaseAndExtent(
-        start.node,
-        start.offset,
-        focus.startContainer,
-        focus.startOffset,
-      )
-    } catch {
-      return
+    // Suppress the native selection update for this move as well; otherwise the
+    // browser can overwrite the range again after the listener returns.
+    if (event.cancelable) event.preventDefault()
+    const apply = (): boolean => {
+      try {
+        selection.setBaseAndExtent(
+          start.node,
+          start.offset,
+          settled.startContainer,
+          settled.startOffset,
+        )
+        return true
+      } catch {
+        return false
+      }
     }
+    if (!apply()) return
+    bridgeFocus = { node: settled.startContainer, offset: settled.startOffset }
+    bridgePoint = { x: event.clientX, y: event.clientY }
     document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
   }
 
@@ -585,7 +659,9 @@
       return element?.closest('.rich-text-content') ?? null
     }
     const guard = (event: Event): void => {
-      if (!usePageRoot || !selectionBridgeActive) return
+      if (!selectionBridgeActive) return
+      restoreBridgeSelection()
+      if (!usePageRoot) return
       const selection = window.getSelection()
       if (!selection || selection.rangeCount === 0) return
       const range = selection.getRangeAt(0)
@@ -609,6 +685,8 @@
     if (!selectionBridgeActive) return
     bridgeAnchor = null
     bridgeStart = null
+    bridgeFocus = null
+    bridgePoint = null
     const forced = force === true
     const selection = window.getSelection()
     if (!forced && selection && !selection.isCollapsed) {
@@ -901,7 +979,9 @@
           editor={checklistEntryEditor}
           dragKey={checklistDragKey}
           drop={checklistDrop}
-          dropActive={checklistDragSection === section.id}
+          dropActive={section.type !== 'view' &&
+            checklistDragSection === section.id}
+          reorderable={section.type !== 'view'}
           canWriteSource={() =>
             pageCanWrite && checklistSourceCanWrite()}
           itemCanWrite={checklistItemCanWrite}
@@ -961,9 +1041,10 @@
           type="button"
           class="checklist-unlink"
           title="Unlink this checklist and clone its entries"
+          aria-label="Unlink this checklist"
           onclick={() => onUnlinkChecklist(section.id)}
         >
-          Unlink
+          <Icon name="clip" size={14} />
         </button>
       {/if}
       {@render pageSectionArrangeChrome(section.id)}
@@ -1129,12 +1210,18 @@
       {#await import('@/lib/components/editor/RichTextEditor.svelte')}
         <div class="rich-text-loading skeleton" aria-hidden="true"></div>
       {:then { default: RichTextEditor }}
-        <RichTextEditor
-          value=""
-          flowSections={inputs}
-          {flowRevision}
-          collaboration={pageRoot ? pageBodyCollaboration : collaborationFor(key)}
-          readOnly={!pageCanWrite}
+        {@const collaboration = pageRoot
+          ? pageBodyCollaboration
+          : collaborationFor(key)}
+        <!-- A reconnect replaces the Y.Doc. Remount so the editor binds to the
+             new document instead of keeping the old awareness and fragment. -->
+        {#key collaboration?.doc ?? null}
+          <RichTextEditor
+            value=""
+            flowSections={inputs}
+            {flowRevision}
+            {collaboration}
+            readOnly={!pageCanWrite}
           placeholder="Type / for commands, or start writing…"
           ariaLabel={pageRoot ? 'Page text' : 'Text flow'}
           referenceOptions={linkOptions}
@@ -1170,6 +1257,7 @@
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}
         />
+        {/key}
       {/await}
     </div>
   </section>

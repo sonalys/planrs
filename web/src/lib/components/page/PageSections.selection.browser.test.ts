@@ -179,6 +179,76 @@ describe('PageSections selection bridge', () => {
     expect(secondLabel).toHaveTextContent('second checklist label')
   })
 
+  // FR-SECTION-019
+  it('grows a selection into a widget without collapsing it', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const paragraph = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-page-section="${textA}"] p`,
+      )
+      if (!element) throw new Error('text paragraph missing')
+      return element
+    })
+    const firstLabel = labels[0]
+    const labelText = firstLabel?.querySelector('p')
+    if (!firstLabel || !labelText) throw new Error('checklist label missing')
+
+    const start = paragraph.getBoundingClientRect()
+    const end = labelText.getBoundingClientRect()
+    const startX = start.left + 4
+    const endX = end.left + end.width / 2
+    const pointer = (
+      type: string,
+      x: number,
+      y: number,
+      buttons: number,
+    ): PointerEvent =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 7,
+        pointerType: 'mouse',
+        button: 0,
+        buttons,
+        clientX: x,
+        clientY: y,
+      })
+    const frame = (): Promise<void> =>
+      new Promise((resolve) => requestAnimationFrame(() => resolve()))
+
+    paragraph.dispatchEvent(
+      pointer('pointerdown', startX, start.top + start.height / 2, 1),
+    )
+    await frame()
+    const samples: string[] = []
+    for (let step = 1; step <= 12; step++) {
+      const x = startX + ((endX - startX) * step) / 12
+      const y =
+        start.top +
+        start.height / 2 +
+        ((end.top + end.height / 2 - start.top - start.height / 2) * step) / 12
+      const target = document.elementFromPoint(x, y) ?? container
+      target.dispatchEvent(pointer('pointermove', x, y, 1))
+      await frame()
+      await frame()
+      samples.push(window.getSelection()?.toString() ?? '')
+    }
+    const endTarget =
+      document.elementFromPoint(endX, end.top) ?? container
+    endTarget.dispatchEvent(pointer('pointerup', endX, end.top, 0))
+
+    const firstSpanning = samples.findIndex((text) => text.includes('alpha'))
+    expect(firstSpanning).toBeGreaterThanOrEqual(0)
+    // Once the selection reaches the paragraph it must keep growing through
+    // the checklist instead of snapping back to the widget's first entry for a
+    // frame.
+    for (const text of samples.slice(firstSpanning)) {
+      expect(text).toContain('alpha')
+    }
+    expect(samples.at(-1)).toContain('first checklist label')
+  })
+
   // FR-CHECK-002, FR-SECTION-004
   it('selects from a checklist label into a later text section', async () => {
     const container = setup()

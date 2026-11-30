@@ -202,6 +202,29 @@ describe('resolved folder tree visibility', () => {
     expect(resolveFolderTree(TREE, readable).resolvedPageIds).toEqual([])
   })
 
+  it('lists only standalone pages in a synthetic public folder', () => {
+    const tree: IndexNode[] = [
+      { name: 'Shared pages', icon: '🌐', filter: {}, children: [] },
+    ]
+    const parent = page(PUBLIC_PAGE, 'Shared page', '')
+    const item = {
+      ...page(HIDDEN_PAGE, 'Checklist item', ''),
+      properties: {
+        ...page(HIDDEN_PAGE, 'Checklist item', '').properties,
+        parent: PUBLIC_PAGE,
+      },
+    }
+    const tableRow = {
+      ...page(NESTED_PAGE, 'Table row', ''),
+      properties: {
+        ...page(NESTED_PAGE, 'Table row', '').properties,
+        table_created: true,
+      },
+    }
+    const { folders } = resolveFolderTree(tree, [parent, item, tableRow])
+    expect(folders[0]?.pages.map((entry) => entry.id)).toEqual([PUBLIC_PAGE])
+  })
+
   // FR-AUTH-005
   it('never grants write to public link visitors', async () => {
     await initWasm()

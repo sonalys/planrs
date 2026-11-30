@@ -1,6 +1,6 @@
 # Specification index
 
-Status: maintained (2026-11-29)
+Status: maintained (2026-11-30)
 
 This is the entry point for every requirement question. Read the matching row,
 then open only the spec section you need. Do not read the whole directory.
@@ -46,7 +46,8 @@ Agent workflows for top-down and bottom-up questions live in
 | `FR-SECTION` | Ordered opaque page blocks and opt-in single page root | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) |
 | `FR-LOADING` | Skeleton placeholders for loading block content | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) |
 | `FR-CHECK` | Checklist entry read-only, selection, copy, cut, and paste | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) |
-| `FR-EDITOR` | Empty text section Backspace deletion | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) |
+| `FR-EDITOR` | Empty text section Backspace, headings, and selection formatting | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) |
+| `FR-SEED` | Demo workspace documents and access fixtures | [`seed.spec.md`](../../src/seed.spec.md) |
 | `FR-REL` | Relation transport, cache, offline outbox | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) |
 | `FR-INDEX` | Workspace-index ordering fields | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) |
 | `FR-NAV` | Hash routes and focused-place URL sync | [`router.spec.md`](../../web/src/lib/navigation/router.spec.md) |
@@ -54,10 +55,11 @@ Agent workflows for top-down and bottom-up questions live in
 | `NFR-OBS` | Tracing, audit, session lifecycle | [`product.spec.md`](product.spec.md) |
 | `NFR-COMPAT` | Remote/local parity and schema compatibility | [`product.spec.md`](product.spec.md) |
 | `NFR-PRESENCE` | Ephemeral presence and caret retention | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) |
+| `NFR-SEED` | Idempotent starter-workspace seeding | [`seed.spec.md`](../../src/seed.spec.md) |
 
 Reserved for gap specs (do not reuse for another area): `FR-TABLE`, `FR-PROP`,
 `FR-WS`, `FR-OFFLINE`, `FR-SEARCH`,
-`FR-SEED`, `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
+`FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
 owner; a capability row may reference related prefixes. `FR-OFFLINE` is
 reserved for storage and cleanup detail that refines `FR-SYNC`, and `FR-WS`
 owns frame/acknowledgement protocol only while broad socket behavior stays in
@@ -79,7 +81,8 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | Ordered page blocks, one `page-body` root, and no arrangement mode | `FR-SECTION` | implemented | `PageSections.svelte`, `PageSectionHost.svelte`, `virtualSections.ts`, `App.svelte` | `PageSections.test.ts`, `PageSections.flow.browser.test.ts`, `PageSections.selection.browser.test.ts`, `crdtConflict.test.ts` |
 | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | Skeleton placeholders for loading content | `FR-LOADING` | implemented | `ChecklistBlock.svelte`, `ReferencePicker.svelte`, `app.css` | `ChecklistBlock.test.ts`, `ReferencePicker.test.ts` |
 | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) | Checklist entry read-only, references, selection, and clipboard undo | `FR-CHECK` | implemented | `ChecklistBlock.svelte`, `PageSections.svelte`, `RichTextEditor.svelte`, `checklist.ts`, `checklistClipboard.ts`, `richTextSelection.ts`, `tableCells.ts`, `App.svelte` | `checklist.test.ts`, `checklistClipboard.test.ts`, `ChecklistBlock.test.ts`, `ChecklistBlock.clipboard.browser.test.ts`, `ChecklistBlock.toolbar.browser.test.ts`, `ChecklistBlock.focus.browser.test.ts`, `PageSections.selection.browser.test.ts`, `tableCells.test.ts` |
-| [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) | One `page-body` rich-text root, empty text section Backspace, selection formatting toolbar, and opaque section nodes | `FR-EDITOR` | implemented | `RichTextEditor.svelte`, `richTextBubbleMenus.ts`, `richTextSelection.ts`, `virtualSections.ts`, `PageSections.svelte`, `App.svelte` | `RichTextEditor.browser.test.ts`, `RichTextEditor.flow.browser.test.ts`, `richTextSelection.test.ts`, `PageSections.flow.browser.test.ts`, `PageSections.navigation.browser.test.ts`, `PageSections.selection.browser.test.ts`, `ChecklistBlock.toolbar.browser.test.ts`, `virtualSections.test.ts` |
+| [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) | One `page-body` rich-text root, empty text section Backspace, selection formatting toolbar, and opaque section nodes | `FR-EDITOR` | implemented | `RichTextEditor.svelte`, `richTextBubbleMenus.ts`, `richTextSelection.ts`, `virtualSections.ts`, `PageSections.svelte`, `App.svelte` | `RichTextEditor.browser.test.ts`, `RichTextEditor.flow.browser.test.ts`, `RichTextEditor.flow.collab.test.ts`, `richTextSelection.test.ts`, `PageSections.flow.browser.test.ts`, `PageSections.navigation.browser.test.ts`, `PageSections.selection.browser.test.ts`, `ChecklistBlock.toolbar.browser.test.ts`, `virtualSections.test.ts` |
+| [`seed.spec.md`](../../src/seed.spec.md) | Starter workspace documents, the all-features gallery, and read-only/redacted fixtures | `FR-SEED` | implemented | `src/seed.rs` | `src/seed.rs` seed tests, `web/src/lib/components/page/seedPages.test.ts` |
 | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) | Presence, carets, and touch text activation | `FR-PRESENCE` | implemented | `awareness.ts`, `caretActivation.ts`, `textSelectionState.ts`, `textSelection.ts`, `App.svelte`, `RichTextEditor.svelte` | `awareness.test.ts`, `caretActivation.test.ts`, `RichTextEditor.caret.browser.test.ts`, `socket.test.ts` |
 
 ## Code anchor map
@@ -90,7 +93,7 @@ owning spec has the exact requirement IDs.
 | Code area | Owning spec | Design record |
 | --- | --- | --- |
 | `src/controller/router.rs` | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006, DR-0008 |
-| `src/controller/onboarding.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`) | DR-0002, DR-0003 |
+| `src/controller/onboarding.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`); demo seed (`FR-SEED`) in [`seed.spec.md`](../../src/seed.spec.md) | DR-0002, DR-0003 |
 | `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/repository.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `NFR-RELIABILITY`) | DR-0002, DR-0006 |
 | `src/crdt.rs`, `src/workspace_core.rs` | product (`FR-DOC`, `FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0002 |
 | `crates/authz/` | product (`FR-ACCESS`) | DR-0003 |
@@ -132,7 +135,6 @@ permanent substitute.
 | Offline storage and service worker | `web/src/lib/api/offline.test.ts`, `offlineLinks.test.ts`, `web/public/sw.js` | `web/src/lib/api/offline.spec.md` (`FR-OFFLINE`) |
 | Routing, breadcrumb, folder navigation | `web/src/lib/navigation/*.test.ts`, `Breadcrumb.test.ts` | extend `web/src/lib/navigation/router.spec.md` (`FR-NAV`) for breadcrumb and folder behavior |
 | Search, pickers, mentions | `SearchPicker.test.ts`, `ReferencePicker` tests | `web/src/lib/components/common/SearchPicker.spec.md` (`FR-SEARCH`) |
-| Demo workspace seeding | `src/seed.rs`, `web/src/lib/components/page/seedPages.test.ts` | `src/seed.spec.md` (`FR-SEED`) |
 | Generic ReBAC engine | `crates/authz/README.md`, `tests/semantics.rs`, `tests/fixtures/` | `crates/authz/spec.md` (`FR-AUTHZ`) |
 | Repository persistence and compaction | `src/adapters/repository.rs` tests, `src/adapters/postgres.rs` | `src/adapters/repository.spec.md` (`FR-STORE`) |
 
