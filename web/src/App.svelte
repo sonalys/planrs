@@ -14322,6 +14322,7 @@
         <button
           type="button"
           class="table-column-drag"
+          tabindex="-1"
           draggable={tableCellEdit === null}
           data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
           data-mouse-drag-fallback
@@ -14405,6 +14406,7 @@
     <button
       type="button"
       class="table-row-drag table-row-drag-outside"
+      tabindex="-1"
       draggable={tableCellEdit === null}
       data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
       data-mouse-drag-fallback
