@@ -672,6 +672,15 @@
     onDocumentSynced: (id) => {
       void syncPendingUpdates(id).catch(() => undefined)
     },
+    onTrashRejected: (_id, action, error) => {
+      // Already in that state or gone: nothing the user needs to act on.
+      if (/not found/i.test(errorText(error))) return
+      showError(
+        action === 'delete'
+          ? `A page moved to the trash offline could not be trashed on the server: ${errorText(error)}`
+          : `A page restored offline could not be restored on the server: ${errorText(error)}`,
+      )
+    },
     onDocumentRejected: (id, error) => {
       // The server will never hold this document, so its local copy and the
       // edits queued for it cannot be kept.
@@ -5782,6 +5791,8 @@
       const update = mergedUpdate([
         list.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS)),
         list.setProperty('title', JSON.stringify(title)),
+        // Read by a later duplication of the page: this list is part of it.
+        list.setProperty('checklist_list_created', JSON.stringify(true)),
         list.setSection('checklist', JSON.stringify(annotations)),
       ])
       const operations: DocumentBatchOperation[] = [
@@ -5886,7 +5897,6 @@
     if (section?.type !== 'view' || !section.view) return
     if (section.view.section !== 'checklist') return
     if (!requirePageWrite()) return
-    if (!requireOnline('Unlinking a checklist')) return
     const oldView = section.view
     if (!canWriteReference(oldView.$ref)) {
       showWarning('You have read-only access to this checklist.')
@@ -5894,33 +5904,46 @@
     }
     try {
       const annotations = blockChecklistForSection(sectionId)?.annotations ?? []
-      // Clone through the server so every copy keeps its source author and
-      // direct access grants. The cloning user never becomes the creator.
-      const clone = await workspace.cloneDocument(oldView.$ref, {
-        content_type: PAGE_CONTENT_TYPE,
-        ...(selectedId ? { parent: selectedId } : {}),
-      })
+      // FR-CHECK-045: the list and every entry are cloned in one
+      // all-or-nothing request. Cloning goes through the server, so each copy
+      // keeps its source author and direct grants (DR-0016).
+      const list = new WasmCrdtDocument()
+      list.loadSnapshot(await readPageState(oldView.$ref))
+      const listId = newDocumentId()
       const cloned: ReferenceAnnotation[] = []
+      const entries: DocumentBatchOperation[] = []
       for (const annotation of annotations) {
-        const item = await workspace.cloneDocument(annotation.$ref, {
-          content_type: PAGE_CONTENT_TYPE,
-          parent: clone.id,
+        const id = newDocumentId()
+        entries.push({
+          id,
+          sourceId: annotation.$ref,
+          properties: { content_type: PAGE_CONTENT_TYPE, parent: listId },
         })
         // Keep the original mapping paths; only the target document changes.
-        cloned.push({ ...annotation, $ref: item.id })
+        cloned.push({ ...annotation, $ref: id })
       }
-      await withPageSocket(
-        clone.id,
-        (checklistDocument, checklistSocket) => {
-          writeTemplateSection(
-            checklistDocument,
-            checklistSocket,
-            oldView.section,
-            cloned,
-          )
+      const update = mergedUpdate([
+        list.setProperty('checklist_list_created', JSON.stringify(true)),
+        list.setSection(oldView.section, JSON.stringify(cloned)),
+      ])
+      const created = await workspace.applyDocumentBatch([
+        {
+          id: listId,
+          sourceId: oldView.$ref,
+          properties: {
+            content_type: PAGE_CONTENT_TYPE,
+            ...(selectedId ? { parent: selectedId } : {}),
+          },
+          ...(update ? { update } : {}),
         },
-        oldView.section,
-      )
+        ...entries,
+      ])
+      const createdIds = new Set(created.map((document) => document.id))
+      documents = [
+        ...created,
+        ...documents.filter((document) => !createdIds.has(document.id)),
+      ]
+      const clone = { id: listId }
       const newView = { $ref: clone.id, section: oldView.section }
       const clonedItems = await buildBlockChecklistItems(
         sectionId,
@@ -9038,11 +9061,14 @@
     if (flushingProperties || !networkOnline) return false
     // DR-0022: documents made offline go first; property patches and content
     // updates may be addressed to them.
-    await workspace.flushDocumentMutations()
+    let changed = await workspace.flushDocumentMutations()
     const patches = readPropertyPatches()
-    if (patches.length === 0) return false
+    if (patches.length === 0) {
+      // The page list was read before these reached the server.
+      if (changed) await resolvePageTree(true)
+      return changed
+    }
     flushingProperties = true
-    let changed = false
     try {
       for (const patch of patches) {
         try {
@@ -9065,7 +9091,7 @@
     } finally {
       flushingProperties = false
     }
-    if (changed) await resolvePageTree()
+    if (changed) await resolvePageTree(true)
     return changed
   }
 
@@ -12355,11 +12381,8 @@
   }
 
   async function loadTrash(): Promise<void> {
-    if (!networkOnline) {
-      trashDocuments = []
-      trashError = 'Trash needs a connection.'
-      return
-    }
+    // DR-0022: offline, the list comes from this device: pages trashed here,
+    // and trashed pages that were already cached.
     trashLoading = true
     trashError = ''
     try {
@@ -12375,8 +12398,6 @@
       if (handleUnauthorized(error)) return
       if (isNetworkError(error)) {
         networkOnline = false
-        trashDocuments = []
-        trashError = 'Trash needs a connection.'
         return
       }
       trashError = errorText(error)
@@ -13177,7 +13198,6 @@
   }
 
   async function restoreTrashedPage(id: DocumentId): Promise<void> {
-    if (!requireOnline('Restoring a page')) return
     try {
       const restored = await workspace.restoreDocument(id)
       documentMetadata = { ...documentMetadata, [id]: restored }
@@ -13198,7 +13218,6 @@
   }
 
   async function deletePageIds(ids: DocumentId[]): Promise<void> {
-    if (!requireOnline('Moving pages to trash')) return
     const unique = [...new Set(ids)]
     if (unique.length === 0) return
     bulkBusy = true
@@ -13561,71 +13580,42 @@
         ? sourceSnapshot.properties.title
         : (pageTitles[id] ?? '📄 Untitled')
     const baseTitle = sourceTitle.trim() || '📄 Untitled'
-    let copyTitle = sourceTitle
-    let titleDelta: Uint8Array | null = null
-    try {
-      copyTitle = `${baseTitle} copy`
-      titleDelta = sourceDocument.setProperty(
-        'title',
-        JSON.stringify(copyTitle),
-      )
-    } catch {
-      copyTitle = sourceTitle
-      titleDelta = null
-    }
-    if (canWriteReference(id)) {
-      // FR-DOC-011: copy the page with the documents that are only parts of
-      // it, as one all-or-nothing batch. Cloning goes through the server, so
-      // every copy keeps its source's author and grants (DR-0016).
-      const plan = await planDeepClone({
-        rootId: id,
-        rootProperties: { ...(propertiesOverride ?? {}) },
-        ...(copyTitle !== sourceTitle ? { rootTitle: copyTitle } : {}),
-        state: (documentId) =>
-          documentId === id
-            ? Promise.resolve(state)
-            : readPageState(documentId).catch(() => null),
-        summary: documentSummary,
-        newId: newDocumentId,
-      })
-      if (plan) {
-        const created = await workspace.applyDocumentBatch(plan.operations)
-        const ids = new Set(created.map((document) => document.id))
-        documents = [
-          ...created,
-          ...documents.filter((document) => !ids.has(document.id)),
-        ]
-        pageTitles = {
-          ...pageTitles,
-          [plan.rootId]: copyTitle || '📄 Untitled',
-        }
-        return
-      }
-    }
-    // A page the user can only read: its parts cannot be placed under a copy
-    // they cannot edit either, so copy the page alone, as before.
-    const copy = await workspace.cloneDocument(id, {
-      ...(propertiesOverride ?? {}),
+    const copyTitle = `${baseTitle} copy`
+    // FR-DOC-011: copy the page with the documents that are only parts of it,
+    // as one all-or-nothing batch, whether or not the user may edit it.
+    // Cloning goes through the server, so every copy keeps its source's
+    // author and grants (DR-0016).
+    const plan = await planDeepClone({
+      rootId: id,
+      rootProperties: { ...(propertiesOverride ?? {}) },
+      ...(copyTitle !== sourceTitle ? { rootTitle: copyTitle } : {}),
+      state: (documentId) =>
+        documentId === id
+          ? Promise.resolve(state)
+          : readPageState(documentId).catch(() => null),
+      parentOf: async (documentId) => {
+        const known =
+          documentSummary(documentId) ??
+          (await workspace.getDocument(documentId).catch(() => null))
+        const parent = known?.properties.parent
+        return typeof parent === 'string' ? parent : null
+      },
+      newId: newDocumentId,
     })
-    try {
-      if (titleDelta && titleDelta.length > 0) {
-        await withPageSocket(copy.id, (_document, pageSocket) => {
-          pageSocket.sendUpdate(titleDelta)
-        })
-      }
-      pageTitles = { ...pageTitles, [copy.id]: copyTitle || '📄 Untitled' }
-    } catch (error) {
-      try {
-        await workspace.deleteDocument(copy.id)
-      } catch {
-        // Best-effort cleanup of the failed copy.
-      }
-      throw error
+    if (!plan) throw new Error('The source page could not be read')
+    const created = await workspace.applyDocumentBatch(plan.operations)
+    const createdIds = new Set(created.map((document) => document.id))
+    documents = [
+      ...created,
+      ...documents.filter((document) => !createdIds.has(document.id)),
+    ]
+    pageTitles = {
+      ...pageTitles,
+      [plan.rootId]: copyTitle || '📄 Untitled',
     }
   }
 
   async function duplicatePages(ids: DocumentId[]): Promise<void> {
-    if (!requireOnline('Duplicating pages')) return
     const unique = [...new Set(ids)]
     if (unique.length === 0) return
     bulkBusy = true
@@ -13684,7 +13674,6 @@
   }
 
   async function duplicateFolders(folderIds: string[]): Promise<void> {
-    if (!requireOnline('Duplicating folders')) return
     const ids = topLevelFolderIds(folderIds)
     if (ids.length === 0) return
     bulkBusy = true
@@ -14064,7 +14053,6 @@
   }
 
   async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
-    if (!requireOnline('Creating a page')) return
     if (creatingPage) return
     const folder =
       targetFolder ?? selectedFolder ?? firstFolderWithFilter(pageTree)

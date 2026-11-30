@@ -4,7 +4,8 @@ Status: accepted (2026-11-30)
 
 Supersedes the "operations that require the server, such as page creation"
 clause of [DR-0005](0005-offline-consistency.md) for creating and cloning
-documents. Trash, restore, and history stay server-only.
+documents, and for moving documents to and from the trash. History stays
+server-only.
 
 ## Context
 
@@ -76,6 +77,16 @@ What each operation stores is computed once, by `plan_batch_document`, and
 the adapters only persist the result, so the in-memory and PostgreSQL
 writers cannot drift apart on clone or projection rules.
 
+### Trash while offline
+
+Moving a cached page to the trash, or restoring one, changes the cached
+summary at once and queues a trash change. The trash list read online is
+cached, so pages already in the trash can be listed and restored offline. A
+change and its opposite that were both made offline cancel out. Trash changes
+are replayed after creations, so a page made and trashed offline exists
+before it is trashed; one the server does not apply is dropped and, unless the
+page is simply gone, reported.
+
 ## Consequences
 
 - **Positive** — checklist entries, pasted checklists, and table rows work
@@ -90,9 +101,9 @@ writers cannot drift apart on clone or projection rules.
   (`FR-COLLAB-004`): replay runs the same checks as an online creation; ids
   are UUIDv7 (`FR-SYNC-009`); creations replay in creation order
   (`FR-SYNC-011`); a clone never transfers ownership (DR-0016).
-- **Follow-up** — creating a page offline also needs the workspace index tree
-  and is not enabled yet; trash and restore are still online-only; there is
-  still no `offline.spec.md` or service-worker reload test.
+- **Follow-up** — there is still no `offline.spec.md` or service-worker
+  reload test; duplicating a folder offline copies its pages one batch per
+  page, so it is not all-or-nothing as a whole.
 
 ## Alternatives considered
 

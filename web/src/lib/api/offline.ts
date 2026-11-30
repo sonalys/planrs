@@ -850,6 +850,52 @@ export function resetUnsyncedDocuments(): void {
   unsyncedDocuments = null
 }
 
+/**
+ * A document moved to the trash, or taken out of it, on this device and not
+ * yet on the server (DR-0022). Replayed in order after queued creations.
+ */
+export interface TrashMutation {
+  id: DocumentId
+  action: 'delete' | 'restore'
+  queuedAt: number
+}
+
+const TRASH_MUTATIONS_KEY = 'trashMutations'
+
+export function readTrashMutations(): TrashMutation[] {
+  return readJsonArray<TrashMutation>(TRASH_MUTATIONS_KEY)
+}
+
+/**
+ * Queue a trash change. The opposite change still waiting for the same
+ * document is cancelled instead: the server never needs to see either.
+ */
+export function queueTrashMutation(
+  id: DocumentId,
+  action: TrashMutation['action'],
+): void {
+  const queued = readTrashMutations()
+  const opposite = queued.findLastIndex(
+    (entry) => entry.id === id && entry.action !== action,
+  )
+  if (opposite >= 0) {
+    queued.splice(opposite, 1)
+  } else if (!queued.some((entry) => entry.id === id)) {
+    queued.push({ id, action, queuedAt: Date.now() })
+  }
+  cacheJson(TRASH_MUTATIONS_KEY, queued)
+}
+
+export function removeTrashMutation(mutation: TrashMutation): void {
+  cacheJson(
+    TRASH_MUTATIONS_KEY,
+    readTrashMutations().filter(
+      (entry) =>
+        !(entry.id === mutation.id && entry.queuedAt === mutation.queuedAt),
+    ),
+  )
+}
+
 export function queuePropertyPatch(
   id: DocumentId,
   properties: Record<string, unknown>,

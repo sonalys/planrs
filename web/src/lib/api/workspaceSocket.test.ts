@@ -22,12 +22,14 @@ import {
   isUnsyncedDocument,
   readCachedState,
   readDocumentMutations,
+  readTrashMutations,
   resetUnsyncedDocuments,
   cacheDocumentInitial,
 } from './offline'
 import { WorkspaceClient } from './workspaceSocket'
 import { initWasm, WasmCrdtDocument } from './wasm'
 import {
+  workspaceCoreDocuments,
   workspaceCoreFolderRelations,
   workspaceCoreRelations,
 } from './workspaceCore'
@@ -580,5 +582,100 @@ describe('documents made offline', () => {
 
     expect(await readCachedState(list)).toBeNull()
     expect(readDocumentMutations()).toEqual([])
+  })
+
+  const cachedPage = (id: string, deletedAt: string | null = null) => ({
+    id,
+    created_at: '2026-11-30T00:00:00Z',
+    updated_at: '2026-11-30T00:00:00Z',
+    deleted_at: deletedAt,
+    properties: { content_type: 'page' },
+  })
+
+  // FR-SYNC-019
+  it('moves a page to the trash offline and replays it on reconnect', async () => {
+    const kept = documentId('0190a000-0000-7000-8000-00000000e031')
+    const trashed = documentId('0190a000-0000-7000-8000-00000000e032')
+    localStorage.setItem(
+      'planrs:offline:documents',
+      JSON.stringify([cachedPage(kept), cachedPage(trashed)]),
+    )
+    // Without the WASM core the listing falls back to the cached summaries.
+    vi.mocked(workspaceCoreDocuments).mockRejectedValue(new Error('no core'))
+    let online = false
+    const client = new WorkspaceClient({ isOnline: () => online })
+
+    await client.deleteDocument(trashed)
+
+    const listed = async (inTrash: boolean) =>
+      (await client.listDocuments({}, null, 100, inTrash)).items.map(
+        (document) => document.id,
+      )
+    expect(await listed(true)).toEqual([trashed])
+    expect(await listed(false)).toEqual([kept])
+    expect(readTrashMutations()).toMatchObject([
+      { id: trashed, action: 'delete' },
+    ])
+
+    online = true
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({ deleteDocument: true })
+    expect(await client.flushDocumentMutations()).toBe(true)
+
+    const [query, variables] = vi.mocked(graphqlRequest).mock.calls[0] ?? []
+    expect(String(query)).toContain('deleteDocument')
+    expect(variables).toEqual({ id: trashed })
+    expect(readTrashMutations()).toEqual([])
+  })
+
+  // FR-SYNC-020
+  it('restores offline a page trashed before going offline, and cancels a trash change that was never sent', async () => {
+    const serverTrashed = documentId('0190a000-0000-7000-8000-00000000e041')
+    const local = documentId('0190a000-0000-7000-8000-00000000e042')
+    localStorage.setItem(
+      'planrs:offline:documents',
+      JSON.stringify([cachedPage(local)]),
+    )
+    localStorage.setItem(
+      'planrs:offline:trashDocuments',
+      JSON.stringify([cachedPage(serverTrashed, '2026-11-29T00:00:00Z')]),
+    )
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    const restored = await client.restoreDocument(serverTrashed)
+    await client.deleteDocument(local)
+    await client.restoreDocument(local)
+
+    expect(restored.deleted_at).toBeNull()
+    expect(
+      (await client.listDocuments({}, null, 100, true)).items,
+    ).toEqual([])
+    // Only the restore of the server-side trash needs to reach the server.
+    expect(readTrashMutations()).toMatchObject([
+      { id: serverTrashed, action: 'restore' },
+    ])
+    expect(graphqlRequest).not.toHaveBeenCalled()
+  })
+
+  // FR-SYNC-021
+  it('reports a trash change the server refuses and moves on', async () => {
+    const page = documentId('0190a000-0000-7000-8000-00000000e051')
+    localStorage.setItem(
+      'planrs:offline:documents',
+      JSON.stringify([cachedPage(page)]),
+    )
+    let online = false
+    const refused: string[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onTrashRejected: (id, action) => refused.push(`${action} ${id}`),
+    })
+    await client.deleteDocument(page)
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
+
+    await client.flushDocumentMutations()
+
+    expect(refused).toEqual([`delete ${page}`])
+    expect(readTrashMutations()).toEqual([])
   })
 })

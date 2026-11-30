@@ -146,8 +146,8 @@ members or public links.
 - **FR-DOC-009** The page-creation action shall be absent from the sidebar and
   the folder landing when the principal lacks create access to the target
   folder, rather than rendered disabled.
-- **FR-DOC-011** When a writer duplicates a page they can edit, the system
-  shall also copy every document that exists only as part of that page: its
+- **FR-DOC-011** When a user duplicates a page, whether or not they can edit
+  it, the system shall also copy every document that exists only as part of that page: its
   checklist entries, checklists pasted into it with their entries, and the
   rows of its tables. The duplicate shall refer to those copies, and to the
   same pages the original links to. The whole duplication shall be stored or
@@ -288,6 +288,23 @@ members or public links.
   the request otherwise.
 - **FR-SYNC-018** The server shall refuse such a request that holds more than
   500 operations.
+- **FR-SYNC-019** While offline, moving a cached page to the trash shall take
+  effect on that device at once and shall be replayed to the server on
+  reconnect, after queued creations.
+- **FR-SYNC-020** While offline, the trash shall list the pages that were in
+  it when it was last read online together with the pages trashed on that
+  device, and restoring one shall take effect at once; a trash change and its
+  opposite that were both made offline shall cancel out without reaching the
+  server.
+- **FR-SYNC-021** When the server does not apply a queued trash change, the
+  client shall drop it, continue with the rest of the queue, and tell the user
+  unless the page is simply gone.
+- **FR-SYNC-022** While offline, a user who may create pages in a folder shall
+  be able to create a page there and to duplicate a page whose content is
+  cached; both shall appear in the page list at once and reach the server on
+  reconnect.
+- **FR-SYNC-023** The offline workspace shall load for a user whose grants
+  include ones that are neither document nor folder grants.
 
 ## API and deployment
 
@@ -330,6 +347,7 @@ evidence is concentrated in these suites:
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters (the PostgreSQL transaction is covered by review, not by a test); the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and an owned table row, and leaves linked pages shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
+| Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

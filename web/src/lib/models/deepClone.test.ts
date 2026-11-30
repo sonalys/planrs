@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import { planDeepClone } from './deepClone'
 import { documentId, newColumnId, newSectionId, type DocumentId } from './ids'
-import type { DocumentSummary, PageSectionEntry } from './types'
+import type { PageSectionEntry } from './types'
 
 const id = (suffix: string): DocumentId =>
   documentId(`0190a000-0000-7000-8000-0000000${suffix}`)
@@ -14,19 +14,6 @@ const list = id('0a004')
 const listEntry = id('0a005')
 const row = id('0a006')
 const sharedRow = id('0a007')
-
-function summary(
-  documentId: DocumentId,
-  properties: Record<string, unknown>,
-): DocumentSummary {
-  return {
-    id: documentId,
-    created_at: '2026-11-30T00:00:00Z',
-    updated_at: '2026-11-30T00:00:00Z',
-    deleted_at: null,
-    properties,
-  }
-}
 
 function applied(state: Uint8Array, update: Uint8Array | undefined) {
   const document = new WasmCrdtDocument()
@@ -80,18 +67,23 @@ describe('planDeepClone', () => {
         { $ref: listEntry, properties: { label: 'title', done: 'done' } },
       ]),
     )
+    const part = (flag: string): Uint8Array => {
+      const document = new WasmCrdtDocument()
+      document.setProperty(flag, JSON.stringify(true))
+      return document.encodeState()
+    }
+    const plainPage = new WasmCrdtDocument()
+    plainPage.setProperty('title', JSON.stringify('Another page'))
     const states = new Map<DocumentId, Uint8Array>([
       [page, root.encodeState()],
       [list, listDocument.encodeState()],
+      [ownEntry, part('checklist_created')],
+      [listEntry, part('checklist_created')],
+      [row, part('table_created')],
+      [linkedPage, plainPage.encodeState()],
+      [sharedRow, plainPage.encodeState()],
     ])
-    const summaries = new Map<DocumentId, DocumentSummary>([
-      [ownEntry, summary(ownEntry, { checklist_created: true, parent: page })],
-      [linkedPage, summary(linkedPage, { folder: 'projects' })],
-      [list, summary(list, { parent: page })],
-      [listEntry, summary(listEntry, { checklist_created: true, parent: list })],
-      [row, summary(row, { table_created: true, parent: page })],
-      [sharedRow, summary(sharedRow, { folder: 'projects' })],
-    ])
+    const parents = new Map<DocumentId, string>([[list, page]])
     let next = 0
     const fresh = (): DocumentId => {
       next += 1
@@ -103,7 +95,7 @@ describe('planDeepClone', () => {
       rootProperties: { folder: 'archive' },
       rootTitle: 'Plan copy',
       state: async (documentId) => states.get(documentId) ?? null,
-      summary: (documentId) => summaries.get(documentId) ?? null,
+      parentOf: async (documentId) => parents.get(documentId) ?? null,
       newId: fresh,
     })
 
@@ -158,7 +150,7 @@ describe('planDeepClone', () => {
         rootId: page,
         rootProperties: {},
         state: async () => null,
-        summary: () => null,
+        parentOf: async () => null,
         newId: () => id('0c001'),
       }),
     ).toBeNull()

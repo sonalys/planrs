@@ -12,8 +12,11 @@ import {
   isNetworkError,
   isUnsyncedDocument,
   queueDocumentMutation,
+  queueTrashMutation,
   readCachedState,
   readDocumentMutations,
+  readTrashMutations,
+  removeTrashMutation,
   readJson,
   readJsonArray,
   readOfflineDocumentIds,
@@ -186,6 +189,9 @@ function matchesFilter(
   )
 }
 
+/** The trash list as last returned by the server; see `listDocuments`. */
+const TRASH_CACHE_KEY = 'trashDocuments'
+
 function cachedDocuments(): DocumentSummary[] {
   return readJsonArray<DocumentSummary>('documents')
 }
@@ -225,6 +231,28 @@ function rememberLocalDocument(
     properties: local.requested ?? local.properties,
   })
   return summary
+}
+
+/**
+ * Set or clear a cached document's trash state. `updated_at` moves with it:
+ * the local core re-reads the cache only when that changes.
+ */
+function setLocalTrashState(
+  id: DocumentId,
+  deletedAt: string | null,
+): DocumentSummary | null {
+  let changed: DocumentSummary | null = null
+  const documents = cachedDocuments().map((document) => {
+    if (document.id !== id) return document
+    changed = {
+      ...document,
+      deleted_at: deletedAt,
+      updated_at: new Date().toISOString(),
+    }
+    return changed
+  })
+  if (changed) cacheJson('documents', documents)
+  return changed
 }
 
 /**
@@ -438,7 +466,11 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
         trashed,
       },
     )
-    return fromGraphqlPage(data.documents)
+    const page = fromGraphqlPage(data.documents)
+    // Kept so the trash can be shown, and a page restored, without a
+    // connection (DR-0022).
+    if (trashed && before === null) cacheJson(TRASH_CACHE_KEY, page.items)
+    return page
   }
 
   async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
@@ -818,6 +850,24 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
   ): Promise<Page<DocumentSummary>> {
     const allDocuments = cachedDocuments()
     const cached = offlineDocuments(allDocuments)
+    if (trashed) {
+      // The trash as this device knows it: what was there when it was last
+      // listed online, plus pages trashed here, minus pages restored here.
+      const properties = compactFilter(filter)
+      const local = new Map(allDocuments.map((document) => [document.id, document]))
+      const items = [
+        ...allDocuments.filter((document) => document.deleted_at != null),
+        ...readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).filter(
+          (document) => !local.has(document.id),
+        ),
+      ]
+        .filter((document) => matchesFilter(document, properties))
+        .sort((left, right) =>
+          (right.deleted_at ?? '').localeCompare(left.deleted_at ?? ''),
+        )
+        .slice(0, limit)
+      return { items, next_cursor: null }
+    }
     try {
       await seedWorkspaceCore(allDocuments, cachedRelations())
       return await workspaceCoreDocuments(
@@ -829,10 +879,11 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     } catch {
       // Keep the pre-WASM fallback for browsers without WebAssembly or when
       // the local module fails to initialize.
-      if (trashed) return { items: [], next_cursor: null }
       const properties = compactFilter(filter)
-      let documents = cached.filter((document) =>
-        matchesFilter(document, properties),
+      let documents = cached.filter(
+        (document) =>
+          (document.deleted_at != null) === trashed &&
+          matchesFilter(document, properties),
       )
       documents.sort((left, right) =>
         left.id < right.id ? 1 : left.id > right.id ? -1 : 0,
@@ -1008,16 +1059,39 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     )
   }
 
-  async deleteDocument(): Promise<void> {
-    throw new OfflineUnavailableError(
-      'Moving documents to trash requires a connection.',
-    )
+  /**
+   * DR-0022: move a cached document to the trash on this device. The cached
+   * list is what offline reads are served from, so the change shows at once.
+   */
+  async deleteDocument(id: DocumentId): Promise<void> {
+    setLocalTrashState(id, new Date().toISOString())
+    queueTrashMutation(id, 'delete')
   }
 
-  async restoreDocument(): Promise<DocumentSummary> {
-    throw new OfflineUnavailableError(
-      'Restoring documents requires a connection.',
-    )
+  async restoreDocument(id: DocumentId): Promise<DocumentSummary> {
+    let restored = setLocalTrashState(id, null)
+    if (!restored) {
+      // Trashed before this device went offline: bring its summary back from
+      // the cached trash list.
+      const trashed = readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).find(
+        (document) => document.id === id,
+      )
+      if (trashed) {
+        restored = {
+          ...trashed,
+          deleted_at: null,
+          updated_at: new Date().toISOString(),
+        }
+        cacheJson('documents', [restored, ...cachedDocuments()])
+      }
+    }
+    if (!restored) {
+      throw new OfflineUnavailableError(
+        'This page is not saved on this device, so it cannot be restored offline.',
+      )
+    }
+    queueTrashMutation(id, 'restore')
+    return restored
   }
 
   async documentActivity(_id: DocumentId): Promise<DocumentActivity> {
@@ -1166,6 +1240,12 @@ export interface WorkspaceClientOptions {
   onMutationRejected?: (error: unknown) => void
   /** The server accepted a document that was made on this device. */
   onDocumentSynced?: (id: DocumentId) => void
+  /** The server did not apply a trash change that was made offline. */
+  onTrashRejected?: (
+    id: DocumentId,
+    action: 'delete' | 'restore',
+    error: unknown,
+  ) => void
   /** The server refused one; the local copy cannot be kept. */
   onDocumentRejected?: (id: DocumentId, error: unknown) => void
 }
@@ -1178,7 +1258,7 @@ export class WorkspaceClient implements WorkspaceSocket {
   private readonly remote = new RemoteWorkspaceSocket()
   private readonly local = new LocalWorkspaceSocket()
   private flushing = false
-  private flushingDocuments = false
+  private documentFlush: Promise<boolean> | null = null
 
   constructor(private readonly options: WorkspaceClientOptions) {}
 
@@ -1302,7 +1382,7 @@ export class WorkspaceClient implements WorkspaceSocket {
 
   /** Documents made on this device that the server has not been told about. */
   pendingDocuments(): number {
-    return readDocumentMutations().length
+    return readDocumentMutations().length + readTrashMutations().length
   }
 
   /**
@@ -1310,10 +1390,21 @@ export class WorkspaceClient implements WorkspaceSocket {
    * first so a parent exists before its children. A creation the server
    * refuses is dropped and reported; a network failure keeps the rest queued.
    */
-  async flushDocumentMutations(): Promise<void> {
-    if (this.flushingDocuments || !this.options.isOnline()) return
-    this.flushingDocuments = true
-    try {
+  flushDocumentMutations(): Promise<boolean> {
+    // A second caller waits for the flush under way: what it does next (list
+    // the workspace, send content) must come after the creations too.
+    if (this.documentFlush) return this.documentFlush
+    if (!this.options.isOnline()) return Promise.resolve(false)
+    this.documentFlush = this.replayDocumentMutations().finally(() => {
+      this.documentFlush = null
+    })
+    return this.documentFlush
+  }
+
+  /** Resolves true when the server took at least one queued change. */
+  private async replayDocumentMutations(): Promise<boolean> {
+    let applied = false
+    {
       // Entries of one bulk operation are replayed as one request.
       const groups: DocumentMutation[][] = []
       for (const entry of readDocumentMutations()) {
@@ -1346,7 +1437,7 @@ export class WorkspaceClient implements WorkspaceSocket {
         } catch (error) {
           if (isNetworkError(error)) {
             this.options.onOffline?.()
-            return
+            return applied
           }
           for (const entry of group) {
             removeDocumentMutation(entry.id)
@@ -1359,10 +1450,32 @@ export class WorkspaceClient implements WorkspaceSocket {
           documentSynced(entry.id)
           this.options.onDocumentSynced?.(entry.id)
         }
+        applied = true
       }
-    } finally {
-      this.flushingDocuments = false
+      // Trash changes made offline, in order, once every document exists.
+      for (const entry of readTrashMutations()) {
+        try {
+          if (entry.action === 'delete') {
+            await this.remote.deleteDocument(entry.id)
+          } else {
+            await this.remote.restoreDocument(entry.id)
+          }
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            return applied
+          }
+          // Already in that state, gone, or no longer permitted: either way
+          // the server has the final say and the queue must move on.
+          removeTrashMutation(entry)
+          this.options.onTrashRejected?.(entry.id, entry.action, error)
+          continue
+        }
+        removeTrashMutation(entry)
+        applied = true
+      }
     }
+    return applied
   }
 
   updateDocumentProperties(
@@ -1378,14 +1491,14 @@ export class WorkspaceClient implements WorkspaceSocket {
   deleteDocument(id: DocumentId): Promise<void> {
     return this.call(
       () => this.remote.deleteDocument(id),
-      () => this.local.deleteDocument(),
+      () => this.local.deleteDocument(id),
     )
   }
 
   restoreDocument(id: DocumentId): Promise<DocumentSummary> {
     return this.call(
       () => this.remote.restoreDocument(id),
-      () => this.local.restoreDocument(),
+      () => this.local.restoreDocument(id),
     )
   }
 
