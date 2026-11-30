@@ -367,6 +367,8 @@
       ) {
         return
       }
+      // FR-CHECK-020: a view's entries are not reordered from the view.
+      if (!reorderable) return
       event.preventDefault()
       event.stopPropagation()
       onReorderKeydown(event, item.key)

@@ -101,6 +101,11 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-010** While a linked table view cell is focused, the system shall
   follow a reference or URL link inside it on the next press; the press that
   first focuses the cell shall not follow it.
+- **FR-TABLE-058** A linked table view shall present its source's rows and
+  cells read-only to every user, including a writer of the source: it shall
+  offer no cell editor, no column menu, and no control that adds, removes, or
+  reorders rows or columns. Changing which source the view shows belongs to
+  `FR-SECTION-054`.
 - **FR-TABLE-011** When a table row is taller than one cell's content, the
   system shall let that cell fill the row height so the blank part of the cell
   still accepts a press.
@@ -318,6 +323,12 @@ reader can arrange a table they cannot edit.
 - `FR-TABLE-010` — `ViewTableCell.browser.test.ts` presses a reference link
   inside a linked view cell twice: the first press only focuses the cell and the
   second follows the reference.
+- `FR-TABLE-058` — verified in the running app on the "All features" page as
+  the workspace owner: the table view renders no column menu, add-column,
+  add-row, row grip, or remove-row control and pressing a cell opens no editor,
+  while the local table beside it has all of them. `PageSections.svelte` gives
+  `LinkedTableView` display snippets only (`viewTableHeaderSnippet` and
+  `viewTableCellSnippet` in `App.svelte`).
 - `FR-TABLE-011` — `ViewTableCell.browser.test.ts` renders a row with a short
   and a tall cell and asserts the short cell matches the row height and receives
   a hit at its bottom edge.

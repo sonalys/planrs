@@ -3458,6 +3458,18 @@
     return selectedId !== null && parent === selectedId
   }
 
+  /**
+   * FR-CHECK-046: a view presents another page's content and is read-only for
+   * everyone, whatever their access to the source. A pasted or unlinked
+   * checklist is stored the same way but belongs to this page (FR-CHECK-041)
+   * and stays editable.
+   */
+  function isReadOnlyView(sectionId: string | null | undefined): boolean {
+    if (!sectionId) return false
+    const section = findPageSection(sectionId)
+    return section?.type === 'view' && !ownsChecklistView(section)
+  }
+
   function findPageSection(id: string): PageSectionEntry | null {
     return pageSections.find((section) => section.id === id) ?? null
   }
@@ -5773,6 +5785,7 @@
       | { afterSection: PageSectionKey },
   ): void {
     if (!requirePageWrite()) return
+    if ('afterItem' in target && isReadOnlyView(target.sectionId)) return
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -5916,6 +5929,7 @@
     indent = 0,
   ): void {
     if (!requirePageWrite()) return
+    if (isReadOnlyView(sectionId)) return
     const block = blockChecklistForSection(sectionId)
     if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
@@ -5951,6 +5965,7 @@
     plain: string,
     indent: number,
   ): Promise<void> {
+    if (isReadOnlyView(draft.sectionId)) return
     const block = blockChecklistForSection(draft.sectionId)
     const reference = await createChecklistDocument(
       plain,
@@ -6244,7 +6259,7 @@
     item: ChecklistItemState,
     sectionId?: string,
   ): Promise<void> {
-    if (item.mapping.done === '') return
+    if (item.mapping.done === '' || isReadOnlyView(sectionId)) return
     const path = item.mapping.done
     if (await updateChecklistValue(item, path, !item.done, false, true)) {
       if (sectionId) await refreshBlockChecklist(sectionId)
@@ -6279,6 +6294,7 @@
     sectionId?: string,
   ): Promise<void> {
     if (item.mapping.label === '' || item.label === value) return
+    if (isReadOnlyView(sectionId)) return
     // A cut removes the entry and then blurs its label editor. Do not save a
     // label for an entry that is no longer in the list; that would push a late
     // history entry and become the target of the next Ctrl+Z.
@@ -8348,6 +8364,7 @@
     item: ChecklistItemState,
     sectionId?: string,
   ): Promise<void> {
+    if (isReadOnlyView(sectionId)) return
     if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8530,7 +8547,7 @@
     ) => ReferenceAnnotation[] | null,
   ): Promise<void> {
     const block = blockChecklistForSection(sectionId)
-    if (!block) return
+    if (!block || isReadOnlyView(sectionId)) return
     if (!canWriteReference(block.sourceId)) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8615,6 +8632,7 @@
     direction: -1 | 1,
     sectionId?: string,
   ): Promise<void> {
+    if (isReadOnlyView(sectionId)) return
     if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8666,6 +8684,7 @@
     key: string,
     sectionId: PageSectionKey,
   ): void {
+    if (isReadOnlyView(sectionId)) return
     const block = blockChecklistForSection(sectionId)
     if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
       return
@@ -8728,6 +8747,7 @@
     offset: number,
     sectionId?: string,
   ): Promise<void> {
+    if (isReadOnlyView(sectionId)) return
     if (pageCanWrite && sectionId && blockChecklistForSection(sectionId)) {
       await reorderBlockChecklist(sectionId, key, (list, index) =>
         moveItemByOffset(list, index, offset),
@@ -9753,19 +9773,6 @@
     return null
   }
 
-  function linkChecklistSource(option: { id: DocumentId; title: string }): void {
-    const linked = {
-      $ref: option.id,
-      section: 'checklist',
-    } satisfies ReferenceAnnotation
-    applySectionValues([
-      [
-        'checklist',
-        checklistSection ? linked : [linked],
-      ],
-    ])
-  }
-
   function openViewSourceEditor(sectionId: SectionId): void {
     if (!pageCanWrite) return
     const section = pageSections.find((entry) => entry.id === sectionId)
@@ -9796,7 +9803,11 @@
     // The source picker may temporarily take focus outside the draft.
     if (viewSourceEditor?.sectionId === sectionId) return
     const section = findPageSection(sectionId)
-    if (!section || section.type !== 'view' || section.view) return
+    // Only a draft is discarded. A stored view without a source of its own
+    // (it shows the page's linked checklist) must survive a cancelled picker.
+    if (!section || section.type !== 'view' || section.view || !section.draft) {
+      return
+    }
     if (viewDraftSection === sectionId) viewDraftSection = null
     void removeSection(section)
   }
@@ -9834,75 +9845,64 @@
     }
   }
 
-  async function applyViewChecklistSource(
-    option: { id: DocumentId; title: string },
-    sectionId: SectionId,
-  ): Promise<void> {
-    const editor = viewSourceEditor
-    if (editor) {
-      editor.loading = true
-      editor.error = ''
-    }
-    linkChecklistSource(option)
-    const saved = await savePageSection({
-      id: sectionId,
-      type: 'view',
-      view: { $ref: option.id, section: 'checklist' },
-    })
-    if (saved) {
-      if (viewDraftSection === sectionId) viewDraftSection = null
-      viewSourceEditor = null
-    } else if (editor) {
-      editor.loading = false
-      editor.error = 'Could not update the view.'
-    }
-  }
-
+  /**
+   * FR-SECTION-054: point a view block at its source. A view that already had
+   * a source is re-bound in place, and that change is undoable.
+   */
   async function saveViewSource(): Promise<void> {
     const editor = viewSourceEditor
     if (!editor || editor.loading || editor.loadingSections) return
+    if (!requirePageWrite()) return
     if (!editor.docId) {
       editor.error = 'Choose a page.'
       return
     }
     const section = pageSections.find((entry) => entry.id === editor.sectionId)
-    if (!section) return
-    const option = { id: editor.docId, title: pageTitle(editor.docId) }
-    if (editor.section === 'checklist') {
-      if (!editor.availableSections.includes('checklist')) {
-        editor.error = 'That page has no checklist section.'
-        return
-      }
-      if (!checklistSourceId && checklistRefs.length > 0) {
-        requestConfirm({
-          title: 'Use a source checklist?',
-          message:
-            'The local checklist entries on this page will be replaced by the source checklist.',
-          confirmLabel: 'Use source',
-          action: () => void applyViewChecklistSource(option, section.id),
-        })
-        return
-      }
-      await applyViewChecklistSource(option, section.id)
+    if (!section || section.type !== 'view') return
+    const sectionId = section.id
+    const previous = section.view ?? null
+    const next = { $ref: editor.docId, section: editor.section }
+    if (previous?.$ref === next.$ref && previous.section === next.section) {
+      viewSourceEditor = null
       return
     }
     editor.loading = true
     editor.error = ''
     try {
-      const sections = await fetchPageSections(editor.docId)
-      if (!sections.some((entry) => entry.type === 'table' && entry.table)) {
-        editor.error = 'That page has no table section.'
-        return
+      if (next.section === 'checklist') {
+        if (!editor.availableSections.includes('checklist')) {
+          editor.error = 'That page has no checklist section.'
+          return
+        }
+      } else {
+        const sections = await fetchPageSections(next.$ref)
+        if (!sections.some((entry) => entry.type === 'table' && entry.table)) {
+          editor.error = 'That page has no table section.'
+          return
+        }
       }
       const saved = await savePageSection({
-        id: section.id,
+        id: sectionId,
         type: 'view',
-        view: { $ref: editor.docId, section: 'table' },
+        view: next,
       })
-      if (saved) {
-        if (viewDraftSection === section.id) viewDraftSection = null
-        viewSourceEditor = null
+      if (!saved) {
+        editor.error = 'Could not update the view.'
+        return
       }
+      if (viewDraftSection === sectionId) viewDraftSection = null
+      if (viewSourceEditor === editor) viewSourceEditor = null
+      if (!previous) return
+      const rebind = async (view: typeof next): Promise<void> => {
+        const current = findPageSection(sectionId)
+        if (current?.type === 'view') {
+          await savePageSection({ id: sectionId, type: 'view', view })
+        }
+      }
+      pushPageHistory({
+        undo: () => rebind(previous),
+        redo: () => rebind(next),
+      })
     } catch (error) {
       editor.error = errorText(error)
     } finally {
@@ -9910,16 +9910,17 @@
     }
   }
 
-  async function clearViewSource(): Promise<void> {
+  /**
+   * The picker's Unlink, offered for a checklist view: the block becomes this
+   * page's own copy of the list (FR-SECTION-014, FR-CHECK-045).
+   */
+  async function unlinkViewSource(): Promise<void> {
     const editor = viewSourceEditor
     if (!editor) return
-    const section = pageSections.find((entry) => entry.id === editor.sectionId)
-    if (!section) return
-    if (checklistSourceId) {
-      void applySectionValues([['checklist', []]])
-    }
-    const saved = await savePageSection({ id: section.id, type: 'view' })
-    if (saved) viewSourceEditor = null
+    const section = findPageSection(editor.sectionId)
+    if (section?.view?.section !== 'checklist') return
+    viewSourceEditor = null
+    await unlinkChecklistBlock(section.id)
   }
 
   function viewEditorLink(
@@ -14814,11 +14815,12 @@
     <ViewSourceEditorPanel
       editor={viewSourceEditor}
       pageOptions={viewSourcePageOptions}
-      showUnlink={viewEditorLink(viewSourceEditor) !== null}
+      showUnlink={viewEditorLink(viewSourceEditor)?.section === 'checklist'}
+      unlinkTitle="Copy the entries into this page and stop following the source"
       unpublished={viewSourceEditorUnpublished(viewSourceEditor)}
       onclose={() => closeViewSourceEditor()}
       onChoosePage={(id) => void refreshViewSourceSections(id)}
-      onClear={() => void clearViewSource()}
+      onClear={() => void unlinkViewSource()}
       onSave={() => void saveViewSource()}
     />
   {/if}
@@ -15499,7 +15501,6 @@
               {cutChecklistSelection}
               {registerPageCutUndo}
               onRemoveBlockEnd={removeBlockAtEnd}
-              onUnlinkChecklist={unlinkChecklistBlock}
               {saveChecklistLabel}
               {saveHeadingSection}
               {saveSection}

@@ -80,7 +80,8 @@ the editor-side section nodes. Design: DR-0013.
   the system shall clone the referenced checklist and item documents, keep the
   source author as creator and copy the source access grants, and point only
   that block at the clone. A writer without write access to the source shall
-  not unlink it.
+  not unlink it. The unlink action is offered in the view's source picker
+  (`FR-SECTION-054`).
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
@@ -95,8 +96,8 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-019** When a pointer drags a selection across page text and an
   opaque widget, the system shall keep one continuous range without a visible
   collapse to the widget's first entry while the gesture moves.
-- **FR-SECTION-020** A checklist view's unlink control shall be a chain icon in
-  the page gutter, outside the checklist content and its row grips.
+- **FR-SECTION-020** A view's source control shall be a chain icon in the page
+  gutter, outside the view's content, on a checklist view and on a table view.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
   shall leave the widget frame non-editable and shall not move focus or the
   caret to the page editor.
@@ -140,6 +141,16 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-053** Undo and redo shall affect only the changes made by the
   writer who presses the shortcut in this session: text, entries, and order
   that other writers changed in the meantime shall stay as they are.
+- **FR-SECTION-054** When a writer of the page activates a view's source
+  control, the system shall open the source picker for that view with its
+  current source selected; choosing another source document and section shall
+  point that view block at the new source in place, keeping the block's
+  position on the page. A reader of the page shall get no source control.
+- **FR-SECTION-055** When a writer undoes a change of a view's source, the
+  system shall point the view back at its previous source, and redo shall
+  point it at the new one again.
+- **FR-SECTION-056** Linking or re-linking a view to a checklist source shall
+  leave the page's own checklist and its entries unchanged.
 
 ### Cutting across blocks
 
@@ -235,8 +246,22 @@ the editor-side section nodes. Design: DR-0013.
   from page text into a checklist and asserts the visible range grows without
   collapsing back to the checklist's own text.
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
-  view, asserts the unlink control is a chain icon with no label text, and
-  checks its right edge stays outside the block content.
+  view, asserts the source control is a chain icon with no label text, and
+  checks its right edge stays outside the block content; it also finds the
+  control on a table view.
+- `FR-SECTION-054` — `PageSections.view.browser.test.ts` presses the gutter
+  control of a checklist view and of a table view and asserts each asks for the
+  source picker of its own block, and that a reader of the page gets no
+  control. Verified in the running app on the "All features" page: the picker
+  opens with the current source selected, choosing "Launch checklist" shows its
+  entries in the same block, and choosing "Release tracker" for the table view
+  shows that table (`saveViewSource` in `App.svelte`).
+- `FR-SECTION-055` — verified in the running app: `Ctrl+Z` after each of those
+  changes restores the previous source's content and `Ctrl+Shift+Z` shows the
+  new source again.
+- `FR-SECTION-056` — verified in the running app: after re-linking the
+  checklist view, the page's own "Local checklist" keeps its three entries and
+  stays editable; `saveViewSource` writes only the view block.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.

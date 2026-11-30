@@ -216,7 +216,6 @@
     /** Add one part of the cut in progress to the next undo. */
     registerPageCutUndo: (undo: () => void) => void
     onRemoveBlockEnd: (id: PageSectionKey) => void
-    onUnlinkChecklist: (id: PageSectionKey) => void
     saveChecklistLabel: (
       item: ChecklistItemState,
       value: string,
@@ -348,7 +347,6 @@
     cutChecklistSelection,
     registerPageCutUndo,
     onRemoveBlockEnd,
-    onUnlinkChecklist,
     saveChecklistLabel,
     saveHeadingSection,
     saveSection,
@@ -1203,15 +1201,36 @@
   {/if}
 {/snippet}
 
+{#snippet viewSourceControl(section: PageSectionEntry)}
+  <!-- FR-SECTION-054: a writer of the page re-binds the view to another
+       source from the page gutter; the view's own content is read-only. -->
+  {#if pageCanWrite}
+    <button
+      type="button"
+      class="view-source-link"
+      title="Change this view's source"
+      aria-label="Change view source"
+      onclick={() => openViewSourceEditor(section.id)}
+    >
+      <Icon name="clip" size={14} />
+    </button>
+  {/if}
+{/snippet}
+
 {#snippet sectionBlock(section: PageSectionEntry, index: number)}
   {#if section.type === 'checklist' ||
     (section.type === 'view' &&
       !section.draft &&
       section.view?.section !== 'table')}
+    <!-- FR-CHECK-046: a view of another page's checklist is read-only for
+         everyone. A pasted or unlinked checklist is stored as a view of a
+         list this page owns and stays editable (FR-CHECK-041). -->
+    {@const readOnlyView = section.type === 'view' &&
+      ownsChecklistView?.(section) !== true}
     <section
       class="block checklist-block page-block"
-      class:view-block={section.type === 'view' &&
-        !ownsChecklistView?.(section)}
+      class:view-block={readOnlyView}
+      data-view-link={readOnlyView ? section.id : undefined}
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
@@ -1246,8 +1265,9 @@
           reorderable={section.type !== 'view' ||
             ownsChecklistView?.(section) === true}
           canWriteSource={() =>
-            pageCanWrite && checklistSourceCanWrite()}
-          itemCanWrite={checklistItemCanWrite}
+            !readOnlyView && pageCanWrite && checklistSourceCanWrite()}
+          itemCanWrite={(item) =>
+            !readOnlyView && checklistItemCanWrite(item)}
           onPasteEntries={(item, entries) =>
             checklistPasteEntries(item, entries, section.id)}
           onIndent={(item, direction) =>
@@ -1303,16 +1323,8 @@
           editorPanel={checklistEntryEditorPanel}
         />
       </div>
-      {#if pageCanWrite && section.type === 'view' && section.view?.section === 'checklist' && !ownsChecklistView?.(section)}
-        <button
-          type="button"
-          class="checklist-unlink"
-          title="Unlink this checklist and clone its entries"
-          aria-label="Unlink this checklist"
-          onclick={() => onUnlinkChecklist(section.id)}
-        >
-          <Icon name="clip" size={14} />
-        </button>
+      {#if readOnlyView}
+        {@render viewSourceControl(section)}
       {/if}
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
@@ -1380,6 +1392,9 @@
           </button>
         {/if}
       </div>
+      {#if link?.section === 'table'}
+        {@render viewSourceControl(section)}
+      {/if}
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
     </section>

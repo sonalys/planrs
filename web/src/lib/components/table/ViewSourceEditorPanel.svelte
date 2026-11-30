@@ -11,6 +11,8 @@
     editor: ViewSourceEditorState
     pageOptions: ComponentProps<typeof SearchPicker>['options']
     showUnlink: boolean
+    /** What Unlink does to this view, shown as the button's tooltip. */
+    unlinkTitle?: string
     unpublished: boolean
     onclose: () => void
     onChoosePage: (id: DocumentId) => void
@@ -22,6 +24,7 @@
     editor,
     pageOptions,
     showUnlink,
+    unlinkTitle = '',
     unpublished,
     onclose,
     onChoosePage,
@@ -90,7 +93,12 @@
   {/if}
   <div class="checklist-page-actions">
     {#if showUnlink}
-      <button type="button" class="secondary small" onclick={onClear}>
+      <button
+        type="button"
+        class="secondary small"
+        title={unlinkTitle || undefined}
+        onclick={onClear}
+      >
         Unlink
       </button>
     {/if}

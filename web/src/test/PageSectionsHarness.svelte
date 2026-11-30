@@ -49,6 +49,9 @@
       sectionId: string,
       entries: ChecklistClipboardEntry[],
     ) => void
+    ownsChecklistView?: (section: PageSectionEntry) => boolean
+    onOpenViewSource?: (sectionId: string) => void
+    onToggleChecklist?: (item: ChecklistItemState) => void
   }
 
   let {
@@ -79,6 +82,9 @@
     onScheduleSectionSave,
     onScheduleHeadingSave,
     onPasteChecklistSection,
+    ownsChecklistView,
+    onOpenViewSource,
+    onToggleChecklist,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -120,7 +126,6 @@
     checklistItems,
     checklistItemsFor: () => checklistItems,
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
-    onUnlinkChecklist: () => {},
     checklistDraft: null,
     checklistDraftIndent: () => {},
     // svelte-ignore state_referenced_locally
@@ -227,10 +232,12 @@
     scheduleHeadingSave: (id, value) => onScheduleHeadingSave?.(id, value),
     scheduleSectionSave: (id, html) => onScheduleSectionSave?.(id, html),
     setHeadingLevel: async () => {},
-    toggleChecklist: async () => {},
+    toggleChecklist: async (item) => onToggleChecklist?.(item),
+    // svelte-ignore state_referenced_locally
+    ownsChecklistView,
     // svelte-ignore state_referenced_locally
     togglePageReorderMode: onToggleArrange ?? (() => {}),
-    openViewSourceEditor: () => {},
+    openViewSourceEditor: (id) => onOpenViewSource?.(id),
     confirmRemoveSection: () => {},
     dragOverPageSectionBody: () => {},
     dropPageSectionBody: () => {},
