@@ -63,9 +63,10 @@ the browser's native drag and must never receive a synthetic one.
   conditions as a touch pointer.
 - **FR-DRAG-004** When a pen pointer presses an immediate drag source, the
   system shall start the drag without waiting for the hold interval.
-- **FR-DRAG-005** A mouse pointer shall use the browser's native drag; a grip
-  that opts into `data-mouse-drag-fallback` shall instead start the synthetic
-  path so a handle placed in a table's scroll gutter still drags.
+- **FR-DRAG-005** A mouse pointer shall use the browser's native drag; a drag
+  source that opts into `data-mouse-drag-fallback` shall instead start the
+  synthetic path, so a handle placed in a table's scroll gutter, and a column
+  header that is a button, still drag.
 - **FR-DRAG-006** When a touch pointer presses an immediate drag source, the
   system shall start the drag without waiting for the hold interval.
 - **FR-DRAG-007** A press on an ignored control inside a hold drag source shall

@@ -145,21 +145,39 @@ describe('Page block rails', () => {
     host.remove()
   })
 
-  it('hides the table column grip and its header inset on touch', async () => {
+  // FR-TABLE-054
+  it('keeps the column menu mark inside a header at its narrowest', async () => {
     await page.viewport(414, 896)
-    const head = document.createElement('div')
-    head.className = 'table-column-head'
-    const handle = document.createElement('button')
-    handle.className = 'table-column-drag'
+    const cell = document.createElement('div')
+    cell.style.width = '80px'
     const button = document.createElement('button')
     button.className = 'table-column-button'
-    head.append(handle, button)
-    document.body.append(head)
+    const name = document.createElement('span')
+    name.className = 'table-column-name'
+    name.textContent = 'Coordinates'
+    const row = document.createElement('span')
+    row.className = 'table-column-meta-row'
+    const meta = document.createElement('span')
+    meta.className = 'table-column-meta'
+    meta.textContent = 'coordinates'
+    const more = document.createElement('span')
+    more.className = 'table-column-more'
+    more.textContent = '⋯'
+    row.append(meta, more)
+    button.append(name, row)
+    cell.append(button)
+    document.body.append(cell)
 
-    expect(getComputedStyle(handle).display).toBe('none')
-    expect(getComputedStyle(button).paddingLeft).toBe('0px')
+    const bounds = rect(cell)
+    const mark = rect(more)
+    expect(mark.width).toBeGreaterThanOrEqual(16)
+    expect(mark.left).toBeGreaterThanOrEqual(bounds.left)
+    expect(mark.right).toBeLessThanOrEqual(bounds.right)
+    // The type gives way to the mark instead of pushing it out.
+    expect(rect(meta).right).toBeLessThanOrEqual(mark.left)
+    expect(getComputedStyle(button).paddingLeft).toBe('8px')
 
-    head.remove()
+    cell.remove()
   })
 
   it('collapses the table gutter and hides the row grip on touch', async () => {

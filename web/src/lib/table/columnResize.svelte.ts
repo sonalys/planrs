@@ -6,6 +6,22 @@ import {
   saveColumnWidths,
 } from './columnWidths'
 
+const WIDTH_RESET_EVENT = 'planrs:column-width-reset'
+
+/**
+ * Ask the table block that contains `from` to forget a column's width, or
+ * every width when `columnId` is null. The widths belong to the block, so a
+ * control outside it (the column menu) asks instead of reaching in.
+ */
+export function requestColumnWidthReset(
+  from: Element,
+  columnId: string | null,
+): void {
+  from.dispatchEvent(
+    new CustomEvent(WIDTH_RESET_EVENT, { bubbles: true, detail: { columnId } }),
+  )
+}
+
 /** How far the pointer travels before a press on an edge becomes a resize. */
 const DRAG_THRESHOLD = 3
 
@@ -130,6 +146,33 @@ export class ColumnResize {
     delete next[columnId]
     this.widths = next
     this.#save(row)
+  }
+
+  /** Forget every width, so the table sizes its own columns again. */
+  resetAll(row: HTMLElement | null): void {
+    if (Object.keys(this.widths).length === 0) return
+    this.widths = {}
+    this.#save(row)
+  }
+
+  /**
+   * Action for the table's wrapper: answers `requestColumnWidthReset` from a
+   * control inside the block.
+   */
+  requests = (wrap: HTMLElement) => {
+    const onReset = (event: Event) => {
+      const columnId = (event as CustomEvent<{ columnId: string | null }>)
+        .detail?.columnId
+      const row = wrap.querySelector<HTMLElement>('thead tr')
+      if (typeof columnId === 'string') this.reset(columnId, row)
+      else this.resetAll(row)
+    }
+    wrap.addEventListener(WIDTH_RESET_EVENT, onReset)
+    return {
+      destroy() {
+        wrap.removeEventListener(WIDTH_RESET_EVENT, onReset)
+      },
+    }
   }
 
   /**
