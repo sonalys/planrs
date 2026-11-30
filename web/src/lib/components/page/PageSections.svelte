@@ -101,6 +101,7 @@
       typeof LocalTableView
     >['toolsHeaderSnippet']
     activateTableSection: (sectionId: string) => void
+    addTableRow?: (sectionId: string) => void
     tableColumnDrag: TableProps['columnDrag']
     tableColumnDrop: TableProps['columnDrop']
     tableRowDrag: TableProps['rowDrag']
@@ -263,6 +264,7 @@
     tableActionsSnippet,
     tableToolsHeaderSnippet,
     activateTableSection,
+    addTableRow,
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
@@ -1307,6 +1309,7 @@
           onRowDragOver={(event, rowRef) =>
             dragOverTableRow(event, rowRef)}
           onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+          onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
           headerSnippet={tableHeaderSnippet}
           cellSnippet={tableCellSnippet}
           actionsSnippet={tableActionsSnippet}

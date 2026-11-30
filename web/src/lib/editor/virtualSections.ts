@@ -71,14 +71,26 @@ function mountSectionHost(
   // contenteditable=false here would block one browser selection from crossing
   // into the nested checklist or table editor when the bridge opens.
   dom.dataset.sectionHost = role
-  const instance = mount(PageSectionHost, {
-    target: dom,
-    props: { ctx: context, sectionId, role },
+  let instance: ReturnType<typeof mount> | null = null
+  let destroyed = false
+  // A NodeView is often created while a Svelte effect is running (the editor
+  // syncs its document from one). Mounting there would make this root a child
+  // of that effect; when the effect runs again Svelte detaches such roots but
+  // leaves them linked to each other, and two of them updating in one flush
+  // then leaves one permanently marked as pending, so its block stops
+  // re-rendering. A microtask runs outside every effect.
+  queueMicrotask(() => {
+    if (destroyed) return
+    instance = mount(PageSectionHost, {
+      target: dom,
+      props: { ctx: context, sectionId, role },
+    })
   })
   return {
     dom,
     destroy: () => {
-      void unmount(instance)
+      destroyed = true
+      if (instance) void unmount(instance)
     },
   }
 }

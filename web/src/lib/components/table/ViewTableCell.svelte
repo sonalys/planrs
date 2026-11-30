@@ -1,7 +1,17 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import type { ColumnId, TableRowKey } from '@/lib/models/ids'
-  import { tableCellKey } from '@/lib/table/tableCells'
+  import {
+    type TableCellDirection,
+    tableCellKey,
+  } from '@/lib/table/tableCells'
+
+  const ARROW_DIRECTIONS: Record<string, TableCellDirection> = {
+    ArrowUp: 'up',
+    ArrowDown: 'down',
+    ArrowLeft: 'left',
+    ArrowRight: 'right',
+  }
 
   interface Props {
     rowRef: TableRowKey
@@ -10,6 +20,8 @@
     remoteFocusColor?: string | null
     /** A remote selection that covers only opaque references in this cell. */
     remoteSelectionColor?: string | null
+    /** An arrow key was pressed on the cell; `cell` is its element. */
+    onNavigate?: (direction: TableCellDirection, cell: HTMLElement) => void
     children: Snippet
   }
 
@@ -19,6 +31,7 @@
     remoteFocused = false,
     remoteFocusColor = null,
     remoteSelectionColor = null,
+    onNavigate,
     children,
   }: Props = $props()
 
@@ -59,6 +72,20 @@
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.target !== event.currentTarget) return
+    const direction = ARROW_DIRECTIONS[event.key]
+    if (
+      direction &&
+      onNavigate &&
+      cell &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      event.preventDefault()
+      onNavigate(direction, cell)
+      return
+    }
     if (event.key !== 'Enter' && event.key !== ' ') return
     const reference = cell?.querySelector<HTMLElement>('a[href], button')
     if (!reference) return

@@ -24,6 +24,7 @@
     onRowDragEnd: () => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
+    onAddRow?: () => void
   }
 
   let {
@@ -42,6 +43,7 @@
     onRowDragEnd,
     onRowDragOver,
     onRowDrop,
+    onAddRow,
   }: Props = $props()
 
   const features = tableFeatures({})
@@ -79,4 +81,5 @@
   {onRowDragEnd}
   {onRowDragOver}
   {onRowDrop}
+  {onAddRow}
 />

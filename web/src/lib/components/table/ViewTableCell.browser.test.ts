@@ -117,4 +117,25 @@ describe('linked table view cell', () => {
     )
     expect(hit && short.contains(hit)).toBe(true)
   })
+
+  // FR-TABLE-027
+  it('reports arrow keys with the cell they were pressed on', async () => {
+    const onNavigate = vi.fn()
+    const result = render(ViewTableCellHarness, {
+      rowRef,
+      columnId,
+      onNavigate,
+    })
+    const { cell } = await cellAndEditor(result.container)
+    cell.focus()
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(onNavigate).toHaveBeenLastCalledWith('down', cell)
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(onNavigate).toHaveBeenLastCalledWith('left', cell)
+
+    // Modified arrows keep their own meaning.
+    await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
+    expect(onNavigate).toHaveBeenCalledTimes(2)
+  })
 })
