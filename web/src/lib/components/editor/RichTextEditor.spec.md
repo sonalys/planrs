@@ -3,14 +3,15 @@
 Status: implemented (2026-11-30)
 
 Scope: the page's single rich-text root, Backspace deletion of an empty page
-text section inside it, and the single floating formatting toolbar shared by the
+text section inside it, deleting or typing over a selection that spans page
+sections, and the single floating formatting toolbar shared by the
 rich text editors on a page. Opaque section widgets stay outside the page
 document's content; their own behavior is specified by `FR-CHECK`, `FR-TABLE`,
 and `FR-SECTION`. This spec covers only those behaviors; the rest of the editor
 content contract remains the `FR-EDITOR` gap.
 
 Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
-`PageSections.svelte`, `App.svelte`.
+`virtualSections.ts`, `PageSections.svelte`, `App.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 [`product.spec.md`](../../../../../docs/specs/product.spec.md).
 
@@ -57,6 +58,33 @@ surrounding page model.
 - **FR-EDITOR-003** When the empty text section is the first section of the
   page and the writer presses Backspace, the system shall keep the section in
   place because it has no section above it.
+
+### Replacing a selection that spans sections
+
+A spanning selection is a text selection that starts inside one text or heading
+section and ends inside a later one.
+
+- **FR-EDITOR-023** When a writer presses Backspace or Delete over a spanning
+  selection, the system shall delete the selected end of the first section and
+  the selected start of the last section.
+- **FR-EDITOR-024** When a writer types text over a spanning selection, the
+  system shall delete the selected content and insert the typed text in the
+  first section at the start of the selection.
+- **FR-EDITOR-025** When a spanning selection that a writer deletes or types
+  over wholly covers text or heading sections between its first and last
+  section, the system shall remove those sections from the page.
+- **FR-EDITOR-026** When the system replaces a spanning selection, it shall
+  keep the first and the last section as two separate sections with their
+  identities unchanged.
+- **FR-EDITOR-027** When a writer presses Backspace or Delete or types over a
+  selection that covers an opaque widget section, the system shall leave the
+  page content and the selection unchanged.
+- **FR-EDITOR-028** When a writer uses the undo shortcut directly after
+  replacing a spanning selection, the system shall restore the deleted text and
+  every section that replacement removed.
+- **FR-EDITOR-029** When the system replaces a spanning selection, it shall
+  place one collapsed caret at the start of the selection, after any typed
+  text.
 
 ### Selection formatting toolbar
 
@@ -134,6 +162,11 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   wider `FR-EDITOR` gap.
 - Section removal from arrange mode, owned by
   [`PageSections.spec.md`](../page/PageSections.spec.md).
+- Enter, paste, cut, drop, and composition input over a spanning selection, and
+  any replacement of a selection that is not a text selection (such as select
+  all); these still leave the page unchanged.
+- Redo of the section removal in `FR-EDITOR-025`: redo reapplies the text
+  deletion only.
 
 ## Acceptance criteria
 
@@ -201,7 +234,28 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   heading instead of entering the widget or jumping to the next heading;
   `RichTextEditor.flow.browser.test.ts` keeps the same caret for a gap between
   two flow sections.
+- `FR-EDITOR-023`, `FR-EDITOR-024`, `FR-EDITOR-026`, `FR-EDITOR-029` —
+  `virtualSections.test.ts` applies `replaceAcrossSections` across a text and a
+  heading section and asserts the trimmed content, the unchanged section ids,
+  the caret position, and that the section guard accepts the transaction;
+  `PageSections.crossSection.browser.test.ts` drags a real selection across two
+  text sections and types over it or presses Backspace. The live app repeats
+  both, plus Delete and a backward selection, in Chromium and Firefox.
+- `FR-EDITOR-025` — `virtualSections.test.ts` asserts the covered section is
+  reported and left in the transaction; `PageSections.crossSection.browser.test.ts`
+  presses Delete across a covered heading and asserts the app is asked to
+  remove it with its current value. `App.svelte` removes it through
+  `removeCoveredSections` and `removeSection`.
+- `FR-EDITOR-027` — `virtualSections.test.ts` asserts a range over a checklist
+  widget is declined and the transaction is unchanged; the live app types and
+  presses Backspace over a text–view–text selection with no change.
+- `FR-EDITOR-028` — `virtualSections.test.ts` inverts the steps back to the
+  original document; `PageSections.crossSection.browser.test.ts` presses
+  `Ctrl+Z` and asserts both sections regain their text and the app's restore
+  callback runs for the covered heading.
 
 ## Open questions
 
-None.
+- Should a spanning selection that covers an opaque widget section delete the
+  widget, skip it, or stay unchanged? It stays unchanged (`FR-EDITOR-027`)
+  until that is decided.

@@ -145,6 +145,13 @@
     commitChecklistDraft: (html: string) => Promise<void>
     commitNewSection: () => Promise<void>
     removeEmptyTextSection: (id: string) => void
+    /**
+     * Remove text and heading sections a cross-section deletion wholly
+     * covered. Returns a callback that restores them with the given values.
+     */
+    removeCoveredSections: (
+      sections: SerializedFlowSection[],
+    ) => (() => void) | undefined
     dragOverChecklistSlot: (
       event: DragEvent,
       sectionId: string,
@@ -285,6 +292,7 @@
     commitChecklistDraft,
     commitNewSection,
     removeEmptyTextSection,
+    removeCoveredSections,
     dragOverChecklistSlot,
     dragOverTableColumn,
     dragOverTableRow,
@@ -1379,6 +1387,7 @@
           onFlowBlur={handleFlowBlur}
           onDiscardEmptySection={(id) => saveSection(id, '')}
           onBackspaceEmptySection={handleBackspaceEmptySection}
+          onRemoveCoveredSections={removeCoveredSections}
           onreferenceschange={handleFlowReferences}
           onEnterAtEnd={handleFlowEnter}
           sectionCommands={editorSectionCommands}

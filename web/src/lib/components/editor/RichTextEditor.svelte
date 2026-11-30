@@ -94,6 +94,7 @@
     type SerializedFlowSection,
     sectionAt,
     sectionIdAt,
+    replaceAcrossSections,
     sectionRange,
     serializeFlowSections,
   } from '@/lib/editor/virtualSections'
@@ -1371,6 +1372,13 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
      * section was above another one and the app removed it.
      */
     onBackspaceEmptySection?: (sectionId: string) => boolean
+    /**
+     * A deletion or type-over spanned sections and wholly covered these. The
+     * app removes them and returns a callback that puts them back.
+     */
+    onRemoveCoveredSections?: (
+      sections: SerializedFlowSection[],
+    ) => (() => void) | undefined
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
     onfocus?: () => void
@@ -1416,6 +1424,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onFlowSectionsChange,
     onDiscardEmptySection,
     onBackspaceEmptySection,
+    onRemoveCoveredSections,
     onFlowBlur,
     onchange,
     onfocus,
@@ -1526,6 +1535,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     text: string
     cancel: () => void
   } | null = null
+  // A cross-section deletion also removed whole sections through the app.
+  // Those are not in the editor's history, so the next Ctrl+Z restores them
+  // along with the text. Cleared by the next edit.
+  let coveredSectionsUndo: (() => void) | null = null
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
@@ -2163,6 +2176,43 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       transaction.delete(range.from, range.to)
     }
     editor.view.dispatch(transaction)
+    return true
+  }
+
+  /**
+   * Delete or type over a selection that starts in one text or heading section
+   * and ends in a later one. ProseMirror's own replace would merge the two
+   * sections and the section guard rejects that, leaving the keystroke a
+   * silent no-op.
+   */
+  function replaceSelectionAcrossSections(
+    view: EditorView,
+    from: number,
+    to: number,
+    text: string,
+  ): boolean {
+    if (!flowMode || readOnly || !view.editable) return false
+    const before = view.state.doc
+    const transaction = view.state.tr
+    const result = replaceAcrossSections(transaction, from, to, text)
+    if (!result) return false
+    const coveredIds = new Set(result.covered)
+    // Without the app there is no way to remove the sections in between.
+    if (coveredIds.size > 0 && !onRemoveCoveredSections) return false
+    const covered = serializeFlowSections(before).filter((section) =>
+      coveredIds.has(section.id),
+    )
+    commandUndo = null
+    coveredSectionsUndo = null
+    view.dispatch(transaction.scrollIntoView())
+    if (covered.length > 0) {
+      const restore = onRemoveCoveredSections?.(covered)
+      if (restore) {
+        // External flow updates wait while the editor keeps focus.
+        pruneFlowSections(coveredIds)
+        coveredSectionsUndo = restore
+      }
+    }
     return true
   }
 
@@ -3547,6 +3597,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           }
           return false
         },
+        handleTextInput: (view, from, to, text) =>
+          replaceSelectionAcrossSections(view, from, to, text),
         handleKeyDown: (view, event) => {
           // A nested editor (checklist label, table cell) inside an opaque page
           // section owns its keys. This outer view must not also interpret the
@@ -3574,6 +3626,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               commandUndo = null
             }
           }
+          if (coveredSectionsUndo) {
+            if (undoShortcut) {
+              const restore = coveredSectionsUndo
+              coveredSectionsUndo = null
+              event.preventDefault()
+              editor?.commands.undo()
+              restore()
+              return true
+            }
+            if (
+              !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(
+                event.key,
+              )
+            ) {
+              coveredSectionsUndo = null
+            }
+          }
           if (undoShortcut && view.editable && !canUndo()) {
             // An exhausted ProseMirror history must not fall back to native
             // undo of the temporarily editable selection-bridge DOM.
@@ -3589,6 +3658,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               event.key === 'Backspace' ||
               event.key === 'Delete' ||
               event.key === 'Enter')
+          ) {
+            event.preventDefault()
+            return true
+          }
+          if (
+            (event.key === 'Backspace' || event.key === 'Delete') &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            view.state.selection instanceof TextSelection &&
+            replaceSelectionAcrossSections(
+              view,
+              view.state.selection.from,
+              view.state.selection.to,
+              '',
+            )
           ) {
             event.preventDefault()
             return true

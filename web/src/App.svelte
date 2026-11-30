@@ -103,6 +103,7 @@
     removeChecklistEntries,
   } from './lib/editor/checklistClipboard'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
+  import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
@@ -9182,6 +9183,47 @@
     void removeSection(section)
   }
 
+  /**
+   * Remove the text and heading sections that a cross-section deletion wholly
+   * covered. The editor holds their current content, which `page_blocks` may
+   * not have yet, so the returned callback restores them from those values.
+   */
+  function removeCoveredSections(
+    covered: SerializedFlowSection[],
+  ): (() => void) | undefined {
+    if (!requirePageWrite()) return undefined
+    const removed = covered.flatMap((entry) => {
+      const section = findPageSection(entry.id)
+      if (!section) return []
+      if (section.type !== 'text' && section.type !== 'heading') return []
+      const restored: PageSectionEntry =
+        section.type === 'heading'
+          ? {
+              ...section,
+              value: entry.value,
+              level: (entry.level ?? section.level ?? 2) as HeadingLevel,
+            }
+          : { ...section, value: entry.value }
+      return [{ index: pageSectionIndex(entry.id), section, restored }]
+    })
+    if (removed.length === 0) return undefined
+    const removal = (async () => {
+      for (const { section } of removed) await removeSection(section)
+    })()
+    return () => {
+      void removal.then(async () => {
+        for (const { index, restored } of removed) {
+          if (findPageSection(restored.id)) continue
+          await insertPageSection(
+            Math.min(index, pageSections.length),
+            restored,
+          )
+        }
+        flowRevision += 1
+      })
+    }
+  }
+
   function saveSection(id: string, html: string): void {
     const timer = sectionSaveTimers.get(id)
     if (timer) {
@@ -14862,6 +14904,7 @@
               {commitChecklistDraft}
               {commitNewSection}
               {removeEmptyTextSection}
+              {removeCoveredSections}
               {dragOverChecklistSlot}
               {dragOverTableColumn}
               {dragOverTableRow}
