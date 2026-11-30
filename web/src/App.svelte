@@ -8,7 +8,6 @@
   import { onMount, tick, untrack } from 'svelte'
   import { ApiError, api } from './lib/api/client'
   import { graphqlMe, graphqlShareUsers, graphqlUsers } from './lib/api/graphql'
-  import { CHUNK_SIZE } from './lib/api/chunks'
   import {
     cacheJson,
     clampOfflineDocumentLimit,
@@ -91,7 +90,6 @@
   import ViewTableCell from './lib/components/table/ViewTableCell.svelte'
   import ViewSourceEditorPanel from './lib/components/table/ViewSourceEditorPanel.svelte'
   import SettingsPage from './lib/components/auth/SettingsPage.svelte'
-  import DevToolsDrawer from './lib/components/common/DevToolsDrawer.svelte'
   import AppContextMenu from './lib/components/common/AppContextMenu.svelte'
   import { contextMenuTitle, type ContextTarget } from './lib/navigation/contextTarget'
   import type { ConfirmOptions } from './lib/utils/confirm'
@@ -399,12 +397,9 @@
     DocumentSocket,
     markTransportOffline,
     markTransportOnline,
-    parseSections,
     reconnectAccess,
     subscribeConnectionStatus,
     type DocumentEventMessage,
-    type SectionEventMessage,
-    type LogEntry,
     type SocketStatus,
     type SubscriptionMode,
   } from './lib/api/socket'
@@ -423,13 +418,9 @@
     type ActivityPerson,
     type DocumentActivity,
     type DocumentSummary,
-    type ModeKind,
     type SectionType,
-    type HistoryEvent,
     type ReferenceAnnotation,
-    type SimpleSectionType,
     type Snapshot,
-    type WatchedSection,
     type WhoAmI,
     type UserSummary,
     type UserDirectoryEntry,
@@ -479,9 +470,6 @@
     tree: 'string',
     scratch: 'string',
   }
-  const DEV_TOOLS_ENABLED =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).has('devtools')
   const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
     checklist: 'array',
     scratch: 'string',
@@ -619,19 +607,16 @@
   )
   const metadataSockets = new Map<DocumentId, DocumentSocket>()
   let creatingPage = $state(false)
-  let devToolsOpen = $state(false)
 
   let indexId = $state<DocumentId | null>(
     tryDocumentId(readJson<string | null>('indexId', null)),
   )
   let indexTitle = $state('planrs')
-  let indexStatus = $state<SocketStatus | 'idle'>('idle')
   let indexError = $state('')
   let indexReady = $state(false)
   let indexTree = $state<IndexTree>(
     readJson<IndexTree>('indexTree', { nodes: [] }),
   )
-  let indexTreeDraft = createDraft('')
   let indexDocument = $state.raw<WasmCrdtDocument | null>(null)
   let indexSocket: DocumentSocket | null = null
   let indexSnapshot: Snapshot | null = null
@@ -743,7 +728,6 @@
   let dropPosition = $state<'inside' | 'before' | 'after'>('inside')
   let treeResolving = $state(false)
   let treeError = $state('')
-  let orphanStatus = $state('')
   let orphanRunning = $state(false)
   let resolvedPageIds = $state<DocumentId[]>([])
   let treeResolveToken = 0
@@ -845,12 +829,6 @@
     if (pendingSyncCount === 0) return 'Everything is synced.'
     return `${pendingSyncCount} change${pendingSyncCount === 1 ? '' : 's'} queued to sync.`
   })
-  let mode = $state<ModeKind>('document')
-  let sectionNames = $state('')
-  let watchedSections = $state<Record<string, WatchedSection>>({})
-  let deltaCount = $state(0)
-  let documentEventCount = $state(0)
-  let sectionEventCount = $state(0)
 
   let crdt: WasmCrdtDocument | null = null
   let socket: DocumentSocket | null = null
@@ -865,8 +843,6 @@
   let editorNotice = $state('')
   let noticeTone = $state<'success' | 'warning' | 'error'>('success')
   let noticeTimer: ReturnType<typeof setTimeout> | null = null
-  let rawSnapshot = $state('')
-  let showRawSnapshot = $state(false)
 
   let titleDraft = createDraft('')
   let titleEditing = $state(false)
@@ -1030,44 +1006,12 @@
   let newPropertyType = $state<PropertyType>('string')
   let titleSaveTimer: ReturnType<typeof setTimeout> | null = null
 
-  let shapeName = $state('page')
-  let shapeSections = $state<{ name: string; type: SimpleSectionType }[]>([
-    { name: 'title', type: 'string' },
-  ])
-  let selectedSection = $state('')
-  let valueDraft = createDraft('')
-  let rawJson = $state(false)
-  let refTarget = $state('')
-  let refSection = $state('')
-
   let references = $state<ReferenceState[]>([])
   let resolvers = new Map<string, DocumentSocket>()
   let referenceEpoch = 0
 
-  let history = $state<HistoryEvent[]>([])
-  let historyCursor = $state<string | null>(null)
-  let historyLoading = $state(false)
-  let historyError = $state('')
-  let historyRequest = 0
-  let historyTimer: ReturnType<typeof setTimeout> | null = null
   let pageMetaRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
-  let stressCount = $state(20)
-  let stressSection = $state('')
-  let stressStatus = $state('')
-  let stressRunning = $state(false)
-  let largeStatus = $state('')
-  let largeRunning = $state(false)
-
-  let logEntries = $state<LogEntry[]>([])
-
-  let stringSections = $derived(
-    snapshot.shape
-      ? Object.entries(snapshot.shape.sections)
-          .filter(([, type]) => type === 'string')
-          .map(([name]) => name)
-      : [],
-  )
   let sortedDocuments = $derived(
     documents.toSorted(
       (left, right) =>
@@ -2122,10 +2066,6 @@
       invitationCode !== null ||
       (!session && !publicMode),
   )
-
-  function log(entry: LogEntry): void {
-    logEntries = [entry, ...logEntries].slice(0, 200)
-  }
 
   function showNotice(
     message: string,
@@ -4448,7 +4388,6 @@
     // created or edited before the invariant existed, or that lost their last
     // section through a concurrent edit.
     if (!initialLoaded || !isTemplatePage || !pageCanWrite) return
-    if (mode === 'sections') return
     if (pageSections.length > 0) return
     if (!crdt || !socket) return
     if (ensuringMinimumPageSection) return
@@ -4520,14 +4459,6 @@
     }, 300)
   })
 
-  function subscriptionMode(kind: ModeKind): SubscriptionMode {
-    if (kind === 'stream') return { kind: 'stream' }
-    if (kind === 'sections') {
-      return { kind: 'sections', sections: parseSections(sectionNames) }
-    }
-    return { kind: 'document' }
-  }
-
   function makeHandlers(token: number) {
     return {
       canWrite: () => token === connectToken && pageCanWrite,
@@ -4545,10 +4476,6 @@
           if (wasOffline) schedulePageMetaRefresh()
         }
       },
-      onLog(entry: LogEntry) {
-        if (token !== connectToken) return
-        log(entry)
-      },
       onUpdate(update: Uint8Array, event: DocumentEventMessage | null) {
         if (token !== connectToken) return
         // FR-COLLAB-015: an update can land between the first state and the
@@ -4561,15 +4488,12 @@
         try {
           if (collabDoc) Y.applyUpdate(collabDoc, update, 'remote')
           crdt.applyUpdate(update)
-          deltaCount += 1
           if (event) {
-            documentEventCount += 1
             if (event.resync) {
               schedulePageMetaRefresh()
             } else {
               applySubscriptionActivity(event)
             }
-            scheduleHistoryRefresh()
           } else {
             schedulePageMetaRefresh()
           }
@@ -4579,20 +4503,6 @@
         } catch (error) {
           editorError = errorText(error)
         }
-      },
-      onSectionEvent(event: SectionEventMessage) {
-        if (token !== connectToken) return
-        sectionEventCount += 1
-        watchedSections = {
-          ...watchedSections,
-          [event.section]: {
-            id: event.id,
-            present: event.present,
-            value: event.value,
-          },
-        }
-        scheduleHistoryRefresh()
-        touchSelectedDocument()
       },
       onSubscribed() {
         if (token !== connectToken) return
@@ -4607,14 +4517,8 @@
         if (token !== connectToken || !collabAwareness) return
         try {
           applyAwarenessUpdate(collabAwareness, update, 'remote')
-        } catch (error) {
-          log({
-            at: Date.now(),
-            direction: 'error',
-            text: `awareness: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          })
+        } catch {
+          // A malformed awareness update only affects presence; ignore it.
         }
       },
       onAwarenessRequest() {
@@ -4856,14 +4760,10 @@
     pageSocket.requestAwareness()
   }
 
-  async function connectDocument(id: DocumentId, kind: ModeKind = mode): Promise<void> {
+  async function connectDocument(id: DocumentId): Promise<void> {
     destroyCollaboration()
     const previousId = selectedId
     const token = ++connectToken
-    if (historyTimer) {
-      clearTimeout(historyTimer)
-      historyTimer = null
-    }
     if (pageMetaRefreshTimer) {
       clearTimeout(pageMetaRefreshTimer)
       pageMetaRefreshTimer = null
@@ -4910,15 +4810,9 @@
     crdt = null
     initialLoaded = false
     snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
-    watchedSections = {}
-    deltaCount = 0
-    documentEventCount = 0
-    sectionEventCount = 0
     editorError = ''
     editorNotice = ''
     noticeTone = 'success'
-    rawSnapshot = ''
-    showRawSnapshot = false
     titleDraft.value = ''
     titleEditing = false
     if (selectedId !== id) {
@@ -4929,7 +4823,6 @@
       endChecklistDrag()
     }
     selectedId = id
-    mode = kind
     connectionStatus = 'connecting'
     connectionDetail = ''
     pageActivity = null
@@ -4938,7 +4831,7 @@
 
     const handlers = makeHandlers(token)
     earlyUpdates = []
-    const nextSocket = new DocumentSocket(id, subscriptionMode(kind), handlers)
+    const nextSocket = new DocumentSocket(id, { kind: 'document' }, handlers)
     socket = nextSocket
     nextSocket.connect()
 
@@ -4972,7 +4865,6 @@
       }
       refreshSnapshot()
       recordOfflineAccess(id)
-      if (devToolsOpen) void loadHistory(null, false)
     } catch (error) {
       if (token !== connectToken) return
       editorError = errorText(error)
@@ -5027,112 +4919,8 @@
       }
     }
 
-    if (!snapshot.shape) {
-      selectedSection = ''
-      valueDraft.value = ''
-      rawJson = false
-      return
-    }
-
-    const names = Object.keys(snapshot.shape.sections)
-    const nextSection = names.includes(selectedSection)
-      ? selectedSection
-      : (names[0] ?? '')
-    if (nextSection !== selectedSection) {
-      selectedSection = nextSection
-      resetDraft()
-    }
-
-    const preferredStress =
-      ['scratch', 'title'].find((section) => stringSections.includes(section)) ??
-      stringSections[0] ??
-      ''
-    if (!stringSections.includes(stressSection)) {
-      stressSection = preferredStress
-    }
-    if (sectionNames.trim() === '') {
-      const preferred = ['title', 'scratch'].filter((section) =>
-        names.includes(section),
-      )
-      sectionNames = (preferred.length > 0 ? preferred : names.slice(0, 3)).join(
-        ', ',
-      )
-    }
+    if (!snapshot.shape) return
     syncReferences()
-  }
-
-  function resetDraft(): void {
-    rawJson = false
-    refTarget = ''
-    refSection = ''
-    if (!snapshot.shape || !selectedSection) {
-      valueDraft.value = ''
-      return
-    }
-    const type = snapshot.shape.sections[selectedSection]
-    const value = snapshot.sections[selectedSection]
-    if (value === undefined) {
-      valueDraft.value =
-        type === 'number'
-          ? '0'
-          : type === 'boolean'
-            ? 'true'
-            : type === 'array'
-              ? '[]'
-              : ''
-      return
-    }
-    if (type === 'reference' && isReferenceAnnotation(value)) {
-      refTarget = value.$ref
-      refSection = value.section ?? ''
-      valueDraft.value = JSON.stringify(value)
-      rawJson = value.sections !== undefined
-      return
-    }
-    if (typeof value === 'string') {
-      valueDraft.value = value
-      return
-    }
-    valueDraft.value = JSON.stringify(value, null, 2)
-    rawJson = true
-  }
-
-  function selectSection(name: string): void {
-    selectedSection = name
-    resetDraft()
-  }
-
-  function buildValueJson(type: SectionType): string {
-    if (rawJson) return valueDraft.value
-    switch (type) {
-      case 'string':
-      case 'date':
-      case 'datetime_tz':
-        return JSON.stringify(valueDraft.value)
-      case 'number': {
-        const text = valueDraft.value.trim()
-        const number = Number(text)
-        if (text === '' || !Number.isFinite(number)) {
-          throw new Error('Enter a finite number')
-        }
-        return JSON.stringify(number)
-      }
-      case 'boolean':
-        return valueDraft.value === 'true' ? 'true' : 'false'
-      case 'array':
-        return JSON.stringify(JSON.parse(valueDraft.value))
-      case 'reference': {
-        const target = tryDocumentId(refTarget.trim())
-        if (!target) {
-          throw new Error('Reference target document ID is required')
-        }
-        const annotation: ReferenceAnnotation = { $ref: target }
-        if (refSection.trim() !== '') annotation.section = refSection.trim()
-        return JSON.stringify(annotation)
-      }
-      default:
-        return JSON.stringify(JSON.parse(valueDraft.value))
-    }
   }
 
   function applySectionValues(entries: Array<[string, unknown]>): void {
@@ -10637,7 +10425,6 @@
         contextMenu ||
         confirmDialog ||
         settingsOpen ||
-        devToolsOpen ||
         trashOpen ||
         editingProperty ||
         viewSourceEditor ||
@@ -10868,112 +10655,6 @@
       `[data-page-block-handle="${key}"]`,
     )
     handle?.focus()
-  }
-
-  function setSection(): void {
-    if (!crdt || !snapshot.shape || !selectedSection) return
-    if (!requireLocalWrite()) return
-    if (!socket || connectionStatus !== 'open') {
-      editorError = 'Connect to a document before editing'
-      return
-    }
-    editorError = ''
-    const type = snapshot.shape.sections[selectedSection]
-    let valueJson: string
-    try {
-      valueJson = buildValueJson(type)
-    } catch (error) {
-      editorError = errorText(error)
-      return
-    }
-    try {
-      const update = crdt.setSection(selectedSection, valueJson)
-      if (update.length > 0) socket.sendUpdate(update)
-      refreshSnapshot()
-      touchSelectedDocument()
-      showNotice(`setSection(${selectedSection}) made a ${update.length} byte update.`)
-    } catch (error) {
-      editorError = errorText(error)
-    }
-  }
-
-  function defineShape(): void {
-    if (!crdt) return
-    if (!requireLocalWrite()) return
-    if (!socket || connectionStatus !== 'open') {
-      editorError = 'Connect to a document before defining a shape'
-      return
-    }
-    editorError = ''
-    const name = shapeName.trim()
-    if (name === '') {
-      editorError = 'Shape name must not be empty'
-      return
-    }
-    const sections: Record<string, SectionType> = {}
-    for (const row of shapeSections) {
-      const section = row.name.trim()
-      if (section === '') {
-        editorError = 'Every section needs a name'
-        return
-      }
-      if (section in sections) {
-        editorError = `Duplicate section: ${section}`
-        return
-      }
-      sections[section] = row.type
-    }
-    try {
-      const update = crdt.defineShape(name, JSON.stringify(sections))
-      if (update.length > 0) socket.sendUpdate(update)
-      refreshSnapshot()
-      touchSelectedDocument()
-      showNotice(`defineShape(${name}) made a ${update.length} byte update.`)
-    } catch (error) {
-      editorError = errorText(error)
-    }
-  }
-
-  function readSectionWasm(): void {
-    if (!crdt || !selectedSection) return
-    try {
-      showNotice(`WASM getSection(${selectedSection}) = ${crdt.getSection(selectedSection)}`)
-    } catch (error) {
-      editorError = errorText(error)
-    }
-  }
-
-  async function readSectionServer(): Promise<void> {
-    if (!socket || !selectedSection) return
-    try {
-      const reply = await socket.requestSection(selectedSection)
-      showNotice(
-        `Server get_section(${selectedSection}) = ${
-          reply.present ? JSON.stringify(reply.value) : 'absent'
-        }`,
-      )
-    } catch (error) {
-      editorError = errorText(error)
-    }
-  }
-
-  function takeSnapshot(): void {
-    if (!crdt) return
-    try {
-      rawSnapshot = JSON.stringify(JSON.parse(crdt.snapshot()), null, 2)
-      showRawSnapshot = true
-    } catch (error) {
-      editorError = errorText(error)
-    }
-  }
-
-  function changeMode(kind: ModeKind): void {
-    if (!selectedId) return
-    if (kind === 'sections' && parseSections(sectionNames).length === 0) {
-      editorError = 'Enter at least one section name for a section subscription'
-      return
-    }
-    void connectDocument(selectedId, kind)
   }
 
   function stopReferenceResolvers(bumpEpoch = false): void {
@@ -11398,13 +11079,11 @@
     indexSnapshot = null
     indexReady = false
     indexError = ''
-    indexStatus = 'connecting'
     indexId = id
 
     const metadataSocket = new DocumentSocket(id, { kind: 'stream' }, {
       canWrite: () => isAdmin,
       onStatus(status, detail) {
-        indexStatus = status
         if (status === 'error' && detail) indexError = detail
         if (status === 'open') {
           networkOnline = true
@@ -11441,7 +11120,6 @@
       if (cachedTree && cachedTree.nodes.length > 0) {
         indexTitle = readJson<string>('indexTitle', 'planrs')
         indexTree = cachedTree
-        indexTreeDraft.value = JSON.stringify(cachedTree, null, 2)
         indexReady = true
         treeError = ''
         indexError = ''
@@ -11472,7 +11150,6 @@
     if (raw.trim() === '') {
       indexReady = false
       indexTree = { nodes: [] }
-      indexTreeDraft.value = ''
       lastIndexStructure = ''
       treeError = 'The page index has no tree.'
       return false
@@ -11483,7 +11160,6 @@
       const changed = structure !== lastIndexStructure
       lastIndexStructure = structure
       indexTree = tree
-      indexTreeDraft.value = JSON.stringify(tree, null, 2)
       treeError = ''
       indexReady = true
       if (!changed && pageTree.length > 0) {
@@ -11528,7 +11204,6 @@
     pageCanWrite = true
     snapshot = { shape: null, sections: {}, properties: {}, blocks: null }
     titleDraft.value = ''
-    watchedSections = {}
     sectionDrafts.value = {}
     headingDrafts.value = {}
     propertyDrafts.value = {}
@@ -11570,19 +11245,14 @@
           !resolved.has(page.id) &&
           typeof page.properties.parent !== 'string',
       )
-      if (orphans.length === 0) {
-        orphanStatus = 'No orphaned pages.'
-        return
-      }
+      if (orphans.length === 0) return
       const deleted: DocumentId[] = []
       for (const page of orphans) {
         try {
           await workspace.deleteDocument(page.id)
           deleted.push(page.id)
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 404)) {
-            orphanStatus = `Could not move ${page.id} to trash: ${errorText(error)}`
-          }
+        } catch {
+          // The page stays an orphan; the next cleanup tries it again.
         }
       }
       if (deleted.length === 0) return
@@ -11595,10 +11265,11 @@
       if (selectedId && deletedSet.has(selectedId)) {
         closeSelectedPage()
       }
-      orphanStatus = `Moved ${deleted.length} orphaned page${
-        deleted.length === 1 ? '' : 's'
-      } to trash.`
-      showNotice(orphanStatus)
+      showNotice(
+        `Moved ${deleted.length} orphaned page${
+          deleted.length === 1 ? '' : 's'
+        } to trash.`,
+      )
       void loadTrash()
     } catch (error) {
       treeError = errorText(error)
@@ -11677,17 +11348,6 @@
     } catch (error) {
       treeError = errorText(error)
       return false
-    }
-  }
-
-  function saveIndexTree(): void {
-    try {
-      const tree = parseIndexTree(indexTreeDraft.value)
-      void saveTree(tree).then((ok) => {
-        if (ok) showNotice('Page index saved.')
-      })
-    } catch (error) {
-      treeError = errorText(error)
     }
   }
 
@@ -12406,21 +12066,11 @@
     }
   }
 
-  function openDevTools(): void {
-    mobileSidebarOpen = false
-    trashOpen = false
-    settingsOpen = false
-    devToolsOpen = true
-    // History is only fetched while its view is open.
-    if (selectedId) void loadHistory(null, false)
-  }
-
   async function toggleTrash(): Promise<void> {
     if (trashOpen) {
       trashOpen = false
       return
     }
-    devToolsOpen = false
     settingsOpen = false
     trashOpen = true
     await loadTrash()
@@ -12448,7 +12098,6 @@
     if (!session) return
     mobileSidebarOpen = false
     trashOpen = false
-    devToolsOpen = false
     settingsOpen = true
     setSettingsTab(tab)
   }
@@ -13209,7 +12858,7 @@
       await resolvePageTree(true)
       await loadTrash()
       if (selectedId === id) {
-        await connectDocument(id, mode)
+        await connectDocument(id)
       }
       showNotice('Page restored. It reappears only if it matches a folder filter.')
     } catch (error) {
@@ -13828,18 +13477,7 @@
       const id = selectedId
       if (!id) return
       void loadPageActivity(id)
-      if (devToolsOpen) void loadHistory(null, false)
     }, 150)
-  }
-
-  function scheduleHistoryRefresh(): void {
-    if (!selectedId || !devToolsOpen) return
-    if (historyTimer) clearTimeout(historyTimer)
-    historyTimer = setTimeout(() => {
-      historyTimer = null
-      if (!selectedId || !devToolsOpen) return
-      void loadHistory(null, false)
-    }, 250)
   }
 
   async function loadPageActivity(id: DocumentId): Promise<void> {
@@ -13849,39 +13487,6 @@
     } catch (error) {
       if (selectedId === id) pageActivity = null
       handleUnauthorized(error)
-    }
-  }
-
-  async function loadHistory(cursor: string | null, append: boolean): Promise<void> {
-    if (!selectedId) return
-    if (!networkOnline) {
-      history = []
-      historyCursor = null
-      historyError = ''
-      historyLoading = false
-      return
-    }
-    const id = selectedId
-    const request = ++historyRequest
-    historyLoading = true
-    historyError = ''
-    try {
-      const page = await workspace.documentEvents(id, cursor, 10)
-      if (request !== historyRequest || selectedId !== id) return
-      history = append ? [...history, ...page.items] : page.items
-      historyCursor = page.next_cursor
-    } catch (error) {
-      if (request !== historyRequest || selectedId !== id) return
-      if (handleUnauthorized(error)) return
-      if (isNetworkError(error)) {
-        history = []
-        historyCursor = null
-        historyError = ''
-        return
-      }
-      historyError = errorText(error)
-    } finally {
-      if (request === historyRequest) historyLoading = false
     }
   }
 
@@ -14107,7 +13712,6 @@
         },
       ],
     }
-    indexTreeDraft.value = ''
     await resolvePageTree(true)
   }
 
@@ -14492,102 +14096,6 @@
     }
   }
 
-  async function runManyUpdates(): Promise<void> {
-    if (!selectedId || !stressSection) {
-      stressStatus = 'Select a page with a string section first'
-      return
-    }
-    if (!requireLocalWrite()) return
-    stressRunning = true
-    stressStatus = 'Resyncing the latest state before writing…'
-    const section = stressSection
-    const count = Math.max(1, Math.min(200, Math.floor(Number(stressCount) || 0)))
-    let expected = ''
-    try {
-      await connectDocument(selectedId, 'document')
-      const activeDocument = crdt
-      const activeSocket = socket
-      if (!activeDocument || !activeSocket || connectionStatus !== 'open') {
-        throw new Error('the reconnect did not finish loading the latest state')
-      }
-      for (let index = 0; index < count; index += 1) {
-        expected = `stress-${Date.now()}-${index}`
-        const update = activeDocument.setSection(section, JSON.stringify(expected))
-        if (update.length > 0) activeSocket.sendUpdate(update)
-      }
-      refreshSnapshot()
-      const reply = await activeSocket.requestSection(section)
-      if (!reply.present || reply.value !== expected) {
-        throw new Error(
-          `server has ${JSON.stringify(reply.value)}, expected ${JSON.stringify(expected)}`,
-        )
-      }
-      stressStatus = `Server confirmed ${expected} after ${count} updates. Reconnecting…`
-      activeSocket.close()
-      connectToken += 1
-      await new Promise((resolve) => setTimeout(resolve, 150))
-      await connectDocument(selectedId, 'document')
-      const restored = snapshot.sections[section]
-      if (restored !== expected) {
-        throw new Error(
-          `reconnected state has ${JSON.stringify(restored)}, expected ${JSON.stringify(expected)}`,
-        )
-      }
-      stressStatus = `PASS: reconnect restored ${expected} after ${count} updates.`
-    } catch (error) {
-      stressStatus = `FAIL: ${errorText(error)}`
-      editorError = errorText(error)
-    } finally {
-      stressRunning = false
-    }
-  }
-
-  async function runLargeUpdate(): Promise<void> {
-    if (!selectedId || !stressSection) {
-      largeStatus = 'Select a page with a string section first'
-      return
-    }
-    if (!requireLocalWrite()) return
-    largeRunning = true
-    largeStatus = 'Resyncing the latest state before writing…'
-    const section = stressSection
-    const value = 'L'.repeat(320 * 1024)
-    try {
-      await connectDocument(selectedId, 'document')
-      const activeDocument = crdt
-      const activeSocket = socket
-      if (!activeDocument || !activeSocket || connectionStatus !== 'open') {
-        throw new Error('the reconnect did not finish loading the latest state')
-      }
-      const update = activeDocument.setSection(section, JSON.stringify(value))
-      if (update.length === 0) throw new Error('the local update was empty')
-      largeStatus = `Local update is ${update.length.toLocaleString()} bytes; ${
-        update.length > CHUNK_SIZE ? 'sending YRSCHNK1 chunks' : 'sending one frame'
-      }…`
-      activeSocket.sendUpdate(update)
-      refreshSnapshot()
-      const reply = await activeSocket.requestSection(section, 60_000)
-      if (typeof reply.value !== 'string' || reply.value.length !== value.length) {
-        throw new Error('server did not return the full large section value')
-      }
-      largeStatus = `Server received ${reply.value.length.toLocaleString()} bytes. Reconnecting to verify the chunked initial state…`
-      activeSocket.close()
-      connectToken += 1
-      await new Promise((resolve) => setTimeout(resolve, 150))
-      await connectDocument(selectedId, 'document')
-      const restored = snapshot.sections[section]
-      if (typeof restored !== 'string' || restored.length !== value.length) {
-        throw new Error('reconnected state did not contain the full large section value')
-      }
-      largeStatus = `PASS: ${update.length.toLocaleString()} byte update reassembled; reconnect restored ${restored.length.toLocaleString()} bytes.`
-    } catch (error) {
-      largeStatus = `FAIL: ${errorText(error)}`
-      editorError = errorText(error)
-    } finally {
-      largeRunning = false
-    }
-  }
-
   function handleBrowserOnline(): void {
     networkOnline = true
     void (async () => {
@@ -14811,7 +14319,6 @@
       document.removeEventListener('drop', internalDragListener, true)
       unsubscribeAccess()
       unsubscribeConnection()
-      if (historyTimer) clearTimeout(historyTimer)
       if (pageMetaRefreshTimer) clearTimeout(pageMetaRefreshTimer)
       if (noticeTimer) clearTimeout(noticeTimer)
       if (titleSaveTimer) clearTimeout(titleSaveTimer)
@@ -15526,7 +15033,6 @@
         exitArrangeMode()
         return
       }
-      devToolsOpen = false
       trashOpen = false
       contextMenu = null
       if (selectedPageIds.length > 0 || selectedFolderIds.length > 0) {
@@ -15662,7 +15168,6 @@
       {bulkBusy}
       folder={selectedFolder ?? null}
       {isAdmin}
-      devToolsEnabled={DEV_TOOLS_ENABLED}
       onmobiletoggle={() => (mobileSidebarOpen = !mobileSidebarOpen)}
       onnavigatebreadcrumb={navigateBreadcrumb}
       onopenbreadcrumbpage={openBreadcrumbPage}
@@ -15677,7 +15182,6 @@
       onsharefolder={shareFolder}
       oncopyfolderlink={copyFolderLink}
       ondeletefolder={confirmDeleteFolder}
-      onopendevtools={openDevTools}
     />
 
     <Banners bind:bootError bind:editorError {editorNotice} {noticeTone} />
@@ -15798,13 +15302,11 @@
           : false}
         {indexError}
         {treeError}
-        devToolsEnabled={DEV_TOOLS_ENABLED}
         {pageTitle}
         onnewpage={() => void newPage()}
         onopenfolder={openFolder}
         onopenpage={(id) => void openDocumentReference(id)}
         onkeydown={handleFolderDocumentKeydown}
-        onopendevtools={openDevTools}
       />
     {:else}
       {#key selectedId}
@@ -16027,11 +15529,6 @@
                   </div>
                 {/each}
               </div>
-              {#if DEV_TOOLS_ENABLED}
-                <button class="secondary" onclick={openDevTools}>
-                  Open Dev tools
-                </button>
-              {/if}
             </section>
           {/if}
         {/if}
@@ -16147,80 +15644,5 @@
     onReloadUsers={() => void loadShareUsers()}
     onClose={closeShare}
     onSave={() => void saveShareChanges()}
-  />
-{/if}
-
-{#if devToolsOpen}
-  <DevToolsDrawer
-    {snapshot}
-    {initialLoaded}
-    {selectedId}
-    {editorError}
-    {session}
-    {indexId}
-    {indexStatus}
-    {indexError}
-    {indexReady}
-    {indexDocument}
-    {indexTreeDraft}
-    {treeError}
-    {treeResolving}
-    {resolvedPageIds}
-    {orphanStatus}
-    {orphanRunning}
-    {creatingPage}
-    {selectedFolder}
-    {canCreateFolderKey}
-    onclose={() => (devToolsOpen = false)}
-    onRefreshWorkspace={() => void refreshWorkspace()}
-    onNewPage={() => void newPage()}
-    onCleanupOrphans={() =>
-      void cleanupOrphanedPages(new Set(resolvedPageIds))}
-    onSaveIndexTree={saveIndexTree}
-    onResolveTree={() => void resolvePageTree(true)}
-    bind:shapeName
-    bind:shapeSections
-    {valueDraft}
-    bind:selectedSection
-    bind:rawJson
-    bind:refTarget
-    bind:refSection
-    {showRawSnapshot}
-    {rawSnapshot}
-    onDefineShape={defineShape}
-    onSelectSection={selectSection}
-    onResetDraft={resetDraft}
-    onSetSection={setSection}
-    onReadSectionWasm={readSectionWasm}
-    onReadSectionServer={() => void readSectionServer()}
-    onTakeSnapshot={takeSnapshot}
-    {mode}
-    bind:sectionNames
-    {deltaCount}
-    {documentEventCount}
-    {sectionEventCount}
-    {watchedSections}
-    onChangeMode={changeMode}
-    onReconnect={() => {
-      if (selectedId) void connectDocument(selectedId, mode)
-    }}
-    {references}
-    onSelectPage={(id) => void selectPage(id)}
-    {history}
-    {historyCursor}
-    {historyLoading}
-    {historyError}
-    onLoadHistory={(cursor, append) => void loadHistory(cursor, append)}
-    {stringSections}
-    bind:stressSection
-    bind:stressCount
-    {stressRunning}
-    {largeRunning}
-    {stressStatus}
-    {largeStatus}
-    onRunManyUpdates={() => void runManyUpdates()}
-    onRunLargeUpdate={() => void runLargeUpdate()}
-    {logEntries}
-    onClearLog={() => (logEntries = [])}
   />
 {/if}

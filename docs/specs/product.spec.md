@@ -213,8 +213,9 @@ members or public links.
   requesting document activity after every update.
 - **FR-COLLAB-009** The client shall request document activity when a page
   opens and again after the subscription reconnects or reports a resync.
-- **FR-COLLAB-010** The client shall request document history only while the
-  history view is open.
+- **FR-COLLAB-010** Withdrawn (2026-11-30): the history view was removed with
+  the developer tools drawer, and the client no longer requests document
+  history. The ID is retired and is not reused.
 - **FR-COLLAB-011** A repeated subscription for the same document and mode on
   one transport shall be acknowledged and shall replay the current state even
   when the server still holds the previous subscription.

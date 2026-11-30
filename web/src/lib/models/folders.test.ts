@@ -337,7 +337,6 @@ describe('workspace shell', () => {
   it.todo('restores the last route from localStorage and moves through history')
   it.todo('restores a focused page section and places the caret at its end')
   it.todo('copies a page link from the clip button')
-  it.todo('opens the Dev tools drawer with the index tree editor, orphan cleanup, inspector, subscription modes, event history, stress checks, and protocol log')
 })
 
 describe('collapsible sidebar folders', () => {
