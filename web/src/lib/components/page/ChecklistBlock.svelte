@@ -20,6 +20,10 @@
     PAGE_CUT_EVENT,
     serializeChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
+  import {
+    PAGE_COPY_EVENT,
+    type PageCopyDetail,
+  } from '@/lib/editor/pageClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import { checklistListHTML } from '@/lib/editor/checklistList'
@@ -742,16 +746,47 @@
     return parts.length > 0 ? parts : null
   }
 
+  type CopiedLabel = NonNullable<
+    ReturnType<RichTextSelectionHandle['copyRange']>
+  >
+
+  function copiedLabels(
+    parts: SelectedLabelPart[],
+  ): Array<{ part: SelectedLabelPart; value: CopiedLabel }> {
+    return parts.flatMap((part) => {
+      const value = part.handle.copyRange(part.range)
+      return value ? [{ part, value }] : []
+    })
+  }
+
+  function clipboardEntries(
+    values: Array<{ part: SelectedLabelPart; value: CopiedLabel }>,
+  ): ChecklistClipboardEntry[] {
+    return values.map(({ part, value }) => ({
+      html: value.html,
+      text: value.text,
+      ...(part.item ? { indent: part.item.indent, done: part.item.done } : {}),
+      // FR-CHECK-040: an entry taken whole names its item so a paste can
+      // clone all of its data; a partly selected one pastes as its text.
+      ...(part.item && part.full
+        ? {
+            reference: {
+              $ref: part.item.targetId,
+              label: part.item.mapping.label,
+              done: part.item.mapping.done,
+            },
+          }
+        : {}),
+    }))
+  }
+
   function writeChecklistClipboard(
     event: ClipboardEvent,
     parts: SelectedLabelPart[],
   ): boolean {
     const data = event.clipboardData
     if (!data) return false
-    const values = parts.flatMap((part) => {
-      const value = part.handle.copyRange(part.range)
-      return value ? [{ part, value }] : []
-    })
+    const values = copiedLabels(parts)
     if (values.length === 0) return false
     data.clearData()
     data.setData(
@@ -764,26 +799,7 @@
     )
     data.setData(
       CHECKLIST_CLIPBOARD_MIME,
-      serializeChecklistClipboard(
-        values.map(({ part, value }) => ({
-          html: value.html,
-          text: value.text,
-          ...(part.item
-            ? { indent: part.item.indent, done: part.item.done }
-            : {}),
-          // FR-CHECK-040: an entry taken whole names its item so a paste can
-          // clone all of its data; a partly selected one pastes as its text.
-          ...(part.item && part.full
-            ? {
-                reference: {
-                  $ref: part.item.targetId,
-                  label: part.item.mapping.label,
-                  done: part.item.mapping.done,
-                },
-              }
-            : {}),
-        })),
-      ),
+      serializeChecklistClipboard(clipboardEntries(values)),
     )
     if (values.length === 1) {
       const value = values[0]?.value
@@ -850,6 +866,18 @@
         (part) =>
           part.writable && (part.full || !part.item?.labelIsReference),
       ),
+    )
+  }
+
+  /**
+   * The page copies or cuts a selection that reaches beyond this checklist;
+   * answer with the entries inside it (FR-SECTION-057).
+   */
+  function handlePageCopy(event: Event): void {
+    const detail = (event as CustomEvent<Partial<PageCopyDetail>>).detail
+    if (!detail?.range || !Array.isArray(detail.entries)) return
+    detail.entries.push(
+      ...clipboardEntries(copiedLabels(selectedLabelParts(detail.range))),
     )
   }
 
@@ -1039,7 +1067,11 @@
     const element = checklistElement
     if (!element) return
     element.addEventListener(PAGE_CUT_EVENT, handlePageCut)
-    return () => element.removeEventListener(PAGE_CUT_EVENT, handlePageCut)
+    element.addEventListener(PAGE_COPY_EVENT, handlePageCopy)
+    return () => {
+      element.removeEventListener(PAGE_CUT_EVENT, handlePageCut)
+      element.removeEventListener(PAGE_COPY_EVENT, handlePageCopy)
+    }
   })
 
   $effect(() => {

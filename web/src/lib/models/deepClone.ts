@@ -2,6 +2,7 @@ import * as Y from 'yjs'
 import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { isDocumentId, type DocumentId } from './ids'
+import { remapTableRows } from './tableClone'
 import type {
   PageSectionEntry,
   ReferenceAnnotation,
@@ -176,30 +177,10 @@ export async function planDeepClone(
       )
       const changed = table.rows.some((row) => copies.has(row.$ref))
       if (!changed) continue
-      const cells = Object.fromEntries(
-        Object.entries(table.cells).map(([key, cell]) => {
-          // A cell key is `<row>|<column>`; both it and the cell's own link
-          // can name a row that was copied.
-          const separator = key.indexOf('|')
-          const row = separator < 0 ? key : key.slice(0, separator)
-          const rest = separator < 0 ? '' : key.slice(separator)
-          return [
-            `${copyOf(row)}${rest}`,
-            { ...cell, $ref: copyOf(cell.$ref) as DocumentId },
-          ]
-        }),
-      )
       updates.push(
         root.setPageBlock(
           index,
-          JSON.stringify({
-            ...block,
-            table: {
-              ...table,
-              rows: table.rows.map((row) => ({ ...row, $ref: copyOf(row.$ref) })),
-              cells,
-            },
-          }),
+          JSON.stringify({ ...block, table: remapTableRows(table, copyOf) }),
         ),
       )
     }

@@ -1,0 +1,308 @@
+import { render, waitFor } from '@testing-library/svelte'
+import { describe, expect, it } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import PageStructureHarness from '@/test/PageStructureHarness.svelte'
+import {
+  PAGE_CLIPBOARD_MIME,
+  parsePageClipboard,
+} from '@/lib/editor/pageClipboard'
+import type { ChecklistItemState } from '@/lib/models/checklist'
+import {
+  documentId,
+  newLocalRowId,
+  tryColumnId,
+  trySectionId,
+  type ColumnId,
+} from '@/lib/models/ids'
+import type {
+  PageSectionEntry,
+  TableSectionConfig,
+} from '@/lib/models/types'
+
+/*
+ * Requirements: a selection of the whole page keeps the page's block
+ * structure. Cutting it and pasting it back, or deleting it and undoing,
+ * gives the same sequence of text, checklist view, table view, table, and
+ * checklist blocks with the same content.
+ *
+ * The page is the seeded "All features" gallery: headings and paragraphs
+ * around a checklist view, a table view, a table the page owns, and a
+ * checklist the page owns.
+ */
+
+const SOURCE = documentId('0190a000-0000-7000-8000-000000000c01')
+
+function sectionId(suffix: string): PageSectionEntry['id'] {
+  return trySectionId(
+    `0190a000-0000-7000-8000-000000000d${suffix}`,
+  ) as PageSectionEntry['id']
+}
+
+function column(suffix: string, name: string) {
+  return {
+    id: tryColumnId(`0190a000-0000-7000-8000-000000000e${suffix}`) as ColumnId,
+    name,
+    type: 'string',
+  }
+}
+
+function tableConfig(rows: number): TableSectionConfig {
+  return {
+    columns: [
+      column('01', 'Title'),
+      column('02', 'Status'),
+      column('03', 'Due'),
+      column('04', 'Tags'),
+    ],
+    rows: Array.from({ length: rows }, () => ({ $ref: newLocalRowId() })),
+    cells: {},
+  }
+}
+
+const checklistView = sectionId('05')
+const tableView = sectionId('08')
+const localTable = sectionId('11')
+const localChecklist = sectionId('14')
+
+function allFeatures(): PageSectionEntry[] {
+  const text = (suffix: string, value: string): PageSectionEntry => ({
+    id: sectionId(suffix),
+    type: 'text',
+    value,
+  })
+  return [
+    text('01', '<h2>Views, tags, tables, and checklists</h2>'),
+    text(
+      '02',
+      '<p>One page for every page feature. The checklist and table below are <strong>views</strong>.</p><p>Open this page through its public link as a guest.</p>',
+    ),
+    text('03', '<h2>Checklist view</h2>'),
+    text('04', '<p>This block is a view of the read-only checklist page.</p>'),
+    {
+      id: checklistView,
+      type: 'view',
+      view: { $ref: SOURCE, section: 'checklist' },
+    },
+    text('06', '<h2>Table view</h2>'),
+    text('07', "<p>This block is a view of the source page's table.</p>"),
+    { id: tableView, type: 'view', view: { $ref: SOURCE, section: 'table' } },
+    text('09', '<h2>Local table</h2>'),
+    text('10', "<p>The local table links each cell to the row page's property.</p>"),
+    { id: localTable, type: 'table', table: tableConfig(3) },
+    text('12', '<h2>Local checklist</h2>'),
+    text('13', '<p>This checklist belongs to the gallery itself.</p>'),
+    { id: localChecklist, type: 'checklist' },
+  ]
+}
+
+function items(
+  list: string,
+  entries: Array<[label: string, done: boolean]>,
+): ChecklistItemState[] {
+  return entries.map(([label, done], index) => ({
+    key: `block:${list}:${index}`,
+    index,
+    indent: 0,
+    targetId: documentId(
+      `0190a000-0000-7000-8000-00000000${list === SOURCE ? 'f0' : 'f1'}0${index}`,
+    ),
+    mapping: { label: 'title', done: 'done' },
+    values: {},
+    labelIsProperty: false,
+    label: `<p>${label}</p>`,
+    done,
+    loaded: true,
+    status: 'live',
+  }))
+}
+
+function setup(): HTMLElement {
+  const { container } = render(PageStructureHarness, {
+    sections: allFeatures(),
+    lists: {
+      [SOURCE]: items(SOURCE, [
+        ['Open this page through the public link', true],
+        ['Try to toggle this item as a guest', false],
+        ['Confirm the checkbox stays read-only', false],
+      ]),
+      [localChecklist]: items(localChecklist, [
+        ['Open the public link as a guest', false],
+        ['Confirm the checklist is read-only', true],
+        ['Check the redacted private reference', false],
+      ]),
+    },
+    viewTables: { [SOURCE]: tableConfig(3) },
+  })
+  return container
+}
+
+function flowEditor(container: HTMLElement): HTMLElement {
+  const flow = container.querySelector<HTMLElement>('[data-flow-editor]')
+  if (!flow) throw new Error('page editor missing')
+  return flow
+}
+
+const clean = (value: string): string => value.replace(/\s+/g, ' ').trim()
+
+/** The page's blocks as rendered: kind, order, and content. */
+function structure(container: HTMLElement): string[] {
+  return [...flowEditor(container).children].map((node) => {
+    if (!node.matches('[data-section-widget-frame]')) {
+      const content = node.querySelector('.rich-text-section') ?? node
+      return `text: ${[...content.children]
+        .map(
+          (child) =>
+            `${child.tagName.toLowerCase()}(${clean(child.textContent ?? '')})`,
+        )
+        .join(' ')}`
+    }
+    const block = node.querySelector('.page-block')
+    if (!block) return 'widget: not rendered'
+    const view = block.classList.contains('view-block')
+    if (block.classList.contains('checklist-block')) {
+      const rows = [...block.querySelectorAll('.check-row')].map(
+        (row) =>
+          `${row.querySelector<HTMLInputElement>('input')?.checked ? '[x]' : '[ ]'} ${clean(
+            row.querySelector('.rich-text-content')?.textContent ?? '',
+          )}`,
+      )
+      return `${view ? 'checklist view' : 'checklist'}: ${rows.join(' | ')}`
+    }
+    const table = block.querySelector('table')
+    return `${view ? 'table view' : 'table'}: ${
+      table?.querySelectorAll('thead th[data-column-id], thead th').length ?? 0
+    } headers, ${table?.querySelectorAll('tbody tr').length ?? 0} rows`
+  })
+}
+
+/** Wait until every block is rendered, then read the structure. */
+async function settled(container: HTMLElement): Promise<string[]> {
+  return waitFor(
+    () => {
+      const blocks = structure(container)
+      expect(blocks).toHaveLength(14)
+      expect(blocks.join('\n')).not.toContain('not rendered')
+      expect(blocks[4]).toContain('Confirm the checkbox stays read-only')
+      expect(blocks[13]).toContain('Check the redacted private reference')
+      expect(blocks[7]).toContain('3 rows')
+      expect(blocks[10]).toContain('3 rows')
+      return blocks
+    },
+    { timeout: 5000 },
+  )
+}
+
+async function selectAll(container: HTMLElement): Promise<void> {
+  const heading = flowEditor(container).querySelector('h2')
+  if (!heading) throw new Error('heading missing')
+  await userEvent.click(heading)
+  await userEvent.keyboard('{Control>}a{/Control}')
+}
+
+function clipboardEvent(
+  type: 'copy' | 'cut' | 'paste',
+  data: DataTransfer,
+): ClipboardEvent {
+  const event = new ClipboardEvent(type, { bubbles: true, cancelable: true })
+  // A synthetic clipboard event has no OS clipboard; the handlers only read
+  // and write the event's own data.
+  Object.defineProperty(event, 'clipboardData', { value: data })
+  return event
+}
+
+describe('PageSections whole-page structure', () => {
+  // FR-SECTION-057
+  it('copies the whole page with its block boundaries', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+
+    const data = new DataTransfer()
+    flowEditor(container).dispatchEvent(clipboardEvent('copy', data))
+
+    const blocks = parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+    expect(blocks?.map((block) => block.type)).toEqual([
+      'text',
+      'text',
+      'text',
+      'text',
+      'view',
+      'text',
+      'text',
+      'view',
+      'text',
+      'text',
+      'table',
+      'text',
+      'text',
+      'checklist',
+    ])
+    const checklist = blocks?.[13]
+    expect(
+      checklist?.type === 'checklist'
+        ? checklist.entries.map((entry) => [entry.text, entry.done])
+        : null,
+    ).toEqual([
+      ['Open the public link as a guest', false],
+      ['Confirm the checklist is read-only', true],
+      ['Check the redacted private reference', false],
+    ])
+    expect(data.getData('text/plain')).toContain('Local checklist')
+    expect(data.getData('text/plain')).toContain(
+      'Confirm the checklist is read-only',
+    )
+    // A copy changes nothing on the page.
+    expect(structure(container)).toEqual(before)
+  })
+
+  // FR-SECTION-057, FR-SECTION-058, FR-SECTION-059
+  it('gives the same structure after select all, cut, and paste', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+
+    const data = new DataTransfer()
+    flowEditor(container).dispatchEvent(clipboardEvent('cut', data))
+
+    // Everything is gone: one empty paragraph is left to type into.
+    await waitFor(() =>
+      expect(structure(container)).toEqual(['text: p()']),
+    )
+    expect(parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))).toHaveLength(
+      14,
+    )
+
+    flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
+
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+    // No checklist turned into a quotation or a plain list.
+    const flow = flowEditor(container)
+    expect(flow.querySelector('blockquote')).toBeNull()
+    expect(flow.querySelector('ul:not(.checklist-list), ol')).toBeNull()
+    // The pasted checklist belongs to the page; the views are still views.
+    const checklists = [...container.querySelectorAll('.checklist-block')]
+    expect(
+      checklists.map((block) => block.classList.contains('view-block')),
+    ).toEqual([true, false])
+    expect(container.querySelectorAll('.table-block.view-block')).toHaveLength(1)
+  })
+
+  // FR-SECTION-058
+  it('gives the same structure after select all, Backspace, and undo', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+
+    await userEvent.keyboard('{Backspace}')
+    await waitFor(() =>
+      expect(structure(container)).toEqual(['text: p()']),
+    )
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+  })
+})

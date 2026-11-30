@@ -76,9 +76,10 @@ section and ends inside a later one.
 - **FR-EDITOR-026** When the system replaces a spanning selection, it shall
   keep the first and the last section as two separate sections with their
   identities unchanged.
-- **FR-EDITOR-027** When a writer presses Backspace or Delete or types over a
-  selection that covers an opaque widget section, the system shall leave the
-  page content and the selection unchanged.
+- **FR-EDITOR-027** When a writer types over a selection that covers an opaque
+  widget section, the system shall leave the page content and the selection
+  unchanged. Backspace and Delete over such a selection remove the covered
+  blocks as `FR-SECTION-058` specifies.
 - **FR-EDITOR-028** When a writer uses the undo shortcut directly after
   replacing a spanning selection, the system shall restore the deleted text and
   every section that replacement removed.
@@ -123,6 +124,9 @@ section and ends inside a later one.
 - **FR-EDITOR-015** When a writer applies or removes a heading in a page text
   block and then refreshes the page, the system shall show the same heading
   state after the refresh.
+- **FR-EDITOR-042** When the system fills a page's collaborative body from its
+  stored blocks on first open, that fill shall not be an undo step: the undo
+  shortcut on a page that was just opened shall leave its content in place.
 - **FR-EDITOR-041** While the Shift key is held, the system shall not show the
   floating formatting toolbar, whether the selection is extended with the arrow
   keys or with a click, and shall hide a toolbar that is already visible; when
@@ -227,6 +231,11 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   collaborative page and asserts the section save receives the `<h1>` value;
   `RichTextEditor.flow.collab.test.ts` loads a stored `<h1>` text section; a
   manual Firefox run applies Heading 1, refreshes, and still sees the `h1`.
+- `FR-EDITOR-042` — `RichTextEditor.flow.collab.test.ts` seeds a collaborative
+  page from its section values, presses the undo shortcut, and asserts the
+  text and the `page-body` fragment are still there. Verified in the running
+  app: on a seeded page opened for the first time, `Ctrl+Z` leaves all
+  fourteen blocks; before, it emptied the page.
 - `FR-EDITOR-041` — `RichTextEditor.browser.test.ts` holds Shift and extends a
   selection with the arrow keys and with a click, asserting no toolbar is shown
   until Shift is released, and presses Shift over a visible toolbar, asserting
@@ -277,9 +286,10 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   presses Delete across a covered heading and asserts the app is asked to
   remove it with its current value. `App.svelte` removes it through
   `removeCoveredSections` and `removeSection`.
-- `FR-EDITOR-027` — `virtualSections.test.ts` asserts a range over a checklist
-  widget is declined and the transaction is unchanged; the live app types and
-  presses Backspace over a text–view–text selection with no change.
+- `FR-EDITOR-027` — `virtualSections.test.ts` asserts `replaceAcrossSections`
+  declines a range over a checklist widget and leaves the transaction
+  unchanged; the live app types over a text–view–text selection with no
+  change.
 - `FR-EDITOR-028` — `virtualSections.test.ts` inverts the steps back to the
   original document; `PageSections.crossSection.browser.test.ts` presses
   `Ctrl+Z` and asserts both sections regain their text and the app's restore
@@ -302,5 +312,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 ## Open questions
 
 - Should a spanning selection that covers an opaque widget section delete the
-  widget, skip it, or stay unchanged? It stays unchanged (`FR-EDITOR-027`)
-  until that is decided.
+  widget, skip it, or stay unchanged? Decided 2026-11-30 for Backspace,
+  Delete, and cut: the covered block is removed and the next undo restores it
+  (`FR-SECTION-058`). Typing over such a selection still changes nothing
+  (`FR-EDITOR-027`).

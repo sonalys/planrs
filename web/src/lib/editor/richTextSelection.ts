@@ -4,6 +4,8 @@
  * The handle only serializes and deletes the part of a DOM range that falls
  * inside its own editor, which keeps references and mentions exact.
  */
+import type { PageRangeSection } from '@/lib/editor/virtualSections'
+
 export interface SelectionLineRect {
   readonly left: number
   readonly top: number
@@ -75,6 +77,13 @@ export interface RichTextSelectionHandle {
    * Returns null when nothing was deleted.
    */
   cutPageRange?: (range: Range) => (() => void) | null
+  /**
+   * Page editor only: the blocks inside `range`, in page order. A text block
+   * gives the HTML of its selected part; an opaque block is listed only when
+   * the range wholly covers it. Returns null when the range is not in the
+   * page.
+   */
+  copyPageRange?: (range: Range) => PageRangeSection[] | null
   /** Focus this editor at the selection it already holds. */
   focusSelection?: () => void
 }

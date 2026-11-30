@@ -158,6 +158,11 @@ remain references.
   and shall keep each unchanged view row attached to its entry.
 - **FR-CHECK-022** Withdrawn (2026-11-30): a checklist view no longer accepts
   new entries; `FR-CHECK-046` makes a view read-only.
+- **FR-CHECK-047** When a user copies or cuts a selection that holds a
+  checklist together with other page content and pastes it into page text, the
+  system shall recreate that checklist as a checklist block at its place among
+  the pasted blocks, with its entries, indentation, and checked states, and not
+  as plain text, a list, or a quotation.
 - **FR-CHECK-046** A checklist view shall present its entries read-only to
   every user, including a writer of the view's source: the system shall not
   toggle, relabel, add, remove, indent, reorder, cut, or paste entries through
@@ -287,6 +292,12 @@ remain references.
   same mounted label editors when another entry is added or removed. `App.svelte`
   listens to the source section and each item page so an open view follows the
   source without a reload.
+- `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
+  "All features" structure and pastes it: the page's checklist comes back as an
+  editable checklist block after the same paragraph with its three entries and
+  their checked states, and the page text holds no `blockquote` and no plain
+  list. `ChecklistBlock.svelte` answers the page's copy with its entries
+  (`handlePageCopy`); the page writes them under `FR-SECTION-057`.
 - `FR-CHECK-046` — `PageSections.view.browser.test.ts` renders a view for a
   writer of the page and the source and asserts disabled checkboxes,
   non-editable labels, no edit or remove action, that a real press on the

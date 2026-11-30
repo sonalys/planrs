@@ -152,6 +152,31 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-056** Linking or re-linking a view to a checklist source shall
   leave the page's own checklist and its entries unchanged.
 
+### Copying, removing, and pasting whole blocks
+
+- **FR-SECTION-057** When a user copies or cuts a selection that spans more
+  than one block, the system shall put the selected blocks on the clipboard in
+  page order with their boundaries: the selected part of each text or heading
+  block, the selected entries of each checklist, and each table or view that
+  the selection wholly covers. It shall also provide the selection as plain
+  text.
+- **FR-SECTION-058** When a writer cuts a selection, or presses Backspace or
+  Delete over it, the system shall remove every block the selection wholly
+  covers, whether text, heading, checklist, table, or view. When the selection
+  covers the whole page, the system shall leave one empty text block holding
+  the caret. The undo shortcut used directly afterwards shall restore every
+  removed block with its content at its former place.
+- **FR-SECTION-059** When a writer pastes blocks copied under
+  `FR-SECTION-057` into page text, the system shall rebuild them as blocks
+  after the block that holds the caret, in the copied order, and shall replace
+  that block when it is empty: text as text blocks, checklist entries as a
+  checklist of the page with entries independent of the copied ones
+  (`FR-CHECK-040`, `FR-CHECK-041`), a table as a table with its own copies of
+  the rows the copied table owned, and a view as a view of the same source.
+- **FR-SECTION-060** When a writer undoes that paste, the system shall remove
+  the pasted blocks and bring back a block the paste replaced; redo shall
+  paste them again.
+
 ### Cutting across blocks
 
 - **FR-SECTION-030** When a writer cuts a selection that spans page text and
@@ -163,9 +188,11 @@ the editor-side section nodes. Design: DR-0013.
   writable checklist from outside it, the system shall remove that checklist's
   wholly selected entries and the selected part of its partly selected labels,
   as `FR-CHECK-004` specifies for a cut inside the checklist.
-- **FR-SECTION-032** When a writer cuts a selection that covers or reaches
-  into a table or a view, the system shall leave that table or view and its
-  content unchanged.
+- **FR-SECTION-032** When a writer cuts a selection that reaches into a table
+  or a view without covering the whole block, the system shall leave that
+  table or view unchanged; a cut never changes the content a table's rows or a
+  view's source hold. A block the selection wholly covers is removed as
+  `FR-SECTION-058` specifies.
 - **FR-SECTION-033** When a writer uses the undo shortcut directly after a cut
   that removed checklist entries or spanned page text and opaque blocks, the
   system shall restore everything that cut removed in one step.
@@ -199,6 +226,11 @@ the editor-side section nodes. Design: DR-0013.
   keeps them as opaque widgets.
 - Removing table rows, table cell text, or view content with a cut that spans
   blocks (`FR-SECTION-032`), and redo of a cut that spans blocks.
+- Undoing a removal under `FR-SECTION-058` after another edit: the restore
+  belongs to the undo used directly after it (`FR-SECTION-033`).
+- Splitting a text block at the caret for a paste under `FR-SECTION-059`: the
+  pasted blocks land after the block that holds the caret, as a pasted
+  checklist does (`FR-CHECK-007`).
 
 ## Acceptance criteria
 
@@ -305,10 +337,42 @@ the editor-side section nodes. Design: DR-0013.
   another writer changed; the live app runs two sessions on one page: each
   session's undo takes back only its own text, and undoing a reorder keeps an
   entry the other session added meanwhile.
+- `FR-SECTION-057` — `virtualSections.test.ts` asserts `pageRangeSections`
+  lists the blocks of a range in order with the selected part of the text at
+  both ends and only the wholly covered widgets; `pageClipboard.test.ts`
+  round-trips every kind of block and rejects a payload with an unknown block,
+  a bad id, or a malformed table. `PageSections.structure.browser.test.ts`
+  renders the "All features" block structure, selects all, copies, and asserts
+  the clipboard carries its fourteen blocks in order with the checklist's
+  entries and checked states, and that the page is unchanged.
+- `FR-SECTION-058` — `virtualSections.test.ts` asserts
+  `deleteTextAcrossSections` reports the covered text blocks and widgets and
+  keeps one empty text section, holding the caret, when the range covers the
+  whole page. `PageSections.structure.browser.test.ts` selects all on the "All
+  features" structure and (a) cuts, asserting one empty paragraph is left, and
+  (b) presses Backspace and then the undo shortcut, asserting the rendered
+  structure equals the original. Verified in the running app on the seeded
+  "All features" page with real `Ctrl+A`, `Ctrl+X` or Backspace, and `Ctrl+Z`:
+  the page returns to its fourteen blocks with the same content
+  (`removeCoveredSections` in `App.svelte`, `deleteSelectionAcrossBlocks` and
+  `cutPageRange` in `RichTextEditor.svelte`).
+- `FR-SECTION-059` — `pageClipboard.test.ts` asserts `pageSectionsFromClipboard`
+  rebuilds each kind of block in order with new ids; `tableClone.test.ts`
+  asserts a pasted table gets copies of the rows it owns and keeps linked and
+  local rows. `PageSections.structure.browser.test.ts` selects all on the "All
+  features" structure, cuts, pastes, and asserts the rendered structure equals
+  the original with no quotation or plain list, the pasted checklist editable,
+  and both views still views. Verified in the running app on the seeded "All
+  features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
+  rows, and checked states, before and after a reload (`pastePageBlocks` and
+  `cloneTableForPaste` in `App.svelte`).
+- `FR-SECTION-060` — verified in the running app: `Ctrl+Z` after that paste
+  leaves the one empty block and `Ctrl+Shift+Z` or `Ctrl+Y` shows the fourteen
+  blocks again.
 - `FR-SECTION-030`, `FR-SECTION-032` — `virtualSections.test.ts` applies
   `deleteTextAcrossSections` over text, a table, a heading, and a view and
-  asserts the trimmed end blocks, the reported covered heading, and the
-  untouched widgets; `PageSections.selection.browser.test.ts` cuts from a text
+  asserts the trimmed end blocks, the reported covered blocks, and a document
+  in which no widget changed; `PageSections.selection.browser.test.ts` cuts from a text
   block into checklist labels and asserts the text block is trimmed while the
   later text block is unchanged. The running app cuts text–view–text on the
   "All features" copy and finds the view unchanged.

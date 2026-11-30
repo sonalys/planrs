@@ -52,6 +52,15 @@
     ownsChecklistView?: (section: PageSectionEntry) => boolean
     onOpenViewSource?: (sectionId: string) => void
     onToggleChecklist?: (item: ChecklistItemState) => void
+    /** Bumped by a test page model when it changes the block list itself. */
+    flowRevision?: number
+    /** The entries of one checklist block, when blocks differ. */
+    checklistItemsFor?: (sectionId: string) => ChecklistItemState[]
+    onPastePageBlocks?: ComponentProps<typeof PageSections>['pastePageBlocks']
+    viewTableConfigs?: ComponentProps<typeof PageSections>['viewTableConfigs']
+    viewTableStatuses?: ComponentProps<
+      typeof PageSections
+    >['viewTableStatuses']
   }
 
   let {
@@ -85,6 +94,11 @@
     ownsChecklistView,
     onOpenViewSource,
     onToggleChecklist,
+    flowRevision = 0,
+    checklistItemsFor,
+    onPastePageBlocks,
+    viewTableConfigs = {},
+    viewTableStatuses = {},
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -98,6 +112,9 @@
   type HarnessProps = Omit<
     PageSectionsProps,
     | 'newSectionMenuIndex'
+    | 'flowRevision'
+    | 'viewTableConfigs'
+    | 'viewTableStatuses'
     | 'dropzone'
     | 'tableColumnEditor'
     | 'tableCellSetup'
@@ -108,9 +125,6 @@
   const pageProps: HarnessProps = {
     // svelte-ignore state_referenced_locally
     pageSections: sections,
-    flowRevision: 0,
-    viewTableConfigs: {},
-    viewTableStatuses: {},
     viewTableErrors: {},
     viewTableHeaderSnippet: (() => {}) as never,
     viewTableCellSnippet: (() => {}) as never,
@@ -124,7 +138,10 @@
     arrangeSelection: [],
     // svelte-ignore state_referenced_locally
     checklistItems,
-    checklistItemsFor: () => checklistItems,
+    checklistItemsFor: (sectionId) =>
+      checklistItemsFor?.(sectionId) ?? checklistItems,
+    pastePageBlocks: (sectionId, blocks, replaceEmpty) =>
+      onPastePageBlocks?.(sectionId, blocks, replaceEmpty),
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
     checklistDraft: null,
     checklistDraftIndent: () => {},
@@ -257,6 +274,9 @@
   {awaitCollaboration}
   {pageReorderMode}
   pageSections={sections}
+  {flowRevision}
+  {viewTableConfigs}
+  {viewTableStatuses}
   {checklistItems}
   bind:newSectionMenuIndex
   {dropzone}

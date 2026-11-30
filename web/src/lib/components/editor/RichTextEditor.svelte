@@ -71,6 +71,13 @@
     normalizeRichText,
   } from '@/lib/editor/richText'
   import {
+    PAGE_CLIPBOARD_MIME,
+    pageClipboardHasStructure,
+    parsePageClipboard,
+    serializePageClipboard,
+    type PageClipboardBlock,
+  } from '@/lib/editor/pageClipboard'
+  import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
     parseChecklistClipboard,
@@ -99,6 +106,7 @@
     sectionAt,
     sectionIdAt,
     deleteTextAcrossSections,
+    pageRangeSections,
     replaceAcrossSections,
     sectionRange,
     serializeFlowSections,
@@ -666,6 +674,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     )
   }
 
+  const COLLABORATION_SEED_ORIGIN = 'planrs-collaboration-seed'
+
   async function seedCollaborationFragment(
     config: CollaborationConfig,
     content: string | Record<string, unknown>,
@@ -710,8 +720,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         typeof content === 'string'
           ? generateJSON(normalizeRichText(content), extensions)
           : content
-      prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
-      meta.set(flag, true)
+      // FR-EDITOR-042: the fill is not an edit. Written under the editor
+      // binding's own origin it would be the first undo step, and one Ctrl+Z
+      // on a page opened for the first time would empty it. A transaction
+      // with another origin stays out of every editor's history.
+      config.doc.transact(() => {
+        prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
+        meta.set(flag, true)
+      }, COLLABORATION_SEED_ORIGIN)
     } catch (error) {
       console.warn('Could not seed collaborative text', error)
     }
@@ -1399,6 +1415,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onfocus?: () => void
     onblur?: (html: string) => void
     /** A copied checklist payload should recreate entries instead of text. */
+    /**
+     * Page editor only: a paste carried a run of page blocks. `sectionId` is
+     * the block holding the caret and `empty` says it has no content.
+     */
+    onpastepage?: (
+      blocks: PageClipboardBlock[],
+      target: { sectionId: string; empty: boolean },
+    ) => void
     onpastechecklist?: (
       entries: ChecklistClipboardEntry[],
       sectionId?: string,
@@ -1445,6 +1469,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onchange,
     onfocus,
     onblur,
+    onpastepage,
     onpastechecklist,
     onselectionhandle,
   }: Props = $props()
@@ -1897,6 +1922,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       cutPageRange(range) {
         return cutPageRange(view, range)
       },
+      copyPageRange(range) {
+        if (!flowMode) return null
+        const from = pageRangePosition(
+          view,
+          range.startContainer,
+          range.startOffset,
+          'start',
+        )
+        const to = pageRangePosition(
+          view,
+          range.endContainer,
+          range.endOffset,
+          'end',
+        )
+        if (from === null || to === null) return null
+        return pageRangeSections(view.state.doc, from, to)
+      },
       focusSelection() {
         view.focus()
       },
@@ -1947,13 +1989,32 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         PLANRS_CLIPBOARD_MIME,
         serializePlanrsClipboard(serialized.slice),
       )
+      if (flowMode) {
+        // A selection across several text blocks keeps its block boundaries,
+        // so a paste rebuilds them instead of merging them (FR-SECTION-057).
+        const parts = pageRangeSections(
+          view.state.doc,
+          selection.from,
+          selection.to,
+        )
+        const blocks = parts.map(
+          (part): PageClipboardBlock => ({ type: 'text', html: part.html }),
+        )
+        if (
+          parts.every((part) => !part.widget) &&
+          pageClipboardHasStructure(blocks)
+        ) {
+          data.setData(PAGE_CLIPBOARD_MIME, serializePageClipboard(blocks))
+        }
+      }
     } catch {
       // Some browsers refuse custom clipboard types. The HTML flavour still
       // carries references and user tags, so copying keeps working.
     }
     if (
       cut &&
-      !replaceSelectionAcrossSections(view, selection.from, selection.to, '')
+      !replaceSelectionAcrossSections(view, selection.from, selection.to, '') &&
+      !deleteSelectionAcrossBlocks(view, selection.from, selection.to)
     ) {
       view.dispatch(
         view.state.tr
@@ -2275,12 +2336,64 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (!result) return false
     // Without the app there is no way to remove the sections in between.
     if (result.covered.length > 0 && !onRemoveCoveredSections) return false
-    coveredSectionsUndo = applyCrossSectionDeletion(
+    const changed = transaction.docChanged
+    const restore = applyCrossSectionDeletion(
       view,
       before,
       transaction,
       result.covered,
     )
+    coveredSectionsUndo = restore
+      ? () => {
+          if (changed) editor?.commands.undo()
+          restore()
+        }
+      : null
+    return true
+  }
+
+  /**
+   * Whether the selection wholly covers at least one block of the page: an
+   * opaque block, or a text block from its first to its last position.
+   */
+  function selectionCoversBlock(state: EditorState): boolean {
+    if (!flowMode || state.selection.empty) return false
+    const { from, to } = state.selection
+    let covers = false
+    state.doc.forEach((section, offset) => {
+      if (offset >= from && offset + section.nodeSize <= to) covers = true
+    })
+    return covers
+  }
+
+  /**
+   * FR-SECTION-058: delete a selection that covers whole blocks, such as the
+   * whole page. Each covered block goes, the text blocks at the ends of the
+   * selection are trimmed, and the next undo restores all of it.
+   */
+  function deleteSelectionAcrossBlocks(
+    view: EditorView,
+    from: number,
+    to: number,
+  ): boolean {
+    if (!flowMode || readOnly || !view.editable) return false
+    const doc = view.state.doc
+    if (from >= to || doc.resolve(from).index(0) === doc.resolve(to).index(0)) {
+      // Inside one block: an ordinary edit of that block.
+      return false
+    }
+    const transaction = view.state.tr
+    const result = deleteTextAcrossSections(transaction, from, to)
+    if (!result) return false
+    const covered = [...result.covered, ...(result.widgets ?? [])]
+    if (covered.length > 0 && !onRemoveCoveredSections) return false
+    const changed = transaction.docChanged
+    const restore = applyCrossSectionDeletion(view, doc, transaction, covered)
+    if (!changed && !restore) return false
+    coveredSectionsUndo = () => {
+      if (changed) editor?.commands.undo()
+      restore?.()
+    }
     return true
   }
 
@@ -2364,15 +2477,15 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const transaction = view.state.tr.setMeta('uiEvent', 'cut')
     const result = deleteTextAcrossSections(transaction, from, to)
     if (!result) return null
-    if (result.covered.length > 0 && !onRemoveCoveredSections) {
-      result.covered = []
-    }
+    // FR-SECTION-058: a block the range wholly covers goes with the text.
+    let covered = [...result.covered, ...(result.widgets ?? [])]
+    if (covered.length > 0 && !onRemoveCoveredSections) covered = []
     const changed = transaction.docChanged
     const restore = applyCrossSectionDeletion(
       view,
       before,
       transaction,
-      result.covered,
+      covered,
     )
     if (!changed && !restore) return null
     return () => {
@@ -3809,6 +3922,30 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         handlePaste: (view, event, slice) => {
           const data = event.clipboardData
           if (!data) return false
+          // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
+          const pageBlocks =
+            flowMode && onpastepage && view.editable
+              ? parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+              : null
+          if (pageBlocks && onpastepage) {
+            const sectionId = sectionIdAt(
+              view.state.doc,
+              view.state.selection.to,
+            )
+            const section = currentFlowSections().find(
+              (entry) => entry.id === sectionId,
+            )
+            if (sectionId && section) {
+              event.preventDefault()
+              commandUndo = null
+              onpastepage(pageBlocks, {
+                sectionId,
+                empty:
+                  section.type !== 'widget' && flowSectionValueEmpty(section),
+              })
+              return true
+            }
+          }
           const checklistEntries = parseChecklistClipboard(
             data.getData(CHECKLIST_CLIPBOARD_MIME),
           )
@@ -3895,7 +4032,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               const restore = coveredSectionsUndo
               coveredSectionsUndo = null
               event.preventDefault()
-              editor?.commands.undo()
               restore()
               return true
             }
@@ -3926,6 +4062,28 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             // An exhausted ProseMirror history must not fall back to native
             // undo of the temporarily editable selection-bridge DOM.
             event.preventDefault()
+          }
+          if (
+            (event.key === 'Backspace' || event.key === 'Delete') &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !referenceOpen &&
+            !mentionOpen &&
+            !slashOpen &&
+            selectionCoversBlock(view.state) &&
+            deleteSelectionAcrossBlocks(
+              view,
+              view.state.selection.from,
+              view.state.selection.to,
+            )
+          ) {
+            // FR-SECTION-058. This runs before the guard below: a selection
+            // that takes whole blocks is removed with the references in it,
+            // as a cut removes it.
+            event.preventDefault()
+            return true
           }
           if (
             !referenceOpen &&

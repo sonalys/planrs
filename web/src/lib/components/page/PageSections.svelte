@@ -8,6 +8,15 @@
     type ChecklistClipboardEntry,
     PAGE_CUT_EVENT,
   } from '@/lib/editor/checklistClipboard'
+  import {
+    PAGE_CLIPBOARD_MIME,
+    PAGE_COPY_EVENT,
+    pageClipboardHasStructure,
+    pageClipboardText,
+    serializePageClipboard,
+    type PageClipboardBlock,
+    type PageCopyDetail,
+  } from '@/lib/editor/pageClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
@@ -82,6 +91,15 @@
     checklistPasteSection: (
       sectionId: PageSectionKey,
       entries: ChecklistClipboardEntry[],
+    ) => void
+    /**
+     * A paste carried a run of page blocks: add them after `sectionId`, in
+     * place of it when `replaceEmpty` says that block holds nothing.
+     */
+    pastePageBlocks?: (
+      sectionId: PageSectionKey,
+      blocks: PageClipboardBlock[],
+      replaceEmpty: boolean,
     ) => void
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
@@ -271,6 +289,7 @@
     checklistPasteEntries,
     checklistIndent,
     checklistPasteSection,
+    pastePageBlocks,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -780,7 +799,27 @@
     if (usePageRoot && selection && opaqueSelectionBoundary(selection)) {
       const data = event.clipboardData
       if (data) {
-        data.setData('text/plain', selection.toString())
+        // FR-SECTION-057: keep the block boundaries of the selection, so a
+        // paste rebuilds the same blocks. Read them before a cut removes them.
+        const copied = pageSelectionBlocks(selection.getRangeAt(0))
+        const plain = selection.toString()
+        data.setData(
+          'text/plain',
+          plain.trim() === ''
+            ? pageClipboardText(copied.blocks, copied.rendered)
+            : plain,
+        )
+        if (pageClipboardHasStructure(copied.blocks)) {
+          try {
+            data.setData(
+              PAGE_CLIPBOARD_MIME,
+              serializePageClipboard(copied.blocks),
+            )
+          } catch {
+            // A browser that refuses custom clipboard types still gets the
+            // text flavours.
+          }
+        }
         if (event.type === 'copy') {
           // The page document can't serialize the contents of its widget atoms.
           // Use the rendered selection, leaving out editor controls and node IDs.
@@ -827,10 +866,125 @@
     }, 0)
   }
 
+  function widgetFrame(id: string): HTMLElement | null {
+    return (
+      selectionBridgeElement?.querySelector<HTMLElement>(
+        `[data-section-widget-frame="${CSS.escape(id)}"]`,
+      ) ?? null
+    )
+  }
+
+  function widgetFrameId(node: Node): string | null {
+    const element = node instanceof Element ? node : node.parentElement
+    return (
+      element?.closest<HTMLElement>('[data-section-widget-frame]')?.dataset
+        .sectionWidgetFrame ?? null
+    )
+  }
+
+  /** The entries of a checklist block that lie inside `range`. */
+  function checklistEntriesInRange(
+    frame: HTMLElement | null,
+    range: Range,
+  ): ChecklistClipboardEntry[] {
+    const checklist = frame?.querySelector('.checklist')
+    if (!checklist) return []
+    const detail: PageCopyDetail = { range, entries: [] }
+    checklist.dispatchEvent(new CustomEvent(PAGE_COPY_EVENT, { detail }))
+    return detail.entries
+  }
+
+  /**
+   * The blocks a selection that crosses opaque blocks covers, in page order.
+   * Page text comes from the page editor. A checklist gives the entries inside
+   * the selection, whether the selection covers it or only reaches into it; a
+   * table or a view is copied only when the selection covers it wholly.
+   */
+  function pageSelectionBlocks(range: Range): {
+    blocks: PageClipboardBlock[]
+    rendered: (index: number) => string
+  } {
+    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    const handle = [...flowSelectionHandles.values()].find(
+      (entry) => entry.dom === pageEditor,
+    )
+    const parts: Array<{ id: string; html: string; widget: boolean; whole: boolean }> =
+      (handle?.copyPageRange?.(range) ?? []).map((part) => ({
+        id: part.id,
+        html: part.html,
+        widget: part.widget !== undefined,
+        whole: true,
+      }))
+    // An end of the selection inside a block is not part of the page text;
+    // that block is only partly selected.
+    const startId = widgetFrameId(range.startContainer)
+    const endId = widgetFrameId(range.endContainer)
+    if (startId) {
+      parts.unshift({ id: startId, html: '', widget: true, whole: false })
+    }
+    if (endId && endId !== startId) {
+      parts.push({ id: endId, html: '', widget: true, whole: false })
+    }
+    const blocks: PageClipboardBlock[] = []
+    const frames: Array<HTMLElement | null> = []
+    for (const part of parts) {
+      if (!part.widget) {
+        blocks.push({ type: 'text', html: part.html })
+        frames.push(null)
+        continue
+      }
+      const section = pageSections.find((entry) => entry.id === part.id)
+      if (!section || section.draft) continue
+      const frame = widgetFrame(part.id)
+      if (section.type === 'table') {
+        if (!part.whole || !section.table) continue
+        blocks.push({ type: 'table', table: section.table })
+        frames.push(frame)
+        continue
+      }
+      if (section.type !== 'checklist' && section.type !== 'view') continue
+      const view = section.type === 'view' ? section.view : undefined
+      const mirrors = view !== undefined && ownsChecklistView?.(section) !== true
+      if (view && mirrors && (part.whole || view.section === 'table')) {
+        // A view is a link: copying the whole block copies the link.
+        if (!part.whole) continue
+        blocks.push({ type: 'view', view })
+        frames.push(frame)
+        continue
+      }
+      const entries = checklistEntriesInRange(frame, range)
+      if (entries.length === 0) continue
+      blocks.push({ type: 'checklist', entries })
+      frames.push(frame)
+    }
+    return {
+      blocks,
+      rendered: (index) => renderedBlockText(frames[index] ?? null),
+    }
+  }
+
+  /** The visible text of a table or view block, one line per row. */
+  function renderedBlockText(frame: HTMLElement | null): string {
+    if (!frame) return ''
+    const rows = [...frame.querySelectorAll('tr, .check-row')]
+    if (rows.length === 0) return (frame.textContent ?? '').trim()
+    return rows
+      .map((row) => {
+        const cells = [...row.querySelectorAll('th, td')]
+        const parts = cells.length > 0 ? cells : [row]
+        return parts
+          .map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim())
+          .join('\t')
+      })
+      .join('\n')
+  }
+
   /**
    * Remove a cut selection that crosses opaque blocks. Page text belongs to
-   * the page editor and checklist entries to their checklist; tables and
-   * views have no partial cut and stay as they are.
+   * the page editor and checklist entries to their checklist. A table or a
+   * view has no partial cut: it goes only when the selection covers it wholly.
    */
   function cutBridgedSelection(selection: Selection): void {
     const range = selection.getRangeAt(0).cloneRange()
@@ -844,7 +998,12 @@
         '[data-section-widget-frame]',
       )?.dataset.sectionWidgetFrame
       const owner = pageSections.find((section) => section.id === sectionId)
-      if (owner?.type !== 'checklist') continue
+      if (
+        owner?.type !== 'checklist' &&
+        !(owner && ownsChecklistView?.(owner) === true)
+      ) {
+        continue
+      }
       checklist.dispatchEvent(
         new CustomEvent(PAGE_CUT_EVENT, { detail: { range } }),
       )
@@ -1566,6 +1725,10 @@
               sectionId ?? inputs[0]?.id ?? '',
               entries,
             )}
+          onpastepage={pastePageBlocks
+            ? (blocks, target) =>
+                pastePageBlocks(target.sectionId, blocks, target.empty)
+            : undefined}
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}
         />

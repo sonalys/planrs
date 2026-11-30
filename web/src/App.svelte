@@ -110,6 +110,11 @@
   import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { pageUndoTimeline } from './lib/editor/undoTimeline'
   import { planDeepClone } from './lib/models/deepClone'
+  import { planTableClone } from './lib/models/tableClone'
+  import {
+    pageSectionsFromClipboard,
+    type PageClipboardBlock,
+  } from './lib/editor/pageClipboard'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
@@ -10010,9 +10015,11 @@
   }
 
   /**
-   * Remove the text and heading sections that a cross-section deletion wholly
-   * covered. The editor holds their current content, which `page_blocks` may
-   * not have yet, so the returned callback restores them from those values.
+   * Remove the blocks that a deletion across blocks wholly covered. The editor
+   * holds the current content of text and heading blocks, which `page_blocks`
+   * may not have yet, so the returned callback restores those from the given
+   * values; an opaque block is restored as it was stored. Every block goes
+   * back to the place it had, so the page has the same structure again.
    */
   function removeCoveredSections(
     covered: SerializedFlowSection[],
@@ -10021,7 +10028,6 @@
     const removed = covered.flatMap((entry) => {
       const section = findPageSection(entry.id)
       if (!section) return []
-      if (section.type !== 'text' && section.type !== 'heading') return []
       const restored: PageSectionEntry =
         section.type === 'heading'
           ? {
@@ -10029,11 +10035,23 @@
               value: entry.value,
               level: (entry.level ?? section.level ?? 2) as HeadingLevel,
             }
-          : { ...section, value: entry.value }
+          : section.type === 'text'
+            ? { ...section, value: entry.value }
+            : section
       return [{ index: pageSectionIndex(entry.id), section, restored }]
     })
     if (removed.length === 0) return undefined
+    removed.sort((left, right) => left.index - right.index)
+    // A page never has zero blocks. When everything goes, an empty text block
+    // takes its place; the restore removes that block again.
+    const removedIds = new Set(removed.map((entry) => entry.section.id))
+    const placeholder: PageSectionEntry | null = pageSections.every(
+      (section) => removedIds.has(section.id),
+    )
+      ? { id: newSectionId(), type: 'text', value: '' }
+      : null
     const removal = (async () => {
+      if (placeholder) await insertPageSection(0, placeholder)
       for (const { section } of removed) await removeSection(section)
     })()
     return () => {
@@ -10045,9 +10063,146 @@
             restored,
           )
         }
+        const filler = placeholder ? findPageSection(placeholder.id) : null
+        if (filler && isRichTextEmpty(sectionDrafts.value[filler.id] ?? filler.value ?? '')) {
+          await removeSection(filler)
+        }
         flowRevision += 1
       })
     }
+  }
+
+  /** Give a pasted table its own copies of the rows the source table owns. */
+  async function cloneTableForPaste(
+    table: TableSectionConfig,
+    pageId: DocumentId | null,
+  ): Promise<TableSectionConfig> {
+    const owned = new Set<DocumentId>()
+    for (const row of table.rows) {
+      const id = tryDocumentId(row.$ref)
+      if (!id) continue
+      if (tableRowPageIds.has(id) || ownedTablePages.has(id)) {
+        owned.add(id)
+        continue
+      }
+      try {
+        // A table copied from another page: what a row is is read from the
+        // row itself, as page duplication does.
+        const row = new WasmCrdtDocument()
+        row.loadSnapshot(await readPageState(id))
+        if (parseSnapshot(row).properties.table_created === true) {
+          owned.add(id)
+        }
+      } catch {
+        // An unreadable row stays a link to the original.
+      }
+    }
+    const plan = planTableClone(
+      table,
+      (ref) => owned.has(ref),
+      newDocumentId,
+      {
+        content_type: PAGE_CONTENT_TYPE,
+        ...(pageId ? { parent: pageId } : {}),
+      },
+    )
+    if (plan.operations.length === 0) return table
+    try {
+      const created = await workspace.applyDocumentBatch(plan.operations)
+      const ids = new Set(created.map((document) => document.id))
+      for (const id of ids) ownedTablePages.add(id)
+      documents = [
+        ...created,
+        ...documents.filter((document) => !ids.has(document.id)),
+      ]
+      return plan.table
+    } catch {
+      // The rows could not be copied (gone, unreadable, or not on this device
+      // while offline): the pasted table shows the original rows instead.
+      return table
+    }
+  }
+
+  /**
+   * FR-SECTION-059: rebuild a copied run of blocks after the block that holds
+   * the caret, in the copied order. An empty block under the caret is replaced,
+   * so pasting a whole page into an empty one gives the same structure back.
+   */
+  function pastePageBlocks(
+    sectionId: PageSectionKey,
+    blocks: PageClipboardBlock[],
+    replaceEmpty: boolean,
+  ): void {
+    if (!requirePageWrite()) return
+    const pageId = selectedId
+    const work = (async () => {
+      const sections = await pageSectionsFromClipboard(blocks, {
+        newSectionId,
+        cloneTable: (table) => cloneTableForPaste(table, pageId),
+        createChecklist: async (entries) => {
+          if (!isTemplatePage) return null
+          const created = await createChecklistSourceDocument(
+            entries,
+            pageId ?? undefined,
+          )
+          return created?.id ?? null
+        },
+      })
+      if (sections.length === 0 || selectedId !== pageId) return null
+      const anchorIndex = pageSectionIndex(sectionId)
+      const anchor = anchorIndex < 0 ? null : (pageSections[anchorIndex] ?? null)
+      let index = anchorIndex < 0 ? pageSections.length : anchorIndex + 1
+      const inserted: PageSectionEntry[] = []
+      for (const section of sections) {
+        if (!(await insertPageSection(index, section))) break
+        inserted.push(section)
+        index += 1
+      }
+      if (inserted.length === 0) return null
+      const replaced =
+        replaceEmpty && anchor?.type === 'text' ? anchor : null
+      if (replaced) await removeSection(replaced)
+      flowRevision += 1
+      return { inserted, replaced, anchorIndex }
+    })()
+    void work.then((pasted) => {
+      if (!pasted) return
+      const { inserted, replaced, anchorIndex } = pasted
+      pushPageHistory({
+        undo: async () => {
+          if (selectedId !== pageId) return
+          if (replaced && !findPageSection(replaced.id)) {
+            await insertPageSection(
+              Math.min(anchorIndex, pageSections.length),
+              { ...replaced, value: '' },
+            )
+          }
+          for (const section of inserted.toReversed()) {
+            const current = findPageSection(section.id)
+            if (current) await removeSection(current)
+          }
+          flowRevision += 1
+        },
+        redo: async () => {
+          if (selectedId !== pageId) return
+          const at = replaced ? pageSectionIndex(replaced.id) : -1
+          let index =
+            at >= 0
+              ? at + 1
+              : Math.min(anchorIndex + 1, pageSections.length)
+          for (const section of inserted) {
+            if (findPageSection(section.id)) continue
+            if (!(await insertPageSection(index, section))) break
+            index += 1
+          }
+          const current = replaced ? findPageSection(replaced.id) : null
+          if (current) await removeSection(current)
+          flowRevision += 1
+        },
+      })
+    }).catch((error) => {
+      editorError = errorText(error)
+    })
   }
 
   function saveSection(id: string, html: string): void {
@@ -15413,6 +15568,7 @@
               {checklistDragSection}
               {checklistItemCanWrite}
               checklistPasteEntries={pasteChecklistEntries}
+              {pastePageBlocks}
               checklistIndent={(item, direction, sectionId) =>
                 void indentChecklistItem(item, direction, sectionId)}
               checklistPasteSection={pasteChecklistSection}
