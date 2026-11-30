@@ -41,16 +41,6 @@
     onSelectTab: (tab: SettingsTab) => void
     onClose: () => void
 
-    profileUsername: string
-    profileError: string
-    savingProfile: boolean
-    onSaveProfile: () => void
-    profilePassword: string
-    profilePasswordConfirm: string
-    passwordError: string
-    savingPassword: boolean
-    onSavePassword: () => void
-
     offlineStorageLoading: boolean
     offlineStoragePageCount: number
     offlineStorageBytes: number
@@ -105,15 +95,6 @@
     settingsTab,
     onSelectTab,
     onClose,
-    profileUsername = $bindable(''),
-    profileError,
-    savingProfile,
-    onSaveProfile,
-    profilePassword = $bindable(''),
-    profilePasswordConfirm = $bindable(''),
-    passwordError,
-    savingPassword,
-    onSavePassword,
     offlineStorageLoading,
     offlineStoragePageCount,
     offlineStorageBytes,
@@ -262,96 +243,18 @@
                 {session.role ?? 'member'}
               </span>
             </div>
+            <p class="muted small settings-profile-note">
+              Your username and password live on your profile.
+            </p>
           </div>
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Display name</h3>
-              <p class="muted small">Shown on cursors and in activity.</p>
-            </div>
-          </div>
-          <form
-            class="settings-inline-form"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void onSaveProfile()
-            }}
+          <button
+            type="button"
+            class="secondary small button-with-icon settings-profile-action"
+            onclick={() => session && onOpenUserProfile(session.user_id)}
           >
-            <input
-              bind:value={profileUsername}
-              autocomplete="username"
-              placeholder="username"
-              aria-label="Display name"
-              required
-            />
-            <button
-              type="submit"
-              disabled={savingProfile ||
-                profileUsername.trim() === '' ||
-                profileUsername.trim() === displayUsername()}
-            >
-              {savingProfile ? 'Saving…' : 'Save'}
-            </button>
-          </form>
-          {#if profileError}
-            <p class="error small">{profileError}</p>
-          {/if}
-        </section>
-
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Change password</h3>
-              <p class="muted small">
-                Used for online and offline sign-in on this device.
-              </p>
-            </div>
-          </div>
-          <form
-            class="settings-password-form"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void onSavePassword()
-            }}
-          >
-            <label>
-              New password
-              <input
-                bind:value={profilePassword}
-                type="password"
-                autocomplete="new-password"
-                placeholder="At least 8 characters"
-                minlength="8"
-                required
-              />
-            </label>
-            <label>
-              Confirm new password
-              <input
-                bind:value={profilePasswordConfirm}
-                type="password"
-                autocomplete="new-password"
-                placeholder="Repeat password"
-                minlength="8"
-                required
-              />
-            </label>
-            {#if passwordError}
-              <p class="error small">{passwordError}</p>
-            {/if}
-            <div class="settings-form-actions">
-              <button
-                type="submit"
-                disabled={savingPassword ||
-                  profilePassword === '' ||
-                  profilePasswordConfirm === ''}
-              >
-                {savingPassword ? 'Updating…' : 'Update password'}
-              </button>
-            </div>
-          </form>
+            <Icon name="user" size={13} />
+            Edit profile
+          </button>
         </section>
 
         <section class="card settings-card">

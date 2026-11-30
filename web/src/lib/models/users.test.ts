@@ -78,10 +78,12 @@ describe('replaceDirectoryUser', () => {
  * parallel: **Recent activity** (documents they edited, newest touch, update
  * count) and **Created** (pages whose first update they authored). Both only
  * include pages that appear in the workspace index, respect the viewer's
- * access relations, and load 20 rows at a time. Settings exposes User (change
- * own username, updating the sidebar, session, and awareness identity) and
- * Users (admins only: list/add users, choose roles, edit usernames, reset
- * passwords, remove users). Removal is soft; you cannot remove yourself,
+ * access relations, and load 20 rows at a time. Your own profile carries the
+ * account section (change own username, updating the sidebar, session, and
+ * awareness identity, and change own password); see `UserProfile.spec.md`
+ * (`FR-PROFILE`). Settings exposes Users (admins only: list/add users, choose
+ * roles, edit usernames, reset passwords, remove users). Removal is soft; you
+ * cannot remove yourself,
  * change your own role, remove the last user, or demote/remove the last admin.
  * The workspace `users` query resolves mentions and `user` values without
  * exposing roles or password data.

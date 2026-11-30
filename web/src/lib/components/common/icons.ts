@@ -428,6 +428,75 @@ const iconDefinitions = {
       { type: 'path', d: 'M3 6h.01M3 12h.01M3 18h.01' },
     ],
   },
+  user: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'circle', cx: 12, cy: 8, r: 4 },
+      { type: 'path', d: 'M4.5 20.5a7.5 7.5 0 0 1 15 0' },
+    ],
+  },
+  lock: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 4.5, y: 10.5, width: 15, height: 10, rx: 2 },
+      { type: 'path', d: 'M8 10.5V7.5a4 4 0 0 1 8 0v3' },
+    ],
+  },
+  shield: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M12 3 5 6v5.5c0 4.2 2.9 7.9 7 9.5 4.1-1.6 7-5.3 7-9.5V6l-7-3Z',
+      },
+    ],
+  },
+  eye: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z',
+      },
+      { type: 'circle', cx: 12, cy: 12, r: 2.8 },
+    ],
+  },
+  'eye-off': {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M9.9 5.7A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.6 3.4M6.4 7.3A16.2 16.2 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.3 9.3 0 0 0 4.4-1.1',
+      },
+      { type: 'path', d: 'M10 10.1a2.8 2.8 0 0 0 3.9 3.9' },
+      { type: 'path', d: 'm3.5 3.5 17 17' },
+    ],
+  },
 } satisfies Record<string, IconDefinition>
 
 export type IconName = keyof typeof iconDefinitions

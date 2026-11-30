@@ -36,6 +36,7 @@ members or public links.
 | --- | --- | --- | --- |
 | Workspace setup and identity | `FR-WORKSPACE`, `FR-AUTH` | this spec | accepted |
 | Membership, roles, invitations | `FR-MEMBER` | this spec | accepted |
+| Member profile and own account | `FR-PROFILE` | [`UserProfile.spec.md`](../../web/src/lib/components/auth/UserProfile.spec.md) | implemented |
 | Documents, folders, and pages | `FR-DOC` | this spec; detailed spec pending | accepted |
 | Demo workspace seed | `FR-SEED` | [`seed.spec.md`](../../src/seed.spec.md) | implemented |
 | Trash and retention | `FR-TRASH` | this spec; detailed spec pending | accepted |

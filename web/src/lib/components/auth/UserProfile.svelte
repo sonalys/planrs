@@ -1,15 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
+  import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
+  import type { AccountControls } from '@/lib/models/users'
   import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
+  import AccountSettings from './AccountSettings.svelte'
 
   interface Props {
     userId: UserId
     username: string
     color?: string
-    workspace: WorkspaceSocket
+    workspace: Pick<WorkspaceSocket, 'userActivity' | 'userDocuments'>
     onOpenDocument: (id: DocumentId) => void
+    /** Present only on the signed-in user's own profile. */
+    account?: AccountControls | null
   }
 
   let {
@@ -18,6 +22,7 @@ import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
     color = 'var(--accent)',
     workspace,
     onOpenDocument,
+    account = null,
   }: Props = $props()
 
   let activity = $state.raw<UserActivityEntry[]>([])
@@ -131,12 +136,29 @@ import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
       {(username.trim().slice(0, 1) || '?').toUpperCase()}
     </span>
     <div class="user-profile-heading">
-      <h1>{username}</h1>
+      <div class="user-profile-name">
+        <h1>{username}</h1>
+        {#if account}
+          <span class="you-pill">You</span>
+        {/if}
+      </div>
       <p class="muted small">
-        Recent edits and pages this member created.
+        {account
+          ? 'Your account, your recent edits, and the pages you created.'
+          : 'Recent edits and pages this member created.'}
       </p>
     </div>
   </header>
+
+  {#if account}
+    <AccountSettings
+      {username}
+      role={account.role}
+      online={account.online}
+      onSaveUsername={account.onSaveUsername}
+      onSavePassword={account.onSavePassword}
+    />
+  {/if}
 
   <div class="user-profile-grid">
     <section class="profile-panel" aria-labelledby="user-activity-title">
@@ -160,7 +182,11 @@ import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
           </button>
         </div>
       {:else if activity.length === 0}
-        <p class="profile-empty muted">No recent edits by this member.</p>
+        <p class="profile-empty muted">
+          {account
+            ? 'You have no recent edits yet.'
+            : 'No recent edits by this member.'}
+        </p>
       {:else}
         <ul class="profile-list">
           {#each activity as entry (entry.document.id)}
@@ -216,7 +242,11 @@ import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
           </button>
         </div>
       {:else if created.length === 0}
-        <p class="profile-empty muted">No pages created by this member.</p>
+        <p class="profile-empty muted">
+          {account
+            ? 'You have not created any pages yet.'
+            : 'No pages created by this member.'}
+        </p>
       {:else}
         <ul class="profile-list">
           {#each created as document (document.id)}
@@ -270,11 +300,11 @@ import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
     display: grid;
     place-items: center;
     flex: none;
-    width: 48px;
-    height: 48px;
+    width: 56px;
+    height: 56px;
     border-radius: 50%;
     color: #fff;
-    font-size: 20px;
+    font-size: 23px;
     font-weight: 700;
     line-height: 1;
     text-transform: uppercase;
@@ -284,8 +314,17 @@ import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
     min-width: 0;
   }
 
+  .user-profile-name {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
   .user-profile-heading h1 {
+    min-width: 0;
     margin: 0;
+    overflow-wrap: anywhere;
     font-size: 26px;
     line-height: 1.25;
   }

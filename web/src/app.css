@@ -7085,7 +7085,17 @@ dialog::backdrop {
 }
 
 .settings-profile-info {
+  flex: 1;
   min-width: 0;
+}
+
+.settings-profile-note {
+  margin: 6px 0 0;
+}
+
+.settings-profile-action {
+  flex: none;
+  align-self: center;
 }
 
 .settings-profile-info h3 {
@@ -7149,18 +7159,6 @@ dialog::backdrop {
 
 .settings-card-head p {
   margin: 4px 0 0;
-}
-
-.settings-inline-form {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-
-.settings-inline-form input {
-  flex: 1;
-  min-width: 0;
 }
 
 .settings-content input:not([type="checkbox"]):not([type="radio"]),

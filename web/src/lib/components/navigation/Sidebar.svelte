@@ -646,7 +646,7 @@
         <button
           type="button"
           class="sidebar-user"
-          title={session ? `View ${displayUsername()}'s profile` : undefined}
+          title={session ? 'Your profile and account' : undefined}
           disabled={!session}
           onclick={() => openUserProfile(session?.user_id)}
         >

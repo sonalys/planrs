@@ -117,6 +117,7 @@
     replaceDirectoryUser,
     replaceManagedUser,
     validUsername,
+    type AccountControls,
     type UserEditState,
   } from './lib/models/users'
   import {
@@ -757,13 +758,6 @@
   let createdInvitationLink = $state('')
   let editingUser = $state<UserEditState | null>(null)
   let savingUser = $state(false)
-  let profileUsername = $state('')
-  let profileError = $state('')
-  let savingProfile = $state(false)
-  let profilePassword = $state('')
-  let profilePasswordConfirm = $state('')
-  let passwordError = $state('')
-  let savingPassword = $state(false)
   let shareTarget = $state<{
     kind: 'document' | 'folder'
     id: DocumentId | FolderKey
@@ -2032,6 +2026,18 @@
     document.title = tabTitle(authMode ? null : breadcrumbItems.at(-1)?.label)
   })
   let isAdmin = $derived(accessControl?.isAdmin() ?? false)
+  // FR-PROFILE-010, FR-PROFILE-011: only the signed-in user's own profile gets
+  // the account controls.
+  let ownProfileAccount = $derived<AccountControls | null>(
+    session && profileUserId === session.user_id
+      ? {
+          role: session.role ?? 'member',
+          online: networkOnline,
+          onSaveUsername: saveProfileName,
+          onSavePassword: saveProfilePassword,
+        }
+      : null,
+  )
   let isGuest = $derived(publicMode && !session)
   let authMode = $derived(
     booting ||
@@ -4601,9 +4607,6 @@
     collabUser = user
     collabAwareness.setLocalStateField('user', user)
     refreshAwarenessUsers(collabAwareness)
-    if (settingsOpen && settingsTab === 'user') {
-      profileUsername = session?.username ?? ''
-    }
   }
 
   function collaborationFor(section: string) {
@@ -12063,17 +12066,11 @@
 
   function setSettingsTab(tab: SettingsTab): void {
     settingsTab = tab === 'users' && !isAdmin ? 'user' : tab
-    profileError = ''
-    passwordError = ''
-    profilePassword = ''
-    profilePasswordConfirm = ''
     offlineStorageError = ''
     offlineStorageNotice = ''
-    if (settingsTab === 'user') {
-      profileUsername = session?.username ?? ''
-    } else if (settingsTab === 'offline') {
+    if (settingsTab === 'offline') {
       void loadOfflineStorage()
-    } else {
+    } else if (settingsTab === 'users') {
       loadMembers()
     }
     // Tabs are deep links: keep the address bar in sync without adding a
@@ -12098,78 +12095,43 @@
     settingsOpen = false
     editingUser = null
     usersError = ''
-    profileError = ''
-    passwordError = ''
-    profilePassword = ''
-    profilePasswordConfirm = ''
   }
 
-  async function saveProfileName(): Promise<void> {
-    if (!session) return
-    const username = profileUsername.trim()
-    if (username === '') {
-      profileError = 'Enter a name.'
-      return
-    }
-    if (username === displayUsername()) {
-      profileError = ''
-      return
-    }
-    if (!requireOnline('Changing your name')) {
-      profileError = 'Changing your name needs a connection.'
-      return
-    }
-    savingProfile = true
-    profileError = ''
+  const SIGNED_OUT_REASON = 'You are signed out. Sign in and try again.'
+
+  function accountOnline(): boolean {
+    return networkOnline && (typeof navigator === 'undefined' || navigator.onLine)
+  }
+
+  /**
+   * Own-profile account saves resolve to `null` on success or to the reason
+   * shown in the change form; they never throw (FR-PROFILE-041).
+   */
+  async function saveProfileName(username: string): Promise<string | null> {
+    if (!session) return SIGNED_OUT_REASON
+    if (!accountOnline()) return 'Changing your username needs a connection.'
     try {
-      const updated = await api.updateUser(session.user_id, {
-        username,
-      })
+      const updated = await api.updateUser(session.user_id, { username })
       applyUserSummary(updated)
       void refreshUserDirectory()
+      return null
     } catch (error) {
-      if (handleUnauthorized(error)) {
-        closeSettings()
-        return
-      }
-      profileError = errorText(error)
-    } finally {
-      savingProfile = false
+      if (handleUnauthorized(error)) return SIGNED_OUT_REASON
+      return errorText(error)
     }
   }
 
-  async function saveProfilePassword(): Promise<void> {
-    if (!session) return
-    if (profilePassword.length < 8) {
-      passwordError = 'Use at least 8 characters.'
-      return
-    }
-    if (profilePassword !== profilePasswordConfirm) {
-      passwordError = 'Passwords do not match.'
-      return
-    }
-    if (!requireOnline('Changing your password')) {
-      passwordError = 'Changing your password needs a connection.'
-      return
-    }
-    savingPassword = true
-    passwordError = ''
+  async function saveProfilePassword(password: string): Promise<string | null> {
+    if (!session) return SIGNED_OUT_REASON
+    if (!accountOnline()) return 'Changing your password needs a connection.'
     try {
-      await api.updateUser(session.user_id, {
-        password: profilePassword,
-      })
-      saveLocalAuth(profilePassword)
-      profilePassword = ''
-      profilePasswordConfirm = ''
-      showNotice('Password updated.')
+      await api.updateUser(session.user_id, { password })
+      // FR-PROFILE-034: the offline sign-in follows the new password.
+      saveLocalAuth(password)
+      return null
     } catch (error) {
-      if (handleUnauthorized(error)) {
-        closeSettings()
-        return
-      }
-      passwordError = errorText(error)
-    } finally {
-      savingPassword = false
+      if (handleUnauthorized(error)) return SIGNED_OUT_REASON
+      return errorText(error)
     }
   }
 
@@ -12191,7 +12153,6 @@
       session = { ...session, username: updated.username }
       cacheJson('session', session)
       updateLocalAuthIdentity()
-      profileUsername = updated.username
       refreshCollaborationIdentity()
     }
   }
@@ -15406,15 +15367,6 @@
         {settingsTab}
         onSelectTab={setSettingsTab}
         onClose={closeSettings}
-        bind:profileUsername
-        {profileError}
-        {savingProfile}
-        onSaveProfile={() => void saveProfileName()}
-        bind:profilePassword
-        bind:profilePasswordConfirm
-        {passwordError}
-        {savingPassword}
-        onSavePassword={() => void saveProfilePassword()}
         {offlineStorageLoading}
         {offlineStoragePageCount}
         {offlineStorageBytes}
@@ -15462,10 +15414,13 @@
       {#key profileUserId}
         <UserProfile
           userId={profileUserId}
-          username={userLabel(profileUserId)}
+          username={ownProfileAccount
+            ? displayUsername()
+            : userLabel(profileUserId)}
           color={avatarColor(profileUserId)}
           workspace={workspace}
           onOpenDocument={(id) => void openDocumentReference(id)}
+          account={ownProfileAccount}
         />
       {/key}
     {:else if !selectedId}
