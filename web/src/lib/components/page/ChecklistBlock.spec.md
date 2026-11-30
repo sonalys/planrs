@@ -131,6 +131,9 @@ remain references.
 - **FR-CHECK-032** When a checklist reloads after one of its entries was saved,
   the system shall keep the rendered entries, the entry being typed, and
   keyboard focus in place while the reload runs.
+- **FR-CHECK-033** When a writer or reader presses ArrowUp or ArrowDown in an
+  entry of a checklist view, the system shall move the caret to the adjacent
+  entry of that view, and out of the block from its first or last entry.
 
 ### Indentation
 
@@ -269,3 +272,7 @@ remain references.
 - `FR-CHECK-032` — `reconcileChildren.test.ts` inserts a row without detaching
   the rows that stay and keeps focus on a focused row; `loadBlockChecklist` in
   `App.svelte` keeps resolved entries rendered during a reload.
+- `FR-CHECK-033` — verified in the running app on the "All features" page:
+  ArrowDown and ArrowUp walk every entry of the checklist view and leave it at
+  either end (`focusAdjacentChecklistEntry` in `App.svelte` navigates the items
+  of the section the key came from).

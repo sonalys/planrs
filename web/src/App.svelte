@@ -3424,7 +3424,9 @@
     focusAdjacentChecklist({
       sections: pageSections,
       sectionId,
-      items: checklistItems,
+      // FR-CHECK-033: a page can hold several checklists and views; walk the
+      // entries of the one the key came from, not the page's own checklist.
+      items: blockChecklistItems(sectionId),
       itemKey: item.key,
       direction,
       onAddSection: (id) => void addSectionAfter(id),
@@ -8673,7 +8675,7 @@
     if (command.type === 'table') {
       // FR-SECTION-024: a new table takes the caret, so typing does not continue in
       // the text above it. The cell mounts a moment after the section.
-      let attempts = 60
+      let attempts = 180
       const focusFirstCell = () => {
         if (focusTableCell(firstRowRef, firstColumnId)) return
         attempts -= 1
