@@ -242,7 +242,7 @@
     if (
       next instanceof Element &&
       (next.closest('[role="menu"]') ||
-        next.closest('[role="dialog"]') ||
+        next.closest('dialog, [role="dialog"]') ||
         next.closest('[role="toolbar"]') ||
         next.closest('.context-menu'))
     ) {

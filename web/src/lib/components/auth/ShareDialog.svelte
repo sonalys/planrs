@@ -2,6 +2,7 @@
   import ShareOptions from './ShareOptions.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import { modalDialog } from '@/lib/components/common/modalDialog'
   import { isRoleSubject } from '@/lib/models/ids'
   import type { UserId } from '@/lib/models/ids'
   import type { UserSummary } from '@/lib/models/types'
@@ -120,17 +121,10 @@
   )
 </script>
 
-<button
-  type="button"
-  class="modal-backdrop"
-  aria-label="Close sharing"
-  onclick={onClose}
-></button>
-<div
+<dialog
   class="access-dialog"
-  role="dialog"
-  aria-modal="true"
   aria-label={`Share ${shareTarget.label}`}
+  use:modalDialog={onClose}
 >
   <div class="access-header">
     <div>
@@ -234,4 +228,4 @@
       {saving ? 'Saving…' : dirty ? 'Save changes' : 'Done'}
     </button>
   </div>
-</div>
+</dialog>

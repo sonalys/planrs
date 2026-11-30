@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { focusFirstInvalidField } from './authForm'
+
   interface Props {
     setupUsername: string
     setupPassword: string
@@ -34,11 +36,13 @@
     onsubmit={(event) => {
       event.preventDefault()
       onsubmit()
+      void focusFirstInvalidField(event.currentTarget)
     }}
   >
     <label>
       Username
       <input
+        aria-label="Username"
         bind:value={setupUsername}
         autocomplete="username"
         placeholder="admin"
@@ -54,6 +58,7 @@
     <label>
       Password
       <input
+        aria-label="Password"
         bind:value={setupPassword}
         type="password"
         autocomplete="new-password"
@@ -83,6 +88,7 @@
     <label>
       Confirm password
       <input
+        aria-label="Confirm password"
         bind:value={setupPasswordConfirm}
         type="password"
         autocomplete="new-password"

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ConfirmOptions } from '@/lib/utils/confirm'
+  import { modalDialog } from './modalDialog'
 
   interface Props {
     dialog: ConfirmOptions
@@ -9,23 +10,13 @@
   }
 
   let { dialog, busy, onclose, onconfirm }: Props = $props()
-
-  function focusOnMount(node: HTMLElement): void {
-    node.focus()
-  }
 </script>
 
-<button
-  type="button"
-  class="modal-backdrop"
-  aria-label="Cancel"
-  onclick={onclose}
-></button>
-<div
+<!-- Cancel is the first control, so the modal focuses the safe action. -->
+<dialog
   class="confirm-dialog"
-  role="dialog"
-  aria-modal="true"
   aria-labelledby="confirm-dialog-title"
+  use:modalDialog={onclose}
 >
   <h2 id="confirm-dialog-title" class="confirm-title">{dialog.title}</h2>
   <p class="confirm-message">{dialog.message}</p>
@@ -35,7 +26,6 @@
       class="secondary"
       onclick={onclose}
       disabled={busy}
-      use:focusOnMount
     >
       Cancel
     </button>
@@ -43,4 +33,4 @@
       {busy ? 'Working…' : dialog.confirmLabel}
     </button>
   </div>
-</div>
+</dialog>

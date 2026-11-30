@@ -289,6 +289,13 @@ describe('ShareDialog', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Close share dialog' }),
     )
-    expect(onClose).toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // FR-ASSISTIVE-004: Escape reaches the dialog as a cancel request.
+    await fireEvent(
+      screen.getByRole('dialog'),
+      new Event('cancel', { cancelable: true }),
+    )
+    expect(onClose).toHaveBeenCalledTimes(2)
   })
 })

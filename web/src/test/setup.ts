@@ -56,6 +56,17 @@ if (typeof window.matchMedia !== 'function') {
     }) as MediaQueryList
 }
 
+// jsdom has no top layer, so modal dialogs only toggle their open state.
+if (typeof HTMLDialogElement.prototype.showModal !== 'function') {
+  HTMLDialogElement.prototype.showModal = function showModal() {
+    this.setAttribute('open', '')
+  }
+  HTMLDialogElement.prototype.close = function close() {
+    this.removeAttribute('open')
+    this.dispatchEvent(new Event('close'))
+  }
+}
+
 afterEach(() => {
   cleanup()
 })

@@ -14357,6 +14357,9 @@
         closeConfirm()
         return
       }
+      // The share dialog handles its own dismissal; Escape inside it must not
+      // also clear the selection or collapse panels behind it.
+      if (shareTarget) return
       if (settingsOpen) {
         closeSettings()
         return
