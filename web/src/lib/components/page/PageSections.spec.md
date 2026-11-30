@@ -120,6 +120,13 @@ the editor-side section nodes. Design: DR-0013.
   the block's last field; after FR-SECTION-010 removes the block the caret
   shall be at the start of the next block, and the next undo shall restore the
   removed block.
+- **FR-SECTION-029** An arrow key shall never add a block, a table row, or a
+  checklist entry: ArrowDown past the last field of the page's last block shall
+  move the caret to the position after that block, and Enter at that position
+  shall add an empty text block below it.
+- **FR-SECTION-050** While the caret is after a block, the system shall show it
+  as a blinking bar as tall as the block and beside the block's content, never
+  on top of it; with reduced motion requested the bar shall not blink.
 
 ### Withdrawn requirements
 
@@ -210,3 +217,12 @@ the editor-side section nodes. Design: DR-0013.
   steps to the next block with ArrowRight, removes
   a table with Backspace, then restores, removes, and restores it with
   `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Z` (`removeBlockAtEnd` in `App.svelte`).
+- `FR-SECTION-029` — `PageSections.test.ts` presses Enter on the caret target
+  and expects a new block after it; verified in the running app: ArrowDown past
+  a table's last row and past a checklist's last entry leaves the row and entry
+  counts unchanged and focuses the caret target, and Enter there adds a text
+  block (`focusBlockEnd` in `focusNavigation.ts`).
+- `FR-SECTION-050` — verified in the running app: the focused caret target of
+  a table and of a checklist measures the block's full height, sits 3px past
+  the block's right edge, and runs the `block-end-caret-blink` animation
+  (`app.css`).

@@ -419,11 +419,11 @@ export const SectionWidgetNode = Node.create<SectionChromeOptions>({
       const dropzoneHost = mountSectionHost(context, sectionId, 'dropzone')
       const widgetHost = mountSectionHost(context, sectionId, 'widget')
       const draftHost = mountSectionHost(context, sectionId, 'draft')
-      const caretHost = mountSectionHost(context, sectionId, 'caret')
+      // The widget block renders its own caret position inside its section,
+      // which also gives that caret the block's height to stand against.
       if (dropzoneHost) dom.append(dropzoneHost.dom)
       if (widgetHost) dom.append(widgetHost.dom)
       if (draftHost) dom.append(draftHost.dom)
-      if (caretHost) dom.append(caretHost.dom)
       return {
         dom,
         stopEvent: () => true,
@@ -438,7 +438,6 @@ export const SectionWidgetNode = Node.create<SectionChromeOptions>({
           dropzoneHost?.destroy()
           widgetHost?.destroy()
           draftHost?.destroy()
-          caretHost?.destroy()
         },
       }
     }

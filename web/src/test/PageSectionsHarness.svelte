@@ -28,6 +28,7 @@
     >['removeCoveredSections']
     onActivateTable?: (sectionId: string) => void
     onRemoveBlockEnd?: (sectionId: string) => void
+    onAddSectionAfter?: (sectionId: string) => void
     checklistItems?: ChecklistItemState[]
     checklistSupported?: boolean
     tableRowDrag?: ComponentProps<typeof PageSections>['tableRowDrag']
@@ -60,6 +61,7 @@
     onRemoveCoveredSections,
     onActivateTable,
     onRemoveBlockEnd,
+    onAddSectionAfter,
     checklistItems = [],
     checklistSupported = false,
     tableRowDrag = null,
@@ -169,7 +171,9 @@
     availableNewSectionCommands: () => commands,
     checklistEntryEditor: null,
     addChecklistItemAfter: () => {},
-    addSectionAfter: async () => {},
+    addSectionAfter: async (id) => {
+      onAddSectionAfter?.(id)
+    },
     applyTextSectionCommand: () => {},
     beginChecklistDrag: () => {},
     beginTableColumnDrag: () => {},
@@ -196,7 +200,6 @@
         items: checklistItems,
         itemKey: item.key,
         direction,
-        onAddSection: () => {},
       }),
     focusAdjacentPageSection: (id, direction) =>
       focusAdjacentPageSection(sections, id, direction),
