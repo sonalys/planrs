@@ -1,5 +1,5 @@
 import {
-  type AwarenessSelection,
+  type AwarenessBlockSelection,
   MAX_SELECTION_CONTEXT,
   resolveTextSelection,
 } from './awareness'
@@ -126,6 +126,13 @@ const IGNORED_SELECTION_SELECTOR = [
   '.rich-text-loading',
 ].join(', ')
 
+/**
+ * Inline atoms whose rendered label may come from an unreadable page. Their
+ * text is excluded from selection offsets so an awareness report never leaks
+ * the label, and so a reference occupies one zero-width opaque part.
+ */
+export const OPAQUE_ATOM_SELECTOR = '[data-doc-ref], [data-user-id]'
+
 /** Clone a content element without remote selection overlays. */
 export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
   const clone = root.cloneNode(true) as HTMLElement
@@ -133,6 +140,15 @@ export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
     overlay.remove()
   }
   return clone
+}
+
+/** Inline references and mentions inside a selection holder, in document order. */
+export function opaqueAtomElements(root: HTMLElement): HTMLElement[] {
+  return [
+    ...root.querySelectorAll<HTMLElement>(OPAQUE_ATOM_SELECTOR),
+  ].filter(
+    (element) => element.closest(IGNORED_SELECTION_SELECTOR) === null,
+  )
 }
 
 /**
@@ -144,9 +160,16 @@ function trimsLeadingHolderWhitespace(root: HTMLElement): boolean {
   return root.matches('.table-cell') || root.closest('.check-label-editor') !== null
 }
 
-/** Visible text of a selection holder, with widget template whitespace removed. */
+/**
+ * Visible text of a selection holder, with widget template whitespace removed
+ * and opaque reference labels replaced by an empty gap.
+ */
 export function selectionHolderText(root: HTMLElement): string {
-  const value = withoutRemoteOverlays(root).textContent ?? ''
+  const clone = withoutRemoteOverlays(root)
+  for (const atom of clone.querySelectorAll(OPAQUE_ATOM_SELECTOR)) {
+    atom.remove()
+  }
+  const value = clone.textContent ?? ''
   return trimsLeadingHolderWhitespace(root) ? value.trimStart() : value
 }
 
@@ -179,6 +202,10 @@ export function selectionOffsetWithin(
   for (const overlay of fragment.querySelectorAll(IGNORED_SELECTION_SELECTOR)) {
     overlay.remove()
   }
+  // A boundary inside a reference collapses to the reference's zero-width gap.
+  for (const atom of fragment.querySelectorAll(OPAQUE_ATOM_SELECTOR)) {
+    atom.remove()
+  }
   let value = fragment.textContent ?? ''
   if (root.matches('.table-cell') || root.closest('.check-label-editor')) {
     value = value.trimStart()
@@ -195,6 +222,13 @@ function textNodesWithoutOverlays(root: HTMLElement): Text[] {
     nodes.push(node)
   }
   return nodes
+}
+
+/** Text nodes that contribute to selection offsets, excluding opaque atoms. */
+function textNodesForSelection(root: HTMLElement): Text[] {
+  return textNodesWithoutOverlays(root).filter(
+    (node) => node.parentElement?.closest(OPAQUE_ATOM_SELECTOR) === null,
+  )
 }
 
 const SELECT_ALL_CONTAINER_SELECTOR =
@@ -306,7 +340,7 @@ function rangeForOffsets(
   start: number,
   end: number,
 ): Range | null {
-  const nodes = textNodesWithoutOverlays(root)
+  const nodes = textNodesForSelection(root)
   let position = 0
   let startNode: Text | null = null
   let startOffset = 0
@@ -345,7 +379,7 @@ function rangeForOffsets(
  */
 export function remoteSelectionRects(
   node: HTMLElement,
-  initial: AwarenessSelection[],
+  initial: AwarenessBlockSelection[],
 ) {
   let selections = initial
   let frame = 0
@@ -354,47 +388,75 @@ export function remoteSelectionRects(
   overlay.setAttribute('aria-hidden', 'true')
   node.appendChild(overlay)
 
+  const drawRects = (
+    selection: AwarenessBlockSelection,
+    rects: DOMRect[],
+    collapsed: boolean,
+    labelIndex: number,
+  ): void => {
+    if (rects.length === 0) return
+    const nodeRect = node.getBoundingClientRect()
+    for (const rect of rects) {
+      const block = document.createElement('div')
+      block.className = collapsed
+        ? 'remote-selection-rect caret'
+        : 'remote-selection-rect'
+      block.style.setProperty('--remote-selection-color', selection.color)
+      block.style.left = `${rect.left - nodeRect.left + node.scrollLeft}px`
+      block.style.top = `${rect.top - nodeRect.top + node.scrollTop}px`
+      block.style.width = `${collapsed ? 2 : rect.width}px`
+      block.style.height = `${rect.height}px`
+      overlay.appendChild(block)
+    }
+    const first = rects[0]
+    if (!first) return
+    const label = document.createElement('span')
+    label.className = 'remote-selection-label'
+    label.textContent = selection.name
+    label.style.setProperty('--remote-selection-color', selection.color)
+    label.style.left = `${first.left - nodeRect.left + node.scrollLeft}px`
+    label.style.top = `${first.top - nodeRect.top + node.scrollTop - 18 - labelIndex * 12}px`
+    overlay.appendChild(label)
+  }
+
   const draw = () => {
     overlay.replaceChildren()
     const text = selectionHolderText(node)
     const leading = selectionHolderLeadingTrim(node)
-    for (const [index, selection] of selections.entries()) {
-      const range = resolveTextSelection(text, selection)
-      if (!range) continue
-      const domRange = rangeForOffsets(
-        node,
-        range.start + leading,
-        range.end + leading,
-      )
-      if (!domRange) continue
-      let rects = [...domRange.getClientRects()]
-      if (rects.length === 0) {
-        const rect = domRange.getBoundingClientRect()
-        if (rect.width || rect.height) rects = [rect]
+    const atoms = opaqueAtomElements(node)
+    let labelIndex = 0
+    for (const selection of selections) {
+      // A live editor owns its block and draws the parts itself.
+      if (selection.editorOwned) continue
+      for (const range of selection.ranges) {
+        if (range.payload !== undefined) continue
+        const resolved = resolveTextSelection(text, range)
+        if (!resolved) continue
+        const domRange = rangeForOffsets(
+          node,
+          resolved.start + leading,
+          resolved.end + leading,
+        )
+        if (!domRange) continue
+        let rects = [...domRange.getClientRects()]
+        if (rects.length === 0) {
+          const rect = domRange.getBoundingClientRect()
+          if (rect.width || rect.height) rects = [rect]
+        }
+        drawRects(
+          selection,
+          rects,
+          resolved.start === resolved.end,
+          labelIndex++,
+        )
       }
-      if (rects.length === 0) continue
-      const nodeRect = node.getBoundingClientRect()
-      const collapsed = range.start === range.end
-      for (const rect of rects) {
-        const block = document.createElement('div')
-        block.className = collapsed
-          ? 'remote-selection-rect caret'
-          : 'remote-selection-rect'
-        block.style.setProperty('--remote-selection-color', selection.color)
-        block.style.left = `${rect.left - nodeRect.left + node.scrollLeft}px`
-        block.style.top = `${rect.top - nodeRect.top + node.scrollTop}px`
-        block.style.width = `${collapsed ? 2 : rect.width}px`
-        block.style.height = `${rect.height}px`
-        overlay.appendChild(block)
+      for (const reference of selection.references) {
+        const atom = atoms[reference.index]
+        if (!atom) continue
+        const rect = atom.getBoundingClientRect()
+        if (!rect.width && !rect.height) continue
+        drawRects(selection, [rect], false, labelIndex++)
       }
-      const first = rects[0]
-      const label = document.createElement('span')
-      label.className = 'remote-selection-label'
-      label.textContent = selection.name
-      label.style.setProperty('--remote-selection-color', selection.color)
-      label.style.left = `${first.left - nodeRect.left + node.scrollLeft}px`
-      label.style.top = `${first.top - nodeRect.top + node.scrollTop - 18 - index * 12}px`
-      overlay.appendChild(label)
     }
   }
 
@@ -425,7 +487,7 @@ export function remoteSelectionRects(
 
   draw()
   return {
-    update(next: AwarenessSelection[]) {
+    update(next: AwarenessBlockSelection[]) {
       selections = next
       schedule()
     },

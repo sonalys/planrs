@@ -158,11 +158,11 @@
   import { installTouchDrag } from './lib/drag/touchDrag'
   import {
     CELL_FOCUS_FIELD,
-    clearOtherTextAwarenessFields,
+    SELECTION_FIELD,
     collectAwarenessPresence,
-    selectionField,
+    type AwarenessBlockSelection,
     type AwarenessPresence,
-    type AwarenessSelection,
+    type AwarenessSelectionReport,
   } from './lib/collab/awareness'
   import {
     CARET_ACTIVATED_EVENT,
@@ -299,10 +299,7 @@
     applySelectAllScope,
     handleTextSelectAll,
   } from './lib/navigation/selectAll'
-  import {
-    activeTextSelection,
-    type CollabTextSelection,
-  } from './lib/collab/textSelectionState'
+  import { activeSelectionReport } from './lib/collab/textSelectionState'
   import {
     readPageState,
     withDocumentSocket,
@@ -514,10 +511,11 @@
   let awarenessUsers = $state<AwarenessPresence[]>([])
   let focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
   let remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
-  let remoteSelections = $state.raw<Record<string, AwarenessSelection[]>>({})
+  let remoteSelections = $state.raw<
+    Record<string, AwarenessBlockSelection[]>
+  >({})
   let collabFocusKey: string | null = null
   let collabCellFocusKey: string | null = null
-  let collabSelectionKey: string | null = null
   let collabSelectionSignature = ''
   let pointerSelectAllContainer: HTMLElement | null = null
   let pageActivity = $state<DocumentActivity | null>(null)
@@ -3848,41 +3846,30 @@
     )
   }
 
-  function publishCollabSelection(next: CollabTextSelection | null): void {
+  function publishCollabSelection(
+    next: AwarenessSelectionReport | null,
+  ): void {
     if (!collabAwareness) return
     // Presence keeps the last caret/selection while the writer stays on the
     // page. Clearing it on blur or idle made remote selections flicker out
-    // even though the writer never left. A new activation replaces it below;
-    // leaving the page destroys the awareness state.
+    // even though the writer never left. A new activation replaces the whole
+    // report below; leaving the page destroys the awareness state.
     if (!next) return
     if (!caretPublishingAllowed()) return
-    const field = selectionField(next.key)
-    const signature = `${next.key}\u0000${next.anchor}\u0000${next.head}\u0000${next.text}\u0000${next.prefix}\u0000${next.suffix}`
-    const localState = collabAwareness.getLocalState()
+    const signature = JSON.stringify(next.parts)
     if (
-      collabSelectionKey === next.key &&
       collabSelectionSignature === signature &&
-      localState?.[field]
+      collabAwareness.getLocalState()?.[SELECTION_FIELD]
     ) {
       return
     }
-    for (const older of clearOtherTextAwarenessFields(localState, field)) {
-      collabAwareness.setLocalStateField(older, null)
-    }
-    collabSelectionKey = next.key
     collabSelectionSignature = signature
-    collabAwareness.setLocalStateField(field, {
-      anchor: next.anchor,
-      head: next.head,
-      text: next.text,
-      prefix: next.prefix,
-      suffix: next.suffix,
-    })
+    collabAwareness.setLocalStateField(SELECTION_FIELD, next)
   }
 
   function refreshCollabSelection(): void {
     if (!collabAwareness) return
-    publishCollabSelection(activeTextSelection())
+    publishCollabSelection(activeSelectionReport())
   }
 
   /**
@@ -4447,7 +4434,6 @@
     collabUser = null
     collabFocusKey = null
     collabCellFocusKey = null
-    collabSelectionKey = null
     collabSelectionSignature = ''
     awarenessUsers = []
     focusedSections = {}

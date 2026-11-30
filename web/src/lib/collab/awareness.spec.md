@@ -8,11 +8,12 @@ Scope: the ephemeral presence, cursor, and selection state that collaborators
 exchange while viewing a page, including how touch input decides whether a
 gesture is a text activation or a scroll.
 
-Implemented by: `awareness.ts`, `caretActivation.ts`, `textSelectionState.ts`,
-`textSelection.ts`, `App.svelte`, and
+Implemented by: `awareness.ts`, `selectionReport.ts`, `caretActivation.ts`,
+`textSelectionState.ts`, `textSelection.ts`, `App.svelte`, and
 `web/src/lib/components/editor/RichTextEditor.svelte`. Related specs:
 [`product.spec.md`](../../../../docs/specs/product.spec.md) (`FR-COLLAB`) and
-[`0004-collaboration-transport.md`](../../../../docs/design/0004-collaboration-transport.md).
+[`0004-collaboration-transport.md`](../../../../docs/design/0004-collaboration-transport.md),
+[`0021-unified-selection-block.md`](../../../../docs/design/0021-unified-selection-block.md).
 
 ## Context
 
@@ -40,8 +41,14 @@ pausing should not erase it while the same person is still on the page.
 
 - **Presence** — the user identity, color, and coarse focus marker in an
   awareness state.
-- **Text awareness field** — a `cursor:<section>` or `selection:<key>` field
-  that describes a caret or a selected range.
+- **Selection report** — the single ordered `selection` awareness field for a
+  client, containing one **selection part** per content block touched by one
+  continuous caret or selection.
+- **Selection part** — one block's slice of the selection, identified by a
+  stable block key and carrying either block-relative offsets with context or a
+  block-owned payload that the block decodes itself.
+- **Opaque part** — a selection part for an inline reference or mention. It has
+  no text, offset, or label; it is either absent or fully selected.
 - **Text activation** — a deliberate tap, native text-selection gesture, mouse
   press, or keyboard interaction that places or changes a caret.
 - **Sticky selection** — a published caret or selection that remains in the
@@ -59,10 +66,10 @@ pausing should not erase it while the same person is still on the page.
 
 ### Text awareness
 
-- **FR-PRESENCE-003** Each text editor shall publish its caret or selection
-  under a section-specific awareness field, including a caret or selection
-  inside an opaque checklist label or table cell, and readers shall resolve the
-  same field onto their locally rendered text.
+- **FR-PRESENCE-003** Each content block shall publish its caret or selection
+  slice in the client's selection report, including a caret or selection inside
+  an opaque checklist label or table cell, and readers shall resolve the same
+  block part onto their locally rendered text.
 - **FR-PRESENCE-004** When a touch or pen pointer starts a gesture, the system
   shall withhold focus, caret, and selection awareness until the gesture ends
   as a tap without movement, expands a native text selection, or is followed by
@@ -71,17 +78,34 @@ pausing should not erase it while the same person is still on the page.
   keep it in the local awareness state while the writer remains on the page,
   including after the editor loses focus and while the writer is idle.
 - **FR-PRESENCE-006** A new text activation shall replace the previously
-  published caret or selection by clearing the other text awareness fields for
-  that client.
-- **FR-PRESENCE-007** A remote selection whose selected text and surrounding
-  context no longer exist in the local rendering shall not be drawn; a range
-  that publishes offsets only shall be drawn at those offsets.
+  published selection report as one unit, leaving presence and the coarse focus
+  markers unchanged.
+- **FR-PRESENCE-007** A remote selection part whose selected text and
+  surrounding context no longer exist in the local rendering shall not be
+  drawn; a part that publishes block-relative offsets only shall be drawn at
+  those offsets.
 - **FR-PRESENCE-008** The presence control shall show an avatar for every
   collaborator that fits in the free space beside the page breadcrumb, and shall
   collapse only the remaining collaborators into a counter.
 - **FR-PRESENCE-009** When an opaque widget editor owns a collaborative cursor,
   the system shall not also publish a page-level range for that editor, so
   readers draw one caret instead of two.
+- **FR-PRESENCE-010** A client shall publish at most one selection report, and
+  every part of that report shall identify its content block by a stable block
+  key rather than by a page-wide position, so inserting a block before the
+  selection does not move it.
+- **FR-PRESENCE-011** Each selection part shall carry either block-relative
+  offsets with prefix/suffix context or a block-owned payload that the owning
+  block knows how to decode, so each block reconstructs its own highlight and
+  adjacent ordered parts reconstruct the whole selection.
+- **FR-PRESENCE-012** A selection part for an inline reference or mention shall
+  be opaque: it shall carry no label, selected text, or offset, and it shall be
+  either absent or fully selected. A selection boundary that falls inside a
+  reference shall expand that reference to fully selected.
+- **FR-PRESENCE-013** A selection whose start and end fall in different content
+  blocks shall be reported as one selection report containing a part for every
+  block in the range, including blocks fully covered by the selection and any
+  opaque reference parts between them.
 
 ## Non-functional requirements
 
@@ -102,13 +126,14 @@ pausing should not erase it while the same person is still on the page.
 
 - `FR-PRESENCE-001`–`FR-PRESENCE-002` — `awareness.test.ts` covers local-client
   exclusion, name deduplication, ordering, and the eight-user limit.
-- `FR-PRESENCE-003`, `FR-PRESENCE-007` — `awareness.test.ts` covers
-  normalization, context-aware relocation, offset-only ranges, and stale-range
-  rejection; `textSelectionState.browser.test.ts` covers carets and selections
-  inside an opaque widget frame, including offset-only payloads;
-  `ChecklistBlock.awareness.browser.test.ts` covers a reader selecting a plain
-  label, a live range drawn on a readable label, and no range on a redacted
-  label; `socket.test.ts` covers relay to read-only subscribers.
+- `FR-PRESENCE-003`, `FR-PRESENCE-007` — `awareness.test.ts` covers report
+  normalization, context-aware relocation, offset-only ranges, stale-range
+  rejection, and per-block grouping; `textSelectionState.browser.test.ts`
+  covers carets and selections inside an opaque widget frame, including
+  offset-only payloads; `ChecklistBlock.awareness.browser.test.ts` covers a
+  reader selecting a plain label, a live range drawn on a readable label, and
+  no range on a redacted label; `socket.test.ts` covers relay to read-only
+  subscribers.
 - `FR-PRESENCE-004` — `caretActivation.test.ts` covers touch, pen, mouse, tap,
   scroll, native selection after a cancelled pointer, and keyboard activation in
   a text target; `RichTextEditor.caret.browser.test.ts` proves a scrolling swipe
@@ -116,13 +141,29 @@ pausing should not erase it while the same person is still on the page.
 - `FR-PRESENCE-005` — `RichTextEditor.caret.browser.test.ts` proves a tapped
   caret moves with the selection, survives awareness renewal, and stays after
   editor blur.
-- `FR-PRESENCE-006` — `awareness.test.ts` covers
-  `clearOtherTextAwarenessFields`.
+- `FR-PRESENCE-006` — `awareness.test.ts` covers replacing a report as one unit
+  and keeping presence and focus fields.
 - `FR-PRESENCE-008` — `PresenceAvatars.browser.test.ts` gives the control a
   wide and a narrow slot beside a breadcrumb and asserts the counter appears
   only for avatars that do not fit.
 - `FR-PRESENCE-009` — `textSelectionState.browser.test.ts` leaves a widget
-  holder with a live editable rich-text root to its `cursor:<section>` field.
+  holder with a live editable rich-text root to that editor's serializer.
+- `FR-PRESENCE-010`, `FR-PRESENCE-011` — `selectionReport.test.ts` proves the
+  registry, block ordering, and cross-block composition;
+  `textSelectionState.browser.test.ts` builds a report keyed by block for text
+  sections and checklist holders, proves that inserting a block before the
+  selection does not change its part key or offsets, and proves readers
+  resolve each block independently; `RichTextEditor.caret.browser.test.ts`
+  proves an editor part carries its block-owned relative-position payload.
+- `FR-PRESENCE-012` — `selectionReport.test.ts` covers a selection crossing a
+  document reference and asserts no label or text reaches the opaque part;
+  `textSelectionState.browser.test.ts` covers a boundary inside a reference and
+  expands it to fully selected; `ChecklistBlock.awareness.browser.test.ts`
+  covers a readable and a redacted label.
+- `FR-PRESENCE-013` — `selectionReport.test.ts` and
+  `textSelectionState.browser.test.ts` cover a selection that starts in a text
+  section, crosses a checklist label, and ends in a later text section,
+  asserting one report with ordered parts for every touched block.
 
 ## Open questions
 

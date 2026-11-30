@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { AwarenessSelection } from '@/lib/collab/awareness'
+import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
@@ -51,7 +51,7 @@ function setup(
     itemCanWrite?: boolean
     dropActive?: boolean
     reorderable?: boolean
-    remoteSelections?: Record<string, AwarenessSelection[]>
+    remoteSelections?: Record<string, AwarenessBlockSelection[]>
   } = {},
 ) {
   const items = options.items ?? [item()]
@@ -148,11 +148,18 @@ describe('ChecklistBlock', () => {
             clientId: 7,
             name: 'Alice',
             color: '#123456',
-            anchor: 0,
-            head: 4,
-            text: '',
-            prefix: '',
-            suffix: '',
+            ranges: [
+              {
+                block: `checklist:${linked.targetId}`,
+                kind: 'text',
+                anchor: 0,
+                head: 4,
+                text: '',
+                prefix: '',
+                suffix: '',
+              },
+            ],
+            references: [],
           },
         ],
       },

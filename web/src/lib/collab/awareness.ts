@@ -1,6 +1,6 @@
 import { COLLAB_COLORS } from '@/lib/utils/avatar'
-import { tryUserId } from '@/lib/models/ids'
-import type { UserId } from '@/lib/models/ids'
+import { tryDocumentId, tryUserId } from '@/lib/models/ids'
+import type { DocumentId, UserId } from '@/lib/models/ids'
 
 export interface AwarenessPresence {
   clientId: number
@@ -9,50 +9,78 @@ export interface AwarenessPresence {
   color: string
 }
 
-/** A remote text selection inside a plain input or content element. */
-export interface AwarenessSelection extends AwarenessPresence {
+/** The single awareness field that carries a client's continuous selection. */
+export const SELECTION_FIELD = 'selection'
+export const CELL_FOCUS_FIELD = 'cellFocus'
+export const MAX_SELECTION_TEXT = 280
+export const MAX_SELECTION_CONTEXT = 48
+export const MAX_SELECTION_PARTS = 64
+const MAX_SELECTION_REFERENCES = 32
+
+/** Identity of an inline reference or mention inside one content block. */
+export interface AwarenessOpaqueReference {
+  kind: 'document' | 'user'
+  /** Ordinal among all inline references in the block, in document order. */
+  index: number
+  docId?: DocumentId
+  section?: string
+  property?: string
+  userId?: UserId
+}
+
+/**
+ * One block's slice of a continuous selection. `block` is a stable block key
+ * (section id, `checklist:<item>`, table cell key), never a page-wide offset.
+ */
+export interface AwarenessTextSelectionPart {
+  block: string
+  kind: 'text'
+  /** Block-relative start and end, in document order. */
   anchor: number
   head: number
-  /** The selected text, truncated for the awareness payload. */
+  /** Selected text, truncated for the awareness payload. Empty when private. */
   text: string
   /** Text immediately before the range, used to relocate it after edits. */
   prefix: string
   /** Text immediately after the range, used to relocate it after edits. */
   suffix: string
+  /**
+   * A block-owned payload. Collaborative editors publish Yjs relative
+   * positions scoped to their fragment here; other blocks rely on offsets.
+   */
+  payload?: Record<string, unknown>
+}
+
+/** A binary opaque part: the reference is either absent or fully selected. */
+export interface AwarenessOpaqueSelectionPart {
+  block: string
+  kind: 'opaque'
+  reference: AwarenessOpaqueReference
+  /** Editor-owned position payload, used to draw the atom without its label. */
+  payload?: Record<string, unknown>
+}
+
+export type AwarenessSelectionPart =
+  | AwarenessTextSelectionPart
+  | AwarenessOpaqueSelectionPart
+
+export interface AwarenessSelectionReport {
+  parts: AwarenessSelectionPart[]
+}
+
+/** A remote report grouped under one stable block key. */
+export interface AwarenessBlockSelection extends AwarenessPresence {
+  ranges: AwarenessTextSelectionPart[]
+  references: AwarenessOpaqueReference[]
+  /** True when a live collaborative editor draws this block's parts itself. */
+  editorOwned?: boolean
 }
 
 export interface AwarenessPresenceResult {
   users: AwarenessPresence[]
   focused: Record<string, AwarenessPresence[]>
-  selections: Record<string, AwarenessSelection[]>
+  selections: Record<string, AwarenessBlockSelection[]>
   cells: Record<string, AwarenessPresence[]>
-}
-
-const SELECTION_FIELD_PREFIX = 'selection:'
-export const CELL_FOCUS_FIELD = 'cellFocus'
-export const MAX_SELECTION_TEXT = 280
-export const MAX_SELECTION_CONTEXT = 48
-
-/** Awareness field used to publish a selection inside `key`. */
-export function selectionField(key: string): string {
-  return `${SELECTION_FIELD_PREFIX}${key}`
-}
-
-/**
- * Fields that describe where a writer is. When a new caret or selection becomes
- * active, the older ones must be cleared so the user does not appear in two
- * places while their previous selection stays retained together with presence.
- */
-export function clearOtherTextAwarenessFields(
-  state: Record<string, unknown> | null,
-  keep: string,
-): string[] {
-  if (!state) return []
-  return Object.keys(state).filter(
-    (field) =>
-      field !== keep &&
-      (field.startsWith('cursor:') || field.startsWith(SELECTION_FIELD_PREFIX)),
-  )
 }
 
 /** Read the target key out of a `focus`/`cellFocus` awareness payload. */
@@ -69,28 +97,95 @@ function integerOrNull(value: unknown): number | null {
     : null
 }
 
-/** Validate and normalize an awareness selection payload. */
-export function normalizeTextSelection(
+function plainPayload(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+  return value as Record<string, unknown>
+}
+
+function normalizeOpaqueReference(
   value: unknown,
-): {
-  anchor: number
-  head: number
-  text: string
-  prefix: string
-  suffix: string
-} | null {
+): AwarenessOpaqueReference | null {
   if (!value || typeof value !== 'object') return null
   const record = value as {
+    kind?: unknown
+    index?: unknown
+    docId?: unknown
+    section?: unknown
+    property?: unknown
+    userId?: unknown
+  }
+  const kind =
+    record.kind === 'document'
+      ? 'document'
+      : record.kind === 'user'
+        ? 'user'
+        : null
+  const index = integerOrNull(record.index)
+  if (!kind || index === null || index < 0) return null
+  const section =
+    typeof record.section === 'string' && record.section.trim() !== ''
+      ? record.section.trim()
+      : undefined
+  const property =
+    typeof record.property === 'string' && record.property.trim() !== ''
+      ? record.property.trim()
+      : undefined
+  if (kind === 'document') {
+    const docId = tryDocumentId(record.docId)
+    if (!docId) return null
+    return {
+      kind,
+      index,
+      docId,
+      ...(section ? { section } : {}),
+      ...(property ? { property } : {}),
+    }
+  }
+  const userId = tryUserId(record.userId)
+  if (!userId) return null
+  return { kind, index, userId }
+}
+
+/** Validate and normalize one block part of a selection report. */
+export function normalizeSelectionPart(
+  value: unknown,
+): AwarenessSelectionPart | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as {
+    block?: unknown
+    kind?: unknown
     anchor?: unknown
     head?: unknown
     text?: unknown
     prefix?: unknown
     suffix?: unknown
+    payload?: unknown
+    reference?: unknown
   }
+  const block =
+    typeof record.block === 'string' ? record.block.trim().slice(0, 200) : ''
+  if (block === '') return null
+  if (record.kind === 'opaque') {
+    const reference = normalizeOpaqueReference(record.reference)
+    if (!reference) return null
+    const payload = plainPayload(record.payload)
+    return {
+      block,
+      kind: 'opaque',
+      reference,
+      ...(payload ? { payload } : {}),
+    }
+  }
+  if (record.kind !== 'text') return null
   const anchor = integerOrNull(record.anchor)
   const head = integerOrNull(record.head)
   if (anchor === null || head === null) return null
+  const payload = plainPayload(record.payload)
   return {
+    block,
+    kind: 'text',
     anchor: Math.max(0, anchor),
     head: Math.max(0, head),
     text:
@@ -105,7 +200,23 @@ export function normalizeTextSelection(
       typeof record.suffix === 'string'
         ? record.suffix.slice(0, MAX_SELECTION_CONTEXT)
         : '',
+    ...(payload ? { payload } : {}),
   }
+}
+
+/** Validate and normalize an awareness selection report. */
+export function normalizeSelectionReport(
+  value: unknown,
+): AwarenessSelectionReport | null {
+  if (!value || typeof value !== 'object') return null
+  const partsValue = (value as { parts?: unknown }).parts
+  if (!Array.isArray(partsValue)) return null
+  const parts: AwarenessSelectionPart[] = []
+  for (const valuePart of partsValue.slice(0, MAX_SELECTION_PARTS)) {
+    const part = normalizeSelectionPart(valuePart)
+    if (part) parts.push(part)
+  }
+  return parts.length > 0 ? { parts } : null
 }
 
 function nearestOccurrence(
@@ -246,9 +357,10 @@ export function resolveTextSelection(
 
 /**
  * Split remote awareness states into the topbar presence list, the
- * section-level focus map, the table-cell focus map, and the text-selection
- * map. A focused cell supersedes its section marker, and a text editor has its
- * own selection field, so neither also appears as a coarse focus outline.
+ * section-level focus map, the table-cell focus map, and the per-block
+ * selection map. The single ordered selection report is grouped by stable block
+ * key; a focused cell supersedes its section marker, and an active selection
+ * suppresses both coarse outlines.
  */
 export function collectAwarenessPresence(
   states: Iterable<readonly [number, Record<string, unknown>]>,
@@ -257,7 +369,7 @@ export function collectAwarenessPresence(
   const seen = new Set<string>()
   const users: AwarenessPresence[] = []
   const focused: Record<string, AwarenessPresence[]> = {}
-  const selections: Record<string, AwarenessSelection[]> = {}
+  const selections: Record<string, AwarenessBlockSelection[]> = {}
   const cells: Record<string, AwarenessPresence[]> = {}
   for (const [clientId, state] of states) {
     if (clientId === selfClientId) continue
@@ -276,24 +388,32 @@ export function collectAwarenessPresence(
           ? user.color
           : (COLLAB_COLORS[0] ?? 'var(--accent)'),
     }
-    for (const [field, value] of Object.entries(state)) {
-      if (!field.startsWith(SELECTION_FIELD_PREFIX)) continue
-      const key = field.slice(SELECTION_FIELD_PREFIX.length).trim()
-      const selection = normalizeTextSelection(value)
-      if (key === '' || !selection) continue
-      selections[key] = [
-        ...(selections[key] ?? []),
-        { ...presence, ...selection },
-      ]
+    const report = normalizeSelectionReport(state[SELECTION_FIELD])
+    if (report) {
+      // One client can touch several blocks in one gesture. Group the ordered
+      // parts by stable block key so each block resolves only its own slice.
+      const grouped = new Map<string, AwarenessBlockSelection>()
+      for (const part of report.parts) {
+        let entry = grouped.get(part.block)
+        if (!entry) {
+          entry = { ...presence, ranges: [], references: [] }
+          grouped.set(part.block, entry)
+        }
+        if (part.payload) entry.editorOwned = true
+        if (part.kind === 'text') {
+          entry.ranges.push(part)
+          continue
+        }
+        if (entry.references.length >= MAX_SELECTION_REFERENCES) continue
+        entry.references.push(part.reference)
+      }
+      for (const [block, entry] of grouped) {
+        selections[block] = [...(selections[block] ?? []), entry]
+      }
     }
     const focusKey = awarenessFocusKey(state.focus)
     const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
-    const hasTextSelection = Object.entries(state).some(
-      ([field, value]) =>
-        (field.startsWith('cursor:') ||
-          field.startsWith(SELECTION_FIELD_PREFIX)) &&
-        value != null,
-    )
+    const hasTextSelection = report !== null
     if (cellFocusKey !== '' && !hasTextSelection) {
       cells[cellFocusKey] = [...(cells[cellFocusKey] ?? []), presence]
     }

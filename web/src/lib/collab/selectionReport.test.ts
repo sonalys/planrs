@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AwarenessSelectionPart } from './awareness'
+import {
+  buildSelectionReport,
+  registerSelectionBlockSerializer,
+} from './selectionReport'
+
+/*
+ * Requirements: the app builds one ordered report. Registered editors
+ * contribute their own block parts, plain holders are serialized here, parts
+ * are ordered by stable block identity rather than page-wide offsets, and a
+ * report with nothing selectable is not published.
+ */
+
+function textPart(block: string, anchor: number, head: number): AwarenessSelectionPart {
+  return {
+    block,
+    kind: 'text',
+    anchor,
+    head,
+    text: '',
+    prefix: '',
+    suffix: '',
+  }
+}
+
+function selectText(node: Text, start: number, end: number): void {
+  const range = document.createRange()
+  range.setStart(node, start)
+  range.setEnd(node, end)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+}
+
+describe('buildSelectionReport', () => {
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges()
+    document.body.replaceChildren()
+  })
+
+  it('returns null when the selection touches no block', () => {
+    document.body.append(document.createTextNode('plain text'))
+    const text = document.body.firstChild as Text
+    selectText(text, 0, 5)
+    expect(buildSelectionReport(window.getSelection())).toBeNull()
+  })
+
+  it('uses a registered editor serializer instead of the holder fallback', () => {
+    const holder = document.createElement('div')
+    holder.dataset.selectionKey = 'section-1'
+    holder.innerHTML = '<p>alpha beta</p>'
+    document.body.append(holder)
+    const text = holder.querySelector('p')?.firstChild
+    if (!(text instanceof Text)) throw new Error('text missing')
+    selectText(text, 0, 5)
+
+    const unregister = registerSelectionBlockSerializer({
+      handles: (element) => element === holder,
+      serialize: () => [textPart('section-1', 1, 4)],
+    })
+    try {
+      expect(buildSelectionReport(window.getSelection())?.parts).toEqual([
+        textPart('section-1', 1, 4),
+      ])
+    } finally {
+      unregister()
+    }
+  })
+
+  it('orders parts by block position even when a serializer returns them out of order', () => {
+    const first = document.createElement('section')
+    first.dataset.selectionKey = 'section-1'
+    first.textContent = 'first'
+    const second = document.createElement('section')
+    second.dataset.selectionKey = 'section-2'
+    second.textContent = 'second'
+    document.body.append(first, second)
+    const selection = window.getSelection()
+    if (!selection) throw new Error('selection missing')
+    const range = document.createRange()
+    range.setStart(first.firstChild as Text, 0)
+    range.setEnd(second.firstChild as Text, 6)
+    selection.removeAllRanges()
+    selection.addRange(range)
+
+    const unregister = registerSelectionBlockSerializer({
+      handles: (element) => element === first || element === second,
+      serialize: () => [
+        textPart('section-2', 0, 6),
+        textPart('section-1', 0, 5),
+      ],
+    })
+    try {
+      expect(
+        buildSelectionReport(selection)?.parts.map((part) => part.block),
+      ).toEqual(['section-1', 'section-2'])
+    } finally {
+      unregister()
+    }
+  })
+
+  it('reports a cross-block selection with binary opaque references', () => {
+    const page = document.createElement('div')
+    page.innerHTML =
+      '<section data-selection-key="section-1"><p>alpha beta</p></section>' +
+      '<div data-selection-key="checklist:item-2" data-selection-private="true">' +
+      '<span>first label</span>' +
+      '<span data-doc-ref="0190a000-0000-7000-8000-000000000901" data-doc-property="title">Secret label</span>' +
+      '</div>' +
+      '<section data-selection-key="section-2"><p>tail text</p></section>'
+    document.body.append(page)
+    const first = page.querySelector('p')?.firstChild
+    const last = page.querySelectorAll('p')[1]?.firstChild
+    if (!(first instanceof Text) || !(last instanceof Text)) {
+      throw new Error('text missing')
+    }
+    const range = document.createRange()
+    range.setStart(first, 2)
+    range.setEnd(last, 4)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+
+    const parts = buildSelectionReport(selection)?.parts ?? []
+
+    // FR-PRESENCE-010, FR-PRESENCE-013
+    expect(parts.map((part) => part.block)).toEqual([
+      'section-1',
+      'checklist:item-2',
+      'checklist:item-2',
+      'section-2',
+    ])
+    expect(parts[0]).toMatchObject({ kind: 'text', anchor: 2, head: 10 })
+    // FR-PRESENCE-012
+    expect(parts[2]).toMatchObject({
+      kind: 'opaque',
+      reference: { kind: 'document', index: 0 },
+    })
+    expect(JSON.stringify(parts)).not.toContain('Secret label')
+  })
+
+  it('removes the serializer once its cleanup runs', () => {
+    const holder = document.createElement('div')
+    holder.dataset.selectionKey = 'section-1'
+    holder.innerHTML = '<p>alpha</p>'
+    document.body.append(holder)
+    const text = holder.querySelector('p')?.firstChild
+    if (!(text instanceof Text)) throw new Error('text missing')
+    selectText(text, 0, 5)
+
+    const unregister = registerSelectionBlockSerializer({
+      handles: (element) => element === holder,
+      serialize: () => [textPart('section-1', 0, 1)],
+    })
+    unregister()
+    expect(buildSelectionReport(window.getSelection())?.parts[0]).toMatchObject({
+      block: 'section-1',
+      kind: 'text',
+      anchor: 0,
+      head: 5,
+    })
+  })
+})
