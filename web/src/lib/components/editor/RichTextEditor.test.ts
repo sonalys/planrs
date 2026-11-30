@@ -219,6 +219,40 @@ describe('RichTextEditor', () => {
     expect(latest).not.toContain('Cached title')
   })
 
+  // FR-EDITOR-021
+  it('keeps what the writer typed when a refresh arrived during the edit', async () => {
+    const onblur = vi.fn()
+    const { editor, rerender, onchange } = await setup({
+      value: 'Bravo',
+      onblur,
+    })
+    await userEvent.type(editor, 'two')
+    expect(editor.textContent).toContain('two')
+
+    // The owner re-delivers the stored value while the editor is focused.
+    await rerender({ value: '<p>Bravo</p>', onchange, onblur })
+    await rerender({ value: 'Bravo', onchange, onblur })
+    editor.blur()
+
+    await waitFor(() => expect(onblur).toHaveBeenCalled())
+    expect(onblur.mock.calls.at(-1)?.[0]).toContain('two')
+    expect(editor.textContent).toContain('two')
+  })
+
+  it('applies a refresh on blur when the writer did not edit', async () => {
+    const onblur = vi.fn()
+    const { editor, rerender, onchange } = await setup({
+      value: 'Bravo',
+      onblur,
+    })
+
+    await rerender({ value: 'Charlie', onchange, onblur })
+    expect(editor).toHaveTextContent('Bravo')
+    editor.blur()
+
+    await waitFor(() => expect(editor).toHaveTextContent('Charlie'))
+  })
+
   it('opens section commands for a slash query and reports the chosen command', async () => {
     const onSectionCommand = vi.fn()
     const { editor } = await setup({ value: '', onSectionCommand })

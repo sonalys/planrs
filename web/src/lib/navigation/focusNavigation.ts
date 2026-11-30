@@ -182,14 +182,25 @@ export function scrollToTarget(element: HTMLElement): void {
   host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
 }
 
-export function focusChecklistDraftLabel(sectionId?: string): boolean {
+/**
+ * Focuses the checklist draft row's label. Pass `draftKey` to wait for that
+ * draft's own row: while one draft replaces another, the retired row is still
+ * mounted for a moment and would otherwise take the focus with it.
+ */
+export function focusChecklistDraftLabel(
+  sectionId?: string,
+  draftKey?: string,
+): boolean {
   const scope = sectionId
     ? document.querySelector<HTMLElement>(
         `[data-page-section="${CSS.escape(sectionId)}"]`,
       )
     : document
+  const row = draftKey
+    ? `[data-focus-key="checklist:draft"][data-checklist-key="${CSS.escape(draftKey)}"]`
+    : '[data-focus-key="checklist:draft"]'
   const editor = scope?.querySelector<HTMLElement>(
-    '[data-focus-key="checklist:draft"] .rich-text-content',
+    `${row} .rich-text-content`,
   )
   if (!editor) return false
   if (document.activeElement === editor) return true

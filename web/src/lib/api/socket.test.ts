@@ -364,6 +364,41 @@ describe('document sockets', () => {
     })
   })
 
+  it('applies a frame that arrives during the first state as an update', async () => {
+    // FR-COLLAB-014
+    const target = documentId('0190a000-0000-7000-8000-00000000020a')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    const initials: Uint8Array[] = []
+    const updates: Uint8Array[] = []
+    open(
+      new DocumentSocket(target, { kind: 'document' }, {
+        canWrite: () => true,
+        onInitial(state) {
+          initials.push(state)
+        },
+        onUpdate(update) {
+          updates.push(update)
+        },
+      }),
+    )
+
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: target,
+      scope: 'document',
+      last_event_id: 0,
+    })
+    // Two frames back to back: the second lands before the first is installed.
+    transport.receiveBinary(binaryFrame(target, rename.initial))
+    transport.receiveBinary(binaryFrame(target, rename.renamed))
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1))
+    expect(initials).toHaveLength(1)
+    expect(updates[0]).toEqual(rename.renamed)
+  })
+
   it('sends folder rename updates as binary index document updates', async () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000206')
     const rename = await indexStateWithFolder('Projects', 'Programs')

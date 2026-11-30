@@ -127,7 +127,7 @@
     addChecklistItemAfter: (
       item: ChecklistItemState,
       sectionId: string,
-    ) => void
+    ) => 'keep' | undefined | void
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>
     applyTextSectionCommand: (
       sectionId: string,
@@ -142,7 +142,8 @@
     beginTableColumnDrag: (event: DragEvent, columnId: ColumnId) => void
     beginTableRowDrag: (event: DragEvent, rowRef: TableRowKey) => void
     chooseNewSectionCommand: (commandId: SectionCommandId) => void
-    commitChecklistDraft: (html: string) => Promise<void>
+    commitChecklistDraft: (html: string, key?: string) => Promise<void>
+    setChecklistDraftLabel: (html: string, key: string) => void
     commitNewSection: () => Promise<void>
     removeEmptyTextSection: (id: string) => void
     dragOverChecklistSlot: (
@@ -168,7 +169,10 @@
       sectionId: string,
     ) => void
     focusAdjacentPageSection: (id: string, direction: -1 | 1) => boolean
-    handleChecklistDraftEnter: (sectionId: string, html: string) => void
+    handleChecklistDraftEnter: (
+      sectionId: string,
+      html: string,
+    ) => 'clear' | undefined
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
     handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
@@ -283,6 +287,7 @@
     beginTableRowDrag,
     chooseNewSectionCommand,
     commitChecklistDraft,
+    setChecklistDraftLabel,
     commitNewSection,
     removeEmptyTextSection,
     dragOverChecklistSlot,
@@ -1145,10 +1150,8 @@
             addChecklistItemAfter(item, section.id)}
           onDraftEnter={(html) =>
             handleChecklistDraftEnter(section.id, html)}
-          onDraftLabel={(html) => {
-            if (checklistDraft) checklistDraft.label = html
-          }}
-          onDraftBlur={(html) => void commitChecklistDraft(html)}
+          onDraftLabel={setChecklistDraftLabel}
+          onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}
           onDraftIndent={checklistDraftIndent}
           onDraftNavigate={(direction) =>
             navigateChecklistDraft(direction, section.id)}

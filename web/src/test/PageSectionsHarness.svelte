@@ -172,6 +172,7 @@
     beginTableRowDrag: () => {},
     chooseNewSectionCommand: () => {},
     commitChecklistDraft: async () => {},
+    setChecklistDraftLabel: () => {},
     commitNewSection: async () => {},
     removeEmptyTextSection: (id) => onRemoveEmptyTextSection?.(id),
     dragOverChecklistSlot: () => {},
@@ -194,7 +195,7 @@
       }),
     focusAdjacentPageSection: (id, direction) =>
       focusAdjacentPageSection(sections, id, direction),
-    handleChecklistDraftEnter: () => {},
+    handleChecklistDraftEnter: () => undefined,
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},
     navigateChecklistDraft: () => {},
