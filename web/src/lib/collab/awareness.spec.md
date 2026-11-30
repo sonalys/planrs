@@ -1,6 +1,6 @@
 # Presence and Text Caret Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -79,6 +79,9 @@ pausing should not erase it while the same person is still on the page.
 - **FR-PRESENCE-008** The presence control shall show an avatar for every
   collaborator that fits in the free space beside the page breadcrumb, and shall
   collapse only the remaining collaborators into a counter.
+- **FR-PRESENCE-009** When an opaque widget editor owns a collaborative cursor,
+  the system shall not also publish a page-level range for that editor, so
+  readers draw one caret instead of two.
 
 ## Non-functional requirements
 
@@ -103,7 +106,9 @@ pausing should not erase it while the same person is still on the page.
   normalization, context-aware relocation, offset-only ranges, and stale-range
   rejection; `textSelectionState.browser.test.ts` covers carets and selections
   inside an opaque widget frame, including offset-only payloads;
-  `socket.test.ts` covers relay to read-only subscribers.
+  `ChecklistBlock.awareness.browser.test.ts` covers a reader selecting a plain
+  label, a live range drawn on a readable label, and no range on a redacted
+  label; `socket.test.ts` covers relay to read-only subscribers.
 - `FR-PRESENCE-004` — `caretActivation.test.ts` covers touch, pen, mouse, tap,
   scroll, native selection after a cancelled pointer, and keyboard activation in
   a text target; `RichTextEditor.caret.browser.test.ts` proves a scrolling swipe
@@ -116,6 +121,8 @@ pausing should not erase it while the same person is still on the page.
 - `FR-PRESENCE-008` — `PresenceAvatars.browser.test.ts` gives the control a
   wide and a narrow slot beside a breadcrumb and asserts the counter appears
   only for avatars that do not fit.
+- `FR-PRESENCE-009` — `textSelectionState.browser.test.ts` leaves a widget
+  holder with a live editable rich-text root to its `cursor:<section>` field.
 
 ## Open questions
 

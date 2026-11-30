@@ -1,6 +1,6 @@
 # Table Block Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -72,6 +72,8 @@ therefore has to be scoped to the table where the drag started.
 - **FR-TABLE-006** When a table or linked table view displays a cell whose
   value is a document reference, the system shall link to the value's target
   subject to the reader's access to that target.
+- **FR-TABLE-007** When a linked table view's source table gains or loses a row,
+  the system shall render the source's current row list without a reload.
 
 ## Out of scope
 
@@ -100,3 +102,6 @@ therefore has to be scoped to the table where the drag started.
   pasted from HTML and from a typed value.
 - `FR-TABLE-006` — `PropertyValueDisplay.test.ts` covers a reference-valued cell
   whose target differs from its source page, as used by local and linked tables.
+- `FR-TABLE-007` — `LinkedTableView.test.ts` rerenders the view with a shorter
+  source row list and asserts the removed row disappears; `App.svelte` refreshes
+  each view config from its source stream on every update.

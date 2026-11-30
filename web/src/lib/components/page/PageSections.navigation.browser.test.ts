@@ -259,7 +259,9 @@ describe('PageSections arrow navigation', () => {
     await userEvent.pointer([{ keys: '[/MouseLeft]' }])
     expect(caretPosition().sectionId).toBe(headingB)
 
-    // The visible gap between the flow run and the checklist.
+    // The visible gap between the flow run and the checklist. A click here
+    // belongs to the nearest flow edge; it must not fall into the widget's
+    // first entry or the next section.
     await userEvent.pointer([
       {
         target: document.body,
@@ -271,5 +273,9 @@ describe('PageSections arrow navigation', () => {
       expect(document.querySelector('.ProseMirror-gapcursor')).toBeNull(),
     )
     expect(document.querySelector('.ProseMirror-selectednode')).toBeNull()
+    expect(caretPosition()).toMatchObject({
+      sectionId: headingB,
+      checklistTarget: null,
+    })
   })
 })
