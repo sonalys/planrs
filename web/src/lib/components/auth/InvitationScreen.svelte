@@ -90,19 +90,13 @@
             }
           }}
         />
-        <div
+        <progress
           class="password-progress"
-          role="progressbar"
+          class:ready={invitationPassword.length >= 8}
           aria-label="Password length"
-          aria-valuemin={0}
-          aria-valuemax={8}
-          aria-valuenow={Math.min(invitationPassword.length, 8)}
-        >
-          <span
-            class:ready={invitationPassword.length >= 8}
-            style={`width: ${Math.min(100, (invitationPassword.length / 8) * 100)}%`}
-          ></span>
-        </div>
+          max={8}
+          value={Math.min(invitationPassword.length, 8)}
+        ></progress>
         <span class="field-error" id="invitation-password-error">
           {invitationPasswordError}
         </span>

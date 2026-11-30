@@ -5429,25 +5429,41 @@ tr.property-editing td {
 }
 
 .password-progress {
+  --password-progress-fill: var(--accent);
+  display: block;
+  appearance: none;
+  width: 100%;
   height: 3px;
-  overflow: hidden;
+  border: 0 solid;
+  overflow: clip;
   border-radius: 999px;
   background: var(--hover);
 }
 
-.password-progress span {
-  display: block;
-  height: 100%;
-  width: 0;
-  border-radius: inherit;
-  background: var(--accent);
+.password-progress.ready {
+  --password-progress-fill: var(--good);
+}
+
+.password-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+/* The vendor fill pseudo-elements cannot share a rule: an unknown selector
+   invalidates the whole list. */
+.password-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--password-progress-fill);
   transition:
-    width 120ms ease,
+    inline-size 120ms ease,
     background-color 120ms ease;
 }
 
-.password-progress span.ready {
-  background: var(--good);
+.password-progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--password-progress-fill);
+  transition:
+    inline-size 120ms ease,
+    background-color 120ms ease;
 }
 
 .button-spinner {
