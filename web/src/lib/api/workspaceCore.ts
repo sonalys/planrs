@@ -129,7 +129,7 @@ export async function seedWorkspaceCore(
         : ['00000000-0000-0000-0000-000000000000']
   // The rotation changes the offline set without touching document state, so
   // include it or the core keeps serving the previous page filter.
-  const offlineSignature = [...offlineSet].sort().join(',')
+  const offlineSignature = offlineSet.toSorted().join(',')
   const signature = `${documents.length}:${documents.reduce(
     (max, document) => Math.max(max, Date.parse(document.updated_at) || 0),
     0,

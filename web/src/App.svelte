@@ -887,7 +887,7 @@
       }
       pushPageHistory({
         undo: async () => {
-          for (const item of [...entries].reverse()) await item.undo()
+          for (const item of entries.toReversed()) await item.undo()
         },
         redo: async () => {
           for (const item of entries) await item.redo()
@@ -990,7 +990,7 @@
       : [],
   )
   let sortedDocuments = $derived(
-    [...documents].sort(
+    documents.toSorted(
       (left, right) =>
         Date.parse(right.updated_at) - Date.parse(left.updated_at),
     ),
@@ -1133,7 +1133,7 @@
       .map(([key, items]) => ({
         key,
         label: trashFolderLabel(key),
-        items: [...items].sort((left, right) =>
+        items: items.toSorted((left, right) =>
           documentDisplayTitle(left).localeCompare(documentDisplayTitle(right)),
         ),
       }))
@@ -1149,7 +1149,7 @@
       })),
   )
   let propertyUserOptions = $derived(
-    [...userDirectory].sort((left, right) =>
+    userDirectory.toSorted((left, right) =>
       left.username.localeCompare(right.username),
     ),
   )
@@ -1765,7 +1765,7 @@
   let checklistEntryLabelFields = $derived.by(() => {
     const editor = checklistEntryEditor
     if (!editor) return []
-    return [...editor.fields].sort((left, right) => {
+    return editor.fields.toSorted((left, right) => {
       const rank = (field: { path: string; type: string }) =>
         field.path === 'title' ? 0 : field.type === 'string' ? 1 : 2
       return (
@@ -1818,8 +1818,8 @@
   let tableCellAttributeOptions = $derived.by(() => {
     const setup = tableCellSetup
     if (!setup) return []
-    return [...setup.fields]
-      .sort((left, right) => {
+    return setup.fields
+      .toSorted((left, right) => {
         const rank = (field: { path: string; type: string }) =>
           field.path === 'title' ? 0 : field.type === 'string' ? 1 : 2
         return (
@@ -2686,7 +2686,7 @@
         (entry) => offlinePolicyFor(entry.id) === 'auto',
       )
       if (autoEntries.length <= offlineLimit) return
-      const candidates = [...autoEntries].sort(
+      const candidates = autoEntries.toSorted(
         (left, right) => left.accessedAt - right.accessedAt,
       )
       let remaining = autoEntries.length
@@ -11174,7 +11174,7 @@
       return
     }
     const visualOrder = folderOrder()
-    const ordered = [...ids].sort(
+    const ordered = ids.toSorted(
       (left, right) =>
         visualOrder.indexOf(left) - visualOrder.indexOf(right),
     )

@@ -64,7 +64,7 @@ export function referencePickerRows(
       depth: 0,
     })
   }
-  const orderedProperties = [...properties].sort((left, right) => {
+  const orderedProperties = properties.toSorted((left, right) => {
     if (left.path === 'title') return -1
     if (right.path === 'title') return 1
     return 0
