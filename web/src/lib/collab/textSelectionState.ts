@@ -1,5 +1,8 @@
 import { MAX_SELECTION_CONTEXT, MAX_SELECTION_TEXT } from './awareness'
-import { selectionOffsetWithin, withoutRemoteOverlays } from './textSelection'
+import {
+  selectionHolderText,
+  selectionOffsetWithin,
+} from './textSelection'
 
 export interface CollabTextSelection {
   key: string
@@ -29,6 +32,19 @@ function selectionHolder(node: Node | null): HTMLElement | null {
 function privateSelectionHolder(holder: HTMLElement): boolean {
   return (
     holder.matches('.table-cell') || holder.dataset.selectionPrivate === 'true'
+  )
+}
+
+/**
+ * Rich text that binds its own collaborative editor publishes a Yjs cursor
+ * instead. Publishing a second range-based field would draw the same caret
+ * twice, and the editor's relative positions survive edits better than offsets.
+ * Read-only content (reference labels, reader views) has no live editor, so the
+ * page-level selection path keeps it visible to other clients.
+ */
+function ownsCollaborativeCursor(holder: HTMLElement): boolean {
+  return (
+    holder.querySelector('.rich-text-content[contenteditable="true"]') !== null
   )
 }
 
@@ -74,6 +90,7 @@ function activeDomSelection(): CollabTextSelection | null {
   const holder = selectionHolder(anchorNode)
   const key = holder?.dataset.selectionKey
   if (!holder || !key || !holder.contains(focusNode)) return null
+  if (ownsCollaborativeCursor(holder)) return null
   const anchor = selectionOffsetWithin(
     holder,
     anchorNode,
@@ -83,7 +100,7 @@ function activeDomSelection(): CollabTextSelection | null {
   if (anchor === null || head === null) return null
   const from = Math.min(anchor, head)
   const to = Math.max(anchor, head)
-  const value = withoutRemoteOverlays(holder).textContent ?? ''
+  const value = selectionHolderText(holder)
   const privateText = privateSelectionHolder(holder)
   return {
     key,

@@ -1906,10 +1906,22 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   ): boolean {
     const doc = view.state.doc
     const range = caretRangeAtPoint(event.clientX, event.clientY)
+    // A caret inside the editor can still belong to chrome the browser placed
+    // over the document, such as the floating toolbar. Trust it only when it
+    // lands in authored flow text; a gadget text node maps to an arbitrary
+    // ProseMirror position and makes clicks in the gap jump to a later block.
+    const flowTextAt = (node: globalThis.Node | null): boolean => {
+      const element =
+        node instanceof globalThis.Element ? node : (node?.parentElement ?? null)
+      const section = element?.closest<HTMLElement>('[data-section-id]')
+      if (!section || !view.dom.contains(section)) return false
+      return section.closest('[data-section-widget-frame]') === null
+    }
     if (
       range &&
-      view.dom.contains(range.startContainer) &&
-      range.startContainer instanceof Text
+      range.startContainer instanceof Text &&
+      flowTextAt(range.startContainer) &&
+      view.dom.contains(range.startContainer)
     ) {
       try {
         const caret = view.posAtDOM(
@@ -1962,27 +1974,42 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
 
     let position: number | null = null
+    let bias: -1 | 1 = 1
     if (containing !== null) {
       position =
         event.clientY - containing.top <=
         containing.bottom - event.clientY
           ? containing.from
           : containing.to
+      bias =
+        event.clientY - containing.top <=
+        containing.bottom - event.clientY
+          ? 1
+          : -1
     } else if (previous !== null && next !== null) {
-      position =
-        event.clientY - previous.bottom <= next.top - event.clientY
-          ? previous.position
-          : next.position
+      const before = event.clientY - previous.bottom <= next.top - event.clientY
+      position = before ? previous.position : next.position
+      bias = before ? -1 : 1
     } else if (previous !== null) {
       position = previous.position
+      bias = -1
     } else if (next !== null) {
       position = next.position
+      bias = 1
     }
     if (position === null) return false
-
-    view.focus()
-    const selection = inlineTextSelection(doc, position)
+    const selection =
+      inlineTextSelection(doc, position) ??
+      (() => {
+        try {
+          const near = Selection.near(doc.resolve(position), bias)
+          return near instanceof TextSelection ? near : null
+        } catch {
+          return null
+        }
+      })()
     if (!selection) return false
+    view.focus()
     view.dispatch(
       view.state.tr.setSelection(selection).scrollIntoView(),
     )

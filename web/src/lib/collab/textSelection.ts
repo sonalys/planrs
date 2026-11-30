@@ -136,6 +136,28 @@ export function withoutRemoteOverlays(root: HTMLElement): HTMLElement {
 }
 
 /**
+ * Widget holders wrap their editor in template whitespace. Trimming the start
+ * keeps awareness offsets in authored-text coordinates, so a remote overlay on
+ * the same component lands on the same characters instead of one cell off.
+ */
+function trimsLeadingHolderWhitespace(root: HTMLElement): boolean {
+  return root.matches('.table-cell') || root.closest('.check-label-editor') !== null
+}
+
+/** Visible text of a selection holder, with widget template whitespace removed. */
+export function selectionHolderText(root: HTMLElement): string {
+  const value = withoutRemoteOverlays(root).textContent ?? ''
+  return trimsLeadingHolderWhitespace(root) ? value.trimStart() : value
+}
+
+/** Count characters trimmed from the start by `selectionHolderText`. */
+function selectionHolderLeadingTrim(root: HTMLElement): number {
+  if (!trimsLeadingHolderWhitespace(root)) return 0
+  const value = withoutRemoteOverlays(root).textContent ?? ''
+  return value.length - value.trimStart().length
+}
+
+/**
  * Character offset of a DOM selection boundary within an element. Remote
  * selection overlays are excluded, and table cells ignore the template
  * whitespace that the browser collapses visually but still counts in ranges.
@@ -158,9 +180,8 @@ export function selectionOffsetWithin(
     overlay.remove()
   }
   let value = fragment.textContent ?? ''
-  if (root.matches('.table-cell')) {
-    const leading = value.length - value.trimStart().length
-    value = value.slice(leading)
+  if (root.matches('.table-cell') || root.closest('.check-label-editor')) {
+    value = value.trimStart()
   }
   return value.length
 }
@@ -335,11 +356,16 @@ export function remoteSelectionRects(
 
   const draw = () => {
     overlay.replaceChildren()
-    const text = withoutRemoteOverlays(node).textContent ?? ''
+    const text = selectionHolderText(node)
+    const leading = selectionHolderLeadingTrim(node)
     for (const [index, selection] of selections.entries()) {
       const range = resolveTextSelection(text, selection)
       if (!range) continue
-      const domRange = rangeForOffsets(node, range.start, range.end)
+      const domRange = rangeForOffsets(
+        node,
+        range.start + leading,
+        range.end + leading,
+      )
       if (!domRange) continue
       let rects = [...domRange.getClientRects()]
       if (rects.length === 0) {

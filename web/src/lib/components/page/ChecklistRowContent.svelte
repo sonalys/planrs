@@ -50,11 +50,9 @@
   }: Props = $props()
 
   const item = $derived(row.item)
-  const selectionKey = $derived(
-    row.item.labelIsProperty ? `checklist:${row.item.targetId}` : null,
-  )
+  const selectionKey = $derived(`checklist:${row.item.targetId}`)
   const rowSelections = $derived(
-    selectionKey && row.item.label !== REDACTED_REFERENCE
+    row.item.label !== REDACTED_REFERENCE
       ? (row.remoteSelections[selectionKey] ?? [])
       : [],
   )
@@ -66,8 +64,8 @@
 <div
   class="check-label-editor"
   data-focus-key={`checklist:${item.targetId}`}
-  data-selection-key={selectionKey ?? undefined}
-  data-selection-private={selectionKey ? 'true' : undefined}
+  data-selection-key={selectionKey}
+  data-selection-private="true"
   use:remoteSelectionRects={rowSelections}
   ondragstartcapture={(event) => {
     // Firefox starts an HTML5 text drag when the pointer moves on selected

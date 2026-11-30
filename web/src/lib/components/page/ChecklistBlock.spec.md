@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-11-30)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -126,6 +126,12 @@ remain references.
 - **FR-CHECK-020** A checklist view shall render the mirrored entries without
   reorder slots, drag grips, or row drag handling; reordering belongs to the
   checklist that owns the entries.
+- **FR-CHECK-021** When an entry is added, removed, relabelled, or toggled in a
+  checklist source, the system shall update every open view of that checklist
+  and shall keep each unchanged view row attached to its entry.
+- **FR-CHECK-022** When a writer adds an entry from a checklist view, the system
+  shall write it to that view's source checklist instead of the page's own
+  checklist.
 
 ## Out of scope
 
@@ -196,3 +202,12 @@ remain references.
 - `FR-CHECK-020` — `ChecklistBlock.test.ts` renders a non-reorderable view and
   asserts no drop slots or reorder grips; `PageSections.view.browser.test.ts`
   renders the view block in the real page flow and confirms the same.
+- `FR-CHECK-021` — `checklistView.test.ts` rebuilds a view after an entry is
+  inserted above it and after a different entry is removed, asserting current
+  order, redaction, and stable target keys; `ChecklistBlock.test.ts` keeps the
+  same mounted label editors when another entry is added or removed. `App.svelte`
+  listens to the source section and each item page so an open view follows the
+  source without a reload.
+- `FR-CHECK-022` — `App.svelte` commits a draft created from a view section
+  through `updateBlockChecklistArray`, so the new entry lands in the source
+  checklist that the view mirrors.

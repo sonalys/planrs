@@ -341,6 +341,8 @@
   /** The focus the bridge should hold once the browser settles its range. */
   let bridgeFocus: { node: Node; offset: number } | null = null
   let bridgePoint: { x: number; y: number } | null = null
+  /** A blank-chrome press that should keep its explicit flow caret on release. */
+  let bridgeBlank: Range | null = null
   /**
    * The browser can clamp a cross-editor range once the editable ancestor
    * appears: the anchor snaps to the widget boundary and the visible selection
@@ -455,6 +457,56 @@
     }
   }
 
+  /**
+   * Resolve a blank-space press on the single page root to a caret inside the
+   * nearest authored flow section. The browser's own hit test can land on a
+   * checklist or table row (or on the floating toolbar's text), which made a
+   * click in the gap between blocks jump into an opaque widget.
+   */
+  function flowSectionCaretAtPoint(x: number, y: number): Range | null {
+    const root = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-page-root] [data-flow-editor]',
+    )
+    if (!root) return null
+    const sections = [
+      ...root.querySelectorAll<HTMLElement>(
+        '.flow-section[data-section-id]:not([data-section-widget])',
+      ),
+    ]
+    let target: HTMLElement | null = null
+    let distance = Number.POSITIVE_INFINITY
+    for (const section of sections) {
+      const rect = section.getBoundingClientRect()
+      if (rect.height <= 0) continue
+      const gap =
+        y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+      if (gap < distance) {
+        distance = gap
+        target = section
+      }
+    }
+    if (!target) return null
+    const rect = target.getBoundingClientRect()
+    const probeY =
+      y < rect.top ? rect.top + 1 : y > rect.bottom ? rect.bottom - 1 : y
+    const range = caretRangeAtPoint(x, probeY)
+    if (range && target.contains(range.startContainer)) return range
+    const nodes: Text[] = []
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) nodes.push(walker.currentNode as Text)
+    const first = nodes[0]
+    const last = nodes[nodes.length - 1]
+    if (!first || !last) return null
+    const fallback = document.createRange()
+    if (y <= rect.top + rect.height / 2) {
+      fallback.setStart(first, 0)
+    } else {
+      fallback.setStart(last, last.data.length)
+    }
+    fallback.collapse(true)
+    return fallback
+  }
+
   function activatePageSelectionBridge(
     event: PointerEvent | MouseEvent,
   ): void {
@@ -476,6 +528,7 @@
             editor: sourceEditor,
           }
         : null
+    bridgeBlank = null
     // A press on a text block belongs to its own editor; the browser must keep
     // owning that caret so a double click can select the word. A press in the
     // blank space between blocks needs the editable ancestor to place a native
@@ -490,6 +543,24 @@
       !usePageRoot ||
       sourceEditor.closest('[data-section-widget-frame]') === null
     if (!insideTextBlock && opensForPageChrome) {
+      const blank =
+        usePageRoot
+          ? flowSectionCaretAtPoint(event.clientX, event.clientY)
+          : null
+      if (usePageRoot && !blank) return
+      if (blank && sourceEditor.contains(blank.startContainer)) {
+        bridgeStart = {
+          node: blank.startContainer,
+          offset: blank.startOffset,
+          editor: sourceEditor,
+        }
+        bridgeBlank = blank.cloneRange()
+        openPageSelectionBridge(blank.startContainer)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(blank)
+        return
+      }
       openPageSelectionBridge(start?.startContainer ?? target)
     }
   }
@@ -569,6 +640,25 @@
       deactivatePageSelectionBridge()
       const settled = window.getSelection()
       if (settled && opaqueSelectionBoundary(settled)) showBubble()
+      bridgeStart = null
+      return
+    }
+    // A press in blank page chrome places one explicit caret and never crosses
+    // an editor by dragging. Apply it after the browser's default selection so
+    // the hit test cannot move it into a neighboring widget or section.
+    if (bridgeBlank) {
+      const blank = bridgeBlank
+      requestAnimationFrame(() => {
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(blank)
+        deactivatePageSelectionBridge()
+      })
+      bridgeStart = null
+      return
+    }
+    if (!bridgeFocus) {
+      deactivatePageSelectionBridge()
       bridgeStart = null
       return
     }
@@ -687,6 +777,7 @@
     bridgeStart = null
     bridgeFocus = null
     bridgePoint = null
+    bridgeBlank = null
     const forced = force === true
     const selection = window.getSelection()
     if (!forced && selection && !selection.isCollapsed) {

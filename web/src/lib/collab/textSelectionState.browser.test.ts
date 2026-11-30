@@ -9,7 +9,7 @@ import { activeTextSelection } from './textSelectionState'
  * never crosses the relay.
  */
 
-function holder(options: { private?: boolean } = {}): {
+function holder(options: { private?: boolean; editable?: boolean } = {}): {
   editor: HTMLElement
   root: HTMLElement
 } {
@@ -21,6 +21,7 @@ function holder(options: { private?: boolean } = {}): {
   if (options.private !== false) editor.dataset.selectionPrivate = 'true'
   const text = document.createElement('div')
   text.className = 'rich-text-content'
+  if (options.editable) text.contentEditable = 'true'
   text.append('alpha beta gamma')
   editor.append(text)
   frame.append(editor)
@@ -104,5 +105,14 @@ describe('opaque block awareness selection', () => {
       prefix: 'alpha ',
       suffix: ' gamma',
     })
+  })
+
+  // FR-PRESENCE-003
+  it('leaves a live collaborative widget editor to its cursor field', () => {
+    const { root } = holder({ editable: true })
+    const text = root.firstChild as Text
+    selectRange(text, 6, 10)
+
+    expect(activeTextSelection()).toBeNull()
   })
 })

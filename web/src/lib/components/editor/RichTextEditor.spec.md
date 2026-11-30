@@ -117,6 +117,10 @@ surrounding page model.
   page-document caret inside it.
 - **FR-EDITOR-010** When the editor receives a content refresh from outside the
   editor, the system shall keep that refresh out of the writer's undo history.
+- **FR-EDITOR-020** When a writer presses blank page chrome between page
+  sections, the system shall place one collapsed caret in the nearest text or
+  heading section at the pointer column, and shall not move it into an opaque
+  widget or a farther section.
 
 ## Non-functional requirements
 
@@ -192,6 +196,11 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-010` — `RichTextEditor.test.ts` types, applies an external value
   refresh, and checks that undo removes the typing without reverting the
   refreshed content.
+- `FR-EDITOR-020` — `PageSections.navigation.browser.test.ts` presses blank
+  space between a heading and a checklist and asserts the caret stays in the
+  heading instead of entering the widget or jumping to the next heading;
+  `RichTextEditor.flow.browser.test.ts` keeps the same caret for a gap between
+  two flow sections.
 
 ## Open questions
 

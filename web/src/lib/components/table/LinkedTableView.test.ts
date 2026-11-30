@@ -28,6 +28,19 @@ describe('LinkedTableView', () => {
     expect(screen.getByText('Cell 2')).toBeInTheDocument()
   })
 
+  // FR-TABLE-007
+  it('reflects a new source row list without remounting the view', async () => {
+    const { rerender } = render(LinkedTableViewHarness, { config: config() })
+    expect(screen.getByText('Cell 2')).toBeInTheDocument()
+
+    const next = config()
+    next.rows = next.rows.slice(0, 1)
+    await rerender({ config: next })
+
+    expect(screen.getByText('Cell 1')).toBeInTheDocument()
+    expect(screen.queryByText('Cell 2')).toBeNull()
+  })
+
   it('shows the linked table error', () => {
     render(LinkedTableViewHarness, {
       config: config(),
