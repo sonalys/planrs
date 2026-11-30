@@ -6955,20 +6955,41 @@
     await clearTableCellValue(rowRef, column)
   }
 
+  /**
+   * The property a cell edit is stored in, or `null` when the cell cannot be
+   * written; the writer is told why. It is looked up when the edit is made:
+   * a save can wait behind another one, and by the time it runs a different
+   * table may be the active one.
+   */
+  function tableCellSaveTarget(
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): TableCellConfig | null {
+    const cell = tableCellConfig(rowRef, column)
+    if (!cell) {
+      openTableCellSetup(rowRef, column)
+      return null
+    }
+    if (!tableCellCanWrite(rowRef, column)) {
+      showWarning('You do not have write access to that document.')
+      return null
+    }
+    return cell
+  }
+
   async function saveTableCell(
     rowRef: TableRowKey,
     column: TableColumnConfig,
     value: unknown,
   ): Promise<void> {
-    const cell = tableCellConfig(rowRef, column)
-    if (!cell) {
-      openTableCellSetup(rowRef, column)
-      return
-    }
-    if (!tableCellCanWrite(rowRef, column)) {
-      showWarning('You do not have write access to that document.')
-      return
-    }
+    const cell = tableCellSaveTarget(rowRef, column)
+    if (cell) await storeTableCell(cell, value)
+  }
+
+  async function storeTableCell(
+    cell: TableCellConfig,
+    value: unknown,
+  ): Promise<void> {
     const existing = tableDocValues[cell.$ref]?.[cell.path]
     const scalar = propertyEntry(value).value
     if (tableCellValueUnchanged(cell.path, existing, value, scalar)) return
@@ -14812,10 +14833,13 @@
               loadReferenceTarget(id as DocumentId)}
             onNavigate={(direction) =>
               focusAdjacentTableCell(row.$ref, column, direction)}
-            onchange={(next) =>
+            onchange={(next) => {
+              const target = tableCellSaveTarget(row.$ref, column)
+              if (!target) return
               void tableCellSaves.save(cellSelectionKey, next, (value) =>
-                saveTableCell(row.$ref, column, value),
-              )}
+                storeTableCell(target, value),
+              )
+            }}
           />
           {#if hasLinkAction}
             <button

@@ -340,9 +340,13 @@ describe('resetWorkspaceCaches', () => {
     cacheJson('session', { user_id: 'stale' })
     cacheJson('localAuth', { username: 'stale' })
     cacheJson('sidebarWidth', 320)
+    // FR-TABLE-042: widths belong to table blocks of the dropped workspace.
+    cacheJson('tableColumnWidths:stale-table', { column: 200 })
     localStorage.setItem('planrs:route', '#/p/stale')
 
     await resetWorkspaceCaches()
+
+    expect(readJson('tableColumnWidths:stale-table', null)).toBeNull()
 
     expect(readJson('documents', null)).toBeNull()
     expect(readJson('session', null)).toBeNull()

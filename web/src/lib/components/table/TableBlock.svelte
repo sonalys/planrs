@@ -102,8 +102,10 @@
 <div
   class="data-table-wrap"
   class:resizing={resize.active !== null}
-  onkeydowncapture={(event) => resize.key(event)}
+  onkeydowncapture={(event) =>
+      resize.key(event, (columnId) => columnNames[columnId] ?? 'Column')}
 >
+  <span class="table-width-status" role="status">{resize.announcement}</span>
   <!-- The two pixels are the table's own border. -->
   <table
     class="data-table"
@@ -131,6 +133,9 @@
                 data-column-id={header.column.id === '__tools'
                   ? undefined
                   : header.column.id}
+                aria-keyshortcuts={header.column.id === '__tools'
+                  ? undefined
+                  : 'Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+Home'}
                 style:width={resize.widths[header.column.id] === undefined
                   ? undefined
                   : `${resize.widths[header.column.id]}px`}

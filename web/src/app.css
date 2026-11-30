@@ -4829,13 +4829,29 @@ tr.property-editing td {
 }
 
 .table-column-resizer:hover::after,
-.table-column-resizer:focus-visible::after,
 .table-column-resizer.active::after {
   background: var(--accent);
 }
 
-.table-column-resizer:focus-visible {
-  outline: none;
+/* The last column's edge stays inside the table, or it would add a strip the
+   wrapper scrolls to and hide half the handle. */
+.data-table thead th:last-child .table-column-resizer {
+  right: 0;
+}
+
+.data-table thead th:last-child .table-column-resizer::after {
+  right: 0;
+  left: auto;
+}
+
+/* Says what a keyboard resize did; it is read out, never shown. */
+.table-width-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .data-table-wrap.resizing {

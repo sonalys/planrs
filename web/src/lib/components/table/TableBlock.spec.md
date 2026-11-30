@@ -212,14 +212,19 @@ reader can arrange a table they cannot edit.
   apply them when that block is shown again; it shall not store them in the
   page or send them to other members or devices.
 - **FR-TABLE-043** When a reader or writer double-clicks the right edge of a
-  column header, the system shall forget that column's width, so the column
-  takes the room the other columns leave.
+  column header, or presses Alt, Shift, and Home on one of its cells or its
+  header, the system shall forget that column's width, so the column takes the
+  room the other columns leave.
 - **FR-TABLE-044** When a reader or writer presses Alt and Shift with the Left
   or Right arrow on a cell or a column header, the system shall narrow or
-  widen that column by one step and remember the result; in a text field the
-  keys shall keep their own meaning.
+  widen that column by one step, remember the result, and announce the new
+  width to assistive technology; in a text field and in an open cell editor
+  the keys shall keep their own meaning.
 - **FR-TABLE-045** While a column edge is being dragged, the system shall not
-  start a column reorder.
+  start a column reorder, and shall end the drag when its column is removed.
+- **FR-TABLE-048** When a reader or writer presses a column edge without
+  dragging it, the system shall change no width and shall leave a table that
+  sizes its own columns doing so.
 - **FR-TABLE-046** When a column is narrower than what its cells hold, the
   system shall wrap the content inside the column, and cut a list item that
   is wider than the column short with an ellipsis, instead of widening the
@@ -367,8 +372,10 @@ reader can arrange a table they cannot edit.
   line tall.
 - `FR-TABLE-047` — `cellEditSaves.test.ts` holds a save back and asserts the
   editor is offered its own latest value, that three quick edits build on each
-  other with only the last stored, that saves of different cells keep their
-  order, and that a failed save does not stop the next; the live app types
+  other with only the last stored, that a cell keeps its latest value while
+  another cell is edited and saved, and that a failed save does not stop the
+  next; the cell an edit is stored in is resolved when the edit is made
+  (`tableCellSaveTarget` in `App.svelte`), not when its save runs; the live app types
   five list items into a cell without a pause and finds all five stored.
 - `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
   120px cell and asserts each value stays on one line and the cell stays a few
@@ -383,15 +390,22 @@ reader can arrange a table they cannot edit.
   pruning of removed columns, and stored values that are not widths;
   `TableBlock.browser.test.ts` shows the same table again with its widths and
   another table without them; `LinkedTableView.test.ts` applies a view's
-  remembered widths; the live app reloads the page and finds the widths kept.
+  remembered widths; `offline.test.ts` drops them with the workspace's other
+  caches; the live app reloads the page and finds the widths kept.
 - `FR-TABLE-043` — `columnWidths.test.ts` forgets a table with no widths left;
-  `TableBlock.browser.test.ts` double-clicks an edge and asserts the column
-  takes the remaining room and its width is no longer stored.
+  `TableBlock.browser.test.ts` double-clicks an edge, and presses
+  Alt+Shift+Home, and asserts the column's width is no longer stored.
 - `FR-TABLE-044` — `TableBlock.browser.test.ts` presses Alt+Shift+Right on a
-  header and asserts the wider column, and that Alt+Right is left alone.
+  header inside an editable page and asserts the wider column, the announced
+  width, that Alt+Right is left alone, and that a text field keeps the keys;
+  the live app presses the keys on a focused cell in Chromium and Firefox.
 - `FR-TABLE-045` — `TableBlock.browser.test.ts` starts a native drag on a
-  header while its edge is held and asserts it is cancelled, and that the
-  header drags again once the edge is released.
+  header while its edge is held and asserts it is cancelled, that the header
+  drags again once the edge is released, and that removing the column under a
+  held edge ends the drag.
+- `FR-TABLE-048` — `TableBlock.browser.test.ts` presses an edge and releases it
+  a pixel away and asserts nothing is stored and the table keeps sizing
+  itself.
 - `FR-TABLE-046` — verified in the running app: a column dragged narrower than
   its header and its values wraps both, keeps each list item on one line, and
   stays at the dragged width.

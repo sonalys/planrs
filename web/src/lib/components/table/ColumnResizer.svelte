@@ -10,13 +10,18 @@
 
   let { resize, columnId, name }: Props = $props()
 
-  let width = $derived(resize.widths[columnId])
+  // A handle that leaves the page mid-drag never sees the pointer released.
+  $effect(() => {
+    const id = columnId
+    return () => resize.cancel(id)
+  })
 </script>
 
 <!-- A pointer affordance only. It is not a Tab stop, like the other header
-     grips (FR-TABLE-031), and it is hidden from the accessibility tree so its
-     label does not become part of every column header's name; the keyboard
-     resizes a column from its cells and its header instead (FR-TABLE-044). -->
+     grips (FR-TABLE-031), it is hidden from the accessibility tree so it does
+     not become part of every column header's name, and a press does not move
+     focus to it; the keyboard resizes a column from its cells and its header
+     instead (FR-TABLE-044). -->
 <button
   type="button"
   class="table-column-resizer"
@@ -24,11 +29,10 @@
   tabindex="-1"
   aria-hidden="true"
   data-touch-drag-ignore
+  data-column-resizer={name}
   draggable="false"
-  aria-label={width === undefined
-    ? `Resize column ${name}`
-    : `Resize column ${name} (${width}px)`}
-  title="Drag to resize; double-click to reset (Alt+Shift+←/→)"
+  title="Drag to resize; double-click to reset (Alt+Shift+←/→, Alt+Shift+Home)"
+  onmousedown={(event) => event.preventDefault()}
   onpointerdown={(event) => resize.begin(event, columnId)}
   onpointermove={(event) => resize.move(event)}
   onpointerup={(event) => resize.end(event)}

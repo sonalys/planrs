@@ -20,7 +20,7 @@ describe('CellEditSaves', () => {
       await gate.done
       stored.push(value)
     })
-    expect(saves.pending('cell')).toEqual({ key: 'cell', value: ['a'] })
+    expect(saves.pending('cell')).toEqual({ value: ['a'] })
     expect(saves.pending('other')).toBeNull()
 
     gate.release()
@@ -55,22 +55,29 @@ describe('CellEditSaves', () => {
   })
 
   // FR-TABLE-047
-  it('stores the saves of different cells in the order they were made', async () => {
+  it('keeps a cell\'s latest value while another cell is edited', async () => {
     const saves = new CellEditSaves()
-    const order: string[] = []
     const slow = deferred()
+    const stored: unknown[] = []
 
-    void saves.save('first', 1, async () => {
+    const first = saves.save('first', ['a'], async (value) => {
       await slow.done
-      order.push('first')
+      stored.push(value)
     })
-    const second = saves.save('second', 2, async () => {
-      order.push('second')
+    await saves.save('second', 2, async (value) => {
+      stored.push(value)
     })
-    slow.release()
-    await second
 
-    expect(order).toEqual(['first', 'second'])
+    // The second cell did not wait for the first, and the first cell's
+    // editor, opened again, still builds on what it last asked for.
+    expect(stored).toEqual([2])
+    expect(saves.pending('first')).toEqual({ value: ['a'] })
+    expect(saves.pending('second')).toBeNull()
+
+    slow.release()
+    await first
+    expect(stored).toEqual([2, ['a']])
+    expect(saves.pending('first')).toBeNull()
   })
 
   // FR-TABLE-047

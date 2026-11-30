@@ -61,7 +61,7 @@ function headerWidths(host: HTMLElement): number[] {
 
 function resizer(host: HTMLElement, name: string): HTMLElement {
   const handle = host.querySelector<HTMLElement>(
-    `[aria-label^="Resize column ${name}"]`,
+    `[data-column-resizer="${name}"]`,
   )
   if (!handle) throw new Error(`no resize control for ${name}`)
   return handle
@@ -169,9 +169,17 @@ describe('TableBlock column widths', () => {
     dragEdge(resizer(host, 'Column 1'), -200)
     await waitFor(() => expect(headerWidths(host)[0]).toBeLessThan(110))
 
-    resizer(host, 'Column 1').dispatchEvent(
-      new MouseEvent('dblclick', { bubbles: true }),
-    )
+    // A double click is two presses that go nowhere, then the double click.
+    const handle = resizer(host, 'Column 1')
+    for (let press = 0; press < 2; press += 1) {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, pointerId: 7 }),
+      )
+      handle.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, pointerId: 7 }),
+      )
+    }
+    handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
 
     // Without a width of its own the column takes the room the others leave.
     await waitFor(() => expect(headerWidths(host)[0]).toBeGreaterThan(200))
@@ -179,6 +187,47 @@ describe('TableBlock column widths', () => {
       localStorage.getItem('planrs:offline:tableColumnWidths:table-a') ?? '{}',
     ) as Record<string, number>
     expect(Object.keys(stored)).toHaveLength(2)
+  })
+
+  // FR-TABLE-048
+  it('changes nothing when an edge is pressed without being dragged', async () => {
+    renderTable(host, wideConfig(3), 'table-a')
+    await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
+    const table = host.querySelector('table')
+    const handle = resizer(host, 'Column 1')
+    const rect = handle.getBoundingClientRect()
+    const init = { bubbles: true, pointerId: 7, button: 0, clientY: rect.top }
+
+    handle.dispatchEvent(
+      new PointerEvent('pointerdown', { ...init, clientX: rect.left }),
+    )
+    handle.dispatchEvent(
+      new PointerEvent('pointermove', { ...init, clientX: rect.left + 1 }),
+    )
+    handle.dispatchEvent(
+      new PointerEvent('pointerup', { ...init, clientX: rect.left + 1 }),
+    )
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+
+    expect(localStorage.length).toBe(0)
+    expect(table).not.toHaveClass('fixed-columns')
+  })
+
+  // FR-TABLE-045
+  it('ends the drag when its column is removed under the pointer', async () => {
+    const config = wideConfig(3)
+    const view = renderTable(host, config, 'table-a')
+    await waitFor(() => expect(headerWidths(host)).toHaveLength(3))
+    const handle = resizer(host, 'Column 3')
+    handle.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerId: 7 }),
+    )
+    const wrap = host.querySelector('.data-table-wrap')
+    await waitFor(() => expect(wrap).toHaveClass('resizing'))
+
+    await view.rerender({ config: { ...config, columns: config.columns.slice(0, 2) } })
+
+    await waitFor(() => expect(wrap).not.toHaveClass('resizing'))
   })
 
   // FR-TABLE-044
@@ -213,9 +262,25 @@ describe('TableBlock column widths', () => {
       expect(headerWidths(host)[1]).toBeCloseTo((before[1] ?? 0) + 32, -1),
     )
 
+    expect(host.querySelector('[role="status"]')?.textContent).toMatch(
+      /^Column 2: \d+ pixels wide$/,
+    )
+
     // Without Shift the keys keep their meaning: they move the column.
     expect(press('ArrowRight', false)).toBe(true)
     expect(localStorage.length).toBe(1)
+
+    // FR-TABLE-043: Home forgets that column's width.
+    expect(press('Home', true)).toBe(false)
+    await waitFor(() =>
+      expect(host.querySelector('[role="status"]')).toHaveTextContent(
+        'Column 2: width reset',
+      ),
+    )
+    const stored = JSON.parse(
+      localStorage.getItem('planrs:offline:tableColumnWidths:table-a') ?? '{}',
+    ) as Record<string, number>
+    expect(Object.keys(stored)).toHaveLength(2)
 
     // In a text field the keys select by word and resize nothing.
     const field = document.createElement('input')
