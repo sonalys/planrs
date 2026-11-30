@@ -262,6 +262,7 @@ describe('PageSections selection bridge', () => {
     )
     await frame()
     const samples: string[] = []
+    const reportSizes: number[] = []
     for (let step = 1; step <= 12; step++) {
       const x = startX + ((endX - startX) * step) / 12
       const y =
@@ -272,6 +273,8 @@ describe('PageSections selection bridge', () => {
       target.dispatchEvent(pointer('pointermove', x, y, 1))
       await frame()
       await frame()
+      // Publishing must not re-seat the native range mid-drag (FR-PRESENCE-015).
+      reportSizes.push(activeSelectionReport()?.parts.length ?? 0)
       samples.push(window.getSelection()?.toString() ?? '')
     }
     const endTarget =
@@ -287,6 +290,7 @@ describe('PageSections selection bridge', () => {
       expect(text).toContain('alpha')
     }
     expect(samples.at(-1)).toContain('first checklist label')
+    expect(reportSizes.some((size) => size > 1)).toBe(true)
   })
 
   // FR-CHECK-002, FR-SECTION-004

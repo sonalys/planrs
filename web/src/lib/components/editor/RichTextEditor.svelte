@@ -785,9 +785,59 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       get(target, property, receiver) {
         if (property === 'getStates') {
           return () => {
-            const states = new Map<number, Record<string, unknown>>()
-            for (const [client, state] of target.getStates()) {
+            const entries = [...target.getStates()]
+            // One person can have several tabs. Keep the newest report for a
+            // name so the editor does not draw a second caret or name tag.
+            const owners = new Map<
+              string,
+              { client: number; updated: number }
+            >()
+            for (const [client, state] of entries) {
+              if (client === target.clientID) continue
               const value = state as Record<string, unknown>
+              const user = value.user as { name?: unknown } | undefined
+              const name =
+                typeof user?.name === 'string'
+                  ? user.name.trim().toLowerCase()
+                  : ''
+              if (name === '') continue
+              const report = normalizeSelectionReport(
+                value[SELECTION_FIELD],
+              )
+              const scoped =
+                report?.parts.some(
+                  (part) => editorPartPayload(part)?.scope === scope,
+                ) ?? false
+              if (!scoped) continue
+              const updated = target.meta.get(client)?.lastUpdated ?? 0
+              const current = owners.get(name)
+              if (!current || updated > current.updated) {
+                owners.set(name, { client, updated })
+              }
+            }
+            const states = new Map<number, Record<string, unknown>>()
+            for (const [client, state] of entries) {
+              const value = state as Record<string, unknown>
+              const user = value.user as { name?: unknown } | undefined
+              const name =
+                typeof user?.name === 'string'
+                  ? user.name.trim().toLowerCase()
+                  : ''
+              const owner = name ? owners.get(name) : undefined
+              if (owner && owner.client !== client) {
+                states.set(client, {
+                  ...value,
+                  cursor: null,
+                  user:
+                    value.user && typeof value.user === 'object'
+                      ? {
+                          ...(value.user as Record<string, unknown>),
+                          showLabel: false,
+                        }
+                      : value.user,
+                })
+                continue
+              }
               states.set(client, stateFor(value))
             }
             return states

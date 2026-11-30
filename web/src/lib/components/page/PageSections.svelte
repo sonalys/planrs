@@ -343,6 +343,8 @@
   let bridgePoint: { x: number; y: number } | null = null
   /** A blank-chrome press that should keep its explicit flow caret on release. */
   let bridgeBlank: Range | null = null
+  /** The current gesture has crossed an opaque widget and the bridge owns it. */
+  let bridgeCrossedWidget = false
   /**
    * The browser can clamp a cross-editor range once the editable ancestor
    * appears: the anchor snaps to the widget boundary and the visible selection
@@ -511,6 +513,7 @@
     event: PointerEvent | MouseEvent,
   ): void {
     if (event.button > 0 || !pageCanWrite) return
+    bridgeCrossedWidget = false
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
     if (!sourceEditor) return
@@ -534,7 +537,12 @@
     // focus back to the page editor, so widget controls such as table cells
     // could never keep focus for their own click handling.
     const widgetFrame = target?.closest('[data-section-widget-frame]')
-    if (widgetFrame && !widgetFrame.contains(sourceEditor)) return
+    if (widgetFrame && !widgetFrame.contains(sourceEditor)) {
+      // The press belongs to the widget. Drop the would-be bridge start so a
+      // later move cannot take the range over and steal the widget's focus.
+      bridgeStart = null
+      return
+    }
     // A press on a text block belongs to its own editor; the browser must keep
     // owning that caret so a double click can select the word. A press in the
     // blank space between blocks needs the editable ancestor to place a native
@@ -588,8 +596,37 @@
       focus.startContainer instanceof Element
         ? focus.startContainer
         : (focus.startContainer.parentElement ?? null)
-    const focusEditor = focusElement?.closest('.rich-text-content') ?? null
-    if (!focusEditor || focusEditor === start.editor) return
+    // Checklist labels are rich-text editors nested in a widget. Table and view
+    // cells are opaque holders without a `.rich-text-content` of their own; the
+    // closest editor is the outer page editor that contains the widget, not the
+    // cell. The bridge must own the range in both cases, or the browser snaps
+    // the selection to the whole table.
+    const widgetHolder = focusElement?.closest(
+      '[data-section-widget-frame] [data-selection-key]',
+    )
+    const nestedEditor = focusElement?.closest('.rich-text-content') ?? null
+    const focusEditor =
+      widgetHolder && nestedEditor && widgetHolder.contains(nestedEditor)
+        ? nestedEditor
+        : (widgetHolder ?? nestedEditor)
+    const focusWidget = focusElement?.closest('[data-section-widget-frame]')
+    // Once a drag that started in page text enters an opaque widget, the bridge
+    // owns the endpoint even over table headers or padding. Otherwise the
+    // browser selects the whole table for a few frames before a cell is hit.
+    const entersWidget = Boolean(
+      focusWidget && !focusWidget.contains(start.editor),
+    )
+    if (entersWidget) bridgeCrossedWidget = true
+    // Once the gesture has crossed a widget, keep the bridge in charge for the
+    // rest of the drag. Leaving it to the browser after the pointer exits the
+    // widget is what snaps the range back to the widget or a neighboring block.
+    if (
+      !bridgeCrossedWidget &&
+      !entersWidget &&
+      (!focusEditor || focusEditor === start.editor)
+    ) {
+      return
+    }
     // Open the editable ancestor only once the gesture actually crosses into a
     // different editor, so clicks and same-editor selections stay native.
     openPageSelectionBridge(focus.startContainer)
@@ -784,6 +821,7 @@
     bridgeFocus = null
     bridgePoint = null
     bridgeBlank = null
+    bridgeCrossedWidget = false
     const forced = force === true
     const selection = window.getSelection()
     if (!forced && selection && !selection.isCollapsed) {

@@ -43,6 +43,10 @@ one continuous selection, from the selection start to its end.
   drawing their own slice.
 - A new activation replaces the entire `selection` report. Presence and the
   coarse `focus`/`cellFocus` markers are separate fields and are unaffected.
+- The app coalesces report building to one publish per animation frame and does
+  not rebuild remote presence on local awareness updates. Both keep the heavy
+  DOM reads and re-renders out of `selectionchange`, so a pointer drag across
+  text, checklists, and views keeps its native range.
 
 A small registry lets rich-text editors describe their own slice of the DOM
 selection. The app is the only writer of the `selection` field: it asks

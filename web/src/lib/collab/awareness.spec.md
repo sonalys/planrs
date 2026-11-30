@@ -108,8 +108,13 @@ pausing should not erase it while the same person is still on the page.
   opaque reference parts between them.
 - **FR-PRESENCE-014** A selection report that touches several content blocks
   shall show the collaborator's name label at most once, on the first block in
-  document order; every other touched block shall draw its highlight without a
-  duplicate name label.
+  document order; every other touched block and every opaque reference part
+  shall draw its highlight without a name, type, or "reference" tag. When one
+  user has several connected clients, only that user's newest report shall be
+  rendered.
+- **FR-PRESENCE-015** While a native pointer selection crosses text, checklist,
+  and view blocks, publishing awareness shall not change, collapse, or interrupt
+  the native selection range.
 
 ## Non-functional requirements
 
@@ -169,9 +174,19 @@ pausing should not erase it while the same person is still on the page.
   section, crosses a checklist label, and ends in a later text section,
   asserting one report with ordered parts for every touched block.
 - `FR-PRESENCE-014` — `awareness.test.ts` marks only the first block of a
-  grouped report as topmost; `RemoteTextSelection.test.ts` and
+  grouped report as topmost and keeps only the newest report for a user with
+  several clients; `RemoteTextSelection.test.ts` and
   `ChecklistBlock.test.ts` draw a non-topmost highlight without a name label,
-  and the editor cursor only creates its label when its block is topmost.
+  `RemoteTextSelection.test.ts` never renders a text tag for an opaque
+  reference, `ViewTableCell.browser.test.ts` tints a reference-only remote
+  selection without a tag, and the editor cursor only creates its label when
+  its block is topmost.
+- `FR-PRESENCE-015` — `PageSections.selection.browser.test.ts` builds a report
+  on every pointer-move sample of a text-to-checklist drag while asserting the
+  native selection keeps growing; `selectionReport.test.ts` keeps a cross-block
+  bridge range when a table-cell input still holds focus. A two-client app
+  check drags from text into a view-table cell and verifies the range ends
+  inside that cell instead of selecting the whole table.
 
 ## Open questions
 

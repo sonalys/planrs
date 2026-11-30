@@ -268,15 +268,26 @@ export function buildSelectionReport(
     active instanceof HTMLInputElement ||
     active instanceof HTMLTextAreaElement
   ) {
-    const inputPart = inputSelectionPart(active)
-    // A focused text field owns the selection. If it cannot expose one, do not
-    // fall back to a stale document range left by a previous gesture.
-    if (!inputPart) return null
-    return {
-      parts: [inputPart],
-      ...(active.selectionDirection === 'backward'
-        ? { backward: true }
-        : {}),
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+    // A table or view cell can keep an input focused while the page selection
+    // bridge owns a range that crosses several blocks. Prefer that visible
+    // range; otherwise the report would collapse to the focused input.
+    const selectionOutsideInput =
+      range !== null &&
+      !range.collapsed &&
+      !active.contains(range.startContainer) &&
+      !active.contains(range.endContainer)
+    if (!selectionOutsideInput) {
+      const inputPart = inputSelectionPart(active)
+      // A focused text field owns the selection. If it cannot expose one, do
+      // not fall back to a stale document range from a previous gesture.
+      if (!inputPart) return null
+      return {
+        parts: [inputPart],
+        ...(active.selectionDirection === 'backward'
+          ? { backward: true }
+          : {}),
+      }
     }
   }
   if (!selection || selection.rangeCount === 0) return null

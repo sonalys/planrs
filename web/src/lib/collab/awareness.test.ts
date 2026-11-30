@@ -169,6 +169,22 @@ describe('collectAwarenessPresence', () => {
     expect(result.selections['checklist:item-1']?.[0]?.ranges[0]?.head).toBe(5)
   })
 
+  // FR-PRESENCE-014
+  it('shows only the newest report when one user has several clients', () => {
+    const result = collectAwarenessPresence(
+      [
+        [1, state('Alice', alice, report([textPart('section-1', 0, 1)]))],
+        [2, state('Alice', alice, report([textPart('section-2', 0, 2)]))],
+      ],
+      99,
+      (clientId) => (clientId === 1 ? 10 : 20),
+    )
+
+    expect(result.users.map((user) => user.name)).toEqual(['Alice'])
+    expect(result.selections['section-1']).toBeUndefined()
+    expect(result.selections['section-2']).toHaveLength(1)
+  })
+
   it('maps focused table cells and hides the coarse section marker', () => {
     const result = collectAwarenessPresence(
       [

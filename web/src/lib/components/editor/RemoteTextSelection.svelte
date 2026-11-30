@@ -37,7 +37,6 @@
     key: string
     selection: AwarenessBlockSelection
     label: string
-    kind: 'range' | 'reference'
     showName: boolean
   }
 
@@ -70,24 +69,22 @@
             showLabel: nextLabel(),
           })
         } else if (fallback === 'chip') {
-          chips.push({
-            key: `${selection.clientId}-${index}`,
-            selection,
-            label: range.text || 'selecting',
-            kind: 'range',
-            showName: nextLabel(),
-          })
+          // A chip is itself a tag. Only the single topmost label may create
+          // one; later blocks draw no text tag at all.
+          const showName = nextLabel()
+          if (showName) {
+            chips.push({
+              key: `${selection.clientId}-${index}`,
+              selection,
+              label: range.text || 'selecting',
+              showName,
+            })
+          }
         }
       }
-      for (const [index, reference] of selection.references.entries()) {
-        chips.push({
-          key: `${selection.clientId}-ref-${index}`,
-          selection,
-          label: reference.kind === 'user' ? 'mention' : 'reference',
-          kind: 'reference',
-          showName: nextLabel(),
-        })
-      }
+      // Opaque reference parts never render a text chip. Their block already
+      // draws the range (or reference rect) and the topmost block carries the
+      // only name tag, so a "reference" label would be a second tag.
     }
     return { ranges, chips }
   })
@@ -120,7 +117,7 @@
       >
         {#if layer.showName}<strong>{layer.selection.name}</strong>{/if}
         <span class="remote-selection-quote">
-          {#if layer.kind === 'reference' || layer.label === 'selecting'}
+          {#if layer.label === 'selecting'}
             {layer.label}
           {:else}
             “{layer.label}”

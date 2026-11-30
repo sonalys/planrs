@@ -370,19 +370,38 @@ export function resolveTextSelection(
 export function collectAwarenessPresence(
   states: Iterable<readonly [number, Record<string, unknown>]>,
   selfClientId: number,
+  updatedAt?: (clientId: number) => number,
 ): AwarenessPresenceResult {
   const seen = new Set<string>()
   const users: AwarenessPresence[] = []
   const focused: Record<string, AwarenessPresence[]> = {}
   const selections: Record<string, AwarenessBlockSelection[]> = {}
   const cells: Record<string, AwarenessPresence[]> = {}
-  for (const [clientId, state] of states) {
+  const entries = [...states]
+  // One user can have several connected clients (tabs). Render the newest
+  // selection report only, so the name tag appears once per person.
+  const reportOwner = new Map<string, { clientId: number; updatedAt: number }>()
+  for (const [clientId, state] of entries) {
+    if (clientId === selfClientId) continue
+    const user = state.user as { name?: unknown } | undefined
+    const name = typeof user?.name === 'string' ? user.name.trim() : ''
+    if (name === '') continue
+    if (!normalizeSelectionReport(state[SELECTION_FIELD])) continue
+    const key = name.toLowerCase()
+    const updated = updatedAt?.(clientId) ?? 0
+    const current = reportOwner.get(key)
+    if (!current || updated > current.updatedAt) {
+      reportOwner.set(key, { clientId, updatedAt: updated })
+    }
+  }
+  for (const [clientId, state] of entries) {
     if (clientId === selfClientId) continue
     const user = state.user as
       | { id?: unknown; name?: unknown; color?: unknown }
       | undefined
     const name = typeof user?.name === 'string' ? user.name.trim() : ''
     if (name === '') continue
+    const dedupeKey = name.toLowerCase()
     const id = tryUserId(user?.id)
     const presence: AwarenessPresence = {
       clientId,
@@ -394,7 +413,9 @@ export function collectAwarenessPresence(
           : (COLLAB_COLORS[0] ?? 'var(--accent)'),
     }
     const report = normalizeSelectionReport(state[SELECTION_FIELD])
-    if (report) {
+    const showReport =
+      report !== null && reportOwner.get(dedupeKey)?.clientId === clientId
+    if (report && showReport) {
       // One client can touch several blocks in one gesture. Group the ordered
       // parts by stable block key so each block resolves only its own slice.
       const topBlock = report.parts[0]?.block ?? ''
@@ -433,7 +454,6 @@ export function collectAwarenessPresence(
     if (focusKey !== '' && !hasTextSelection && cellFocusKey === '') {
       focused[focusKey] = [...(focused[focusKey] ?? []), presence]
     }
-    const dedupeKey = name.toLowerCase()
     if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey)
     users.push(presence)
