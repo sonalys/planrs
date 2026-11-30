@@ -14,11 +14,15 @@ import { documentId, newColumnId } from '@/lib/models/ids'
 const rowRef = documentId('0190a000-0000-7000-8000-000000000a01')
 const columnId = newColumnId()
 
-function setup(onOpenReference?: () => void) {
+function setup(
+  onOpenReference?: () => void,
+  remoteSelectionColor: string | null = null,
+) {
   const result = render(ViewTableCellHarness, {
     rowRef,
     columnId,
     onOpenReference,
+    remoteSelectionColor,
   })
   return result.container
 }
@@ -69,6 +73,17 @@ describe('linked table view cell', () => {
     await userEvent.click(reference)
 
     expect(onOpenReference).toHaveBeenCalledOnce()
+  })
+
+  // FR-PRESENCE-014
+  it('tints a reference-only remote selection without a text tag', async () => {
+    const container = setup(undefined, '#ff0066')
+    const { cell } = await cellAndEditor(container)
+
+    expect(cell).toHaveClass('remote-selection-tint')
+    expect(cell.style.getPropertyValue('--remote-selection-color')).toBe(
+      '#ff0066',
+    )
   })
 
   // FR-TABLE-011

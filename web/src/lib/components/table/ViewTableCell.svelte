@@ -8,6 +8,8 @@
     columnId: ColumnId
     remoteFocused?: boolean
     remoteFocusColor?: string | null
+    /** A remote selection that covers only opaque references in this cell. */
+    remoteSelectionColor?: string | null
     children: Snippet
   }
 
@@ -16,6 +18,7 @@
     columnId,
     remoteFocused = false,
     remoteFocusColor = null,
+    remoteSelectionColor = null,
     children,
   }: Props = $props()
 
@@ -74,12 +77,14 @@
   bind:this={cell}
   class="table-cell"
   class:remote-cell-focus={remoteFocused}
+  class:remote-selection-tint={remoteSelectionColor !== null}
   data-table-cell={cellKey}
   data-table-row-ref={rowRef}
   data-table-column-id={columnId}
   data-selection-key={cellKey}
   data-selection-private="true"
   style:--cell-focus-color={remoteFocusColor ?? undefined}
+  style:--remote-selection-color={remoteSelectionColor ?? undefined}
   role="button"
   tabindex={0}
   onpointerdown={handlePointerDown}

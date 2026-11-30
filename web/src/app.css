@@ -4575,6 +4575,14 @@ tr.property-editing td {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cell-focus-color, var(--accent)) 45%, transparent);
 }
 
+/* A remote selection that only covers opaque reference parts has no text range
+   to mirror, so tint the cell instead of drawing a "reference" tag. */
+.table-cell.remote-selection-tint:not(.is-editing) {
+  background: color-mix(in srgb,
+      var(--remote-selection-color, var(--accent)) 16%,
+      transparent);
+}
+
 .table-cell-editor {
   position: absolute;
   inset: 0;

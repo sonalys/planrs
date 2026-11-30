@@ -6,16 +6,22 @@
     rowRef: TableRowKey
     columnId: ColumnId
     onOpenReference?: () => void
+    remoteSelectionColor?: string | null
   }
 
-  let { rowRef, columnId, onOpenReference }: Props = $props()
+  let {
+    rowRef,
+    columnId,
+    onOpenReference,
+    remoteSelectionColor = null,
+  }: Props = $props()
 </script>
 
 <div class="page-editor" contenteditable="true" data-testid="page-editor">
   <p>page text</p>
 </div>
 
-<ViewTableCell {rowRef} {columnId}>
+<ViewTableCell {rowRef} {columnId} {remoteSelectionColor}>
   <span>Cell text</span>
   <a
     href="#/p/source"

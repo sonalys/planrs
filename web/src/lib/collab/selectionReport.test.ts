@@ -168,6 +168,50 @@ describe('buildSelectionReport', () => {
     expect(JSON.stringify(parts)).not.toContain('Secret label')
   })
 
+  // FR-PRESENCE-013
+  it('keeps a cross-block bridge range while a cell input keeps focus', () => {
+    const page = document.createElement('div')
+    page.innerHTML =
+      '<section data-selection-key="section-1"><p>alpha</p></section>' +
+      '<div data-selection-key="cell-1"><input value="cell" /></div>' +
+      '<section data-selection-key="section-2"><p>tail</p></section>'
+    document.body.append(page)
+    const input = page.querySelector('input')
+    const first = page.querySelector('p')?.firstChild
+    const last = page.querySelectorAll('p')[1]?.firstChild
+    if (!input || !(first instanceof Text) || !(last instanceof Text)) {
+      throw new Error('targets missing')
+    }
+    input.focus()
+    input.setSelectionRange(0, 2)
+    const range = document.createRange()
+    range.setStart(first, 0)
+    range.setEnd(last, 4)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+
+    const parts = buildSelectionReport(selection)?.parts ?? []
+
+    expect(parts.map((part) => part.block)).toEqual([
+      'section-1',
+      'cell-1',
+      'section-2',
+    ])
+    expect(parts[0]).toMatchObject({
+      block: 'section-1',
+      kind: 'text',
+      anchor: 0,
+      head: 5,
+    })
+    expect(parts.at(-1)).toMatchObject({
+      block: 'section-2',
+      kind: 'text',
+      anchor: 0,
+      head: 4,
+    })
+  })
+
   it('removes the serializer once its cleanup runs', () => {
     const holder = document.createElement('div')
     holder.dataset.selectionKey = 'section-1'

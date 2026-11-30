@@ -518,6 +518,7 @@
   let collabFocusKey: string | null = null
   let collabCellFocusKey: string | null = null
   let collabSelectionSignature = ''
+  let collabSelectionFrame = 0
   let pointerSelectAllContainer: HTMLElement | null = null
   let pageActivity = $state<DocumentActivity | null>(null)
 
@@ -3868,9 +3869,24 @@
     collabAwareness.setLocalStateField(SELECTION_FIELD, next)
   }
 
+  /**
+   * Coalesce selection publishing to one report per frame. Building the report
+   * reads real DOM and can touch every block the drag crosses; doing that
+   * synchronously inside `selectionchange` makes the browser re-seat the
+   * native range and breaks drags across text, checklists, and views.
+   */
   function refreshCollabSelection(): void {
     if (!collabAwareness) return
-    publishCollabSelection(activeSelectionReport())
+    if (typeof requestAnimationFrame !== 'function') {
+      publishCollabSelection(activeSelectionReport())
+      return
+    }
+    if (collabSelectionFrame) return
+    collabSelectionFrame = requestAnimationFrame(() => {
+      collabSelectionFrame = 0
+      if (!collabAwareness) return
+      publishCollabSelection(activeSelectionReport())
+    })
   }
 
   /**
@@ -4345,9 +4361,11 @@
   }
 
   function refreshAwarenessUsers(awareness: Awareness): void {
+    const meta = awareness.meta
     const presence = collectAwarenessPresence(
       awareness.getStates(),
       awareness.clientID,
+      (clientId) => meta.get(clientId)?.lastUpdated ?? 0,
     )
     awarenessUsers = presence.users
     focusedSections = presence.focused
@@ -4436,6 +4454,10 @@
     collabFocusKey = null
     collabCellFocusKey = null
     collabSelectionSignature = ''
+    if (collabSelectionFrame) {
+      cancelAnimationFrame(collabSelectionFrame)
+      collabSelectionFrame = 0
+    }
     awarenessUsers = []
     focusedSections = {}
     remoteCellFocus = {}
@@ -4527,8 +4549,13 @@
         origin: unknown,
       ) => {
         if (token !== connectToken || collabAwareness !== awareness) return
-        refreshAwarenessUsers(awareness)
-        if (origin === 'remote') return
+        // Only remote updates can change the visible presence and remote
+        // selections. Rebuilding them on every local caret move made the page
+        // re-render during a drag and disturbed the native selection.
+        if (origin === 'remote') {
+          refreshAwarenessUsers(awareness)
+          return
+        }
         const clients = [
           ...changes.added,
           ...changes.updated,
@@ -13901,6 +13928,11 @@
       ? []
       : (remoteSelections[cellSelectionKey] ?? [])}
     {@const cellFocusUsers = remoteCellFocus[cellSelectionKey] ?? []}
+    {@const cellReferenceColor =
+      cellSelections.find(
+        (selection) =>
+          selection.references.length > 0 && selection.ranges.length === 0,
+      )?.color ?? null}
     {@const cellSelectionText = tableCellSelectionText(cellValue, {
       documents: propertyDocumentOptions,
       users: propertyUserOptions,
@@ -13910,6 +13942,7 @@
       columnId={column.id}
       remoteFocused={cellFocusUsers.length > 0}
       remoteFocusColor={cellFocusUsers[0]?.color}
+      remoteSelectionColor={cellReferenceColor}
     >
       {#if cellSelections.length > 0}
         <RemoteTextSelection
@@ -13964,6 +13997,11 @@
       ? []
       : (remoteSelections[cellSelectionKey] ?? [])}
     {@const cellFocusUsers = remoteCellFocus[cellSelectionKey] ?? []}
+    {@const cellReferenceColor =
+      cellSelections.find(
+        (selection) =>
+          selection.references.length > 0 && selection.ranges.length === 0,
+      )?.color ?? null}
     {@const cellSelectionText = tableCellSelectionText(cellValue, {
       documents: propertyDocumentOptions,
       users: propertyUserOptions,
@@ -13981,6 +14019,7 @@
       class="table-cell"
       class:is-editing={editing}
       class:remote-cell-focus={cellFocusUsers.length > 0}
+      class:remote-selection-tint={cellReferenceColor !== null}
       class:has-link-action={hasLinkAction}
       data-table-cell={cellSelectionKey}
       data-table-row-ref={row.$ref}
@@ -13988,6 +14027,7 @@
       data-selection-key={cellSelectionKey}
       data-selection-private="true"
       style:--cell-focus-color={cellFocusUsers[0]?.color}
+      style:--remote-selection-color={cellReferenceColor ?? undefined}
       role={pageCanWrite && !editing ? 'button' : undefined}
       tabindex={editing ? -1 : 0}
       onpointerdown={handleTableCellPointerDown}

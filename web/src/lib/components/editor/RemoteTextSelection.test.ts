@@ -115,7 +115,8 @@ describe('RemoteTextSelection', () => {
     expect(chips).toHaveTextContent('selecting')
   })
 
-  it('renders an opaque reference chip without its label', () => {
+  // FR-PRESENCE-012, FR-PRESENCE-014
+  it('never renders a text tag for an opaque reference part', () => {
     const { container } = render(RemoteTextSelection, {
       text: 'Hello',
       fallback: 'chip',
@@ -135,10 +136,26 @@ describe('RemoteTextSelection', () => {
       ],
     })
 
-    expect(container.querySelector('.remote-selection-chip')).toHaveTextContent(
-      'reference',
-    )
+    expect(container.querySelector('.remote-selection-chip')).toBeNull()
+    expect(container.textContent).not.toContain('reference')
     expect(container.textContent).not.toContain('Secret label')
+  })
+
+  // FR-PRESENCE-014
+  it('does not render a chip for a non-topmost unresolved range', () => {
+    const { container } = render(RemoteTextSelection, {
+      text: '',
+      fallback: 'chip',
+      mode: 'chip',
+      selections: [
+        selection(
+          { anchor: 0, head: 3, text: '' },
+          { topmost: false },
+        ),
+      ],
+    })
+
+    expect(container.querySelector('.remote-selection-chip')).toBeNull()
   })
 
   // FR-PRESENCE-014
@@ -157,33 +174,6 @@ describe('RemoteTextSelection', () => {
       'world',
     )
     expect(container.querySelector('.remote-selection-label')).toBeNull()
-  })
-
-  // FR-PRESENCE-014
-  it('omits the name from a non-topmost reference chip', () => {
-    const { container } = render(RemoteTextSelection, {
-      text: 'Hello',
-      fallback: 'chip',
-      selections: [
-        selection(
-          { anchor: 0, head: 0, text: '' },
-          {
-            topmost: false,
-            references: [
-              {
-                kind: 'document',
-                index: 0,
-                docId: documentId('0190a000-0000-7000-8000-000000000503'),
-              },
-            ],
-          },
-        ),
-      ],
-    })
-
-    const chip = container.querySelector('.remote-selection-chip')
-    expect(chip).toHaveTextContent('reference')
-    expect(chip?.querySelector('strong')).toBeNull()
   })
 
   // FR-PRESENCE-009
