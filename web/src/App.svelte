@@ -863,6 +863,9 @@
   // The block a slash command just inserted, while Ctrl+Z can still take the
   // command back. Typing or choosing another command clears it.
   let pendingSectionCommandUndo: (() => void) | null = null
+  // Also holds the undo of a cut that removed checklist entries or crossed
+  // blocks: its parts live in different histories, so the next Ctrl+Z on the
+  // page runs them together.
   let pendingChecklistPasteUndo: (() => void) | null = null
   // Indenting and reordering happen outside the label editor, so the next undo
   // (and then redo) in that editor must reach the page history instead of the
@@ -876,8 +879,15 @@
   let pageHistory: PageHistoryEntry[] = []
   let pageRedoHistory: PageHistoryEntry[] = []
   let replayingPageHistory = false
+  // While set, history entries are gathered here instead of pushed, so a
+  // multi-part operation can record them as one step.
+  let pageHistoryGroup: PageHistoryEntry[] | null = null
   function pushPageHistory(entry: PageHistoryEntry): void {
     if (replayingPageHistory) return
+    if (pageHistoryGroup) {
+      pageHistoryGroup.push(entry)
+      return
+    }
     pageHistory = [...pageHistory.slice(-99), entry]
     pageRedoHistory = []
     pendingChecklistIndentHistory = null
@@ -891,6 +901,10 @@
   let historyBatchScheduled = false
   function pushPageHistoryBatched(entry: PageHistoryEntry): void {
     if (replayingPageHistory) return
+    if (pageHistoryGroup) {
+      pageHistoryGroup.push(entry)
+      return
+    }
     pendingHistoryBatch = [...pendingHistoryBatch, entry]
     if (historyBatchScheduled) return
     historyBatchScheduled = true
@@ -8226,6 +8240,70 @@
     // recreating its label and checked state.
   }
 
+  // The parts of the cut being handled in the current event.
+  let pageCutUndoParts: Array<() => Promise<void> | void> | null = null
+
+  /**
+   * Add one part of a cut to the undo that the next Ctrl+Z on the page runs.
+   * Every part registered while the same cut event is handled joins one undo.
+   */
+  function registerPageCutUndo(part: () => Promise<void> | void): void {
+    if (!pageCutUndoParts) {
+      const parts: Array<() => Promise<void> | void> = []
+      pageCutUndoParts = parts
+      queueMicrotask(() => {
+        if (pageCutUndoParts === parts) pageCutUndoParts = null
+      })
+      pendingSectionCommandUndo = null
+      pendingChecklistPasteUndo = () => {
+        pendingChecklistPasteUndo = null
+        void (async () => {
+          for (const undo of parts) await undo()
+        })().catch((error) => {
+          editorError = errorText(error)
+        })
+      }
+    }
+    pageCutUndoParts.push(part)
+  }
+
+  /**
+   * Apply a cut inside a checklist: save the labels it trimmed and remove the
+   * entries it wholly covered, as one page history step.
+   */
+  function cutChecklistSelection(
+    removed: ChecklistItemState[],
+    trimmed: Array<{ item: ChecklistItemState; html: string }>,
+    sectionId?: string,
+  ): void {
+    const work = (async (): Promise<boolean> => {
+      const group: PageHistoryEntry[] = []
+      pageHistoryGroup = group
+      try {
+        // Labels first: removing an entry re-renders the rows after it.
+        for (const { item, html } of trimmed) {
+          await saveChecklistLabel(item, html, sectionId)
+        }
+        for (const item of removed) await removeChecklistItem(item, sectionId)
+      } finally {
+        pageHistoryGroup = null
+      }
+      if (group.length === 0) return false
+      pushPageHistory({
+        undo: async () => {
+          for (const entry of group.toReversed()) await entry.undo()
+        },
+        redo: async () => {
+          for (const entry of group) await entry.redo()
+        },
+      })
+      return true
+    })()
+    registerPageCutUndo(async () => {
+      if (await work) await stepPageHistory('undo')
+    })
+  }
+
   /**
    * Record one row reorder in the page history. Both orders are replayed
    * through the normal checklist write path so a linked source and a local
@@ -14875,6 +14953,16 @@
     if (!pendingChecklistPasteUndo) return
     const undoShortcut = (event.metaKey || event.ctrlKey) && !event.altKey &&
       !event.shiftKey && event.key.toLowerCase() === 'z'
+    // Keys the editor handles itself never reach beforeinput, yet they are
+    // newer edits than the pending paste or cut.
+    if (
+      !undoShortcut &&
+      !(event.metaKey || event.ctrlKey) &&
+      !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)
+    ) {
+      pendingChecklistPasteUndo = null
+      return
+    }
     const target = event.target
     const insidePage = target instanceof Element &&
       (target === document.body || Boolean(target.closest('.page-selection-bridge'))) &&
@@ -15462,6 +15550,8 @@
               {openEditChecklistEntryEditor}
               {pageSectionLabel}
               {removeChecklistItem}
+              {cutChecklistSelection}
+              {registerPageCutUndo}
               onRemoveBlockEnd={removeBlockAtEnd}
               onUnlinkChecklist={unlinkChecklistBlock}
               {saveChecklistLabel}

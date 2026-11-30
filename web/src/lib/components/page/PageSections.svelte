@@ -4,7 +4,10 @@
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
-  import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
+  import {
+    type ChecklistClipboardEntry,
+    PAGE_CUT_EVENT,
+  } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
@@ -195,6 +198,14 @@
       item: ChecklistItemState,
       sectionId?: string,
     ) => Promise<void>
+    /** Apply one cut's removed entries and trimmed labels as one undo step. */
+    cutChecklistSelection: (
+      removed: ChecklistItemState[],
+      trimmed: Array<{ item: ChecklistItemState; html: string }>,
+      sectionId?: string,
+    ) => void
+    /** Add one part of the cut in progress to the next undo. */
+    registerPageCutUndo: (undo: () => void) => void
     onRemoveBlockEnd: (id: PageSectionKey) => void
     onUnlinkChecklist: (id: PageSectionKey) => void
     saveChecklistLabel: (
@@ -324,6 +335,8 @@
     openEditChecklistEntryEditor,
     pageSectionLabel,
     removeChecklistItem,
+    cutChecklistSelection,
+    registerPageCutUndo,
     onRemoveBlockEnd,
     onUnlinkChecklist,
     saveChecklistLabel,
@@ -530,10 +543,18 @@
     return fallback
   }
 
+  function isTouchPointer(event: PointerEvent | MouseEvent): boolean {
+    return 'pointerType' in event && event.pointerType === 'touch'
+  }
+
   function activatePageSelectionBridge(
     event: PointerEvent | MouseEvent,
   ): void {
     if (event.button > 0 || !pageCanWrite) return
+    // A touch that goes down may become a scroll, which must leave the
+    // selection alone. A tap still arrives here as the mousedown the browser
+    // sends once the finger lifts without scrolling.
+    if (isTouchPointer(event)) return
     bridgeCrossedWidget = false
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
@@ -608,6 +629,8 @@
    * the browser for the caret at the pointer position.
    */
   function extendPageSelectionBridge(event: PointerEvent): void {
+    // Moving a finger scrolls; touch selections grow by their native handles.
+    if (isTouchPointer(event)) return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
     const start = bridgeStart
     if (!start) return
@@ -740,6 +763,9 @@
     bridgeStart = null
   }
 
+  // The page editor that should take focus at its own caret after a cut.
+  let cutCaretHandle: RichTextSelectionHandle | null = null
+
   function finishPageSelectionClipboard(event: ClipboardEvent): void {
     const selection = window.getSelection()
     if (!selectionBridgeActive && !selectionBridgeElement?.contains(eventElement(event))) return
@@ -775,16 +801,67 @@
           data.setData('text/html', contents.innerHTML)
         }
       }
-      // A cut must not delete DOM across independently owned editors.
+      // The browser must not delete DOM across independently owned editors;
+      // each owner removes its own part of the range instead.
       event.preventDefault()
       event.stopPropagation()
+      if (event.type === 'cut' && pageCanWrite) {
+        cutBridgedSelection(selection)
+      }
     }
     // Let the browser finish its default copy/cut with the selection intact,
     // then drop the editable ancestor before the next interaction.
     const anchor = bridgeAnchor
     setTimeout(() => {
       if (bridgeAnchor === anchor) deactivatePageSelectionBridge(true)
+      cutCaretHandle?.focusSelection?.()
+      cutCaretHandle = null
     }, 0)
+  }
+
+  /**
+   * Remove a cut selection that crosses opaque blocks. Page text belongs to
+   * the page editor and checklist entries to their checklist; tables and
+   * views have no partial cut and stay as they are.
+   */
+  function cutBridgedSelection(selection: Selection): void {
+    const range = selection.getRangeAt(0).cloneRange()
+    for (const checklist of selectionBridgeElement?.querySelectorAll(
+      '.checklist',
+    ) ?? []) {
+      if (!range.intersectsNode(checklist)) continue
+      // A view mirrors entries that another checklist owns; a cut that merely
+      // passes over it must not remove them there.
+      const sectionId = checklist.closest<HTMLElement>(
+        '[data-section-widget-frame]',
+      )?.dataset.sectionWidgetFrame
+      const owner = pageSections.find((section) => section.id === sectionId)
+      if (owner?.type !== 'checklist') continue
+      checklist.dispatchEvent(
+        new CustomEvent(PAGE_CUT_EVENT, { detail: { range } }),
+      )
+    }
+    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    const handle = [...flowSelectionHandles.values()].find(
+      (entry) => entry.dom === pageEditor,
+    )
+    const undo = handle?.cutPageRange?.(range)
+    if (undo) registerPageCutUndo(undo)
+    // Leave one caret where the cut started, as a cut inside one editor does.
+    // The page editor already holds it when the cut started in page text; the
+    // rendered range cannot be trusted once the cut content is gone.
+    const startElement =
+      range.startContainer instanceof Element
+        ? range.startContainer
+        : range.startContainer.parentElement
+    if (undo && !startElement?.closest('[data-section-widget-frame]')) {
+      cutCaretHandle = handle ?? null
+      selection.removeAllRanges()
+    } else if (!selection.isCollapsed) {
+      selection.collapseToStart()
+    }
   }
 
   function protectBridgedSelection(event: InputEvent): void {
@@ -1180,6 +1257,8 @@
           onEdit={openEditChecklistEntryEditor}
           onRemove={(item) =>
             void removeChecklistItem(item, section.id)}
+          onCutSelection={(removed, trimmed) =>
+            cutChecklistSelection(removed, trimmed, section.id)}
           onEnterItem={(item) =>
             addChecklistItemAfter(item, section.id)}
           onDraftEnter={(html) =>

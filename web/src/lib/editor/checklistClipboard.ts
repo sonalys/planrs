@@ -5,6 +5,12 @@
  */
 export const CHECKLIST_CLIPBOARD_MIME = 'application/x-planrs-checklist+json'
 
+/**
+ * Dispatched on a checklist with `detail.range` when the page cuts a selection
+ * that reaches beyond that checklist; the checklist removes its own part.
+ */
+export const PAGE_CUT_EVENT = 'planrs-cut-range'
+
 const CHECKLIST_CLIPBOARD_VERSION = 1
 
 export interface ChecklistClipboardEntry {

@@ -28,6 +28,7 @@
     PluginKey,
     Selection,
     TextSelection,
+    type Transaction,
   } from '@tiptap/pm/state'
   import {
     Decoration,
@@ -94,6 +95,7 @@
     type SerializedFlowSection,
     sectionAt,
     sectionIdAt,
+    deleteTextAcrossSections,
     replaceAcrossSections,
     sectionRange,
     serializeFlowSections,
@@ -1841,6 +1843,15 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       isEmpty() {
         return isRichTextEmpty(view.dom.innerHTML)
       },
+      html() {
+        return editor?.getHTML() ?? view.dom.innerHTML
+      },
+      cutPageRange(range) {
+        return cutPageRange(view, range)
+      },
+      focusSelection() {
+        view.focus()
+      },
     }
   }
 
@@ -1892,7 +1903,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       // Some browsers refuse custom clipboard types. The HTML flavour still
       // carries references and user tags, so copying keeps working.
     }
-    if (cut) {
+    if (
+      cut &&
+      !replaceSelectionAcrossSections(view, selection.from, selection.to, '')
+    ) {
       view.dispatch(
         view.state.tr
           .deleteSelection()
@@ -2211,24 +2225,112 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     const transaction = view.state.tr
     const result = replaceAcrossSections(transaction, from, to, text)
     if (!result) return false
-    const coveredIds = new Set(result.covered)
     // Without the app there is no way to remove the sections in between.
-    if (coveredIds.size > 0 && !onRemoveCoveredSections) return false
+    if (result.covered.length > 0 && !onRemoveCoveredSections) return false
+    coveredSectionsUndo = applyCrossSectionDeletion(
+      view,
+      before,
+      transaction,
+      result.covered,
+    )
+    return true
+  }
+
+  /**
+   * Dispatch a cross-section deletion and have the app remove the sections it
+   * wholly covered. Returns the callback that restores those sections, which
+   * the editor's own history cannot do.
+   */
+  function applyCrossSectionDeletion(
+    view: EditorView,
+    before: ProseMirrorNode,
+    transaction: Transaction,
+    coveredIds: readonly string[],
+  ): (() => void) | null {
+    const ids = new Set(coveredIds)
     const covered = serializeFlowSections(before).filter((section) =>
-      coveredIds.has(section.id),
+      ids.has(section.id),
     )
     commandUndo = null
     coveredSectionsUndo = null
-    view.dispatch(transaction.scrollIntoView())
-    if (covered.length > 0) {
-      const restore = onRemoveCoveredSections?.(covered)
-      if (restore) {
-        // External flow updates wait while the editor keeps focus.
-        pruneFlowSections(coveredIds)
-        coveredSectionsUndo = restore
-      }
+    if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
+    if (covered.length === 0) return null
+    const restore = onRemoveCoveredSections?.(covered)
+    if (!restore) return null
+    // External flow updates wait while the editor keeps focus.
+    pruneFlowSections(ids)
+    return restore
+  }
+
+  /**
+   * Position in the page document for one end of a DOM range. An endpoint
+   * inside an opaque section has no text position, so it maps to the edge of
+   * that section that keeps the section itself out of the range.
+   */
+  function pageRangePosition(
+    view: EditorView,
+    node: globalThis.Node,
+    offset: number,
+    side: 'start' | 'end',
+  ): number | null {
+    const element = node instanceof Element ? node : node.parentElement
+    const frame = element?.closest<HTMLElement>('[data-section-widget-frame]')
+    if (frame && view.dom.contains(frame)) {
+      const range = sectionRange(
+        view.state.doc,
+        frame.dataset.sectionWidgetFrame ?? '',
+      )
+      if (!range) return null
+      return side === 'start' ? range.to : range.from
     }
-    return true
+    if (!view.dom.contains(node)) return null
+    try {
+      const atom = referenceAt(node)
+      if (atom) return view.posAtDOM(atom, 0) + (side === 'end' ? 1 : 0)
+      return view.posAtDOM(node, offset)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Cut the page text inside a native range that crosses opaque sections.
+   * The widgets cut their own content; this editor only owns the page text.
+   */
+  function cutPageRange(view: EditorView, range: Range): (() => void) | null {
+    if (!flowMode || readOnly || !view.editable) return null
+    const from = pageRangePosition(
+      view,
+      range.startContainer,
+      range.startOffset,
+      'start',
+    )
+    const to = pageRangePosition(
+      view,
+      range.endContainer,
+      range.endOffset,
+      'end',
+    )
+    if (from === null || to === null) return null
+    const before = view.state.doc
+    const transaction = view.state.tr.setMeta('uiEvent', 'cut')
+    const result = deleteTextAcrossSections(transaction, from, to)
+    if (!result) return null
+    if (result.covered.length > 0 && !onRemoveCoveredSections) {
+      result.covered = []
+    }
+    const changed = transaction.docChanged
+    const restore = applyCrossSectionDeletion(
+      view,
+      before,
+      transaction,
+      result.covered,
+    )
+    if (!changed && !restore) return null
+    return () => {
+      if (changed) editor?.commands.undo()
+      restore?.()
+    }
   }
 
   /**
