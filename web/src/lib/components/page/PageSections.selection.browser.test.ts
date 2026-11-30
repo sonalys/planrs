@@ -74,6 +74,10 @@ function setup(
     entries: Array<{ html: string; text: string }>,
   ) => void,
   singlePageRoot = true,
+  onCutChecklistSelection?: (
+    removed: ChecklistItemState[],
+    trimmed: Array<{ item: ChecklistItemState; html: string }>,
+  ) => void,
 ) {
   const result = render(PageSectionsHarness, {
     sections,
@@ -82,6 +86,7 @@ function setup(
     checklistItems: items,
     checklistSupported: true,
     onPasteChecklistSection,
+    onCutChecklistSelection,
   })
   return result.container
 }
@@ -108,9 +113,11 @@ async function flowAndLabels(container: HTMLElement) {
 }
 
 describe('PageSections selection bridge', () => {
-  // FR-CHECK-002, FR-SECTION-004, FR-SECTION-006, FR-SECTION-007
+  // FR-CHECK-002, FR-SECTION-004, FR-SECTION-007, FR-SECTION-030,
+  // FR-SECTION-031
   it('selects from a text section into checklist labels', async () => {
-    const container = setup()
+    const onCut = vi.fn()
+    const container = setup(undefined, true, onCut)
     const { labels } = await flowAndLabels(container)
     const paragraph = await waitFor(() => {
       const element = container.querySelector<HTMLElement>(
@@ -176,8 +183,24 @@ describe('PageSections selection bridge', () => {
     flow.dispatchEvent(cut)
     expect(cut.defaultPrevented).toBe(true)
     expect(data.getData('text/plain')).toBe(selected)
-    expect(paragraph).toHaveTextContent('alpha beta gamma delta')
-    expect(secondLabel).toHaveTextContent('second checklist label')
+    // Each owner removes its own part: the page editor trims its text, and
+    // the checklist hands its whole and partly selected entries to the page.
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-page-section="${textA}"] p`),
+      ).toHaveTextContent('')
+    })
+    expect(
+      container.querySelector(`[data-page-section="${textC}"] p`),
+    ).toHaveTextContent('tail text after checklist')
+    expect(onCut).toHaveBeenCalledTimes(1)
+    const [removed, trimmed] = onCut.mock.calls[0] ?? []
+    expect(removed.map((entry: ChecklistItemState) => entry.key)).toEqual([
+      'checklist:0',
+    ])
+    expect(trimmed).toHaveLength(1)
+    expect(trimmed[0].item.key).toBe('checklist:1')
+    expect(trimmed[0].html).not.toContain('second checklist label')
   })
 
   // FR-PRESENCE-010, FR-PRESENCE-012, FR-PRESENCE-013

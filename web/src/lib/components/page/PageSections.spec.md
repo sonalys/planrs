@@ -57,9 +57,9 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-004** When a pointer selects text across the boundary between
   page text and an opaque block's own editor, the system shall keep one
   browser selection that covers both sides, in either direction.
-- **FR-SECTION-006** When a cut spans page text and an opaque block's editor
-  in the prototype, the system shall copy the selected plain text without
-  deleting either block's content.
+- **FR-SECTION-006** When a cut spans page text and an opaque block's editor,
+  the system shall copy the selected plain text. (Its former clause, that the
+  cut deletes nothing, is superseded by `FR-SECTION-030`–`FR-SECTION-032`.)
 - **FR-SECTION-007** When a copy spans an opaque block boundary in the
   prototype, the system shall copy the selected widget and page text with their
   visible references intact.
@@ -107,6 +107,27 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
 
+### Cutting across blocks
+
+- **FR-SECTION-030** When a writer cuts a selection that spans page text and
+  one or more opaque blocks, the system shall remove the selected page text:
+  it shall delete the selected part of a text or heading block that holds an
+  end of the selection and shall remove each text or heading block that lies
+  wholly inside the selection.
+- **FR-SECTION-031** When a writer cuts a selection that reaches into a
+  writable checklist from outside it, the system shall remove that checklist's
+  wholly selected entries and the selected part of its partly selected labels,
+  as `FR-CHECK-004` specifies for a cut inside the checklist.
+- **FR-SECTION-032** When a writer cuts a selection that covers or reaches
+  into a table or a view, the system shall leave that table or view and its
+  content unchanged.
+- **FR-SECTION-033** When a writer uses the undo shortcut directly after a cut
+  that removed checklist entries or spanned page text and opaque blocks, the
+  system shall restore everything that cut removed in one step.
+- **FR-SECTION-034** When the system removes page text for a cut that starts
+  in page text and spans opaque blocks, it shall place one collapsed caret
+  where the selection started.
+
 ### Withdrawn requirements
 
 - `FR-SECTION-001` (section drag preview from an arrangement grip) and
@@ -123,6 +144,8 @@ the editor-side section nodes. Design: DR-0013.
 - Block content editing, slash commands, and the per-kind block editors.
 - Making checklist labels or table cells part of the page document; DR-0013
   keeps them as opaque widgets.
+- Removing table rows, table cell text, or view content with a cut that spans
+  blocks (`FR-SECTION-032`), and redo of a cut that spans blocks.
 
 ## Acceptance criteria
 
@@ -135,7 +158,7 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-004` — `PageSections.selection.browser.test.ts` selects from a
   text block into checklist labels and back out to a later text block.
 - `FR-SECTION-006` — `PageSections.selection.browser.test.ts` cuts a range
-  across the boundary and asserts the clipboard gets the text without deletion.
+  across the boundary and asserts the clipboard gets the selected text.
 - `FR-SECTION-007` — `PageSections.selection.browser.test.ts` copies a range
   across a widget and verifies that its reference target stays in the HTML.
 - `FR-SECTION-008` — `PageSections.test.ts` asserts the page renders no
@@ -183,3 +206,19 @@ the editor-side section nodes. Design: DR-0013.
   title, presses Enter, and types into the first block.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
   element is the first table cell (`insertBuiltInBlockAfter` in `App.svelte`).
+- `FR-SECTION-030`, `FR-SECTION-032` — `virtualSections.test.ts` applies
+  `deleteTextAcrossSections` over text, a table, a heading, and a view and
+  asserts the trimmed end blocks, the reported covered heading, and the
+  untouched widgets; `PageSections.selection.browser.test.ts` cuts from a text
+  block into checklist labels and asserts the text block is trimmed while the
+  later text block is unchanged. The running app cuts text–view–text on the
+  "All features" copy and finds the view unchanged.
+- `FR-SECTION-031` — `PageSections.selection.browser.test.ts` asserts the same
+  cut hands the checklist's whole entry and its trimmed label to the page in
+  one call; the running app cuts text into a checklist, out of one, and across
+  a whole one in Chromium and Firefox.
+- `FR-SECTION-033`, `FR-SECTION-034` — verified in the running app with real
+  `Ctrl+X` and one `Ctrl+Z` in Chromium and Firefox: text into a checklist, a
+  checklist into text, across a whole checklist, and several entries inside
+  one checklist (`cutChecklistSelection` and `registerPageCutUndo` in
+  `App.svelte`, `cutBridgedSelection` in `PageSections.svelte`).

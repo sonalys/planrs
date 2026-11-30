@@ -67,4 +67,14 @@ export interface RichTextSelectionHandle {
   focusRange: (range: Range) => boolean
   /** Whether the editor has no visible content left. */
   isEmpty: () => boolean
+  /** The editor's current content as stored HTML. */
+  html: () => string
+  /**
+   * Page editor only: delete the page text inside `range`, which may cross
+   * opaque sections, and return a callback that takes the deletion back.
+   * Returns null when nothing was deleted.
+   */
+  cutPageRange?: (range: Range) => (() => void) | null
+  /** Focus this editor at the selection it already holds. */
+  focusSelection?: () => void
 }

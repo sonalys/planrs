@@ -195,4 +195,37 @@ describe('PageSections cross-section replace', () => {
       expect(b).toHaveTextContent('epsilon zeta eta theta')
     })
   })
+
+  // FR-EDITOR-040
+  it('cuts a selection that spans two text sections', async () => {
+    const container = setup([first, last])
+    const a = await textBlock(container, textA)
+    const b = await textBlock(container, textB)
+    await dragSelect(a, 'gamma', b, 'zeta', ['gamma delta', 'epsilon zeta'])
+    let clipboard = ''
+    const read = (event: ClipboardEvent): void => {
+      clipboard = event.clipboardData?.getData('text/plain') ?? ''
+    }
+    document.addEventListener('cut', read)
+
+    await userEvent.keyboard('{Control>}x{/Control}')
+    document.removeEventListener('cut', read)
+
+    await waitFor(() => {
+      expect(a.textContent).toBe('alpha beta ')
+      expect(b.textContent).toBe(' eta theta')
+    })
+    expect(clipboard).toContain('gamma delta')
+    expect(clipboard).toContain('epsilon zeta')
+    expect(sectionIds(container)).toEqual([textA, textB])
+    const selection = window.getSelection()
+    expect(selection?.isCollapsed).toBe(true)
+    expect(a.contains(selection?.anchorNode ?? null)).toBe(true)
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => {
+      expect(a).toHaveTextContent('alpha beta gamma delta')
+      expect(b).toHaveTextContent('epsilon zeta eta theta')
+    })
+  })
 })

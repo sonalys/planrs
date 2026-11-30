@@ -668,3 +668,51 @@ export function replaceAcrossSections(
   )
   return { covered }
 }
+
+/**
+ * Delete the page text inside a range that may also cover, start in, or end in
+ * opaque widget sections, without changing the section list.
+ *
+ * Widgets own their content, so they are left untouched. A text or heading
+ * section that holds an endpoint of the range is trimmed and survives; one
+ * that lies wholly between the endpoints is reported for the app to remove.
+ *
+ * Returns null, leaving the transaction untouched, when the range holds no
+ * page text.
+ */
+export function deleteTextAcrossSections(
+  transaction: Transaction,
+  from: number,
+  to: number,
+): CrossSectionReplace | null {
+  const doc = transaction.doc
+  if (from < 0 || to > doc.content.size || from >= to) return null
+  const covered: string[] = []
+  const trims: Array<{ from: number; to: number }> = []
+  doc.forEach((section, offset) => {
+    const end = offset + section.nodeSize
+    if (end <= from || offset >= to) return
+    if (section.type.name !== 'flowSection') return
+    const first = Selection.findFrom(doc.resolve(offset + 1), 1, true)
+    const last = Selection.findFrom(doc.resolve(end - 1), -1, true)
+    if (!first || !last) return
+    const holdsEndpoint = (from > offset && from < end) || (to > offset && to < end)
+    if (!holdsEndpoint) {
+      covered.push(String(section.attrs.id ?? ''))
+      return
+    }
+    const trimFrom = Math.max(from, first.from)
+    const trimTo = Math.min(to, last.to)
+    if (trimFrom < trimTo) trims.push({ from: trimFrom, to: trimTo })
+  })
+  if (trims.length === 0 && covered.length === 0) return null
+  // Trim later sections first so the earlier positions stay valid.
+  for (const trim of trims.reverse()) transaction.delete(trim.from, trim.to)
+  if (from <= transaction.doc.content.size) {
+    const $from = transaction.doc.resolve(from)
+    if ($from.parent.inlineContent) {
+      transaction.setSelection(TextSelection.create(transaction.doc, from))
+    }
+  }
+  return { covered }
+}

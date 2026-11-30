@@ -85,6 +85,10 @@ section and ends inside a later one.
 - **FR-EDITOR-029** When the system replaces a spanning selection, it shall
   place one collapsed caret at the start of the selection, after any typed
   text.
+- **FR-EDITOR-040** When a writer cuts a spanning selection, the system shall
+  put the selected content on the clipboard as a copy would and shall replace
+  the selection as `FR-EDITOR-023`, `FR-EDITOR-025`, `FR-EDITOR-026`,
+  `FR-EDITOR-028`, and `FR-EDITOR-029` specify for Delete.
 
 ### Selection formatting toolbar
 
@@ -169,7 +173,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   wider `FR-EDITOR` gap.
 - Section removal from arrange mode, owned by
   [`PageSections.spec.md`](../page/PageSections.spec.md).
-- Enter, paste, cut, drop, and composition input over a spanning selection, and
+- Enter, paste, drop, and composition input over a spanning selection, and
   any replacement of a selection that is not a text selection (such as select
   all); these still leave the page unchanged.
 - Redo of the section removal in `FR-EDITOR-025`: redo reapplies the text
@@ -265,6 +269,11 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   original document; `PageSections.crossSection.browser.test.ts` presses
   `Ctrl+Z` and asserts both sections regain their text and the app's restore
   callback runs for the covered heading.
+- `FR-EDITOR-040` — `PageSections.crossSection.browser.test.ts` presses
+  `Ctrl+X` over a selection across two text sections and asserts the clipboard
+  text, the trimmed sections, the caret, and that `Ctrl+Z` restores both; the
+  running app repeats it, also across a covered heading and backwards, in
+  Chromium and Firefox.
 
 ## Open questions
 
