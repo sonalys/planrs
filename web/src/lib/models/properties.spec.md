@@ -94,6 +94,8 @@ cells, and lets a writer change the value in one gesture.
   drafted value, and shall not add anything when the name is blank.
 - **FR-PROP-012** When a writer leaves an edited property value field, the
   system shall persist the edited value.
+- **FR-PROP-013** The new-property row shall not show a separate add control;
+  a writer adds the property by leaving the row or pressing Enter.
 
 ## Out of scope
 
@@ -129,6 +131,8 @@ cells, and lets a writer change the value in one gesture.
   draft.
 - `FR-PROP-012` — `PropertyValueEditor.test.ts` blurs a changed value and
   expects the editor to emit the committed value.
+- `FR-PROP-013` — `PageBlocks.test.ts` asserts the draft row has no `Add`
+  button and that Enter on the name adds the property.
 
 ## Open questions
 

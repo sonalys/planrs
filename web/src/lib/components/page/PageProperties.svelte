@@ -371,15 +371,7 @@
                 />
               {/if}
             </td>
-            <td>
-              <button
-                class="secondary small"
-                onclick={() => void addPageProperty()}
-                disabled={newPropertyName.trim() === ''}
-              >
-                Add
-              </button>
-            </td>
+            <td></td>
           </tr>
         {/if}
       </tbody>

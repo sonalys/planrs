@@ -133,14 +133,15 @@ describe('PageProperties', () => {
     expect(screen.queryByLabelText('New property name')).toBeNull()
   })
 
-  it('adds a property from the draft row', async () => {
+  // FR-PROP-013
+  it('adds a drafted property on Enter without an add button', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))
 
-    await fireEvent.input(screen.getByLabelText('New property name'), {
-      target: { value: 'Owner' },
-    })
-    await fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: 'Owner' } })
+    await fireEvent.keyDown(name, { key: 'Enter' })
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
 
