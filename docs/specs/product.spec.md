@@ -275,7 +275,8 @@ members or public links.
   request, applying the operations in order, so that an operation may name an
   earlier one of the same request as its parent or as its clone source, with
   the same placement, authorship, and access rules as creating or cloning
-  each document alone.
+  each document alone, and with the one further placement that
+  `FR-SYNC-030` allows.
 - **FR-SYNC-015** When any operation of such a request is malformed, not
   permitted, or cannot be stored, the server shall store nothing from the
   request: no document, no content, no activity, and no access relation.
@@ -288,6 +289,19 @@ members or public links.
   the request otherwise.
 - **FR-SYNC-018** The server shall refuse such a request that holds more than
   500 operations.
+- **FR-SYNC-030** When an operation of such a request clones a document the
+  caller can read and names as its parent an earlier operation of the same
+  request that is itself a clone, the server shall accept that placement
+  whether or not the caller can write the earlier copy, so that a page the
+  caller can only read is copied together with the documents that are part of
+  it.
+- **FR-SYNC-031** When an operation of such a request creates a document and
+  names as its parent an earlier operation that clones a document the caller
+  cannot write, the server shall refuse the request.
+- **FR-SYNC-032** When a clone operation of such a request carries a content
+  update, the server shall apply it whether or not the caller can write the
+  source or the copy, and the copy's owner and direct grants shall still be
+  those of its source.
 
 ## API and deployment
 
@@ -329,6 +343,7 @@ evidence is concentrated in these suites:
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
+| Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and an owned table row, and leaves linked pages shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
