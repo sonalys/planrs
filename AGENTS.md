@@ -108,11 +108,20 @@ The tools are available through Code Mode under `tools.lsp`. Rules:
 - Before changing a shared symbol, run `get_references` (and
   `get_incoming_calls` for a function). After edits, run `get_diagnostics` on
   each touched code file, then the narrow test target.
+- For a `.svelte` file, `get_diagnostics` fails with `-32601 Unhandled method
+  textDocument/diagnostic` when the server has published no diagnostics for it.
+  Call `get_cached_diagnostics` instead: `availability: "published"` with an
+  empty list means the file is clean.
+- In a worktree without `web/node_modules`, Svelte diagnostics can include
+  false type errors (for example `onclick` on a `<button>`). Run `bun install`
+  in `web/` before trusting them.
 - LSP answers *where* and *what type*; the spec workflow still decides *what
   should change*.
-- If the tools are missing or report no server, run
-  `bash scripts/setup-agent-lsp.sh`, verify with `make lsp-check`, and start a
-  new session. Configuration lives in `.opencode/`; see DR-0012.
+- If the tools are missing, report no server, or a language fails with
+  `failed to spawn LSP server`, run `bash scripts/setup-agent-lsp.sh`, verify
+  with `make lsp-check`, and start a new session. The toolchain is installed
+  once in the main checkout and shared by every worktree, so both commands work
+  from a worktree. Configuration lives in `.opencode/`; see DR-0012.
 
 ## Top-down: intent to code
 
@@ -209,9 +218,9 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   imports and relative imports within a directory.
 - Behavior changes usually need both server and local/WASM parity. Check the
   owning spec's compatibility requirements before changing one side.
-- Agent LSP tooling: `bash scripts/setup-agent-lsp.sh` installs it under
-  `.opencode/tools/`; `make lsp-check` verifies Rust, TypeScript, and Svelte.
-  See DR-0012.
+- Agent LSP tooling: `bash scripts/setup-agent-lsp.sh` installs it under the
+  main checkout's `.opencode/tools/`, which every worktree shares;
+  `make lsp-check` verifies Rust, TypeScript, and Svelte. See DR-0012.
 - Browser testing: use the in-app `browser` tools for interactive inspection
   (open the running app, snapshot, click, fill, evaluate, screenshot). Do not
   launch Chromium through Playwright for one-off probes. See

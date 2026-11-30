@@ -6,13 +6,18 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tools="$root/.opencode/tools"
+# shellcheck source=scripts/agent-lsp-tools.sh
+. "$root/scripts/agent-lsp-tools.sh"
+tools="$(agent_lsp_tools_dir "$root")"
 
 export PATH="$tools/bin:$tools/node_modules/.bin:$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 
 mcpls="$tools/bin/mcpls"
 if [ ! -x "$mcpls" ]; then
   mcpls="$(command -v mcpls || true)"
+  if [ -n "$mcpls" ]; then
+    echo "agent LSP toolchain is missing from $tools; using $mcpls, so the TypeScript and Svelte servers may not start. Run 'bash scripts/setup-agent-lsp.sh' from $root" >&2
+  fi
 fi
 if [ -z "$mcpls" ]; then
   echo "agent LSP bridge is not installed; run 'bash scripts/setup-agent-lsp.sh' from $root" >&2

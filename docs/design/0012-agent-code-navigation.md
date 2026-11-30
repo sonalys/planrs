@@ -79,11 +79,40 @@ for documentation, specs, config, exact strings, and files no server covers.
   but is not reproducible for contributors or CI, and leaks tooling outside the
   project.
 
+## Amendments
+
+### 2026-11-30: one toolchain shared by every worktree
+
+The decision above stands; this corrects where the toolchain is found.
+`.opencode/tools/` is git-ignored, so a worktree never has a copy. Both scripts
+resolved it relative to their own checkout, so in a worktree the launcher found
+no project toolchain, fell back to a global `mcpls`, and started only
+`rust-analyzer`: every TypeScript and Svelte call failed with
+`failed to spawn LSP server`. `make lsp-check` passed because it ran in the main
+checkout.
+
+- The toolchain directory is the main checkout's `.opencode/tools/`, resolved
+  from the git common directory by `scripts/agent-lsp-tools.sh`. The launcher
+  and the installer both source it, so they cannot disagree. Outside a standard
+  git layout it stays relative to the script's own checkout.
+- The workspace is unchanged: the bridge still indexes the directory OpenCode
+  launches it from and reads that checkout's `.opencode/mcpls.toml`, which
+  stays free of absolute paths.
+- When the project toolchain is missing and a global `mcpls` is used, the
+  launcher says so on stderr instead of degrading silently.
+- **Known limit** — `svelteserver` 0.18 advertises pull diagnostics but only
+  serves them to a client that advertises the capability, which `mcpls` 0.10
+  does not. `get_diagnostics` on a `.svelte` file therefore answers from the
+  push cache when the file has diagnostics and fails with `-32601` when it has
+  none; `get_cached_diagnostics` answers in both cases. Neither tool has an
+  option for this. Revisit when either is upgraded.
+
 ## Code anchors
 
 - `.opencode/opencode.json` — registers the local `lsp` MCP server.
 - `.opencode/mcpls.toml` — language server commands, file routing, and markers.
 - `scripts/agent-lsp.sh` — MCP entry point; keeps the worktree as the workspace.
+- `scripts/agent-lsp-tools.sh` — resolves the shared toolchain directory.
 - `scripts/setup-agent-lsp.sh` — project-local toolchain installation.
 - `scripts/check-agent-lsp.mjs` — smoke test for Rust, TypeScript, and Svelte.
 - `AGENTS.md` — LSP-first navigation rules and fallbacks.

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Install the project-local language-server toolchain used by the agent.
 #
-# Everything except the rust-analyzer component goes under .opencode/tools/
-# (git-ignored), so no global npm or cargo install is required.
+# Everything except the rust-analyzer component goes under the main checkout's
+# .opencode/tools/ (git-ignored), so no global npm or cargo install is required
+# and every git worktree shares the one install.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tools="$root/.opencode/tools"
+# shellcheck source=scripts/agent-lsp-tools.sh
+. "$root/scripts/agent-lsp-tools.sh"
+tools="$(agent_lsp_tools_dir "$root")"
 mkdir -p "$tools/bin"
 
 need() {
