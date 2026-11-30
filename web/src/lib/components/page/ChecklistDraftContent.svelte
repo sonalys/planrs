@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
   import type { ChecklistDraft } from '@/lib/models/checklist'
   import type { ChecklistRowConfig } from './checklistRowState.svelte'
 
@@ -6,9 +7,9 @@
     draft: ChecklistDraft
     config: ChecklistRowConfig
     referenceValues: Record<string, string>
-    onDraftEnter: (html: string) => void
-    onDraftLabel: (html: string) => void
-    onDraftBlur: (html: string) => void
+    onDraftEnter: (html: string) => 'clear' | undefined | void
+    onDraftLabel: (html: string, key: string) => void
+    onDraftBlur: (html: string, key: string) => void
     onDraftNavigate: (direction: -1 | 1) => void
   }
 
@@ -21,11 +22,16 @@
     onDraftBlur,
     onDraftNavigate,
   }: Props = $props()
+
+  const RichTextEditor = $derived(loadedRichTextEditor())
+
+  // A row that is being replaced still reports its last edit and its blur.
+  // Naming the draft lets the owner ignore reports from a row it has retired.
+  // svelte-ignore state_referenced_locally
+  const key = draft.key
 </script>
 
-{#await import('@/lib/components/editor/RichTextEditor.svelte')}
-  <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-{:then { default: RichTextEditor }}
+{#if RichTextEditor}
   <RichTextEditor
     value={draft.label}
     collaboration={null}
@@ -43,10 +49,12 @@
     onOpenUser={config.openUser}
     loadReferenceTarget={config.loadReferenceTarget}
     {referenceValues}
-    onchange={onDraftLabel}
+    onchange={(html) => onDraftLabel(html, key)}
     onEnter={onDraftEnter}
-    onblur={onDraftBlur}
+    onblur={(html) => onDraftBlur(html, key)}
     onNavigateSection={(direction) =>
       onDraftNavigate(direction === 'previous' ? -1 : 1)}
   />
-{/await}
+{:else}
+  <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+{/if}

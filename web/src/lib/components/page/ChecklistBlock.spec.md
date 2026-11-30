@@ -110,6 +110,30 @@ remain references.
 - **FR-CHECK-016** When another entry is added, removed, or reordered, the
   system shall keep the remaining entries' mounted label editors and their
   in-progress edits.
+- **FR-CHECK-026** When a writer inserts a checklist block with a section
+  command, the system shall open the block's first entry and place the caret in
+  it.
+- **FR-CHECK-027** When a writer presses Enter in a new entry that has text, the
+  system shall add that entry, keep the caret in an empty new-entry row below
+  it, and add entries in the order they were entered even when they are entered
+  faster than they are saved.
+- **FR-CHECK-028** When a writer presses Enter in an existing entry, the system
+  shall open a new entry after it, move the caret there, and save any change the
+  writer made to the existing entry's label.
+- **FR-CHECK-029** When a new-entry row is replaced or removed, the system
+  shall ignore that row's later edit and blur reports instead of applying them
+  to the row that replaced it.
+- **FR-CHECK-030** When an entry is inserted, removed, or reordered, the system
+  shall keep showing the labels of the entries whose position changed instead
+  of a loading placeholder.
+- **FR-CHECK-031** When a writer saves a label that did not change, the system
+  shall not write the entry, reload the checklist, or add an undo step.
+- **FR-CHECK-032** When a checklist reloads after one of its entries was saved,
+  the system shall keep the rendered entries, the entry being typed, and
+  keyboard focus in place while the reload runs.
+- **FR-CHECK-033** When a writer or reader presses ArrowUp or ArrowDown in an
+  entry of a checklist view, the system shall move the caret to the adjacent
+  entry of that view, and out of the block from its first or last entry.
 
 ### Indentation
 
@@ -225,3 +249,30 @@ remain references.
 - `FR-CHECK-025` — `checklistView.test.ts` renders one row from a typed boolean
   property and one from a legacy bare boolean and asserts both are checked;
   `checklist.test.ts` covers both shapes plus non-boolean values.
+- `FR-CHECK-026` — verified in the running app: `/checklist` on a new page
+  leaves the caret in the first entry row; `insertBuiltInBlockAfter` in
+  `App.svelte` opens it.
+- `FR-CHECK-027` — `ChecklistBlock.test.ts` presses Enter in a draft with text
+  and asserts the row is emptied and still focused; the running app enters five
+  entries without pausing and shows them in entry order after a reload
+  (`queueChecklistEntry` in `App.svelte`).
+- `FR-CHECK-028` — `ChecklistBlock.test.ts` presses Enter in an entry and
+  asserts its label keeps focus when the page opens the next entry; the running
+  app edits a label, presses Enter, and finds the edit saved and the caret in
+  the new row.
+- `FR-CHECK-029` — `ChecklistBlock.test.ts` asserts a draft row reports its own
+  key with its blur; `commitChecklistDraft` and `setChecklistDraftLabel` in
+  `App.svelte` drop reports whose key is not the current draft's.
+- `FR-CHECK-030` — `referenceState.test.ts` finds a re-keyed entry by what it
+  points at and skips redacted and unmoved entries; the running app inserts an
+  entry mid-list and shows no loading placeholder on the rows below it.
+- `FR-CHECK-031` — verified in the running app: Enter in an untouched plain-text
+  label adds no undo step and starts no reload (`writeChecklistLabel` compares
+  the value it would store).
+- `FR-CHECK-032` — `reconcileChildren.test.ts` inserts a row without detaching
+  the rows that stay and keeps focus on a focused row; `loadBlockChecklist` in
+  `App.svelte` keeps resolved entries rendered during a reload.
+- `FR-CHECK-033` — verified in the running app on the "All features" page:
+  ArrowDown and ArrowUp walk every entry of the checklist view and leave it at
+  either end (`focusAdjacentChecklistEntry` in `App.svelte` navigates the items
+  of the section the key came from).

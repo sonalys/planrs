@@ -310,7 +310,7 @@
       <span class="muted">—</span>
     {/if}
   {:else if type === 'user'}
-    {#if userId(input) === ''}
+    {#if !userId(input)}
       <span class="muted">—</span>
     {:else if reference}
       {@const id = userId(input)}

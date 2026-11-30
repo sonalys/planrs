@@ -1,8 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PageMeta from './PageMeta.svelte'
 import PageProperties from './PageProperties.svelte'
+import PagePropertiesHarness from '@/test/PagePropertiesHarness.svelte'
 import { documentId, userId } from '@/lib/models/ids'
 import type { ActivityPerson, DocumentActivity, WhoAmI } from '@/lib/models/types'
 
@@ -165,5 +167,227 @@ describe('PageProperties', () => {
     await fireEvent.focusOut(name, { relatedTarget: document.body })
 
     expect(addPageProperty).not.toHaveBeenCalled()
+  })
+})
+
+describe('PageProperties keyboard and errors', () => {
+  // FR-PROP-014
+  it('does not add the draft while focus only moves inside the row', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    render(PageProperties, propertyProps({ addPageProperty }))
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: 'Related' } })
+    // A control removed from the row loses focus to nowhere before the next
+    // control takes it.
+    await fireEvent.focusOut(name, { relatedTarget: null })
+    screen.getByLabelText('New property value').focus()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(addPageProperty).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-014
+  it('keeps the draft while its reference is being chosen', async () => {
+    const user = userEvent.setup()
+    const onadd = vi.fn()
+    render(PagePropertiesHarness, { onadd })
+
+    await user.type(screen.getByLabelText('New property name'), 'Related')
+    await user.selectOptions(
+      screen.getByLabelText('New property type'),
+      'reference',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reference target' }))
+    await user.type(await screen.findByLabelText('Search documents'), 'Road')
+    await user.click(screen.getByRole('button', { name: 'Roadmap' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(onadd).not.toHaveBeenCalled()
+
+    await user.click(await screen.findByRole('button', { name: /Roadmap/ }))
+    await user.click(document.body)
+    await waitFor(() =>
+      expect(onadd).toHaveBeenCalledWith('Related', {
+        type: 'reference',
+        value: { $ref: 'doc-1' },
+      }),
+    )
+  })
+
+  // FR-PROP-011
+  it('adds the draft when focus is lost to the page', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    render(PageProperties, propertyProps({ addPageProperty }))
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: 'Owner' } })
+    await fireEvent.focusOut(name, { relatedTarget: null })
+
+    await waitFor(() => expect(addPageProperty).toHaveBeenCalledOnce())
+  })
+
+  // FR-PROP-028
+  it('returns to the name field after Enter adds a property', async () => {
+    const user = userEvent.setup()
+    const onadd = vi.fn()
+    render(PagePropertiesHarness, { onadd })
+
+    await user.type(screen.getByLabelText('New property name'), 'Count')
+    await user.type(screen.getByLabelText('New property value'), 'three{Enter}')
+
+    await waitFor(() => expect(onadd).toHaveBeenCalledOnce())
+    await waitFor(() =>
+      expect(screen.getByLabelText('New property name')).toHaveFocus(),
+    )
+  })
+
+  // FR-PROP-029
+  it('adds a boolean property on Enter from its checkbox', async () => {
+    const user = userEvent.setup()
+    const onadd = vi.fn()
+    render(PagePropertiesHarness, { onadd })
+
+    await user.type(screen.getByLabelText('New property name'), 'Done')
+    await user.selectOptions(
+      screen.getByLabelText('New property type'),
+      'boolean',
+    )
+    await user.click(screen.getByLabelText('New property value'))
+    await user.keyboard('{Enter}')
+
+    await waitFor(() =>
+      expect(onadd).toHaveBeenCalledWith('Done', {
+        type: 'boolean',
+        value: true,
+      }),
+    )
+  })
+
+  // FR-PROP-032
+  it('shows a draft problem on the field at fault', async () => {
+    const user = userEvent.setup()
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    render(PageProperties, propertyProps({ addPageProperty }))
+
+    const name = screen.getByLabelText('New property name')
+    await user.type(name, 'Status{Enter}')
+
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(name).toHaveAccessibleDescription('That property already exists.')
+    // The page still validates and reports the draft itself.
+    expect(addPageProperty).toHaveBeenCalledOnce()
+
+    await user.type(name, '2')
+    expect(name).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText('That property already exists.')).toBeNull()
+  })
+
+  // FR-PROP-032
+  it('marks an invalid drafted value', async () => {
+    const user = userEvent.setup()
+    render(PagePropertiesHarness, {})
+
+    await user.type(screen.getByLabelText('New property name'), 'Count')
+    await user.selectOptions(
+      screen.getByLabelText('New property type'),
+      'integer',
+    )
+    const value = screen.getByLabelText('New property value')
+    await user.type(value, 'abc{Enter}')
+
+    expect(value).toHaveAttribute('aria-invalid', 'true')
+    expect(value).toHaveAccessibleDescription('Enter a number')
+    expect(screen.getByLabelText('New property name')).toHaveValue('Count')
+  })
+
+  // FR-PROP-016
+  it('keeps the property name when Escape cancels a rename', async () => {
+    const renamePageProperty = vi.fn().mockResolvedValue(undefined)
+    const finishPropertyEdit = vi.fn()
+    render(
+      PageProperties,
+      propertyProps({
+        editingProperty: 'Status',
+        propertyNameDraft: 'Status',
+        renamePageProperty,
+        finishPropertyEdit,
+      }),
+    )
+
+    const name = screen.getByLabelText('Property name Status')
+    await fireEvent.input(name, { target: { value: 'Total' } })
+    await fireEvent.keyDown(name, { key: 'Escape' })
+    expect(finishPropertyEdit).toHaveBeenCalled()
+    // Closing the row removes the field, which loses focus as it goes.
+    await fireEvent.focusOut(name, { relatedTarget: null })
+
+    expect(renamePageProperty).toHaveBeenCalledWith('Status', 'Status', false)
+  })
+
+  // FR-PROP-015, FR-PROP-020
+  it('closes an edited value on Escape without saving and focuses its edit button', async () => {
+    const user = userEvent.setup()
+    render(PagePropertiesHarness, {
+      initial: { Status: { type: 'string', value: 'draft' } },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Edit Status' }))
+    const value = await screen.findByRole('textbox', { name: 'Property value' })
+    await user.click(value)
+    await user.keyboard('ed{Escape}')
+
+    const edit = await screen.findByRole('button', { name: 'Edit Status' })
+    await waitFor(() => expect(edit).toHaveFocus())
+    expect(screen.getByText('draft')).toBeVisible()
+  })
+
+  // FR-PROP-020
+  it('saves an edited value on Enter and focuses its edit button', async () => {
+    const user = userEvent.setup()
+    render(PagePropertiesHarness, {
+      initial: { Status: { type: 'string', value: 'draft' } },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Edit Status' }))
+    const value = await screen.findByRole('textbox', { name: 'Property value' })
+    await user.click(value)
+    await user.keyboard('ed{Enter}')
+
+    const edit = await screen.findByRole('button', { name: 'Edit Status' })
+    await waitFor(() => expect(edit).toHaveFocus())
+    expect(screen.getByText('drafted')).toBeVisible()
+  })
+
+  // FR-PROP-017
+  it('keeps the row open on a value that cannot be saved without trapping focus', async () => {
+    const user = userEvent.setup()
+    render(PagePropertiesHarness, {
+      initial: { Count: { type: 'integer', value: 42 } },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Edit Count' }))
+    const value = await screen.findByRole('textbox', { name: 'Property value' })
+    await user.clear(value)
+    await user.type(value, 'abc')
+    await user.click(document.body)
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter a number'),
+    )
+    expect(value).toBeInTheDocument()
+    expect(value).toHaveValue('abc')
+    expect(value).toHaveAttribute('aria-invalid', 'true')
+    expect(value).not.toHaveFocus()
+  })
+
+  // FR-PROP-018
+  it('exposes the full property name as a tooltip', () => {
+    const long = 'x'.repeat(120)
+    render(
+      PageProperties,
+      propertyProps({ properties: [[long, 'v']] as Array<[string, unknown]> }),
+    )
+
+    expect(screen.getByText(long)).toHaveAttribute('title', long)
   })
 })

@@ -26,6 +26,7 @@
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
   import ChecklistDraftContent from './ChecklistDraftContent.svelte'
   import ChecklistRowContent from './ChecklistRowContent.svelte'
+  import { reconcileChildren } from './reconcileChildren'
   import {
     createChecklistRowState,
     type ChecklistRowConfig,
@@ -70,10 +71,10 @@
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
-    onEnterItem: (item: ChecklistItemState) => void
-    onDraftEnter: (html: string) => void
-    onDraftLabel: (html: string) => void
-    onDraftBlur: (html: string) => void
+    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined | void
+    onDraftEnter: (html: string) => 'clear' | undefined | void
+    onDraftLabel: (html: string, key: string) => void
+    onDraftBlur: (html: string, key: string) => void
     onDraftNavigate: (direction: -1 | 1) => void
     onDraftIndent: (direction: -1 | 1) => void
     onReferencesChange: (
@@ -560,7 +561,7 @@
         children.push(draftRow)
       }
     }
-    list.replaceChildren(...children)
+    reconcileChildren(list, children)
     renderedKeys = renderSignature()
     updateSlots()
   }

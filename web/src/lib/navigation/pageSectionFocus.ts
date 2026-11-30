@@ -105,7 +105,12 @@ export function focusAdjacentChecklistEntry(
     return
   }
   const editor = checklistLabelEditor(sectionId, target.targetId)
-  if (!editor) return
+  if (!editor) {
+    // The next entry has no label editor to land in (it is still loading, or
+    // it is redacted). Leave the block instead of trapping the caret here.
+    focusAdjacentPageSection(sections, sectionId, direction)
+    return
+  }
   scrollToTarget(editor)
   focusSectionTarget(editor, direction, caretColumnX())
 }
