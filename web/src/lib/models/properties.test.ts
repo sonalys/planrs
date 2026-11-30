@@ -253,7 +253,7 @@ describe('newPropertyProblem', () => {
 
   // FR-PROP-033
   it('reports the title and internal names as reserved', () => {
-    for (const name of ['title', 'folder', 'content_type']) {
+    for (const name of ['title', 'folder', 'content_type', 'parent', 'source']) {
       expect(newPropertyProblem(name, 'string', '', [])).toEqual({
         field: 'name',
         message: 'That property name is reserved.',

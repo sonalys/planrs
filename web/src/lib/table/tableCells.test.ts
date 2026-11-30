@@ -35,6 +35,7 @@ import {
   newColumnId,
   newDocumentId,
   newLocalRowId,
+  newSectionId,
   tryColumnId,
   tryTableRowKey,
 } from '@/lib/models/ids'
@@ -118,21 +119,23 @@ describe('table cell access', () => {
     ).toBe(true)
   })
 
-  it('collects pages created only to back table rows', () => {
+  // FR-TABLE-062
+  it('collects documents made for a table and leaves pages of their own', () => {
     const rowPage = newDocumentId()
     const subscribedRowPage = newDocumentId()
     const existingPage = newDocumentId()
+    const table = newSectionId()
 
     expect(
       tableOwnedPageIds(
         [
-          { id: rowPage, properties: { table_created: true } },
+          { id: rowPage, properties: { source: table } },
           { id: existingPage, properties: { title: 'Roadmap' } },
         ],
         {
-          [subscribedRowPage]: { table_created: true },
-          [existingPage]: { table_created: false },
-          'not-a-document': { table_created: true },
+          [subscribedRowPage]: { source: table },
+          [existingPage]: { source: '' },
+          'not-a-document': { source: table },
         },
       ),
     ).toEqual(new Set([rowPage, subscribedRowPage]))
@@ -736,7 +739,7 @@ describe('tableRowStoredTitle', () => {
   it('is empty for an untitled row so the editor does not start from a label', () => {
     expect(tableRowStoredTitle(undefined)).toBe('')
     expect(tableRowStoredTitle({ title: '' })).toBe('')
-    expect(tableRowStoredTitle({ table_created: true })).toBe('')
+    expect(tableRowStoredTitle({ source: newSectionId() })).toBe('')
   })
 
   it('returns the stored title as plain text', () => {

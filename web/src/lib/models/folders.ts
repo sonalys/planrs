@@ -71,11 +71,8 @@ function matchesFolderFilter(
   const keys = Object.keys(filter)
   if (keys.length === 0) {
     // A synthetic public folder has no filter. It must list only standalone
-    // pages, never checklist items or pages created to back a table row.
-    return (
-      typeof page.properties?.parent !== 'string' &&
-      page.properties?.table_created !== true
-    )
+    // pages. A checklist entry or a table row is placed under its page.
+    return typeof page.properties?.parent !== 'string'
   }
   return Object.entries(filter).every(
     ([key, value]) => page.properties?.[key] === value,

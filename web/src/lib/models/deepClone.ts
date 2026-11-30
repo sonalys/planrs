@@ -2,6 +2,7 @@ import * as Y from 'yjs'
 import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { isDocumentId, type DocumentId } from './ids'
+import { partSource } from './properties'
 import type {
   PageSectionEntry,
   ReferenceAnnotation,
@@ -14,8 +15,9 @@ import type {
  * its own copy, so the duplicate shares nothing editable with the original.
  * Pages that the original merely links to are left shared.
  *
- * A checklist entry or list is a part of the document it is placed under, and
- * of no other (DR-0023): a view of another page's checklist is a link.
+ * A document is a part of the one it is placed under, and of no other
+ * (DR-0023): a view of another page's checklist is a link. A table row also
+ * names the table it was made for, since a page can hold several.
  *
  * The result is one all-or-nothing batch: the page first, then the documents
  * inside it, each cloned under a new id, with the references between them
@@ -29,10 +31,7 @@ export interface DeepCloneInput {
   rootTitle?: string
   /** Current content of a document, or null when it cannot be read. */
   state: (id: DocumentId) => Promise<Uint8Array | null>
-  /**
-   * The document a checklist entry or list is placed under, or null when it
-   * has none or is not known. Not asked for table rows.
-   */
+  /** The document `id` is placed under, or null when it has none. */
   parentOf: (id: DocumentId) => Promise<string | null>
   newId: () => DocumentId
 }
@@ -106,19 +105,26 @@ export async function planDeepClone(
     }))
   }
   /**
-   * Clone the rows made for a table of the page. A row that is a page of its
-   * own stays shared. Rows are told apart by their content, not placement.
+   * FR-TABLE-061: clone the rows made for the table `block` of the page. A
+   * row that is a page of its own, or was made for another table, is a link.
+   * Resolves to false when a row of the page cannot be read.
    */
-  const cloneRows = async (refs: readonly string[]): Promise<void> => {
-    for (const ref of refs) {
-      if (!isDocumentId(ref) || copies.has(ref)) continue
+  const cloneRows = async (
+    refs: readonly string[],
+    block: string,
+  ): Promise<boolean> => {
+    const rows = refs.filter(isDocumentId)
+    const parents = await Promise.all(rows.map((ref) => input.parentOf(ref)))
+    for (const [index, ref] of rows.entries()) {
+      if (parents[index] !== input.rootId || copies.has(ref)) continue
       const state = await input.state(ref)
-      if (!state) continue
+      if (!state) return false
       const row = new WasmCrdtDocument()
       row.loadSnapshot(state)
-      if (parseSnapshot(row).properties.table_created !== true) continue
+      if (partSource(parseSnapshot(row).properties) !== block) continue
       clonePart(ref, input.rootId)
     }
+    return true
   }
 
   const updates: Uint8Array[] = []
@@ -178,7 +184,11 @@ export async function planDeepClone(
     }
     if (block.type === 'table' && block.table) {
       const table = block.table
-      await cloneRows(table.rows.map((row) => row.$ref))
+      const read = await cloneRows(
+        table.rows.map((row) => row.$ref),
+        block.id,
+      )
+      if (!read) return null
       const changed = table.rows.some((row) => copies.has(row.$ref))
       if (!changed) continue
       const cells = Object.fromEntries(

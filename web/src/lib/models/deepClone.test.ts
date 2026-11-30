@@ -17,6 +17,8 @@ const sharedRow = id('0a007')
 const otherPage = id('0a008')
 const otherList = id('0a009')
 const otherEntry = id('0a00a')
+const otherTableRow = id('0a00b')
+const strayRow = id('0a00c')
 
 function applied(state: Uint8Array, update: Uint8Array | undefined) {
   const document = new WasmCrdtDocument()
@@ -28,9 +30,10 @@ function applied(state: Uint8Array, update: Uint8Array | undefined) {
 describe('planDeepClone', () => {
   beforeAll(() => initWasm())
 
-  // FR-DOC-011, FR-CHECK-048, FR-CHECK-049, FR-CHECK-050
+  // FR-DOC-011, FR-CHECK-048, FR-CHECK-049, FR-CHECK-050, FR-TABLE-061
   it('copies the documents that are parts of the page and keeps linked pages shared', async () => {
     const column = newColumnId()
+    const tableBlock = newSectionId()
     const blocks: PageSectionEntry[] = [
       { id: newSectionId(), type: 'text', value: '<p>Intro</p>' },
       {
@@ -44,11 +47,16 @@ describe('planDeepClone', () => {
         view: { $ref: otherList, section: 'checklist' },
       },
       {
-        id: newSectionId(),
+        id: tableBlock,
         type: 'table',
         table: {
           columns: [{ id: column, name: 'Name', type: 'string' }],
-          rows: [{ $ref: row }, { $ref: sharedRow }],
+          rows: [
+            { $ref: row },
+            { $ref: sharedRow },
+            { $ref: otherTableRow },
+            { $ref: strayRow },
+          ],
           cells: {
             [`${row}|${column}`]: { $ref: row, path: 'title' },
             [`${sharedRow}|${column}`]: { $ref: sharedRow, path: 'title' },
@@ -89,24 +97,28 @@ describe('planDeepClone', () => {
         { $ref: otherEntry, properties: { label: 'title', done: 'done' } },
       ]),
     )
-    const marked = (flag: string): Uint8Array => {
+    const madeFor = (block: string): Uint8Array => {
       const document = new WasmCrdtDocument()
-      document.setProperty(flag, JSON.stringify(true))
+      document.setProperty('source', JSON.stringify(block))
       return document.encodeState()
     }
-    const plainPage = new WasmCrdtDocument()
-    plainPage.setProperty('title', JSON.stringify('Another page'))
     // Entries are recognised by where they are placed, so theirs is not read.
     const states = new Map<DocumentId, Uint8Array>([
       [page, root.encodeState()],
       [list, listDocument.encodeState()],
       [otherList, otherListDocument.encodeState()],
-      [row, marked('table_created')],
-      [sharedRow, plainPage.encodeState()],
+      [row, madeFor(tableBlock)],
+      // Made for another table: this table only points at it.
+      [otherTableRow, madeFor(newSectionId())],
     ])
     const parents = new Map<DocumentId, string>([
       [ownEntry, page],
       [list, page],
+      [row, page],
+      [otherTableRow, page],
+      // Names this table block but is placed under another page, as the row
+      // of a page this one was copied from would be.
+      [strayRow, otherPage],
       [listEntry, list],
       // An entry of another checklist that this page's checklist points at.
       [linkedPage, otherPage],
@@ -163,6 +175,8 @@ describe('planDeepClone', () => {
     expect(table?.table?.rows).toEqual([
       { $ref: copy(row) },
       { $ref: sharedRow },
+      { $ref: otherTableRow },
+      { $ref: strayRow },
     ])
     expect(table?.table?.cells).toEqual({
       [`${copy(row)}|${column}`]: { $ref: copy(row), path: 'title' },
@@ -197,6 +211,30 @@ describe('planDeepClone', () => {
         state: async (documentId) => (documentId === page ? state : null),
         parentOf: async () => page,
         newId: () => id('0c002'),
+      }),
+    ).toBeNull()
+  })
+
+  // FR-TABLE-061
+  it('plans nothing when a row of the page cannot be read', async () => {
+    const root = new WasmCrdtDocument()
+    root.setPageBlocks(
+      JSON.stringify([
+        {
+          id: newSectionId(),
+          type: 'table',
+          table: { columns: [], rows: [{ $ref: row }], cells: {} },
+        },
+      ] satisfies PageSectionEntry[]),
+    )
+    const state = root.encodeState()
+    expect(
+      await planDeepClone({
+        rootId: page,
+        rootProperties: {},
+        state: async (documentId) => (documentId === page ? state : null),
+        parentOf: async () => page,
+        newId: () => id('0c003'),
       }),
     ).toBeNull()
   })

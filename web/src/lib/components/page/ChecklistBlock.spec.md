@@ -16,7 +16,7 @@ a duplicated page copies.
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [DR-0002](../../../../../docs/design/README.md) for
 the CRDT document model, and
-[DR-0023](../../../../../docs/design/0023-checklist-ownership-by-parent.md) for
+[DR-0023](../../../../../docs/design/0023-part-ownership.md) for
 which checklist an entry belongs to.
 
 ## Context
