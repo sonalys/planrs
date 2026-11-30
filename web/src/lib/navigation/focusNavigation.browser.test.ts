@@ -2,9 +2,12 @@ import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import { tableCellKey } from '@/lib/table/tableCells'
 import { fieldCaretX } from './caretColumn'
 import {
   focusSectionTarget,
+  focusTableCell,
   focusTableCellEditorOnMount,
   routeFocusKeyFromTarget,
   shouldClearSectionFocus,
@@ -224,5 +227,45 @@ describe('table cell editor focus', () => {
       focusTableCellEditorOnMount(editorWithField(field)),
     ).not.toThrow()
     expect(document.activeElement).toBe(field)
+  })
+})
+
+describe('table cell focus across blocks', () => {
+  function sectionWithCell(sectionId: string, key: string): HTMLElement {
+    const section = document.createElement('section')
+    section.dataset.pageSection = sectionId
+    const cell = document.createElement('div')
+    cell.dataset.tableCell = key
+    cell.tabIndex = 0
+    section.append(cell)
+    document.body.append(section)
+    return cell
+  }
+
+  // FR-TABLE-027
+  it('focuses the cell of the named block when two blocks show the same row', () => {
+    const rowRef = newDocumentId()
+    const columnId = newColumnId()
+    const key = tableCellKey(rowRef, columnId)
+    const viewCell = sectionWithCell('view-block', key)
+    const tableCell = sectionWithCell('table-block', key)
+
+    expect(focusTableCell(rowRef, columnId, 'table-block')).toBe(true)
+    expect(document.activeElement).toBe(tableCell)
+
+    expect(focusTableCell(rowRef, columnId, 'view-block')).toBe(true)
+    expect(document.activeElement).toBe(viewCell)
+  })
+
+  it('uses the first matching cell when no block is named', () => {
+    const rowRef = newDocumentId()
+    const columnId = newColumnId()
+    const key = tableCellKey(rowRef, columnId)
+    const first = sectionWithCell('one', key)
+    sectionWithCell('two', key)
+
+    expect(focusTableCell(rowRef, columnId)).toBe(true)
+    expect(document.activeElement).toBe(first)
+    expect(focusTableCell(rowRef, columnId, 'missing')).toBe(false)
   })
 })

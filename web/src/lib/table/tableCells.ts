@@ -425,6 +425,37 @@ function tableColumnPropertyPath(column: TableColumnConfig): string | null {
   return path
 }
 
+/**
+ * The column that already stores its values where a column called `name`
+ * would. Two such columns would show and overwrite one value, which also
+ * covers "Name" and "Title": both are the row title.
+ */
+export function tableColumnNameConflict(
+  columns: readonly TableColumnConfig[],
+  name: string,
+  exceptId: ColumnId | null = null,
+): TableColumnConfig | null {
+  const path = tableColumnPropertyPath({ id: '' as ColumnId, name, type: '' })
+  if (path === null) return null
+  return (
+    columns.find(
+      (column) =>
+        column.id !== exceptId && tableColumnPropertyPath(column) === path,
+    ) ?? null
+  )
+}
+
+/**
+ * Whether a cell has nothing to show. An unset reference, user, or text is
+ * rendered as the same placeholder as a cell without a value; `0` and `false`
+ * are values.
+ */
+export function tableCellDisplayEmpty(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  const inner = propertyEntry(value).value
+  return inner === undefined || inner === null || inner === ''
+}
+
 export interface TableRowBinding {
   properties: Record<string, unknown>
   cells: Record<string, TableCellConfig>

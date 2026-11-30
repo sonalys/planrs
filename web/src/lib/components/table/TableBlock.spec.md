@@ -8,8 +8,9 @@ Scope: dragging and reordering rows in a local table block, focusing a cell
 and editing it inline, and preserving reference targets in table cells and
 linked table views.
 
-Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`, and the table row
-drag and cell editing handlers in `App.svelte`. `virtualSections.ts` mounts the
+Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
+`TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
+column handlers in `App.svelte`. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -91,7 +92,7 @@ therefore has to be scoped to the table where the drag started.
   system shall let that cell fill the row height so the blank part of the cell
   still accepts a press.
 
-### Cell editing
+### Cell editing and display
 
 - **FR-TABLE-012** When a writer commits the first cell edit of a newly added
   row, the system shall close the cell editor, show the saved value, and keep
@@ -115,10 +116,46 @@ therefore has to be scoped to the table where the drag started.
   move focus out of the table.
 - **FR-TABLE-019** When a writer activates a boolean cell with Enter or Space,
   the system shall toggle its value without opening an editor.
+- **FR-TABLE-028** When a cell holds no value, including an unset reference,
+  user, or text value, the system shall show the same empty placeholder.
+
+### Rows and columns
+
+- **FR-TABLE-020** When a writer adds a column to a table that already has
+  rows, the system shall let the writer type into that column's cell on every
+  existing row without first linking the cell by hand.
+- **FR-TABLE-021** When a writer saves a column whose name would store its
+  values in the same place as another column of the table, including `Name`
+  and `Title`, which both show the row title, the system shall keep the column
+  dialog open, show the reason on the name field, and leave the table
+  unchanged.
+- **FR-TABLE-022** When a writer presses Enter in the column name field, the
+  system shall save the column as the dialog's save button does.
+- **FR-TABLE-023** While a page is writable, the system shall show an
+  `Add row` control below the last row of a local table that adds a row and
+  focuses its first cell.
+- **FR-TABLE-024** When a writer moves a row or a column with the keyboard, the
+  system shall keep focus on the control the key was pressed on, at its new
+  position.
+- **FR-TABLE-025** When a writer saves the column dialog, the system shall move
+  focus to that column's header control.
+- **FR-TABLE-026** When a table's columns do not fit the block's width, the
+  system shall keep every column at least wide enough for a short word, keep
+  the row tools column at its full width, and let the table scroll sideways
+  inside the block.
+
+### Keyboard navigation
+
+- **FR-TABLE-027** When a reader or writer presses an arrow key on a cell of a
+  local table or a linked table view, the system shall move focus to the
+  adjacent cell of that same block, and from its first or last row to the
+  neighboring page section, even when another block on the page shows the same
+  rows.
 
 ## Out of scope
 
-- Column reordering and column headers.
+- Reordering columns by dragging a header, and the column type list, which
+  belongs to `FR-PROP`.
 - The rules that decide whether a value is valid for a type and the wording of
   the reason, which belong to `FR-PROP`; this spec only covers how a cell
   reacts. Cell value rendering and linked view behavior beyond
@@ -189,3 +226,30 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-019` — verified in the running app: Space and Enter on a boolean
   cell flip the checkbox, the cell shows a single checkbox, and no error is
   logged.
+- `FR-TABLE-020` — `tableCells.test.ts` covers binding a row page to a column;
+  the live app adds a column to a table with rows, opens its cell with Enter,
+  and types a value without the linking popup appearing.
+- `FR-TABLE-021` — `tableCells.test.ts` covers the conflicting-name lookup;
+  `TableColumnEditorPanel.browser.test.ts` covers the reason shown on the name
+  field; the live app tries ` Status ` and `Title` next to `Status` and `Name`.
+- `FR-TABLE-022` — `TableColumnEditorPanel.browser.test.ts` presses Enter in
+  the name field and asserts the save callback, and that an empty name does
+  not save.
+- `FR-TABLE-023` — `TableBlock.test.ts` covers the named control, its callback,
+  and its absence on a read-only page; the live app clicks it and the new
+  row's first cell has focus.
+- `FR-TABLE-024` — verified in the running app: Alt+Up/Down on a cell and
+  Alt+Left/Right on a cell keep that cell focused after the move, so repeating
+  the key keeps moving in the same direction.
+- `FR-TABLE-025` — verified in the running app: after adding or editing a
+  column the active element is that column's header button.
+- `FR-TABLE-026` — `TableBlock.browser.test.ts` renders eight columns in a
+  narrow block and asserts the column widths and the sideways scroll; the live
+  app shows seven columns with a 44px tools column and a reachable
+  `Add column` control.
+- `FR-TABLE-027` — `focusNavigation.browser.test.ts` focuses a cell in the
+  named block when two blocks contain the same cell key;
+  `ViewTableCell.browser.test.ts` covers the arrow keys of a view cell; the
+  live app arrows through the demo page's table view and local table, which
+  share rows, and each stays in its own block and leaves at its edge.
+- `FR-TABLE-028` — `tableCells.test.ts` covers which values count as empty.

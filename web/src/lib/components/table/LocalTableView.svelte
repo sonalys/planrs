@@ -31,6 +31,7 @@
     onRowDragEnd: () => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
+    onAddRow?: () => void
     headerSnippet: Snippet<
       [
         {
@@ -77,6 +78,7 @@
     onRowDragEnd,
     onRowDragOver,
     onRowDrop,
+    onAddRow,
     headerSnippet,
     cellSnippet,
     actionsSnippet,
@@ -145,4 +147,5 @@
   {onRowDragEnd}
   {onRowDragOver}
   {onRowDrop}
+  {onAddRow}
 />

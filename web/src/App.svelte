@@ -301,6 +301,8 @@
     tableRowBinding,
     tableRowStoredTitle,
     tabAdjacentTableCell,
+    tableCellDisplayEmpty,
+    tableColumnNameConflict,
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
@@ -6516,7 +6518,9 @@
     if (trailingDraft) void removeTableRow({ $ref: rowRef })
     const next = adjacentTableCell(tableConfig, rowRef, column.id, direction)
     if (next) {
-      focusTableCell(next.rowRef, next.columnId)
+      // The same row can also be shown by a view of this table elsewhere on
+      // the page; stay in the table the key was pressed in.
+      focusTableCell(next.rowRef, next.columnId, sectionId)
       return
     }
     if (direction === 'up') {
@@ -6611,10 +6615,18 @@
     if (event.altKey) {
       if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault()
-        void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
+        void moveTableRow(
+          rowRef,
+          event.key === 'ArrowUp' ? -1 : 1,
+          tableCellSelector(rowRef, column.id),
+        )
       } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault()
-        void moveTableColumn(column.id, event.key === 'ArrowLeft' ? -1 : 1)
+        void moveTableColumn(
+          column.id,
+          event.key === 'ArrowLeft' ? -1 : 1,
+          tableCellSelector(rowRef, column.id),
+        )
       }
       return
     }
@@ -7292,7 +7304,63 @@
     })
     if (!saved) return
     await tick()
-    focusTableCell(rowRef, column.id)
+    focusTableCell(rowRef, column.id, tableSection?.id)
+  }
+
+  /** The "Add row" control: continue in the trailing blank row, or add one. */
+  function addTableRow(sectionId: string): void {
+    if (!requirePageWrite()) return
+    activateTableSection(sectionId)
+    const column = tableConfig.columns[0]
+    if (!column) return
+    const last = tableConfig.rows[tableConfig.rows.length - 1]
+    if (last && isTableRowDraftEmpty(last.$ref)) {
+      focusTableCell(last.$ref, column.id, sectionId)
+      return
+    }
+    void addTableRowAndFocus(column)
+  }
+
+  function tableCellSelector(rowRef: TableRowKey, columnId: ColumnId): string {
+    return `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
+  }
+
+  /**
+   * Put focus back on the control that asked for a reorder or a column save.
+   * The browser drops focus when the focused element is moved or replaced, so
+   * without this the next key press would go to the page instead.
+   */
+  async function refocusInTable(
+    sectionId: string | undefined,
+    selector: string,
+  ): Promise<void> {
+    await tick()
+    document
+      .querySelector<HTMLElement>(
+        sectionId
+          ? `[data-page-section="${CSS.escape(sectionId)}"] ${selector}`
+          : selector,
+      )
+      ?.focus()
+  }
+
+  function moveViewTableCellFocus(
+    config: TableSectionConfig,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+    direction: TableCellDirection,
+    cell: HTMLElement,
+  ): void {
+    const sectionId = cell.closest<HTMLElement>('[data-page-section]')?.dataset
+      .pageSection
+    const next = adjacentTableCell(config, rowRef, column.id, direction)
+    if (next) {
+      focusTableCell(next.rowRef, next.columnId, sectionId)
+      return
+    }
+    if (!sectionId) return
+    if (direction === 'up') focusAdjacentPageSection(sectionId, -1)
+    else if (direction === 'down') focusAdjacentPageSection(sectionId, 1)
   }
 
   async function removeTableRow(row: TableRowConfig): Promise<void> {
@@ -7401,9 +7469,26 @@
   async function saveTableColumn(): Promise<void> {
     const editor = tableColumnEditor
     if (!editor) return
+    const sectionId = tableSection?.id
     const name = editor.name.trim()
     if (name === '') {
       editor.error = 'Give the column a name.'
+      return
+    }
+    const existing = tableConfig.columns.find(
+      (current) => current.id === editor.columnId,
+    )
+    // A column keeps a name it already has, so a table saved before this
+    // check can still have its other settings edited.
+    const conflict =
+      existing?.name === name
+        ? null
+        : tableColumnNameConflict(tableConfig.columns, name, editor.columnId)
+    if (conflict) {
+      editor.error =
+        conflict.name.toLowerCase() === name.toLowerCase()
+          ? `This table already has a column named "${conflict.name}".`
+          : `"${name}" would show the same value as the "${conflict.name}" column. Choose another name.`
       return
     }
     const column: TableColumnConfig = {
@@ -7412,6 +7497,7 @@
       type: editor.type,
     }
     let columns: TableColumnConfig[]
+    let cells = tableConfig.cells
     if (editor.mode === 'edit' && editor.columnId) {
       columns = tableConfig.columns.map((current) =>
         current.id === editor.columnId ? column : current,
@@ -7423,10 +7509,25 @@
         Math.min(editor.insertIndex ?? columns.length, columns.length),
       )
       columns.splice(index, 0, column)
+      // Rows that already have a page get the new column linked to it, the
+      // way a new row is linked to every column, so the cell can be typed
+      // into right away.
+      cells = { ...cells }
+      for (const row of tableConfig.rows) {
+        if (!isDocumentId(row.$ref)) continue
+        Object.assign(cells, tableRowBinding(row.$ref, [column]).cells)
+      }
     }
-    const saved = await saveTableConfig({ ...tableConfig, columns })
-    if (saved) closeTableColumnEditor()
-    else editor.error = 'Could not save the column.'
+    const saved = await saveTableConfig({ ...tableConfig, columns, cells })
+    if (!saved) {
+      editor.error = 'Could not save the column.'
+      return
+    }
+    closeTableColumnEditor()
+    void refocusInTable(
+      sectionId,
+      `[data-table-column="${CSS.escape(column.id)}"]`,
+    )
   }
 
   function removeTableColumn(): void {
@@ -7474,15 +7575,18 @@
   async function moveTableColumn(
     columnId: ColumnId,
     offset: number,
+    refocus?: string,
   ): Promise<void> {
     if (!requirePageWrite()) return
+    const sectionId = tableSection?.id
     const columns = moveItemByOffset(
       tableConfig.columns,
       tableConfig.columns.findIndex((column) => column.id === columnId),
       offset,
     )
     if (!columns) return
-    await saveTableConfig({ ...tableConfig, columns })
+    const saved = await saveTableConfig({ ...tableConfig, columns })
+    if (saved && refocus) await refocusInTable(sectionId, refocus)
   }
 
   function beginTableColumnDrag(
@@ -7555,21 +7659,35 @@
     if (!event.altKey) return
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    void moveTableColumn(columnId, event.key === 'ArrowLeft' ? -1 : 1)
+    // Both the grip and the name button of a header reorder the column; focus
+    // returns to whichever one the key was pressed on.
+    const control = event.currentTarget as HTMLElement
+    const attribute =
+      control.dataset.tableColumnDrag !== undefined
+        ? 'data-table-column-drag'
+        : 'data-table-column'
+    void moveTableColumn(
+      columnId,
+      event.key === 'ArrowLeft' ? -1 : 1,
+      `[${attribute}="${CSS.escape(columnId)}"]`,
+    )
   }
 
   async function moveTableRow(
     rowRef: TableRowKey,
     offset: number,
+    refocus?: string,
   ): Promise<void> {
     if (!requirePageWrite()) return
+    const sectionId = tableSection?.id
     const rows = moveItemByOffset(
       tableConfig.rows,
       tableConfig.rows.findIndex((row) => row.$ref === rowRef),
       offset,
     )
     if (!rows) return
-    await saveTableConfig({ ...tableConfig, rows })
+    const saved = await saveTableConfig({ ...tableConfig, rows })
+    if (saved && refocus) await refocusInTable(sectionId, refocus)
   }
 
   function handleTableRowReorderKeydown(
@@ -7579,7 +7697,11 @@
     if (!event.altKey) return
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
     event.preventDefault()
-    void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
+    void moveTableRow(
+      rowRef,
+      event.key === 'ArrowUp' ? -1 : 1,
+      `[data-table-row-drag="${CSS.escape(rowRef)}"]`,
+    )
   }
 
   function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
@@ -14280,6 +14402,8 @@
       remoteFocused={cellFocusUsers.length > 0}
       remoteFocusColor={cellFocusUsers[0]?.color}
       remoteSelectionColor={cellReferenceColor}
+      onNavigate={(direction, cell) =>
+        moveViewTableCellFocus(config, row.$ref, column, direction, cell)}
     >
       {#if cellSelections.length > 0}
         <RemoteTextSelection
@@ -14289,7 +14413,7 @@
           mode={cellSelectionText === null ? 'chip' : 'both'}
         />
       {/if}
-      {#if cellValue === undefined && !cellRedacted}
+      {#if tableCellDisplayEmpty(cellValue) && !cellRedacted}
         <span class="muted">—</span>
       {:else}
         <PropertyValueDisplay
@@ -14350,6 +14474,10 @@
       tableCellEdit.columnId === column.id}
     {@const hasLinkAction = pageCanWrite &&
       linkedTableCellConfig(args.config, row.$ref, column) !== null}
+    {@const cellDisplayValue =
+      cellValue === undefined && hasLinkAction && column.type === 'boolean'
+        ? defaultTablePropertyValue(column.type)
+        : cellValue}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
@@ -14385,11 +14513,11 @@
           mode={cellSelectionText === null ? 'chip' : 'both'}
         />
       {/if}
-      {#if cellValue === undefined && !cellRedacted}
+      {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
         <span class="muted">—</span>
       {:else}
         <PropertyValueDisplay
-          value={cellValue}
+          value={cellDisplayValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           referenceValues={referenceValues}
@@ -14484,6 +14612,10 @@
       editor={tableColumnEditor}
       unpublished={tableColumnEditorUnpublished(tableColumnEditor)}
       onclose={closeTableColumnEditor}
+      onchange={(draft) => {
+        if (!tableColumnEditor) return
+        Object.assign(tableColumnEditor, draft, { error: '' })
+      }}
       onSave={() => void saveTableColumn()}
       onRemove={removeTableColumn}
     />
@@ -15134,6 +15266,7 @@
               {tableActionsSnippet}
               {tableToolsHeaderSnippet}
               {activateTableSection}
+              {addTableRow}
               {tableColumnDrag}
               {tableColumnDrop}
               {tableRowDrag}

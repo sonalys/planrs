@@ -23,6 +23,8 @@ import {
   tableDocValuesAfterSave,
   tableOwnedPageIds,
   tableRowBinding,
+  tableCellDisplayEmpty,
+  tableColumnNameConflict,
   tableRowStoredTitle,
   tabAdjacentTableCell,
 } from './tableCells'
@@ -788,5 +790,52 @@ describe('tabAdjacentTableCell', () => {
     expect(tabAdjacentTableCell(config, bottom, second, 1)).toBeNull()
     expect(tabAdjacentTableCell(config, top, first, -1)).toBeNull()
     expect(tabAdjacentTableCell(config, newDocumentId(), first, 1)).toBeNull()
+  })
+})
+
+describe('tableColumnNameConflict', () => {
+  const name = { id: newColumnId(), name: 'Name', type: 'string' }
+  const status = { id: newColumnId(), name: 'Status', type: 'string' }
+  const columns = [name, status]
+
+  // FR-TABLE-021
+  it('finds a column with the same name, ignoring surrounding spaces', () => {
+    expect(tableColumnNameConflict(columns, 'Status')).toBe(status)
+    expect(tableColumnNameConflict(columns, '  Status ')).toBe(status)
+  })
+
+  // FR-TABLE-021
+  it('treats Name and Title as the same column because both are the row title', () => {
+    expect(tableColumnNameConflict(columns, 'Title')).toBe(name)
+    expect(tableColumnNameConflict(columns, 'title')).toBe(name)
+  })
+
+  // FR-TABLE-021
+  it('allows a new name and the column keeping its own name', () => {
+    expect(tableColumnNameConflict(columns, 'Owner')).toBeNull()
+    expect(tableColumnNameConflict(columns, 'Status', status.id)).toBeNull()
+    expect(tableColumnNameConflict(columns, '')).toBeNull()
+  })
+})
+
+describe('tableCellDisplayEmpty', () => {
+  // FR-TABLE-028
+  it('is true for a missing value and for unset typed values', () => {
+    expect(tableCellDisplayEmpty(undefined)).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'user', value: null })).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'reference', value: null })).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'integer', value: null })).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'string', value: '' })).toBe(true)
+    expect(tableCellDisplayEmpty('')).toBe(true)
+  })
+
+  // FR-TABLE-028
+  it('is false for values, including zero and false', () => {
+    expect(tableCellDisplayEmpty({ type: 'integer', value: 0 })).toBe(false)
+    expect(tableCellDisplayEmpty({ type: 'boolean', value: false })).toBe(false)
+    expect(tableCellDisplayEmpty({ type: 'string', value: 'x' })).toBe(false)
+    expect(
+      tableCellDisplayEmpty({ type: 'reference', value: { $ref: 'a' } }),
+    ).toBe(false)
   })
 })
