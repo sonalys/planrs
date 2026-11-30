@@ -1546,6 +1546,22 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     return editor ? serializeFlowSections(editor.state.doc) : []
   }
 
+  /**
+   * Whether this editor is already bound to a Yjs fragment. The collaboration
+   * prop can be null for a render while the page socket reconnects, but the
+   * binding stays. In that window a full `setContent` would rewrite the
+   * fragment from stale page values, so structural sync must stay
+   * structure-only.
+   */
+  function editorIsYBound(): boolean {
+    if (!editor) return false
+    return (
+      editor.extensionManager.extensions.some(
+        (extension) => extension.name === 'collaboration',
+      ) || !!ySyncPluginKey.getState(editor.state)
+    )
+  }
+
   function sameFlowSections(
     left: readonly FlowSectionInput[],
     right: readonly SerializedFlowSection[],
@@ -1601,6 +1617,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
 
   function setFlowContent(sections: readonly FlowSectionInput[]): void {
     if (!editor) return
+    // A Yjs-bound editor owns its content. Replacing the whole ProseMirror
+    // document from page_blocks values would delete live edits, so the full
+    // content path is only for the non-collaborative prototype.
+    if (editorIsYBound()) return
     syncing = true
     editor.chain()
       .setMeta('addToHistory', false)
@@ -1618,7 +1638,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       flowDocumentJSON(sections, flowContentExtensions()),
     )
     const currentById = new Map<string, ProseMirrorNode>()
-    if (collaboration) {
+    const yBound = editorIsYBound()
+    if (yBound && state.doc.childCount <= 1 && next.childCount > 0) {
+      // The Yjs binding has stored sections but has not applied them to this
+      // editor yet; it still holds its default empty paragraph. Applying
+      // page_blocks now would replace the fragment before it loads.
+      return
+    }
+    if (collaboration || ySyncPluginKey.getState(state)) {
       state.doc.forEach((node) => {
         const id = node.attrs.id
         if (typeof id === 'string' && id) currentById.set(id, node)
@@ -1630,15 +1657,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       const current = typeof id === 'string' ? currentById.get(id) : undefined
       if (current && current.type === node.type) {
         // The app owns section order and identity; the Yjs fragment owns the
-        // authored content. Preserve the live node so a structural update does
-        // not replace text that page_blocks has not seen yet.
-        nodes.push(
-          current.type.create(
-            { ...current.attrs, ...node.attrs },
-            current.content,
-            current.marks,
-          ),
-        )
+        // authored content and its attributes. Reusing the live node exactly
+        // keeps the diff silent for unchanged sections instead of replacing
+        // them (and their text) with stale page_blocks values.
+        nodes.push(current)
         return
       }
       nodes.push(node)
@@ -3411,7 +3433,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       },
       onBlur: ({ editor: current }) => {
         if (flowMode && pendingFlowValue !== null) {
-          setFlowContent(pendingFlowValue)
+          if (!editorIsYBound()) setFlowContent(pendingFlowValue)
           pendingFlowValue = null
         }
         if (
@@ -3754,6 +3776,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (flowMode) {
       const next = flowSections ?? []
       if (!ready || !editor) return
+      const yBound = editorIsYBound()
+      if (yBound) pendingFlowValue = null
       const current = currentFlowSections()
       if (flowRevision !== lastFlowRevision) {
         lastFlowRevision = flowRevision
@@ -3768,7 +3792,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         pendingFlowValue = null
         return
       }
-      if (collaboration && editor.state.doc.childCount === 0) {
+      if ((collaboration || yBound) && editor.state.doc.childCount === 0) {
         // Wait for the Yjs fragment before applying an App-driven structure.
         // Writing the seed here races the initial fragment sync and duplicates
         // or deletes nodes, and the deletion is then persisted.
@@ -3779,7 +3803,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         updatePageStructure(next)
         return
       }
-      if (collaboration) {
+      if (collaboration || yBound) {
         // Values arrive through the Yjs fragment. Only App-driven structural
         // additions/reorders are written back into the fragment. Never delete
         // a section node that the map has not seen yet: it may be a remote
@@ -3814,7 +3838,12 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             return
           }
         }
-        if (!sameFlowStructure(next, current)) setFlowContent(next)
+        if (!sameFlowStructure(next, current)) {
+          // Never rebuild a live fragment from page_blocks values. Preserve
+          // every existing section's content and apply structure only.
+          if (yBound) updatePageStructure(next)
+          else setFlowContent(next)
+        }
         return
       }
       // Hold external value updates while focused for the same keyboard-resize
