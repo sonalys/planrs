@@ -127,7 +127,7 @@
     addChecklistItemAfter: (
       item: ChecklistItemState,
       sectionId: string,
-    ) => 'keep' | undefined | void
+    ) => 'keep' | undefined
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>
     applyTextSectionCommand: (
       sectionId: string,

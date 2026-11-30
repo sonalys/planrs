@@ -1358,7 +1358,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
      * content as they are, `'clear'` to empty the editor and keep focus for
      * the next value, or nothing to blur as before.
      */
-    onEnter?: (html: string) => 'keep' | 'clear' | undefined | void
+    onEnter?: (html: string) => 'keep' | 'clear' | undefined
     onNavigateSection?: (
       direction: 'previous' | 'next',
       sectionId?: string,

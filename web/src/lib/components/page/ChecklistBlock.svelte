@@ -71,8 +71,8 @@
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
-    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined | void
-    onDraftEnter: (html: string) => 'clear' | undefined | void
+    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
+    onDraftEnter: (html: string) => 'clear' | undefined
     onDraftLabel: (html: string, key: string) => void
     onDraftBlur: (html: string, key: string) => void
     onDraftNavigate: (direction: -1 | 1) => void
