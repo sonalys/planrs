@@ -106,6 +106,20 @@ the editor-side section nodes. Design: DR-0013.
   shall save the title and move the caret to the first block of the page.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
+- **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
+  be a Tab stop; Tab from the page text shall move to the next visible control.
+- **FR-SECTION-026** When a writer presses ArrowLeft or Backspace with the
+  caret at the start of a text or heading block that follows a checklist,
+  table, or view block, the system shall move the caret to the position after
+  that block, where FR-SECTION-010 applies.
+- **FR-SECTION-027** When a writer presses Backspace in an empty text block
+  that follows a checklist, table, or view block, the system shall remove the
+  empty block and place the caret after the block above it.
+- **FR-SECTION-028** While the caret is after a block, ArrowRight or ArrowDown
+  shall move it to the start of the next block and ArrowLeft or ArrowUp into
+  the block's last field; after FR-SECTION-010 removes the block the caret
+  shall be at the start of the next block, and the next undo shall restore the
+  removed block.
 
 ### Cutting across blocks
 
@@ -206,6 +220,19 @@ the editor-side section nodes. Design: DR-0013.
   title, presses Enter, and types into the first block.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
   element is the first table cell (`insertBuiltInBlockAfter` in `App.svelte`).
+- `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
+  trailing block caret.
+- `FR-SECTION-026`, `FR-SECTION-027` — verified in the running app in Chromium
+  and Firefox on a page with a table and a checklist between paragraphs:
+  ArrowLeft and Backspace at the start of the paragraph below focus the caret
+  target of the block, and Backspace on an empty line below removes the line
+  and focuses it (`focusBlockEndBefore` in `RichTextEditor.svelte`,
+  `handleBackspaceEmptySection` in `PageSections.svelte`).
+- `FR-SECTION-028` — `PageSections.test.ts` presses the arrow keys on the caret
+  target and expects them handled without removing the block; the live app
+  steps to the next block with ArrowRight, removes
+  a table with Backspace, then restores, removes, and restores it with
+  `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Z` (`removeBlockAtEnd` in `App.svelte`).
 - `FR-SECTION-030`, `FR-SECTION-032` — `virtualSections.test.ts` applies
   `deleteTextAcrossSections` over text, a table, a heading, and a view and
   asserts the trimmed end blocks, the reported covered heading, and the

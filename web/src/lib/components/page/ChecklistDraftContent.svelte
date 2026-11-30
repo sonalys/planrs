@@ -11,6 +11,7 @@
     onDraftLabel: (html: string, key: string) => void
     onDraftBlur: (html: string, key: string) => void
     onDraftNavigate: (direction: -1 | 1) => void
+    onDraftBackspace?: () => void
   }
 
   let {
@@ -21,6 +22,7 @@
     onDraftLabel,
     onDraftBlur,
     onDraftNavigate,
+    onDraftBackspace,
   }: Props = $props()
 
   const RichTextEditor = $derived(loadedRichTextEditor())
@@ -54,6 +56,11 @@
     onblur={(html) => onDraftBlur(html, key)}
     onNavigateSection={(direction) =>
       onDraftNavigate(direction === 'previous' ? -1 : 1)}
+    onBackspaceEmpty={() => {
+      if (!onDraftBackspace) return false
+      onDraftBackspace()
+      return true
+    }}
   />
 {:else}
   <div class="rich-text-loading skeleton" aria-hidden="true"></div>

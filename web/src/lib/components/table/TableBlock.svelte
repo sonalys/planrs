@@ -27,6 +27,7 @@
     onRowDragEnd: () => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
+    onAddRow?: () => void
   }
 
   let {
@@ -45,6 +46,7 @@
     onRowDragEnd,
     onRowDragOver,
     onRowDrop,
+    onAddRow,
   }: Props = $props()
 
   function columnDropSide(columnId: string): 'before' | 'after' | null {
@@ -147,4 +149,14 @@
     </tbody>
   </table>
 </div>
-
+{#if pageCanWrite && onAddRow}
+  <button
+    type="button"
+    class="table-ghost-add table-add-row"
+    title="Add row"
+    aria-label="Add row"
+    onclick={onAddRow}
+  >
+    +
+  </button>
+{/if}

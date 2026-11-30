@@ -104,6 +104,7 @@
       typeof LocalTableView
     >['toolsHeaderSnippet']
     activateTableSection: (sectionId: string) => void
+    addTableRow?: (sectionId: string) => void
     tableColumnDrag: TableProps['columnDrag']
     tableColumnDrop: TableProps['columnDrop']
     tableRowDrag: TableProps['rowDrag']
@@ -184,6 +185,11 @@
       html: string,
     ) => 'clear' | undefined
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
+    /** Backspace in an empty entry, or in the empty new-entry row (null). */
+    backspaceEmptyChecklistEntry?: (
+      sectionId: string,
+      item: ChecklistProps['items'][number] | null,
+    ) => void
     handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
     openEditChecklistEntryEditor: (item: ChecklistItemState) => void
@@ -274,6 +280,7 @@
     tableActionsSnippet,
     tableToolsHeaderSnippet,
     activateTableSection,
+    addTableRow,
     tableColumnDrag,
     tableColumnDrop,
     tableRowDrag,
@@ -322,6 +329,7 @@
     focusAdjacentPageSection,
     handleChecklistDraftEnter,
     navigateChecklistDraft,
+    backspaceEmptyChecklistEntry,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
     openEditChecklistEntryEditor,
@@ -1081,6 +1089,14 @@
     focusAdjacentPageSection(sectionId, direction === 'previous' ? -1 : 1)
   }
 
+  /** Step from the caret target after a block into the block's last field. */
+  function focusBlockLastControl(sectionId: string): void {
+    const fields = document.querySelectorAll<HTMLElement>(
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell)`,
+    )
+    fields[fields.length - 1]?.focus()
+  }
+
   /**
    * Backspace at the start of an empty text section removes it and keeps the
    * caret in the section above. The page's first section stays.
@@ -1091,7 +1107,17 @@
     if (index <= 0) return false
     const section = pageSections[index]
     if (section?.type !== 'text') return false
-    if (!focusAdjacentPageSection(sectionId, -1)) return false
+    const previous = pageSections[index - 1]
+    // FR-SECTION-027: above an opaque block the caret stops after the block,
+    // where the next Backspace removes it, instead of inside its last field.
+    const blockEnd =
+      previous && previous.type !== 'text' && previous.type !== 'heading'
+        ? document.querySelector<HTMLElement>(
+            `[data-block-end="${CSS.escape(previous.id)}"]`,
+          )
+        : null
+    if (blockEnd) blockEnd.focus()
+    else if (!focusAdjacentPageSection(sectionId, -1)) return false
     removeEmptyTextSection(sectionId)
     return true
   }
@@ -1232,6 +1258,10 @@
           onDraftIndent={checklistDraftIndent}
           onDraftNavigate={(direction) =>
             navigateChecklistDraft(direction, section.id)}
+          onBackspaceEmptyItem={(item) =>
+            backspaceEmptyChecklistEntry?.(section.id, item)}
+          onDraftBackspace={() =>
+            backspaceEmptyChecklistEntry?.(section.id, null)}
           onReferencesChange={(item, ids) =>
             updateRichTextReferences(
               `checklist:${item.targetId}`,
@@ -1376,6 +1406,7 @@
           onRowDragOver={(event, rowRef) =>
             dragOverTableRow(event, rowRef)}
           onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+          onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
           headerSnippet={tableHeaderSnippet}
           cellSnippet={tableCellSnippet}
           actionsSnippet={tableActionsSnippet}
@@ -1393,13 +1424,33 @@
     <button
       type="button"
       class="block-end-caret"
+      tabindex="-1"
       data-block-end={sectionId}
       aria-label="Place caret after block"
       title="Press Backspace to delete this block"
       onkeydown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+          // FR-SECTION-028: the caret target behaves like a caret position.
+          event.preventDefault()
+          event.stopPropagation()
+          focusAdjacentPageSection(sectionId, 1)
+          return
+        }
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          event.stopPropagation()
+          focusBlockLastControl(sectionId)
+          return
+        }
         if (event.key !== 'Backspace' && event.key !== 'Delete') return
         event.preventDefault()
         event.stopPropagation()
+        // Land in a neighboring block first: this one is about to disappear.
+        // The caret sat just before the next block, so that is where it stays.
+        if (!focusAdjacentPageSection(sectionId, 1)) {
+          focusAdjacentPageSection(sectionId, -1)
+        }
         onRemoveBlockEnd(sectionId)
       }}
     ></button>

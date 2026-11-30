@@ -23,6 +23,13 @@ import {
   tableDocValuesAfterSave,
   tableOwnedPageIds,
   tableRowBinding,
+  tableCellDisplayEmpty,
+  tableCellIsColumnBinding,
+  tableCellValueForColumn,
+  tableColumnNameConflict,
+  tableColumnPathHolder,
+  tableRowStoredTitle,
+  tabAdjacentTableCell,
 } from './tableCells'
 import {
   newColumnId,
@@ -721,5 +728,218 @@ describe('table cell clipboard value', () => {
         'user',
       ),
     ).toBeUndefined()
+  })
+})
+
+describe('tableRowStoredTitle', () => {
+  // FR-TABLE-014
+  it('is empty for an untitled row so the editor does not start from a label', () => {
+    expect(tableRowStoredTitle(undefined)).toBe('')
+    expect(tableRowStoredTitle({ title: '' })).toBe('')
+    expect(tableRowStoredTitle({ table_created: true })).toBe('')
+  })
+
+  it('returns the stored title as plain text', () => {
+    expect(tableRowStoredTitle({ title: 'Ship v1' })).toBe('Ship v1')
+    expect(tableRowStoredTitle({ title: '<p>Ship <b>v1</b></p>' })).toBe(
+      'Ship v1',
+    )
+    expect(
+      tableRowStoredTitle({ title: { type: 'string', value: 'Typed' } }),
+    ).toBe('Typed')
+  })
+})
+
+describe('tabAdjacentTableCell', () => {
+  const first = newColumnId()
+  const second = newColumnId()
+  const top = newDocumentId()
+  const bottom = newDocumentId()
+  const config = {
+    columns: [
+      { id: first, name: 'Name', type: 'string' },
+      { id: second, name: 'Status', type: 'string' },
+    ],
+    rows: [{ $ref: top }, { $ref: bottom }],
+    cells: {},
+  }
+
+  // FR-TABLE-018
+  it('moves to the next and previous cell in the row', () => {
+    expect(tabAdjacentTableCell(config, top, first, 1)).toEqual({
+      rowRef: top,
+      columnId: second,
+    })
+    expect(tabAdjacentTableCell(config, top, second, -1)).toEqual({
+      rowRef: top,
+      columnId: first,
+    })
+  })
+
+  // FR-TABLE-018
+  it('continues on the following or preceding row', () => {
+    expect(tabAdjacentTableCell(config, top, second, 1)).toEqual({
+      rowRef: bottom,
+      columnId: first,
+    })
+    expect(tabAdjacentTableCell(config, bottom, first, -1)).toEqual({
+      rowRef: top,
+      columnId: second,
+    })
+  })
+
+  // FR-TABLE-018
+  it('has no target past the table so Tab can leave it', () => {
+    expect(tabAdjacentTableCell(config, bottom, second, 1)).toBeNull()
+    expect(tabAdjacentTableCell(config, top, first, -1)).toBeNull()
+    expect(tabAdjacentTableCell(config, newDocumentId(), first, 1)).toBeNull()
+  })
+})
+
+describe('tableColumnPathHolder', () => {
+  // FR-TABLE-021
+  it('finds a renamed column that still reads the property a new name would use', () => {
+    const renamed = { id: newColumnId(), name: 'State', type: 'string' }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [renamed],
+      rows: [{ $ref: row }],
+      cells: { [tableCellKey(row, renamed.id)]: { $ref: row, path: 'Status' } },
+    }
+
+    expect(tableColumnPathHolder(config, 'Status')).toBe(renamed)
+    expect(tableColumnPathHolder(config, 'Status', renamed.id)).toBeNull()
+    expect(tableColumnPathHolder(config, 'Owner')).toBeNull()
+  })
+})
+
+describe('tableColumnNameConflict', () => {
+  const name = { id: newColumnId(), name: 'Name', type: 'string' }
+  const status = { id: newColumnId(), name: 'Status', type: 'string' }
+  const columns = [name, status]
+
+  // FR-TABLE-021
+  it('finds a column with the same name, ignoring surrounding spaces', () => {
+    expect(tableColumnNameConflict(columns, 'Status')).toBe(status)
+    expect(tableColumnNameConflict(columns, '  Status ')).toBe(status)
+  })
+
+  // FR-TABLE-021
+  it('treats Name and Title as the same column because both are the row title', () => {
+    expect(tableColumnNameConflict(columns, 'Title')).toBe(name)
+    expect(tableColumnNameConflict(columns, 'title')).toBe(name)
+  })
+
+  // FR-TABLE-021
+  it('allows a new name and the column keeping its own name', () => {
+    expect(tableColumnNameConflict(columns, 'Owner')).toBeNull()
+    expect(tableColumnNameConflict(columns, 'Status', status.id)).toBeNull()
+    expect(tableColumnNameConflict(columns, '')).toBeNull()
+  })
+})
+
+describe('tableCellDisplayEmpty', () => {
+  // FR-TABLE-028
+  it('is true for a missing value and for unset typed values', () => {
+    expect(tableCellDisplayEmpty(undefined)).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'user', value: null })).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'reference', value: null })).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'integer', value: null })).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'string', value: '' })).toBe(true)
+    expect(tableCellDisplayEmpty('')).toBe(true)
+  })
+
+  // FR-TABLE-028
+  it('is false for values, including zero and false', () => {
+    expect(tableCellDisplayEmpty({ type: 'integer', value: 0 })).toBe(false)
+    expect(tableCellDisplayEmpty({ type: 'boolean', value: false })).toBe(false)
+    expect(tableCellDisplayEmpty({ type: 'string', value: 'x' })).toBe(false)
+    expect(
+      tableCellDisplayEmpty({ type: 'reference', value: { $ref: 'a' } }),
+    ).toBe(false)
+  })
+})
+
+describe('tableCellValueForColumn', () => {
+  // FR-TABLE-029
+  it('keeps a value that already has the column type', () => {
+    const value = { type: 'integer', value: 4 }
+    expect(tableCellValueForColumn(value, 'integer')).toEqual({
+      value,
+      mismatch: false,
+    })
+    expect(tableCellValueForColumn('plain', 'string')).toEqual({
+      value: 'plain',
+      mismatch: false,
+    })
+  })
+
+  // FR-TABLE-029
+  it('reads text that fits the new type as that type', () => {
+    expect(
+      tableCellValueForColumn({ type: 'string', value: '42' }, 'integer'),
+    ).toEqual({ value: { type: 'integer', value: 42 }, mismatch: false })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'yes' }, 'boolean'),
+    ).toEqual({ value: { type: 'boolean', value: true }, mismatch: false })
+    expect(
+      tableCellValueForColumn({ type: 'integer', value: 7 }, 'string'),
+    ).toEqual({ value: { type: 'string', value: '7' }, mismatch: false })
+  })
+
+  // FR-TABLE-030
+  it('flags text that does not fit and keeps it for the writer to replace', () => {
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'high' }, 'integer'),
+    ).toEqual({ value: { type: 'integer', value: 'high' }, mismatch: true })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'soon' }, 'date'),
+    ).toEqual({ value: { type: 'date', value: 'soon' }, mismatch: true })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'ann' }, 'user'),
+    ).toEqual({ value: { type: 'user', value: null }, mismatch: true })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'maybe' }, 'boolean'),
+    ).toEqual({ value: { type: 'boolean', value: false }, mismatch: true })
+  })
+
+  // FR-TABLE-029
+  it('treats a missing or empty value as an empty value of the column type', () => {
+    expect(tableCellValueForColumn(undefined, 'integer')).toEqual({
+      value: { type: 'integer', value: 0 },
+      mismatch: false,
+    })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: '' }, 'date'),
+    ).toEqual({ value: { type: 'date', value: '' }, mismatch: false })
+  })
+})
+
+describe('tableCellIsColumnBinding', () => {
+  const rowRef = newDocumentId()
+  const column = { id: newColumnId(), name: 'Status', type: 'string' }
+
+  // FR-TABLE-029
+  it('is true only for the column property on the row page itself', () => {
+    expect(
+      tableCellIsColumnBinding({ $ref: rowRef, path: 'Status' }, rowRef, column),
+    ).toBe(true)
+    expect(
+      tableCellIsColumnBinding({ $ref: rowRef, path: 'done' }, rowRef, column),
+    ).toBe(false)
+    expect(
+      tableCellIsColumnBinding(
+        { $ref: newDocumentId(), path: 'Status' },
+        rowRef,
+        column,
+      ),
+    ).toBe(false)
+    expect(
+      tableCellIsColumnBinding(
+        { $ref: rowRef, path: 'title' },
+        rowRef,
+        { ...column, name: 'Name' },
+      ),
+    ).toBe(false)
   })
 })

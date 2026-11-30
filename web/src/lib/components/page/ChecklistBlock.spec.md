@@ -166,6 +166,19 @@ remain references.
 - **FR-CHECK-034** When a writer reorders a checklist row by dragging it or
   with the keyboard, the system shall undo and redo that reorder from the page
   history with the editor's usual keyboard shortcuts.
+- **FR-CHECK-035** When a writer presses Backspace in a checklist entry that
+  holds no text, the system shall remove that entry and place the caret at the
+  end of the entry before it, or of the entry after it when it was the first.
+- **FR-CHECK-036** When a user presses Tab or Shift+Tab on a checklist row's
+  checkbox or one of its buttons, the system shall move focus to the next or
+  previous control and shall not change the row's indentation.
+- **FR-CHECK-037** When a writer presses Backspace in the empty new-entry row,
+  the system shall close that row and place the caret at the end of the entry
+  before it; when the page's own checklist then has no entries, whether through
+  this or through FR-CHECK-035, the system shall remove the checklist block and
+  place the caret in the neighboring block.
+- **FR-CHECK-038** The buttons of a checklist row shall be visible while one of
+  them has keyboard focus, and the reorder grip shall not be a Tab stop.
 
 ## Out of scope
 
@@ -283,3 +296,18 @@ remain references.
   row with Alt+ArrowUp from its label, then uses `Ctrl+Z`/`Ctrl+Shift+Z` in
   Chromium and Firefox; `App.svelte` records both orders through
   `recordChecklistReorder` and `pushPageHistory`.
+- `FR-CHECK-035` — `ChecklistBlock.test.ts` presses Backspace in an empty entry
+  and expects the callback with that entry, and in an entry with text and
+  expects none; verified in the running app in Chromium and Firefox: the entry
+  goes and the caret lands at the end of the entry above
+  (`backspaceEmptyChecklistEntry` in `App.svelte`).
+- `FR-CHECK-036` — `ChecklistBlock.test.ts` dispatches Tab on a row's checkbox
+  and expects no indent callback and the default action left alone.
+- `FR-CHECK-037` — `ChecklistBlock.test.ts` presses Backspace in the empty
+  new-entry row and expects the callback; verified in the running app in
+  Chromium and Firefox: with entries the row closes and the caret lands in the
+  last entry, and with none the block is removed and the caret lands at the end
+  of the paragraph above (`removeEmptyChecklistBlock` in `App.svelte`).
+- `FR-CHECK-038` — `ChecklistBlock.test.ts` asserts the grip's `tabindex`; the
+  focus-visible opacity rule in `app.css` was verified in the running app by
+  tabbing to "Edit entry" and "Remove checklist item".

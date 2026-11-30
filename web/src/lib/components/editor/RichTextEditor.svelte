@@ -1380,6 +1380,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
      */
     onBackspaceEmptySection?: (sectionId: string) => boolean
     /**
+     * Backspace was pressed in this editor while it holds nothing. Return true
+     * when the owner handled it, for example by removing the empty entry.
+     */
+    onBackspaceEmpty?: () => boolean
+    /**
      * A deletion or type-over spanned sections and wholly covered these. The
      * app removes them and returns a callback that puts them back.
      */
@@ -1431,6 +1436,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onFlowSectionsChange,
     onDiscardEmptySection,
     onBackspaceEmptySection,
+    onBackspaceEmpty,
     onRemoveCoveredSections,
     onFlowBlur,
     onchange,
@@ -1546,6 +1552,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   // Those are not in the editor's history, so the next Ctrl+Z restores them
   // along with the text. Cleared by the next edit.
   let coveredSectionsUndo: (() => void) | null = null
+  // True while a mousedown on this editor's own text is being handled.
+  let pointerPlacingSelection = false
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
@@ -2323,6 +2331,72 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       if (changed) editor?.commands.undo()
       restore?.()
     }
+  }
+
+  /**
+   * FR-SECTION-026: from the start of a text or heading section that follows
+   * an opaque block, step onto the caret target after that block, where
+   * Backspace removes it. An empty text section is left to its own Backspace
+   * handling, which removes the section first.
+   */
+  function focusBlockEndBefore(view: EditorView, backspace: boolean): boolean {
+    const { doc, selection } = view.state
+    const currentId = sectionIdAt(doc, selection.from)
+    if (!currentId) return false
+    const range = sectionTextRange(currentId)
+    if (!range || selection.from > range.from) return false
+    if (backspace) {
+      const section = currentFlowSections().find(
+        (entry) => entry.id === currentId,
+      )
+      if (
+        section?.type === 'text' &&
+        flowSectionValueEmpty(section) &&
+        onBackspaceEmptySection
+      ) {
+        return false
+      }
+    }
+    let previousId: string | null = null
+    let found = false
+    doc.forEach((node) => {
+      if (found) return
+      const id = String(node.attrs.id ?? '')
+      if (id === currentId) found = true
+      else previousId = id
+    })
+    if (!found || previousId === null) return false
+    if (!sectionRange(doc, previousId)?.atom) return false
+    const caret = view.dom.querySelector<HTMLElement>(
+      `[data-block-end="${CSS.escape(previousId)}"]`,
+    )
+    if (!caret) return false
+    caret.focus()
+    return true
+  }
+
+  /** Make the editor's selection the one the browser placed in its text. */
+  function adoptNativeSelection(view: EditorView): void {
+    if (view.isDestroyed || !view.editable || !view.hasFocus()) return
+    const range = view.dom.ownerDocument.getSelection()
+    if (!range) return
+    const { anchorNode, focusNode } = range
+    if (!anchorNode || !focusNode) return
+    if (!view.dom.contains(anchorNode) || !view.dom.contains(focusNode)) return
+    let selection: Selection
+    try {
+      const { doc } = view.state
+      selection = TextSelection.between(
+        doc.resolve(view.posAtDOM(anchorNode, range.anchorOffset)),
+        doc.resolve(view.posAtDOM(focusNode, range.focusOffset)),
+      )
+    } catch {
+      return
+    }
+    if (view.state.selection.eq(selection)) return
+    view.dispatch(
+      view.state.tr.setSelection(selection).setMeta('addToHistory', false),
+    )
   }
 
   function flowSectionValueEmpty(section: SerializedFlowSection): boolean {
@@ -3574,6 +3648,10 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           if (!sectionContext || selection.$from.doc !== view.state.doc) {
             return selection
           }
+          // FR-EDITOR-031: this selection comes from a press on this editor's
+          // own text, not from the DOM. Firefox leaves the DOM selection in
+          // the field that just lost focus, which is no reason to refuse it.
+          if (pointerPlacingSelection) return selection
           const domSelection = window.getSelection()
           if (!domSelection || domSelection.rangeCount === 0) {
             return selection
@@ -3619,18 +3697,38 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               users.find((user) => user.id === userId)?.username || label,
           ),
         handleDOMEvents: {
-          mousedown: (view) => {
+          mousedown: (view, event) => {
+            const target = event.target
+            if (
+              target instanceof Element &&
+              target.closest('.rich-text-content') === view.dom
+            ) {
+              // Covers ProseMirror's own handler, which runs right after this
+              // one in the same listener.
+              pointerPlacingSelection = true
+              queueMicrotask(() => {
+                pointerPlacingSelection = false
+              })
+            }
             // Read-only sections share one native selection with the rest of
             // the page. ProseMirror's mousedown handler prevents the browser's
             // selection and clamps drags to this editor, which stopped readers
             // from selecting text across references, headings, and neighboring
             // sections. Let the browser own selection there; ProseMirror still
             // syncs it back from selectionchange for awareness.
-            return (
+            const native =
               readOnly ||
               nativeSelection ||
               Boolean(view.dom.closest('[data-selection-bridge]'))
-            )
+            // FR-EDITOR-030: with its own mousedown handler skipped, the
+            // editor learns the clicked position only from a later selection
+            // change. Firefox places the caret before it focuses the editor,
+            // so no change follows, and the editor then writes its previous
+            // selection back over the click. Hand it the position first.
+            if (native && !readOnly) {
+              setTimeout(() => adoptNativeSelection(view), 0)
+            }
+            return native
           },
           // Reorder drags from checklists and tables move their source item;
           // they must never insert their payload as text here. Refuse to mark
@@ -3946,6 +4044,37 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             } catch {
               // Fall back to the editor's normal arrow handling.
             }
+          }
+          if (
+            !flowMode &&
+            !readOnly &&
+            onBackspaceEmpty &&
+            event.key === 'Backspace' &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.isComposing &&
+            view.state.selection.empty &&
+            isRichTextEmpty(editor?.getHTML() ?? '') &&
+            onBackspaceEmpty()
+          ) {
+            event.preventDefault()
+            return true
+          }
+          if (
+            flowMode &&
+            !readOnly &&
+            (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            view.state.selection.empty &&
+            focusBlockEndBefore(view, event.key === 'Backspace')
+          ) {
+            event.preventDefault()
+            return true
           }
           if (
             flowMode &&

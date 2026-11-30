@@ -1,3 +1,4 @@
+import { richTextToPlainText } from '@/lib/editor/richText'
 import { sameValue } from '@/lib/utils/equality'
 import {
   tryColumnId,
@@ -39,6 +40,19 @@ export function tableCellConfig(
   column: TableColumnConfig,
 ): TableCellConfig | null {
   return config.cells[tableCellKey(rowRef, column.id)] ?? null
+}
+
+/**
+ * The title stored on a row page, as plain text. It is empty while the row is
+ * untitled: the "Untitled" label is how that is displayed, never a value, so
+ * an editor that starts from this text does not prepend the label to what the
+ * writer types.
+ */
+export function tableRowStoredTitle(
+  properties: Record<string, unknown> | undefined,
+): string {
+  const title = propertyEntry(properties?.title).value
+  return typeof title === 'string' ? richTextToPlainText(title) : ''
 }
 
 export type TableCellDirection = 'up' | 'down' | 'left' | 'right'
@@ -102,6 +116,29 @@ export function adjacentTableCell(
 
   const row = config.rows[rowIndex + (direction === 'down' ? 1 : -1)]
   return row ? { rowRef: row.$ref, columnId } : null
+}
+
+/**
+ * The cell Tab (or Shift+Tab) moves to: the next cell in reading order,
+ * continuing on the following row. Null past the first or last cell, where
+ * Tab leaves the table like any other control.
+ */
+export function tabAdjacentTableCell(
+  config: TableSectionConfig,
+  rowRef: TableRowKey,
+  columnId: ColumnId,
+  step: -1 | 1,
+): TableCellPosition | null {
+  const rowIndex = config.rows.findIndex((row) => row.$ref === rowRef)
+  const columnIndex = config.columns.findIndex(
+    (column) => column.id === columnId,
+  )
+  if (rowIndex < 0 || columnIndex < 0) return null
+  const column = config.columns[columnIndex + step]
+  if (column) return { rowRef, columnId: column.id }
+  const row = config.rows[rowIndex + step]
+  const edge = config.columns[step > 0 ? 0 : config.columns.length - 1]
+  return row && edge ? { rowRef: row.$ref, columnId: edge.id } : null
 }
 
 /**
@@ -386,6 +423,135 @@ function tableColumnPropertyPath(column: TableColumnConfig): string | null {
   }
   if (INTERNAL_PROPERTY_KEYS.has(path)) return null
   return path
+}
+
+/**
+ * The column that already stores its values where a column called `name`
+ * would. Two such columns would show and overwrite one value, which also
+ * covers "Name" and "Title": both are the row title.
+ */
+export function tableColumnNameConflict(
+  columns: readonly TableColumnConfig[],
+  name: string,
+  exceptId: ColumnId | null = null,
+): TableColumnConfig | null {
+  const path = tableColumnPropertyPath({ id: '' as ColumnId, name, type: '' })
+  if (path === null) return null
+  return (
+    columns.find(
+      (column) =>
+        column.id !== exceptId && tableColumnPropertyPath(column) === path,
+    ) ?? null
+  )
+}
+
+/**
+ * The column whose cells already read the property a column called `name`
+ * would use. A renamed column keeps the property it was created with, so its
+ * current name alone does not show the clash.
+ */
+export function tableColumnPathHolder(
+  config: TableSectionConfig,
+  name: string,
+  exceptId: ColumnId | null = null,
+): TableColumnConfig | null {
+  const path = tableColumnPropertyPath({ id: '' as ColumnId, name, type: '' })
+  if (path === null) return null
+  return (
+    config.columns.find(
+      (column) =>
+        column.id !== exceptId &&
+        config.rows.some((row) => {
+          const cell = config.cells[tableCellKey(row.$ref, column.id)]
+          return cell?.$ref === row.$ref && cell.path === path
+        }),
+    ) ?? null
+  )
+}
+
+/**
+ * Whether a cell is the column's own link to the row page, as created with the
+ * row or the column. A cell linked by hand can point at any property of any
+ * page; its stored type is that property's business, not the column's.
+ */
+export function tableCellIsColumnBinding(
+  cell: TableCellConfig,
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): boolean {
+  return (
+    cell.$ref === rowRef &&
+    cell.path !== 'title' &&
+    cell.path === tableColumnPropertyPath(column)
+  )
+}
+
+export interface TableCellColumnValue {
+  /** What the cell editor works on: a value of the column's type. */
+  value: unknown
+  /** The stored value cannot be read as the column's type. */
+  mismatch: boolean
+}
+
+/**
+ * Read a stored cell value as its column's type, which can differ after the
+ * column type is changed. A value that reads cleanly (the text `42` in an
+ * integer column) becomes that type when the cell is next saved. One that does
+ * not is reported as a mismatch and keeps its text, so the writer sees what
+ * to replace; nothing is rewritten until they do.
+ */
+export function tableCellValueForColumn(
+  value: unknown,
+  columnType: string,
+): TableCellColumnValue {
+  const type = tableColumnType(columnType)
+  if (value === undefined) {
+    return { value: defaultTablePropertyValue(type), mismatch: false }
+  }
+  const entry = propertyEntry(value)
+  if (entry.type === type) return { value, mismatch: false }
+  // Collections have no text form to carry over in either direction.
+  if (
+    type === 'list' ||
+    type === 'dict' ||
+    entry.type === 'list' ||
+    entry.type === 'dict'
+  ) {
+    return { value, mismatch: true }
+  }
+  const text = propertyInputValue(value)
+  if (text.trim() === '') {
+    return { value: defaultTablePropertyValue(type), mismatch: false }
+  }
+  // A page or a person is picked, never typed, so text cannot become one.
+  if (type === 'reference' || type === 'user') {
+    return { value: defaultTablePropertyValue(type), mismatch: true }
+  }
+  try {
+    return {
+      value: { type, value: parsePropertyValue(type, text) },
+      mismatch: false,
+    }
+  } catch {
+    return {
+      value:
+        type === 'boolean'
+          ? defaultTablePropertyValue(type)
+          : { type, value: text },
+      mismatch: true,
+    }
+  }
+}
+
+/**
+ * Whether a cell has nothing to show. An unset reference, user, or text is
+ * rendered as the same placeholder as a cell without a value; `0` and `false`
+ * are values.
+ */
+export function tableCellDisplayEmpty(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  const inner = propertyEntry(value).value
+  return inner === undefined || inner === null || inner === ''
 }
 
 export interface TableRowBinding {

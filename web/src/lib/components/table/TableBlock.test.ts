@@ -37,6 +37,7 @@ function setup(
     columnDrop?: { columnId: string; after: boolean } | null
     rowDrag?: TableRowKey | null
     rowDrop?: { rowRef: TableRowKey; after: boolean } | null
+    onAddRow?: () => void
   } = {},
 ) {
   const columnId = options.columnId ?? newColumnId()
@@ -81,6 +82,7 @@ function setup(
     onRowDragEnd,
     onRowDragOver,
     onRowDrop,
+    onAddRow: options.onAddRow,
   })
 
   return {
@@ -249,5 +251,21 @@ describe('TableBlock', () => {
     expect(document.querySelectorAll('.table-drop-placeholder')).toHaveLength(
       1,
     )
+  })
+
+  // FR-TABLE-023
+  it('offers a named control under the rows that adds a row', async () => {
+    const onAddRow = vi.fn()
+    setup({ onAddRow })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    expect(onAddRow).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-TABLE-023
+  it('does not offer to add a row on a read-only page', () => {
+    setup({ pageCanWrite: false, onAddRow: vi.fn() })
+
+    expect(screen.queryByRole('button', { name: 'Add row' })).toBeNull()
   })
 })

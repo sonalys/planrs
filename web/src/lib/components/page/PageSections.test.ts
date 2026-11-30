@@ -76,6 +76,40 @@ describe('PageSections command menu binding', () => {
     expect(onRemoveBlockEnd).toHaveBeenCalledWith(heading.id)
   })
 
+  // FR-SECTION-028
+  it('treats arrow keys on the trailing block caret as caret moves', async () => {
+    const onRemoveBlockEnd = vi.fn()
+    renderHarness(0, { onRemoveBlockEnd })
+    const caret = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('.block-end-caret')
+      if (!element) throw new Error('Missing block end caret')
+      return element
+    })
+    caret.focus()
+
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp']) {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
+      caret.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+
+  // FR-SECTION-025
+  it('keeps the trailing block caret out of the Tab order', async () => {
+    renderHarness(0)
+    await waitFor(() =>
+      expect(document.querySelector('.block-end-caret')).not.toBeNull(),
+    )
+    for (const caret of document.querySelectorAll('.block-end-caret')) {
+      expect(caret).toHaveAttribute('tabindex', '-1')
+    }
+  })
+
   // FR-SECTION-015
   it('renders no drag handle beside a page block', async () => {
     renderHarness(0)

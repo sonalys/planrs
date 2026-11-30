@@ -267,7 +267,7 @@
     focusKeyFromTarget,
     focusSectionTarget,
     focusTableCell,
-    focusTableCellEditor,
+    focusTableCellEditorOnMount,
     focusTextSection,
     isTextEntryTarget,
     routeFocusKeyFromTarget,
@@ -299,6 +299,13 @@
     tableDocValuesAfterSave,
     tableOwnedPageIds,
     tableRowBinding,
+    tableRowStoredTitle,
+    tabAdjacentTableCell,
+    tableCellDisplayEmpty,
+    tableCellIsColumnBinding,
+    tableCellValueForColumn,
+    tableColumnNameConflict,
+    tableColumnPathHolder,
     serializeTableCellClipboard,
     type TableCellDirection,
   } from './lib/table/tableCells'
@@ -1252,6 +1259,10 @@
     columnId: ColumnId
   } | null>(null)
   let tableCellPointerTarget: HTMLElement | null = null
+  // The field whose draft the shared value editor refused to save, with the
+  // refused text. While the field still holds that text the cell editor stays
+  // open, so the reason stays in front of the writer.
+  let tableCellInvalidDraft: { field: HTMLElement; raw: string } | null = null
   let tableCellPointerType: string | null = null
   let tableCellClipboardSnapshot: {
     text: string
@@ -3486,6 +3497,82 @@
     }
     if (focusAdjacentPageSection(sectionId, direction)) return
     if (direction > 0) void addSectionAfter(sectionId)
+  }
+
+  /** Put the caret at the end of an entry's label. */
+  function focusChecklistLabelEnd(
+    sectionId: string,
+    targetId: DocumentId,
+  ): boolean {
+    const editor = checklistLabelEditor(sectionId, targetId)
+    if (!editor) return false
+    editor.focus({ preventScroll: true })
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.collapse(false)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    return true
+  }
+
+  /** FR-CHECK-037: a checklist block left with no entries goes with them. */
+  async function removeEmptyChecklistBlock(sectionId: string): Promise<void> {
+    const section = findPageSection(sectionId)
+    // A view shows another page's entries; emptying it is no reason to drop it.
+    if (!section || section.type !== 'checklist') return
+    if (!requirePageWrite()) return
+    // Land in a neighboring block first: this one is about to disappear.
+    if (!focusAdjacentPageSection(sectionId, -1)) {
+      focusAdjacentPageSection(sectionId, 1)
+    }
+    await removeBlockAtEnd(sectionId)
+  }
+
+  /**
+   * FR-CHECK-035, FR-CHECK-037: Backspace in an entry that holds no text
+   * removes the entry and moves the caret to the end of the one before it.
+   * `item` is null for the new-entry row, which is only closed.
+   */
+  async function backspaceEmptyChecklistEntry(
+    sectionId: string,
+    item: ChecklistItemState | null,
+  ): Promise<void> {
+    if (item === null) {
+      const draft = checklistDraft
+      if (!draft || draft.creating || draft.sectionId !== sectionId) return
+      // Entries typed just before this may still be on their way to the list.
+      await checklistEntryQueue
+      if (checklistDraft?.key !== draft.key) return
+      const anchorId = checklistDraft.afterTargetId
+      const items = blockChecklistItems(sectionId)
+      checklistDraft = null
+      if (items.length === 0) {
+        await removeEmptyChecklistBlock(sectionId)
+        return
+      }
+      const anchor = anchorId
+        ? items.findIndex((entry) => entry.targetId === anchorId)
+        : -1
+      const previous = items[anchor >= 0 ? anchor : items.length - 1]
+      await tick()
+      if (previous) focusChecklistLabelEnd(sectionId, previous.targetId)
+      return
+    }
+    const items = blockChecklistItems(sectionId)
+    const index = items.findIndex((entry) => entry.key === item.key)
+    if (index < 0) return
+    const neighbor = items[index - 1] ?? items[index + 1]
+    await removeChecklistItem(item, sectionId)
+    const remaining = blockChecklistItems(sectionId)
+    // The removal can be refused (read-only, offline); leave the caret alone.
+    if (remaining.some((entry) => entry.targetId === item.targetId)) return
+    if (!neighbor) {
+      await removeEmptyChecklistBlock(sectionId)
+      return
+    }
+    await tick()
+    focusChecklistLabelEnd(sectionId, neighbor.targetId)
   }
 
   function pageTitle(id: DocumentId): string {
@@ -6241,9 +6328,9 @@
 
   function tableRowLabel(ref: TableRowKey): string {
     if (isDocumentId(ref) && tableDocRedacted[ref]) return REDACTED_REFERENCE
-    const values = isDocumentId(ref) ? (tableDocValues[ref] ?? {}) : {}
-    const title = propertyValueAtPath(values, 'title')
-    const text = typeof title === 'string' ? richTextToPlainText(title) : ''
+    const text = isDocumentId(ref)
+      ? tableRowStoredTitle(tableDocValues[ref])
+      : ''
     if (text.trim() !== '') return text
     return isDocumentId(ref) ? pageTitle(ref) : 'New row'
   }
@@ -6293,9 +6380,19 @@
   ): unknown {
     const cell = tableCellConfig(rowRef, column)
     if (cell?.path === 'title') {
-      return { type: 'string', value: tableRowLabel(rowRef) }
+      // The "Untitled" label is only how an empty title is displayed. Editing
+      // starts from what is stored, so typing does not append to the label.
+      return {
+        type: 'string',
+        value: tableRowStoredTitle(tableDocValues[cell.$ref]),
+      }
     }
     const value = tableCellValue(rowRef, column)
+    if (cell && tableCellIsColumnBinding(cell, rowRef, column)) {
+      // The column's type decides the editor, so a cell keeps up when the
+      // column type is changed after it was filled in.
+      return tableCellValueForColumn(value, column.type).value
+    }
     return value === undefined
       ? defaultTablePropertyValue(column.type)
       : value
@@ -6354,35 +6451,59 @@
     column: TableColumnConfig,
   ): Promise<void> {
     if (!requirePageWrite()) return
-    const cell = tableCellConfig(rowRef, column)
+    let target = rowRef
+    if (!tableCellConfig(rowRef, column) && isLocalTableRow(rowRef)) {
+      const id = await materializeTableRow(rowRef)
+      if (!id) return
+      // The row page has to be rendered under its new identity before the
+      // edit state names it, otherwise the editor opens on a row that is
+      // about to be replaced.
+      await tick()
+      target = id
+    }
+    const cell = tableCellConfig(target, column)
     if (!cell) {
-      if (isLocalTableRow(rowRef)) {
-        const id = await materializeTableRow(rowRef)
-        if (!id) return
-        await tick()
-        if (!tableCellConfig(id, column)) return
-        await startTableCellEdit(id, column)
-        return
-      }
-      openTableCellSetup(rowRef, column)
+      openTableCellSetup(target, column)
       return
     }
     if (cell.path === '') {
       return
     }
-    if (!tableCellCanWrite(rowRef, column)) {
+    if (!tableCellCanWrite(target, column)) {
       showWarning('You do not have write access to that document.')
+      return
+    }
+    const current = propertyEntry(tableCellEditorValue(target, column))
+    const targetCell = tableCellConfig(target, column)
+    // FR-TABLE-030: a stored value the column cannot read stays until the
+    // writer replaces it on purpose, so do not flip it from a key press.
+    const unreadable =
+      targetCell !== null &&
+      targetCell !== undefined &&
+      tableCellIsColumnBinding(targetCell, target, column) &&
+      tableCellValueForColumn(tableCellValue(target, column), column.type)
+        .mismatch
+    if (current.type === 'boolean' && !unreadable) {
+      // A checkbox has no draft to type, so activating the cell flips it
+      // instead of opening a second checkbox on top of the first. A row that
+      // was only just created keeps its default; the press that created it
+      // was aimed at an empty cell, not at a checkbox.
+      if (target === rowRef) {
+        await saveTableCell(target, column, {
+          type: 'boolean',
+          value: current.value !== true,
+        })
+      } else {
+        focusTableCell(target, column.id, tableSection?.id)
+      }
       return
     }
     tableCellSetup = null
     tableCellEdit = {
       sectionId: tableSection?.id ?? '',
-      rowRef,
+      rowRef: target,
       columnId: column.id,
     }
-    void tick().then(() =>
-      focusTableCellEditor(rowRef, column.id),
-    )
   }
 
   /** Editing state belongs to one table; switching tables closes it. */
@@ -6402,11 +6523,99 @@
   function finishTableCellEdit(restoreFocus = false): void {
     const edit = tableCellEdit
     tableCellEdit = null
+    tableCellInvalidDraft = null
     if (restoreFocus && edit) {
       void tick().then(() => {
-        focusTableCell(edit.rowRef, edit.columnId)
+        focusTableCell(edit.rowRef, edit.columnId, edit.sectionId)
       })
     }
+  }
+
+  function tableCellDraftInvalid(): boolean {
+    const draft = tableCellInvalidDraft
+    if (!draft) return false
+    const field = draft.field
+    const text =
+      field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
+        ? field.value
+        : null
+    if (field.isConnected && text === draft.raw) return true
+    tableCellInvalidDraft = null
+    return false
+  }
+
+  /**
+   * Save the open cell editor's draft before focus moves on. Leaving the field
+   * is what saves it, through the shared value editor. Returns false when the
+   * draft could not be saved; focus then goes back to the field, next to the
+   * reason, instead of moving away from a value that would be lost.
+   */
+  function commitTableCellEditor(): boolean {
+    const field = document.activeElement
+    if (
+      !(field instanceof HTMLElement) ||
+      !field.closest('.table-cell-editor')
+    ) {
+      return true
+    }
+    field.blur()
+    if (!tableCellDraftInvalid()) return true
+    field.focus()
+    return false
+  }
+
+  function handleTableCellEditorKeydown(
+    event: KeyboardEvent,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+  ): void {
+    if (event.key === 'Escape') {
+      // The field has already put the stored value back, so closing saves
+      // nothing.
+      event.preventDefault()
+      finishTableCellEdit(true)
+      return
+    }
+    if (
+      event.key !== 'Tab' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return
+    }
+    // An editor can hold several controls (list items, dictionary entries, a
+    // date picker, the link action). Tab walks those first and moves to the
+    // next cell only from the editor's edge.
+    const editor = event.currentTarget
+    if (editor instanceof HTMLElement) {
+      const stops = [
+        ...editor.querySelectorAll<HTMLElement>(
+          'input, select, textarea, button, [contenteditable="true"], [tabindex]',
+        ),
+      ].filter(
+        (element) =>
+          element.tabIndex >= 0 &&
+          !(element as HTMLInputElement).disabled &&
+          element.getClientRects().length > 0,
+      )
+      const edge = event.shiftKey ? stops[0] : stops.at(-1)
+      const active = document.activeElement
+      if (edge && active !== edge && editor.contains(active)) return
+    }
+    const sectionId = tableCellEdit?.sectionId ?? tableSection?.id
+    const next = tabAdjacentTableCell(
+      tableConfig,
+      rowRef,
+      column.id,
+      event.shiftKey ? -1 : 1,
+    )
+    // Past the first or last cell Tab keeps its normal meaning, so the table
+    // is never a keyboard trap.
+    if (!next) return
+    event.preventDefault()
+    if (!commitTableCellEditor()) return
+    focusTableCell(next.rowRef, next.columnId, sectionId)
   }
 
   function focusAdjacentTableCell(
@@ -6414,6 +6623,7 @@
     column: TableColumnConfig,
     direction: -1 | 1,
   ): void {
+    if (!commitTableCellEditor()) return
     moveTableCellFocus(rowRef, column, direction < 0 ? 'up' : 'down')
   }
 
@@ -6434,7 +6644,9 @@
     if (trailingDraft) void removeTableRow({ $ref: rowRef })
     const next = adjacentTableCell(tableConfig, rowRef, column.id, direction)
     if (next) {
-      focusTableCell(next.rowRef, next.columnId)
+      // The same row can also be shown by a view of this table elsewhere on
+      // the page; stay in the table the key was pressed in.
+      focusTableCell(next.rowRef, next.columnId, sectionId)
       return
     }
     if (direction === 'up') {
@@ -6529,10 +6741,18 @@
     if (event.altKey) {
       if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault()
-        void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
+        void moveTableRow(
+          rowRef,
+          event.key === 'ArrowUp' ? -1 : 1,
+          tableCellSelector(rowRef, column.id),
+        )
       } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault()
-        void moveTableColumn(column.id, event.key === 'ArrowLeft' ? -1 : 1)
+        void moveTableColumn(
+          column.id,
+          event.key === 'ArrowLeft' ? -1 : 1,
+          tableCellSelector(rowRef, column.id),
+        )
       }
       return
     }
@@ -7210,7 +7430,63 @@
     })
     if (!saved) return
     await tick()
-    focusTableCell(rowRef, column.id)
+    focusTableCell(rowRef, column.id, tableSection?.id)
+  }
+
+  /** The "Add row" control: continue in the trailing blank row, or add one. */
+  function addTableRow(sectionId: string): void {
+    if (!requirePageWrite()) return
+    activateTableSection(sectionId)
+    const column = tableConfig.columns[0]
+    if (!column) return
+    const last = tableConfig.rows[tableConfig.rows.length - 1]
+    if (last && isTableRowDraftEmpty(last.$ref)) {
+      focusTableCell(last.$ref, column.id, sectionId)
+      return
+    }
+    void addTableRowAndFocus(column)
+  }
+
+  function tableCellSelector(rowRef: TableRowKey, columnId: ColumnId): string {
+    return `[data-table-cell="${CSS.escape(tableCellKey(rowRef, columnId))}"]`
+  }
+
+  /**
+   * Put focus back on the control that asked for a reorder or a column save.
+   * The browser drops focus when the focused element is moved or replaced, so
+   * without this the next key press would go to the page instead.
+   */
+  async function refocusInTable(
+    sectionId: string | undefined,
+    selector: string,
+  ): Promise<void> {
+    await tick()
+    document
+      .querySelector<HTMLElement>(
+        sectionId
+          ? `[data-page-section="${CSS.escape(sectionId)}"] ${selector}`
+          : selector,
+      )
+      ?.focus()
+  }
+
+  function moveViewTableCellFocus(
+    config: TableSectionConfig,
+    rowRef: TableRowKey,
+    column: TableColumnConfig,
+    direction: TableCellDirection,
+    cell: HTMLElement,
+  ): void {
+    const sectionId = cell.closest<HTMLElement>('[data-page-section]')?.dataset
+      .pageSection
+    const next = adjacentTableCell(config, rowRef, column.id, direction)
+    if (next) {
+      focusTableCell(next.rowRef, next.columnId, sectionId)
+      return
+    }
+    if (!sectionId) return
+    if (direction === 'up') focusAdjacentPageSection(sectionId, -1)
+    else if (direction === 'down') focusAdjacentPageSection(sectionId, 1)
   }
 
   async function removeTableRow(row: TableRowConfig): Promise<void> {
@@ -7319,9 +7595,36 @@
   async function saveTableColumn(): Promise<void> {
     const editor = tableColumnEditor
     if (!editor) return
+    const sectionId = tableSection?.id
     const name = editor.name.trim()
     if (name === '') {
       editor.error = 'Give the column a name.'
+      return
+    }
+    const existing = tableConfig.columns.find(
+      (current) => current.id === editor.columnId,
+    )
+    // A column keeps a name it already has, so a table saved before this
+    // check can still have its other settings edited.
+    const conflict =
+      existing?.name === name
+        ? null
+        : tableColumnNameConflict(tableConfig.columns, name, editor.columnId)
+    // A renamed column keeps reading the property it was created with, so a
+    // new column must not claim that property either.
+    const holder =
+      conflict || existing?.name === name
+        ? null
+        : tableColumnPathHolder(tableConfig, name, editor.columnId)
+    if (holder) {
+      editor.error = `"${name}" would show the same value as the "${holder.name}" column. Choose another name.`
+      return
+    }
+    if (conflict) {
+      editor.error =
+        conflict.name.toLowerCase() === name.toLowerCase()
+          ? `This table already has a column named "${conflict.name}".`
+          : `"${name}" would show the same value as the "${conflict.name}" column. Choose another name.`
       return
     }
     const column: TableColumnConfig = {
@@ -7330,6 +7633,7 @@
       type: editor.type,
     }
     let columns: TableColumnConfig[]
+    let cells = tableConfig.cells
     if (editor.mode === 'edit' && editor.columnId) {
       columns = tableConfig.columns.map((current) =>
         current.id === editor.columnId ? column : current,
@@ -7341,10 +7645,25 @@
         Math.min(editor.insertIndex ?? columns.length, columns.length),
       )
       columns.splice(index, 0, column)
+      // Rows that already have a page get the new column linked to it, the
+      // way a new row is linked to every column, so the cell can be typed
+      // into right away.
+      cells = { ...cells }
+      for (const row of tableConfig.rows) {
+        if (!isDocumentId(row.$ref)) continue
+        Object.assign(cells, tableRowBinding(row.$ref, [column]).cells)
+      }
     }
-    const saved = await saveTableConfig({ ...tableConfig, columns })
-    if (saved) closeTableColumnEditor()
-    else editor.error = 'Could not save the column.'
+    const saved = await saveTableConfig({ ...tableConfig, columns, cells })
+    if (!saved) {
+      editor.error = 'Could not save the column.'
+      return
+    }
+    closeTableColumnEditor()
+    void refocusInTable(
+      sectionId,
+      `[data-table-column="${CSS.escape(column.id)}"]`,
+    )
   }
 
   function removeTableColumn(): void {
@@ -7392,15 +7711,18 @@
   async function moveTableColumn(
     columnId: ColumnId,
     offset: number,
+    refocus?: string,
   ): Promise<void> {
     if (!requirePageWrite()) return
+    const sectionId = tableSection?.id
     const columns = moveItemByOffset(
       tableConfig.columns,
       tableConfig.columns.findIndex((column) => column.id === columnId),
       offset,
     )
     if (!columns) return
-    await saveTableConfig({ ...tableConfig, columns })
+    const saved = await saveTableConfig({ ...tableConfig, columns })
+    if (saved && refocus) await refocusInTable(sectionId, refocus)
   }
 
   function beginTableColumnDrag(
@@ -7473,21 +7795,35 @@
     if (!event.altKey) return
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    void moveTableColumn(columnId, event.key === 'ArrowLeft' ? -1 : 1)
+    // Both the grip and the name button of a header reorder the column; focus
+    // returns to whichever one the key was pressed on.
+    const control = event.currentTarget as HTMLElement
+    const attribute =
+      control.dataset.tableColumnDrag !== undefined
+        ? 'data-table-column-drag'
+        : 'data-table-column'
+    void moveTableColumn(
+      columnId,
+      event.key === 'ArrowLeft' ? -1 : 1,
+      `[${attribute}="${CSS.escape(columnId)}"]`,
+    )
   }
 
   async function moveTableRow(
     rowRef: TableRowKey,
     offset: number,
+    refocus?: string,
   ): Promise<void> {
     if (!requirePageWrite()) return
+    const sectionId = tableSection?.id
     const rows = moveItemByOffset(
       tableConfig.rows,
       tableConfig.rows.findIndex((row) => row.$ref === rowRef),
       offset,
     )
     if (!rows) return
-    await saveTableConfig({ ...tableConfig, rows })
+    const saved = await saveTableConfig({ ...tableConfig, rows })
+    if (saved && refocus) await refocusInTable(sectionId, refocus)
   }
 
   function handleTableRowReorderKeydown(
@@ -7497,7 +7833,11 @@
     if (!event.altKey) return
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
     event.preventDefault()
-    void moveTableRow(rowRef, event.key === 'ArrowUp' ? -1 : 1)
+    void moveTableRow(
+      rowRef,
+      event.key === 'ArrowUp' ? -1 : 1,
+      `[data-table-row-drag="${CSS.escape(rowRef)}"]`,
+    )
   }
 
   function beginTableRowDrag(event: DragEvent, rowRef: TableRowKey): void {
@@ -9590,6 +9930,9 @@
         if (current) await removeSection(current)
       },
     })
+    // The caret is back in the page text, whose editor has its own history;
+    // the next undo there must restore the block, not an earlier edit.
+    pendingChecklistIndentHistory = 'undo'
   }
 
   function confirmRemoveSection(id: PageSectionKey): void {
@@ -14099,6 +14442,7 @@
         <button
           type="button"
           class="table-column-drag"
+          tabindex="-1"
           draggable={tableCellEdit === null}
           data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
           data-mouse-drag-fallback
@@ -14182,6 +14526,7 @@
     <button
       type="button"
       class="table-row-drag table-row-drag-outside"
+      tabindex="-1"
       draggable={tableCellEdit === null}
       data-touch-drag={tableCellEdit === null ? 'immediate' : undefined}
       data-mouse-drag-fallback
@@ -14262,6 +14607,8 @@
       remoteFocused={cellFocusUsers.length > 0}
       remoteFocusColor={cellFocusUsers[0]?.color}
       remoteSelectionColor={cellReferenceColor}
+      onNavigate={(direction, cell) =>
+        moveViewTableCellFocus(config, row.$ref, column, direction, cell)}
     >
       {#if cellSelections.length > 0}
         <RemoteTextSelection
@@ -14271,7 +14618,7 @@
           mode={cellSelectionText === null ? 'chip' : 'both'}
         />
       {/if}
-      {#if cellValue === undefined && !cellRedacted}
+      {#if tableCellDisplayEmpty(cellValue) && !cellRedacted}
         <span class="muted">—</span>
       {:else}
         <PropertyValueDisplay
@@ -14330,8 +14677,17 @@
       tableCellEdit?.sectionId === args.sectionId &&
       tableCellEdit.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
-    {@const hasLinkAction = pageCanWrite &&
-      linkedTableCellConfig(args.config, row.$ref, column) !== null}
+    {@const cellBinding = linkedTableCellConfig(args.config, row.$ref, column)}
+    {@const hasLinkAction = pageCanWrite && cellBinding !== null}
+    {@const cellTypeMismatch =
+      cellBinding !== null &&
+      !cellRedacted &&
+      tableCellIsColumnBinding(cellBinding, row.$ref, column) &&
+      tableCellValueForColumn(cellValue, column.type).mismatch}
+    {@const cellDisplayValue =
+      cellValue === undefined && hasLinkAction && column.type === 'boolean'
+        ? defaultTablePropertyValue(column.type)
+        : cellValue}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
@@ -14340,6 +14696,10 @@
       class:remote-cell-focus={cellFocusUsers.length > 0}
       class:remote-selection-tint={cellReferenceColor !== null}
       class:has-link-action={hasLinkAction}
+      class:type-mismatch={cellTypeMismatch}
+      title={cellTypeMismatch
+        ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
+        : undefined}
       data-table-cell={cellSelectionKey}
       data-table-row-ref={row.$ref}
       data-table-column-id={column.id}
@@ -14367,11 +14727,11 @@
           mode={cellSelectionText === null ? 'chip' : 'both'}
         />
       {/if}
-      {#if cellValue === undefined && !cellRedacted}
+      {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
         <span class="muted">—</span>
       {:else}
         <PropertyValueDisplay
-          value={cellValue}
+          value={cellDisplayValue}
           documents={propertyDocumentOptions}
           users={propertyUserOptions}
           referenceValues={referenceValues}
@@ -14398,19 +14758,20 @@
           class="table-cell-editor"
           role="group"
           aria-label="Edit cell value"
+          use:focusTableCellEditorOnMount
           onfocusout={(event) => {
             if (
-              !event.currentTarget.contains(event.relatedTarget as Node | null)
+              event.currentTarget.contains(event.relatedTarget as Node | null)
             ) {
-              finishTableCellEdit()
+              return
             }
+            // Closing would drop a draft that could not be saved, with its
+            // reason. The writer is free to leave; the editor just stays.
+            if (tableCellDraftInvalid()) return
+            finishTableCellEdit()
           }}
-          onkeydown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              finishTableCellEdit(true)
-            }
-          }}
+          onkeydown={(event) =>
+            handleTableCellEditorKeydown(event, row.$ref, column)}
         >
           <PropertyValueEditor
             value={tableCellEditorValue(row.$ref, column)}
@@ -14419,6 +14780,18 @@
             readOnly={!tableCellCanWrite(row.$ref, column)}
             showType={false}
             multiline
+            commitInPlace
+            ondone={() => finishTableCellEdit(true)}
+            oninvalid={(field) => {
+              tableCellInvalidDraft = {
+                field,
+                raw:
+                  field instanceof HTMLInputElement ||
+                  field instanceof HTMLTextAreaElement
+                    ? field.value
+                    : '',
+              }
+            }}
             loadReferenceTarget={(id) =>
               loadReferenceTarget(id as DocumentId)}
             onNavigate={(direction) =>
@@ -14452,6 +14825,10 @@
       editor={tableColumnEditor}
       unpublished={tableColumnEditorUnpublished(tableColumnEditor)}
       onclose={closeTableColumnEditor}
+      onchange={(draft) => {
+        if (!tableColumnEditor) return
+        Object.assign(tableColumnEditor, draft, { error: '' })
+      }}
       onSave={() => void saveTableColumn()}
       onRemove={removeTableColumn}
     />
@@ -15112,6 +15489,7 @@
               {tableActionsSnippet}
               {tableToolsHeaderSnippet}
               {activateTableSection}
+              {addTableRow}
               {tableColumnDrag}
               {tableColumnDrop}
               {tableRowDrag}
@@ -15168,6 +15546,8 @@
               {focusAdjacentPageSection}
               {handleChecklistDraftEnter}
               {navigateChecklistDraft}
+              backspaceEmptyChecklistEntry={(sectionId, item) =>
+                void backspaceEmptyChecklistEntry(sectionId, item)}
               {handleChecklistReorderKeydown}
               {handleNewSectionKeydown}
               {openEditChecklistEntryEditor}

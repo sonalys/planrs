@@ -5,11 +5,13 @@ Status: implemented (2026-11-30)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: dragging and reordering rows in a local table block, focusing a cell
-for inline editing, and preserving reference targets in table cells and linked
-table views.
+and editing it inline, and preserving reference targets in table cells and
+linked table views.
 
-Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`, and the table row
-drag handlers in `App.svelte`. `ViewTableCell.svelte` supplies the focusable
+Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
+`TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
+column handlers in `App.svelte`. `virtualSections.ts` mounts the
+block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
 paste.
@@ -90,11 +92,88 @@ therefore has to be scoped to the table where the drag started.
   system shall let that cell fill the row height so the blank part of the cell
   still accepts a press.
 
+### Cell editing and display
+
+- **FR-TABLE-012** When a writer commits the first cell edit of a newly added
+  row, the system shall close the cell editor, show the saved value, and keep
+  the table responding to further input.
+- **FR-TABLE-013** When a cell editor opens, the system shall place keyboard
+  focus in its field, with the caret after any existing text, including when
+  opening it first creates the row's page.
+- **FR-TABLE-014** When a writer edits the title cell of a row, the system shall
+  start the editor from the stored title, which is empty for an untitled row,
+  so the placeholder label is never saved as part of the title.
+- **FR-TABLE-015** When a writer presses Escape in a cell editor, the system
+  shall close the editor without saving the draft and return focus to the cell.
+- **FR-TABLE-016** When a writer commits a cell draft that is not valid for the
+  cell's value type, the system shall keep the editor open with the reason
+  shown next to the field and shall leave the stored value unchanged.
+- **FR-TABLE-017** When a writer commits a cell edit with Enter, the system
+  shall close the editor and return focus to that cell.
+- **FR-TABLE-018** When a writer presses Tab or Shift+Tab in a cell editor, the
+  system shall save the draft and focus the next or previous cell in reading
+  order without opening it; from the last or first cell of the table, Tab shall
+  move focus out of the table.
+- **FR-TABLE-019** When a writer activates a boolean cell with Enter or Space,
+  the system shall toggle its value without opening an editor.
+- **FR-TABLE-028** When a cell holds no value, including an unset reference,
+  user, or text value, the system shall show the same empty placeholder.
+- **FR-TABLE-029** When a writer edits a cell that is the column's own link to
+  the row page, the system shall offer the editor of the column's current type,
+  starting from the stored value read as that type, so a value entered before
+  the column type was changed is saved in the new type the next time the cell
+  is edited.
+- **FR-TABLE-030** While such a cell holds a value that cannot be read as the
+  column's current type, the system shall mark the cell and say why, and shall
+  leave the stored value as it is until the writer replaces it.
+
+### Rows and columns
+
+- **FR-TABLE-020** When a writer adds a column to a table that already has
+  rows, the system shall let the writer type into that column's cell on every
+  existing row without first linking the cell by hand.
+- **FR-TABLE-021** When a writer saves a column whose name would store its
+  values in the same place as another column of the table, including `Name`
+  and `Title`, which both show the row title, the system shall keep the column
+  dialog open, show the reason on the name field, and leave the table
+  unchanged.
+- **FR-TABLE-022** When a writer presses Enter in the column name field, the
+  system shall save the column as the dialog's save button does.
+- **FR-TABLE-023** While a page is writable, the system shall show an
+  `Add row` control below the last row of a local table that adds a row and
+  focuses its first cell.
+- **FR-TABLE-024** When a writer moves a row or a column with the keyboard, the
+  system shall keep focus on the control the key was pressed on, at its new
+  position.
+- **FR-TABLE-025** When a writer saves the column dialog, the system shall move
+  focus to that column's header control.
+- **FR-TABLE-031** The row and column reorder grips shall not be Tab stops;
+  keyboard reordering stays available from a focused cell (FR-TABLE-024).
+- **FR-TABLE-032** While a linked cell is being edited, its `Change linked
+  property` control shall be a Tab stop after the cell's own fields; it shall
+  not be shown or focusable while the cell is not being edited.
+- **FR-TABLE-026** When a table's columns do not fit the block's width, the
+  system shall keep every column at least wide enough for a short word, keep
+  the row tools column at its full width, and let the table scroll sideways
+  inside the block.
+
+### Keyboard navigation
+
+- **FR-TABLE-027** When a reader or writer presses an arrow key on a cell of a
+  local table or a linked table view, the system shall move focus to the
+  adjacent cell of that same block, and from its first or last row to the
+  neighboring page section, even when another block on the page shows the same
+  rows.
+
 ## Out of scope
 
-- Column reordering and column headers.
-- Cell editor value types and validation, which belong to `FR-PROP`; cell value
-  rendering and linked view behavior beyond reference-valued cells.
+- Reordering columns by dragging a header, and the column type list, which
+  belongs to `FR-PROP`.
+- The rules that decide whether a value is valid for a type and the wording of
+  the reason, which belong to `FR-PROP`; this spec only covers how a cell
+  reacts. Rewriting every stored value of a column when its type changes;
+  values are converted cell by cell as they are edited (`FR-TABLE-029`). Cell value rendering and linked view behavior beyond
+  reference-valued cells.
 
 ## Acceptance criteria
 
@@ -134,3 +213,69 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-011` — `ViewTableCell.browser.test.ts` renders a row with a short
   and a tall cell and asserts the short cell matches the row height and receives
   a hit at its bottom edge.
+- `FR-TABLE-012` — `virtualSections.hosts.test.ts` creates section node views
+  from inside an effect, runs that effect again, and asserts every mounted
+  block still follows a state change that only it reads; `LocalTableView.test.ts`
+  asserts a row keeps its element when the table is reordered; the live app
+  types into the first cell of a new table, presses Enter, and edits again.
+- `FR-TABLE-013` — `focusNavigation.browser.test.ts` mounts a cell editor and
+  asserts its field is the active element with the caret after its text, and
+  that a field without a caret is focused without an error; the live app
+  clicks the first cell of a new row and types immediately.
+- `FR-TABLE-014` — `tableCells.test.ts` covers the stored title of an untitled
+  and a titled row; the live app types into an untitled row's title cell and
+  the saved title is exactly the typed text.
+- `FR-TABLE-015` — `PropertyValueEditor.test.ts` covers Escape putting the
+  stored value back (`FR-PROP-015`); the live app types in a cell, presses
+  Escape, and finds the old value, the editor closed, and the cell focused.
+- `FR-TABLE-016` — `PropertyValueEditor.test.ts` covers the invalid draft and
+  its reason (`FR-PROP-034`); the live app enters `high` in an integer cell,
+  `tomorrow` in a date cell, and `example.com` in a URL cell, with Enter, Tab,
+  and a click elsewhere, and the editor stays open with the reason each time.
+- `FR-TABLE-017` — verified in the running app: Enter in a cell editor leaves
+  the cell as the active element.
+- `FR-TABLE-018` — `tableCells.test.ts` covers the reading-order target,
+  including the row wrap and the table edges; the live app tabs out of a cell
+  editor and finds the draft saved and the next cell focused.
+- `FR-TABLE-019` — verified in the running app: Space and Enter on a boolean
+  cell flip the checkbox, the cell shows a single checkbox, and no error is
+  logged.
+- `FR-TABLE-020` — `tableCells.test.ts` covers binding a row page to a column;
+  the live app adds a column to a table with rows, opens its cell with Enter,
+  and types a value without the linking popup appearing.
+- `FR-TABLE-021` — `tableCells.test.ts` covers the conflicting-name lookup;
+  `TableColumnEditorPanel.browser.test.ts` covers the reason shown on the name
+  field; the live app tries ` Status ` and `Title` next to `Status` and `Name`.
+- `FR-TABLE-022` — `TableColumnEditorPanel.browser.test.ts` presses Enter in
+  the name field and asserts the save callback, and that an empty name does
+  not save.
+- `FR-TABLE-023` — `TableBlock.test.ts` covers the named control, its callback,
+  and its absence on a read-only page; the live app clicks it and the new
+  row's first cell has focus.
+- `FR-TABLE-024` — verified in the running app: Alt+Up/Down on a cell and
+  Alt+Left/Right on a cell keep that cell focused after the move, so repeating
+  the key keeps moving in the same direction.
+- `FR-TABLE-025` — verified in the running app: after adding or editing a
+  column the active element is that column's header button.
+- `FR-TABLE-031` — verified in the running app: tabbing through a local table
+  visits the column header, `Add column`, each cell, the row's remove button,
+  and `Add row`, and never a grip.
+- `FR-TABLE-032` — verified in the running app: Tab from a cell's text field
+  focuses `Change linked property`, and Tab again focuses the next cell.
+- `FR-TABLE-026` — `TableBlock.browser.test.ts` renders eight columns in a
+  narrow block and asserts the column widths and the sideways scroll; the live
+  app shows seven columns with a 44px tools column and a reachable
+  `Add column` control.
+- `FR-TABLE-027` — `focusNavigation.browser.test.ts` focuses a cell in the
+  named block when two blocks contain the same cell key;
+  `ViewTableCell.browser.test.ts` covers the arrow keys of a view cell; the
+  live app arrows through the demo page's table view and local table, which
+  share rows, and each stays in its own block and leaves at its edge.
+- `FR-TABLE-028` — `tableCells.test.ts` covers which values count as empty.
+- `FR-TABLE-029` — `tableCells.test.ts` covers reading stored values as the
+  column type and which cells follow the column; the live app changes a text
+  column holding `12` to integer, opens the cell in a number field, and saves
+  `13` as a number.
+- `FR-TABLE-030` — `tableCells.test.ts` covers the values reported as a
+  mismatch; the live app shows `abc` marked in an integer column with its
+  reason, refuses `seven`, and clears the mark once `7` is saved.

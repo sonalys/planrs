@@ -31,6 +31,7 @@
     onRowDragEnd: () => void
     onRowDragOver: (event: DragEvent, rowRef: TableRowKey) => void
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
+    onAddRow?: () => void
     headerSnippet: Snippet<
       [
         {
@@ -77,6 +78,7 @@
     onRowDragEnd,
     onRowDragOver,
     onRowDrop,
+    onAddRow,
     headerSnippet,
     cellSnippet,
     actionsSnippet,
@@ -102,6 +104,18 @@
     return result
   })
 
+  // Rows are identified by the document they point at, so a row keeps its DOM,
+  // focus, and open editor when it is reordered. A repeated reference (possible
+  // in a concurrently edited document) falls back to a positional id so keys
+  // stay unique.
+  const firstRowIndex = $derived.by(() => {
+    const result = new Map<TableRowKey, number>()
+    config.rows.forEach((row, index) => {
+      if (!result.has(row.$ref)) result.set(row.$ref, index)
+    })
+    return result
+  })
+
   const table = createTable({
     features,
     get columns() {
@@ -110,6 +124,10 @@
     get data() {
       return config.rows
     },
+    getRowId: (row, index) =>
+      firstRowIndex.get(row.$ref) === index
+        ? row.$ref
+        : `${row.$ref}#${index}`,
   })
 </script>
 
@@ -129,4 +147,5 @@
   {onRowDragEnd}
   {onRowDragOver}
   {onRowDrop}
+  {onAddRow}
 />
