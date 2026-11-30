@@ -2741,8 +2741,10 @@ tr.property-editing td {
   border-radius: 2px;
 }
 
-/* Match the rich-text blockquote bar: rounded, inset from the block edges,
-   with padding between the bar and the view content. */
+/* Match the shape of the rich-text blockquote bar: rounded, inset from the
+   block edges, with padding between the bar and the view content. The bar is
+   a neutral grey so it marks the block as a view without reading as a link or
+   a selection, and stands out more than the blockquote bar so the two differ. */
 .page-block.view-block::before {
   content: "";
   position: absolute;
@@ -2751,7 +2753,7 @@ tr.property-editing td {
   left: 0;
   width: 3px;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--muted);
 }
 
 .view-source-draft {
