@@ -302,6 +302,8 @@
     tableRowStoredTitle,
     tabAdjacentTableCell,
     tableCellDisplayEmpty,
+    tableCellIsColumnBinding,
+    tableCellValueForColumn,
     tableColumnNameConflict,
     serializeTableCellClipboard,
     type TableCellDirection,
@@ -6295,6 +6297,11 @@
       }
     }
     const value = tableCellValue(rowRef, column)
+    if (cell && tableCellIsColumnBinding(cell, rowRef, column)) {
+      // The column's type decides the editor, so a cell keeps up when the
+      // column type is changed after it was filled in.
+      return tableCellValueForColumn(value, column.type).value
+    }
     return value === undefined
       ? defaultTablePropertyValue(column.type)
       : value
@@ -14472,8 +14479,13 @@
       tableCellEdit?.sectionId === args.sectionId &&
       tableCellEdit.rowRef === row.$ref &&
       tableCellEdit.columnId === column.id}
-    {@const hasLinkAction = pageCanWrite &&
-      linkedTableCellConfig(args.config, row.$ref, column) !== null}
+    {@const cellBinding = linkedTableCellConfig(args.config, row.$ref, column)}
+    {@const hasLinkAction = pageCanWrite && cellBinding !== null}
+    {@const cellTypeMismatch =
+      cellBinding !== null &&
+      !cellRedacted &&
+      tableCellIsColumnBinding(cellBinding, row.$ref, column) &&
+      tableCellValueForColumn(cellValue, column.type).mismatch}
     {@const cellDisplayValue =
       cellValue === undefined && hasLinkAction && column.type === 'boolean'
         ? defaultTablePropertyValue(column.type)
@@ -14486,6 +14498,10 @@
       class:remote-cell-focus={cellFocusUsers.length > 0}
       class:remote-selection-tint={cellReferenceColor !== null}
       class:has-link-action={hasLinkAction}
+      class:type-mismatch={cellTypeMismatch}
+      title={cellTypeMismatch
+        ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
+        : undefined}
       data-table-cell={cellSelectionKey}
       data-table-row-ref={row.$ref}
       data-table-column-id={column.id}

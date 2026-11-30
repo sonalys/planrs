@@ -446,6 +446,80 @@ export function tableColumnNameConflict(
 }
 
 /**
+ * Whether a cell is the column's own link to the row page, as created with the
+ * row or the column. A cell linked by hand can point at any property of any
+ * page; its stored type is that property's business, not the column's.
+ */
+export function tableCellIsColumnBinding(
+  cell: TableCellConfig,
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): boolean {
+  return (
+    cell.$ref === rowRef &&
+    cell.path !== 'title' &&
+    cell.path === tableColumnPropertyPath(column)
+  )
+}
+
+export interface TableCellColumnValue {
+  /** What the cell editor works on: a value of the column's type. */
+  value: unknown
+  /** The stored value cannot be read as the column's type. */
+  mismatch: boolean
+}
+
+/**
+ * Read a stored cell value as its column's type, which can differ after the
+ * column type is changed. A value that reads cleanly (the text `42` in an
+ * integer column) becomes that type when the cell is next saved. One that does
+ * not is reported as a mismatch and keeps its text, so the writer sees what
+ * to replace; nothing is rewritten until they do.
+ */
+export function tableCellValueForColumn(
+  value: unknown,
+  columnType: string,
+): TableCellColumnValue {
+  const type = tableColumnType(columnType)
+  if (value === undefined) {
+    return { value: defaultTablePropertyValue(type), mismatch: false }
+  }
+  const entry = propertyEntry(value)
+  if (entry.type === type) return { value, mismatch: false }
+  // Collections have no text form to carry over in either direction.
+  if (
+    type === 'list' ||
+    type === 'dict' ||
+    entry.type === 'list' ||
+    entry.type === 'dict'
+  ) {
+    return { value, mismatch: true }
+  }
+  const text = propertyInputValue(value)
+  if (text.trim() === '') {
+    return { value: defaultTablePropertyValue(type), mismatch: false }
+  }
+  // A page or a person is picked, never typed, so text cannot become one.
+  if (type === 'reference' || type === 'user') {
+    return { value: defaultTablePropertyValue(type), mismatch: true }
+  }
+  try {
+    return {
+      value: { type, value: parsePropertyValue(type, text) },
+      mismatch: false,
+    }
+  } catch {
+    return {
+      value:
+        type === 'boolean'
+          ? defaultTablePropertyValue(type)
+          : { type, value: text },
+      mismatch: true,
+    }
+  }
+}
+
+/**
  * Whether a cell has nothing to show. An unset reference, user, or text is
  * rendered as the same placeholder as a cell without a value; `0` and `false`
  * are values.

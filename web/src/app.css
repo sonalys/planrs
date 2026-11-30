@@ -4587,6 +4587,12 @@ tr.property-editing td {
   cursor: text;
 }
 
+/* A value left over from before the column's type changed. */
+.table-cell.type-mismatch:not(.is-editing) {
+  box-shadow: inset 2px 0 0 var(--warn);
+  background: var(--warn-bg);
+}
+
 .table-cell.is-editing> :not(.table-cell-editor) {
   visibility: hidden;
 }

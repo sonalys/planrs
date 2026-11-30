@@ -118,6 +118,14 @@ therefore has to be scoped to the table where the drag started.
   the system shall toggle its value without opening an editor.
 - **FR-TABLE-028** When a cell holds no value, including an unset reference,
   user, or text value, the system shall show the same empty placeholder.
+- **FR-TABLE-029** When a writer edits a cell that is the column's own link to
+  the row page, the system shall offer the editor of the column's current type,
+  starting from the stored value read as that type, so a value entered before
+  the column type was changed is saved in the new type the next time the cell
+  is edited.
+- **FR-TABLE-030** While such a cell holds a value that cannot be read as the
+  column's current type, the system shall mark the cell and say why, and shall
+  leave the stored value as it is until the writer replaces it.
 
 ### Rows and columns
 
@@ -158,7 +166,8 @@ therefore has to be scoped to the table where the drag started.
   belongs to `FR-PROP`.
 - The rules that decide whether a value is valid for a type and the wording of
   the reason, which belong to `FR-PROP`; this spec only covers how a cell
-  reacts. Cell value rendering and linked view behavior beyond
+  reacts. Rewriting every stored value of a column when its type changes;
+  values are converted cell by cell as they are edited (`FR-TABLE-029`). Cell value rendering and linked view behavior beyond
   reference-valued cells.
 
 ## Acceptance criteria
@@ -253,3 +262,10 @@ therefore has to be scoped to the table where the drag started.
   live app arrows through the demo page's table view and local table, which
   share rows, and each stays in its own block and leaves at its edge.
 - `FR-TABLE-028` — `tableCells.test.ts` covers which values count as empty.
+- `FR-TABLE-029` — `tableCells.test.ts` covers reading stored values as the
+  column type and which cells follow the column; the live app changes a text
+  column holding `12` to integer, opens the cell in a number field, and saves
+  `13` as a number.
+- `FR-TABLE-030` — `tableCells.test.ts` covers the values reported as a
+  mismatch; the live app shows `abc` marked in an integer column with its
+  reason, refuses `seven`, and clears the mark once `7` is saved.

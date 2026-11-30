@@ -24,6 +24,8 @@ import {
   tableOwnedPageIds,
   tableRowBinding,
   tableCellDisplayEmpty,
+  tableCellIsColumnBinding,
+  tableCellValueForColumn,
   tableColumnNameConflict,
   tableRowStoredTitle,
   tabAdjacentTableCell,
@@ -836,6 +838,90 @@ describe('tableCellDisplayEmpty', () => {
     expect(tableCellDisplayEmpty({ type: 'string', value: 'x' })).toBe(false)
     expect(
       tableCellDisplayEmpty({ type: 'reference', value: { $ref: 'a' } }),
+    ).toBe(false)
+  })
+})
+
+describe('tableCellValueForColumn', () => {
+  // FR-TABLE-029
+  it('keeps a value that already has the column type', () => {
+    const value = { type: 'integer', value: 4 }
+    expect(tableCellValueForColumn(value, 'integer')).toEqual({
+      value,
+      mismatch: false,
+    })
+    expect(tableCellValueForColumn('plain', 'string')).toEqual({
+      value: 'plain',
+      mismatch: false,
+    })
+  })
+
+  // FR-TABLE-029
+  it('reads text that fits the new type as that type', () => {
+    expect(
+      tableCellValueForColumn({ type: 'string', value: '42' }, 'integer'),
+    ).toEqual({ value: { type: 'integer', value: 42 }, mismatch: false })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'yes' }, 'boolean'),
+    ).toEqual({ value: { type: 'boolean', value: true }, mismatch: false })
+    expect(
+      tableCellValueForColumn({ type: 'integer', value: 7 }, 'string'),
+    ).toEqual({ value: { type: 'string', value: '7' }, mismatch: false })
+  })
+
+  // FR-TABLE-030
+  it('flags text that does not fit and keeps it for the writer to replace', () => {
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'high' }, 'integer'),
+    ).toEqual({ value: { type: 'integer', value: 'high' }, mismatch: true })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'soon' }, 'date'),
+    ).toEqual({ value: { type: 'date', value: 'soon' }, mismatch: true })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'ann' }, 'user'),
+    ).toEqual({ value: { type: 'user', value: null }, mismatch: true })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'maybe' }, 'boolean'),
+    ).toEqual({ value: { type: 'boolean', value: false }, mismatch: true })
+  })
+
+  // FR-TABLE-029
+  it('treats a missing or empty value as an empty value of the column type', () => {
+    expect(tableCellValueForColumn(undefined, 'integer')).toEqual({
+      value: { type: 'integer', value: 0 },
+      mismatch: false,
+    })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: '' }, 'date'),
+    ).toEqual({ value: { type: 'date', value: '' }, mismatch: false })
+  })
+})
+
+describe('tableCellIsColumnBinding', () => {
+  const rowRef = newDocumentId()
+  const column = { id: newColumnId(), name: 'Status', type: 'string' }
+
+  // FR-TABLE-029
+  it('is true only for the column property on the row page itself', () => {
+    expect(
+      tableCellIsColumnBinding({ $ref: rowRef, path: 'Status' }, rowRef, column),
+    ).toBe(true)
+    expect(
+      tableCellIsColumnBinding({ $ref: rowRef, path: 'done' }, rowRef, column),
+    ).toBe(false)
+    expect(
+      tableCellIsColumnBinding(
+        { $ref: newDocumentId(), path: 'Status' },
+        rowRef,
+        column,
+      ),
+    ).toBe(false)
+    expect(
+      tableCellIsColumnBinding(
+        { $ref: rowRef, path: 'title' },
+        rowRef,
+        { ...column, name: 'Name' },
+      ),
     ).toBe(false)
   })
 })
