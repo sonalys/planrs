@@ -9,8 +9,10 @@ for inline editing, and preserving reference targets in table cells and linked
 table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`, and the table row
-drag handlers in `App.svelte`. `PropertyValueDisplay.svelte` supplies the cell
-links that participate in the drag; `tableCells.ts` handles typed cell paste.
+drag handlers in `App.svelte`. `ViewTableCell.svelte` supplies the focusable
+cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
+cell links that participate in the drag; `tableCells.ts` handles typed cell
+paste.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-COLLAB`) and
@@ -78,6 +80,15 @@ therefore has to be scoped to the table where the drag started.
 - **FR-TABLE-008** When a writer presses a table cell in a writable page, the
   system shall keep focus in that cell and shall not move the page editor's
   caret, so a following press can start inline editing.
+- **FR-TABLE-009** When a reader or writer presses a table cell in a linked
+  table view, the system shall focus that cell and shall not move the page
+  editor's caret.
+- **FR-TABLE-010** While a linked table view cell is focused, the system shall
+  follow a reference or URL link inside it on the next press; the press that
+  first focuses the cell shall not follow it.
+- **FR-TABLE-011** When a table row is taller than one cell's content, the
+  system shall let that cell fill the row height so the blank part of the cell
+  still accepts a press.
 
 ## Out of scope
 
@@ -114,3 +125,12 @@ therefore has to be scoped to the table where the drag started.
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused; the live app presses a cell twice and enters
   inline editing.
+- `FR-TABLE-009` — `ViewTableCell.browser.test.ts` presses a linked view cell
+  while the page editor has focus and asserts the cell becomes the active
+  element instead.
+- `FR-TABLE-010` — `ViewTableCell.browser.test.ts` presses a reference link
+  inside a linked view cell twice: the first press only focuses the cell and the
+  second follows the reference.
+- `FR-TABLE-011` — `ViewTableCell.browser.test.ts` renders a row with a short
+  and a tall cell and asserts the short cell matches the row height and receives
+  a hit at its bottom edge.
