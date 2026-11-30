@@ -35,6 +35,11 @@ recreated.
 - Checklist, table, and view content remains in its existing documents and
   sections. They are atom nodes inside the page body with NodeViews; the page
   fragment never mirrors their content.
+- A live page does not mount its page body editor until the collaboration
+  document and awareness are available. A Yjs-bound editor never accepts a full
+  content replacement from `page_blocks`; it waits for the fragment to load and
+  only applies structure insertions, removals, and reorders that preserve
+  existing section content.
 - The first client to open a page seeds `page-body` from the `page_blocks` seed
   using the existing `planrs-collab` claim flag. Concurrent seeders race on that
   flag; the winner inserts the document and the others observe a non-empty
@@ -63,9 +68,12 @@ recreated.
   is the durable follow-up.
 - **Invariant** — a live page has exactly one contenteditable page body bound to
   `page-body` (`FR-SECTION-002`, `FR-EDITOR-016`).
-- **Invariant** — a structural reconciliation never replaces a section whose id
+- **Invariant** — a structure reconciliation never replaces a section whose id
   already exists; it only updates attributes/order and inserts or removes
   missing sections (`FR-SYNC-008`).
+- **Invariant** — a Yjs-bound editor never accepts `setContent` from
+  `page_blocks`, and a live page does not mount the editor before collaboration
+  is ready (`FR-EDITOR-017`, `FR-SECTION-017`).
 - **Invariant** — opaque widget content never enters the page fragment
   (`FR-SECTION-003`).
 

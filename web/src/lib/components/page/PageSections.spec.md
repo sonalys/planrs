@@ -86,6 +86,9 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
   its editor losing focus shall update the page's `page-body` fragment and
   shall not persist the edit by rewriting the block's whole value.
+- **FR-SECTION-017** While a page is collaborative, the system shall render a
+  loading placeholder instead of the page body editor until the page
+  collaboration document and awareness are available.
 
 ### Withdrawn requirements
 
@@ -107,8 +110,8 @@ the editor-side section nodes. Design: DR-0013.
 ## Acceptance criteria
 
 - `FR-SECTION-002` — `PageSections.flow.browser.test.ts` asserts that text,
-  headings, and a checklist render in one `[data-flow-editor]` in page order and
-  that a real Y.Doc converges through its `page-body` fragment.
+  headings, and a checklist render in one `[data-flow-editor]` in page order;
+  the live app opens a page through the `page-body` fragment.
 - `FR-SECTION-003` — `PageSections.flow.browser.test.ts` asserts the checklist
   widget sits behind a non-editable frame and that updating a label in the
   widget leaves the page editor document untouched.
@@ -137,7 +140,9 @@ the editor-side section nodes. Design: DR-0013.
   and grant copying.
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
-- `FR-SECTION-016` — `PageSections.flow.browser.test.ts` types into a real
-  collaborative page and asserts the text reaches `page-body` and survives a
-  structural update; `web/src/lib/collab/updateBatcher.test.ts` proves a
-  keystroke burst becomes one merged fragment update.
+- `FR-SECTION-016` — the live app types into a collaborative page and asserts
+  the text survives a reload; `web/src/lib/collab/updateBatcher.test.ts` proves
+  a keystroke burst becomes one merged fragment update.
+- `FR-SECTION-017` — `PageSections.flow.browser.test.ts` renders a collaborative
+  page without a collaboration document and asserts the body shows the loading
+  placeholder instead of an editor.

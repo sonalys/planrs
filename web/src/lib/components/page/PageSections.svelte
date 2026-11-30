@@ -35,6 +35,7 @@
 
   interface Props {
     singlePageRoot?: boolean
+    awaitCollaboration?: boolean
     pageSections: NonNullable<Snapshot['blocks']>
     flowRevision: number
     viewTableConfigs: Record<string, TableSectionConfig>
@@ -209,6 +210,7 @@
 
   let {
     singlePageRoot = true,
+    awaitCollaboration = false,
     pageSections,
     flowRevision = 0,
     viewTableConfigs,
@@ -321,6 +323,7 @@
   let selectionBridgeActive = $state(false)
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>()
   const usePageRoot = $derived(singlePageRoot && !pageReorderMode)
+  const pageBodyCollaboration = $derived(collaborationFor(PAGE_BODY_ROOT))
   // Anchor captured on pointer-down. A native drag can be re-seated by the
   // browser when the gesture crosses into a nested editor, so the bridge keeps
   // the true anchor and extends the range itself once the pointer enters a
@@ -1130,7 +1133,7 @@
           value=""
           flowSections={inputs}
           {flowRevision}
-          collaboration={collaborationFor(pageRoot ? PAGE_BODY_ROOT : key)}
+          collaboration={pageRoot ? pageBodyCollaboration : collaborationFor(key)}
           readOnly={!pageCanWrite}
           placeholder="Type / for commands, or start writing…"
           ariaLabel={pageRoot ? 'Page text' : 'Text flow'}
@@ -1190,7 +1193,20 @@
   onbeforeinputcapture={protectBridgedSelection}
 >
 {#if usePageRoot && pageFlowInputs.length > 0}
-  {@render flowEditor('page-root', pageFlowInputs, true)}
+  {#if awaitCollaboration && !pageBodyCollaboration}
+    <section
+      class="block flow-run page-block"
+      data-page-root
+      role="group"
+      aria-label="Page text"
+    >
+      <div class="page-block-content">
+        <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+      </div>
+    </section>
+  {:else}
+    {@render flowEditor('page-root', pageFlowInputs, true)}
+  {/if}
 {:else}
   {#each pageSections as section, index (section.id)}
     {@const run = legacyRuns.get(section.id)}

@@ -14484,6 +14484,7 @@
               {sectionDrafts}
               {headingDrafts}
               {collabDoc}
+              awaitCollaboration={true}
               {editorSectionCommands}
               {availableNewSectionCommands}
               {arrangeActiveSection}

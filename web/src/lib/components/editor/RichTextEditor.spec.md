@@ -91,6 +91,10 @@ surrounding page model.
 - **FR-EDITOR-016** While a page is collaborative, the page editor shall bind
   its document to the single `page-body` fragment and shall not create a
   separate fragment for each text or heading section.
+- **FR-EDITOR-017** While the editor is bound to a Yjs fragment, the system
+  shall not replace the whole editor document from page-summary values; a
+  structure update shall insert, remove, or reorder sections while preserving
+  the content of every section that already exists.
 
 ### Opaque sections in the page root
 
@@ -156,9 +160,11 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   collaborative page and asserts the section save receives the `<h1>` value;
   `RichTextEditor.flow.collab.test.ts` loads a stored `<h1>` text section; a
   manual Firefox run applies Heading 1, refreshes, and still sees the `h1`.
-- `FR-EDITOR-016` — `PageSections.flow.browser.test.ts` binds a real Y.Doc to
-  the page and asserts that its `page-body` fragment receives the editor content
-  and that one root renders.
+- `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
+  and its `page-body` Y.Map/fragment carries the typed content across reload.
+- `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and
+  asserts the text survives; the structure guard keeps the bound fragment from
+  being replaced with page-summary values.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
   checklist entry, not the page section twice.

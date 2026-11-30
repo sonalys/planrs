@@ -13,6 +13,7 @@
 
   interface Props {
     singlePageRoot?: boolean
+    awaitCollaboration?: boolean
     sections: PageSectionEntry[]
     newSectionAfterKey: string | null
     commands?: SectionCommand[]
@@ -43,6 +44,7 @@
 
   let {
     singlePageRoot = true,
+    awaitCollaboration = false,
     sections,
     newSectionAfterKey,
     commands = [],
@@ -226,6 +228,7 @@
 <PageSections
   {...pageProps}
   {singlePageRoot}
+  {awaitCollaboration}
   {pageReorderMode}
   pageSections={sections}
   {checklistItems}
