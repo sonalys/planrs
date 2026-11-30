@@ -300,3 +300,46 @@ export function lineSelectionPoint(
   }
   return up ? endOf(neighbor) : startOf(neighbor)
 }
+
+/**
+ * The selection point for a pointer that is beside, above, or below the text:
+ * the caret on the line of the stop nearest to the pointer's height, at the
+ * pointer's horizontal position clamped into that line. A pointer left of the
+ * text gives the start of the line and one right of it the end, so a drag in
+ * the page margin selects whole lines, as it does in any text field.
+ *
+ * This reads layout, so it only works for rendered content.
+ */
+export function selectionPointNear(
+  stops: readonly HTMLElement[],
+  x: number,
+  y: number,
+): SelectionPoint | null {
+  let nearest: HTMLElement | null = null
+  let box: DOMRect | null = null
+  let distance = Number.POSITIVE_INFINITY
+  for (const stop of stops) {
+    const rect = stop.getBoundingClientRect()
+    if (rect.height <= 0) continue
+    const gap =
+      y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+    if (gap < distance) {
+      nearest = stop
+      box = rect
+      distance = gap
+    }
+    // Stops are in page order, so nothing further down can be nearer.
+    if (rect.top > y) break
+  }
+  if (!nearest || !box) return null
+  const range = caretRangeAtPoint(
+    Math.min(Math.max(x, box.left + 1), box.right - 1),
+    Math.min(Math.max(y, box.top + 1), box.bottom - 1),
+  )
+  if (range && nearest.contains(range.startContainer)) {
+    return { node: range.startContainer, offset: range.startOffset }
+  }
+  // Off screen, or the hit test answered with page chrome.
+  const before = y < box.top || (y <= box.bottom && x <= box.left)
+  return before ? startOf(nearest) : endOf(nearest)
+}

@@ -96,6 +96,13 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-019** When a pointer drags a selection across page text and an
   opaque widget, the system shall keep one continuous range without a visible
   collapse to the widget's first entry while the gesture moves.
+- **FR-SECTION-061** While a pointer that is dragging a selection is outside
+  the page content, whether beside it in the page margin, above or below it,
+  or over a bar or panel that covers it, the system shall keep the selection
+  ending on the line at the pointer's height: at the start of that line from
+  the left of the text, at its end from the right. The selection shall not
+  change while the pointer moves at one height there, and shall follow the
+  content when the page scrolls under a pointer held still.
 - **FR-SECTION-020** A view's source control shall be a chain icon in the page
   gutter, outside the view's content, on a checklist view and on a table view.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
@@ -277,6 +284,16 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-019` — `PageSections.selection.browser.test.ts` drags a selection
   from page text into a checklist and asserts the visible range grows without
   collapsing back to the checklist's own text.
+- `FR-SECTION-061` — `PageSections.selection.browser.test.ts` gives the page
+  margins and drags with a real mouse: from a checklist entry out into the
+  left margin and up, asserting the selection takes each line above in turn,
+  never shrinks, and does not change while the pointer wiggles in the margin;
+  and from page text up the right margin, asserting it ends after the entry
+  beside the pointer. Verified in the running app at 1200px: in either margin
+  the selection grows line by line where it used to freeze, and it grows
+  while the page scrolls under a pointer held at the top
+  (`extendSelectionBesideContent` in `PageSections.svelte`,
+  `selectionPointNear` in `selectionStops.ts`).
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the source control is a chain icon with no label text, and
   checks its right edge stays outside the block content; it also finds the

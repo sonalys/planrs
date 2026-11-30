@@ -28,6 +28,7 @@
   import {
     lineSelectionPoint,
     resolveSelectionPoint,
+    selectionPointNear,
     selectionStops,
     stepSelectionPoint,
     type SelectionPoint,
@@ -878,6 +879,88 @@
       return null
     }
     return range.getClientRects()[0] ?? null
+  }
+
+  /**
+   * FR-SECTION-061: keep a drag selection following the pointer while it is
+   * outside the page content.
+   *
+   * The page editor resolves a pointer position only inside its own box and a
+   * checklist label only inside the label, so in the page margin nothing
+   * moved the selection: it froze, then jumped when the pointer came back
+   * over the text. Here the selection goes to the line at the pointer's
+   * height instead, also while the page scrolls under a pointer held still.
+   * "Outside" is decided by what the pointer is over, so the top bar and
+   * panels that cover the content count too.
+   */
+  function extendSelectionBesideContent(event: PointerEvent): void {
+    if (!usePageRoot || isTouchPointer(event)) return
+    if ((event.buttons & 1) === 0) {
+      dragBesideContent = null
+      return
+    }
+    const bridge = selectionBridgeElement
+    const over = event.target
+    if (!bridge || (over instanceof Node && bridge.contains(over))) {
+      // Over the content: the editors and the bridge resolve it themselves.
+      dragBesideContent = null
+      return
+    }
+    dragBesideContent = { x: event.clientX, y: event.clientY }
+    selectBesideContent()
+  }
+
+  /** The pointer of a drag that is outside the content, for scroll updates. */
+  let dragBesideContent: { x: number; y: number } | null = null
+
+  function selectBesideContent(): void {
+    const point = dragBesideContent
+    const start = bridgeStart
+    const bridge = selectionBridgeElement
+    if (!point || !start || !bridge || bridgeBlank) return
+    const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
+    const selection = window.getSelection()
+    if (!pageEditor || !selection) return
+    const target = selectionPointNear(
+      selectionStops(pageEditor),
+      point.x,
+      point.y,
+    )
+    if (!target) return
+    if (
+      selection.anchorNode === start.node &&
+      selection.anchorOffset === start.offset &&
+      selection.focusNode === target.node &&
+      selection.focusOffset === target.offset
+    ) {
+      return
+    }
+    const targetElement =
+      target.node instanceof Element ? target.node : target.node.parentElement
+    const crosses =
+      targetElement?.closest('.rich-text-content') !== start.editor
+    // A range inside one editor is that editor's own; one that leaves it
+    // needs the editable ancestor, as when the pointer crosses over content.
+    if (crosses || selectionBridgeActive) {
+      openPageSelectionBridge(target.node)
+    }
+    try {
+      selection.setBaseAndExtent(
+        start.node,
+        start.offset,
+        target.node,
+        target.offset,
+      )
+    } catch {
+      return
+    }
+    if (selectionBridgeActive) {
+      // The bridge puts its remembered end back on every selection change;
+      // left stale, it would undo each step the selection takes out here.
+      bridgeFocus = target
+      bridgePoint = null
+      document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    }
   }
 
   function releasePageSelectionBridge(event: PointerEvent): void {
@@ -1893,6 +1976,8 @@
   oncopycapture={finishPageSelectionClipboard}
   oncutcapture={finishPageSelectionClipboard}
   onkeydowncapture={extendSelectionWithKeyboard}
+  onpointermovecapture={extendSelectionBesideContent}
+  onscrollcapture={selectBesideContent}
 />
 
 <div

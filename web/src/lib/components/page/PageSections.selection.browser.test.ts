@@ -739,3 +739,102 @@ describe('PageSections keyboard selection from a checklist', () => {
     expect(document.activeElement).toBe(first)
   })
 })
+
+describe('PageSections drag selection beside the content', () => {
+  const selected = (): string =>
+    (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()
+
+  /** Give the page margins, as the app's page has beside its text column. */
+  async function withMargins() {
+    const container = setup()
+    container.style.padding = '40px 70px'
+    const { labels } = await flowAndLabels(container)
+    const paragraph = (text: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === text,
+      )
+      if (!found) throw new Error(`paragraph "${text}" missing`)
+      return found
+    }
+    /** A point in the container's own box, at the height of `element`. */
+    const beside = (element: HTMLElement, x: number) => {
+      const box = container.getBoundingClientRect()
+      const rect = element.getBoundingClientRect()
+      return {
+        target: container,
+        coords: { x, y: rect.top - box.top + rect.height / 2 },
+      }
+    }
+    return { container, labels, paragraph, beside }
+  }
+
+  // FR-SECTION-061
+  it('follows the pointer up the left margin from a checklist entry', async () => {
+    const { labels, paragraph, beside } = await withMargins()
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    const top = paragraph('alpha beta gamma delta')
+    const lengths: number[] = []
+
+    await userEvent.pointer([
+      {
+        target: second,
+        coords: { x: 60, y: second.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      // Leave the content sideways first, at the same height.
+      beside(second, 12),
+    ])
+    lengths.push(selected().length)
+    await userEvent.pointer([beside(first, 12)])
+    lengths.push(selected().length)
+    // Beside the first entry the selection ends at the start of its line.
+    expect(selected()).toContain('first checklist label')
+    expect(selected()).not.toContain('alpha')
+
+    await userEvent.pointer([beside(top, 12)])
+    lengths.push(selected().length)
+    expect(selected()).toContain('alpha beta gamma delta')
+    expect(selected()).toContain('first checklist label')
+
+    // Wiggling in the margin at one height changes nothing: no blinking.
+    for (const x of [8, 20, 5, 30]) {
+      await userEvent.pointer([beside(top, x)])
+      lengths.push(selected().length)
+    }
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+
+    expect(lengths.slice(3)).toEqual(lengths.slice(3).map(() => lengths[2]))
+    // It only ever grew on the way up.
+    expect(lengths).toEqual([...lengths].sort((left, right) => left - right))
+    expect(lengths[0]).toBeGreaterThan(0)
+  })
+
+  // FR-SECTION-061
+  it('follows the pointer up the right margin from page text', async () => {
+    const { container, labels, paragraph, beside } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const tail = paragraph('tail text after checklist')
+    const top = paragraph('alpha beta gamma delta')
+    const right = container.getBoundingClientRect().width - 12
+
+    await userEvent.pointer([
+      {
+        target: tail,
+        coords: { x: 60, y: tail.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      beside(tail, right),
+      beside(first, right),
+    ])
+    // Right of the entry the selection ends after its text, so the entry
+    // above is not in it yet but everything below is.
+    await waitFor(() => expect(selected()).toContain('second checklist label'))
+    expect(selected()).not.toContain('first checklist label')
+
+    await userEvent.pointer([beside(top, right), { keys: '[/MouseLeft]' }])
+    await waitFor(() => expect(selected()).toContain('first checklist label'))
+    expect(selected()).not.toContain('alpha')
+  })
+})
