@@ -149,6 +149,9 @@ therefore has to be scoped to the table where the drag started.
   focus to that column's header control.
 - **FR-TABLE-031** The row and column reorder grips shall not be Tab stops;
   keyboard reordering stays available from a focused cell (FR-TABLE-024).
+- **FR-TABLE-032** While a linked cell is being edited, its `Change linked
+  property` control shall be a Tab stop after the cell's own fields; it shall
+  not be shown or focusable while the cell is not being edited.
 - **FR-TABLE-026** When a table's columns do not fit the block's width, the
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
@@ -257,6 +260,8 @@ therefore has to be scoped to the table where the drag started.
 - `FR-TABLE-031` — verified in the running app: tabbing through a local table
   visits the column header, `Add column`, each cell, the row's remove button,
   and `Add row`, and never a grip.
+- `FR-TABLE-032` — verified in the running app: Tab from a cell's text field
+  focuses `Change linked property`, and Tab again focuses the next cell.
 - `FR-TABLE-026` — `TableBlock.browser.test.ts` renders eight columns in a
   narrow block and asserts the column widths and the sideways scroll; the live
   app shows seven columns with a 44px tools column and a reachable
