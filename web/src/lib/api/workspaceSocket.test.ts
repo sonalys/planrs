@@ -556,10 +556,10 @@ describe('documents made offline', () => {
       { id: list, sourceId: null, propertiesJson: JSON.stringify({ parent: page }) },
       { id: entry, sourceId: source, updateBase64: null },
     ])
-    expect(
-      (variables?.operations as Array<{ updateBase64: string | null }>)[0]
-        ?.updateBase64,
-    ).toBeTruthy()
+    const sent = (variables?.operations ?? []) as Array<{
+      updateBase64: string | null
+    }>
+    expect(sent[0]?.updateBase64).toBeTruthy()
     expect(readDocumentMutations()).toEqual([])
   })
 

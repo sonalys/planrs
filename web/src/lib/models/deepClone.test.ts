@@ -93,7 +93,10 @@ describe('planDeepClone', () => {
       [sharedRow, summary(sharedRow, { folder: 'projects' })],
     ])
     let next = 0
-    const fresh = (): DocumentId => id(`0b${String((next += 1)).padStart(3, '0')}`)
+    const fresh = (): DocumentId => {
+      next += 1
+      return id(`0b${String(next).padStart(3, '0')}`)
+    }
 
     const plan = await planDeepClone({
       rootId: page,
