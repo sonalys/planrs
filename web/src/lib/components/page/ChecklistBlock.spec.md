@@ -182,14 +182,23 @@ remain references.
 - **FR-CHECK-039** When a writer adds a checklist entry, the system shall
   record it in the page history so undo removes that entry and redo puts it
   back.
-- **FR-CHECK-040** When a user copies checklist entries, in whole or in part,
-  the clipboard shall carry them in the app's own checklist format with each
-  copied label's text, indentation, and checked state; pasting them shall
-  create new entries holding exactly the copied text, independent of the
-  entries they were copied from.
+- **FR-CHECK-040** When a user copies or cuts checklist entries, in whole or in
+  part, the clipboard shall carry them in the app's own checklist format with
+  each label's text, indentation, and checked state; pasting them shall create
+  new entries, independent of the entries they came from: an entry taken whole
+  is a full copy of that entry's data, and a partly selected entry holds
+  exactly the selected text.
 - **FR-CHECK-041** A checklist created by pasting into the page text shall be
   presented and edited as a checklist of that page, not as a view of another
   page.
+- **FR-CHECK-042** A writer shall be able to reorder the entries of a pasted
+  checklist by dragging a row's grip and with the keyboard, with focus staying
+  on the moved entry, and to undo and redo that reorder.
+- **FR-CHECK-043** Pasting checklist entries shall copy all whole entries with
+  one request to the server, whatever their number.
+- **FR-CHECK-044** When this session changes the list of a checklist that is
+  stored in its own document, the system shall show that list at once and
+  shall not replace it with an older list read back from the server.
 
 ## Out of scope
 
@@ -333,3 +342,15 @@ remain references.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
   `Checklist` label, no view bar, and no unlink control, before and after a
   reload (`ownsChecklistView` in `App.svelte`).
+- `FR-CHECK-042` — verified in the running app on a pasted four-entry
+  checklist: Alt+ArrowUp twice moves the entry two places and typing continues
+  in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
+  moves it back, and the order survives a reload (`reorderBlockChecklist` in
+  `App.svelte`).
+- `FR-CHECK-043` — `workspaceSocket.test.ts` asserts one request carrying one
+  aliased clone per source; the live app pastes four whole entries with one
+  `CreateDocument` (the list) and one `CloneDocuments` mutation.
+- `FR-CHECK-044` — verified in the running app: six of six pastes followed by
+  a keyboard reorder kept every row rendered; before, a read that ran ahead of
+  the save emptied the block (`blockChecklistRevisions` and
+  `applyBlockChecklistAnnotations` in `App.svelte`).

@@ -195,7 +195,11 @@
       sectionId: string,
       item: ChecklistProps['items'][number] | null,
     ) => void
-    handleChecklistReorderKeydown: (event: KeyboardEvent, key: string) => void
+    handleChecklistReorderKeydown: (
+      event: KeyboardEvent,
+      key: string,
+      sectionId?: string,
+    ) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
     openEditChecklistEntryEditor: (item: ChecklistItemState) => void
     pageSectionLabel: (section: PageSectionEntry | PageSectionKey) => string
@@ -1239,7 +1243,8 @@
           drop={checklistDrop}
           dropActive={section.type !== 'view' &&
             checklistDragSection === section.id}
-          reorderable={section.type !== 'view'}
+          reorderable={section.type !== 'view' ||
+            ownsChecklistView?.(section) === true}
           canWriteSource={() =>
             pageCanWrite && checklistSourceCanWrite()}
           itemCanWrite={checklistItemCanWrite}
@@ -1294,7 +1299,7 @@
           onSlotDrop={(event, slotIndex) =>
             dropChecklistSlot(event, section.id, slotIndex)}
           onReorderKeydown={(event, key) =>
-            handleChecklistReorderKeydown(event, key)}
+            handleChecklistReorderKeydown(event, key, section.id)}
           editorPanel={checklistEntryEditorPanel}
         />
       </div>
