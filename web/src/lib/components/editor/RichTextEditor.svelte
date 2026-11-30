@@ -43,7 +43,10 @@
     prosemirrorJSONToYXmlFragment,
     setMeta,
     ySyncPluginKey,
+    yUndoPluginKey,
   } from '@tiptap/y-tiptap'
+  import { redoDepth, undoDepth } from '@tiptap/pm/history'
+  import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
   import { onMount } from 'svelte'
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
@@ -1574,6 +1577,48 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   function currentColor(): string {
     revision
     return editor?.getAttributes('textStyle').color ?? ''
+  }
+
+  // FR-SECTION-051: this editor's history is one of several on the page. The
+  // shared timeline is told whenever it gains or loses a step, so undo walks
+  // every editor and the page history in the order the changes were made.
+  const historyOwner = {}
+  let historyUndoDepth = 0
+  let historyRedoDepth = 0
+
+  function historyDepths(current: Editor): [number, number] {
+    const manager = yUndoPluginKey.getState(current.state)?.undoManager
+    if (manager) return [manager.undoStack.length, manager.redoStack.length]
+    return [undoDepth(current.state), redoDepth(current.state)]
+  }
+
+  function stepOwnHistory(direction: 'undo' | 'redo'): void {
+    if (!editor) return
+    if (direction === 'undo') editor.commands.undo()
+    else editor.commands.redo()
+    trackHistory(editor)
+  }
+
+  function trackHistory(current: Editor): void {
+    const [undoNow, redoNow] = historyDepths(current)
+    if (!pageUndoTimeline.replaying) {
+      if (
+        undoNow === historyUndoDepth + 1 &&
+        redoNow === historyRedoDepth - 1
+      ) {
+        pageUndoTimeline.moved(historyOwner, 'redo')
+      } else if (undoNow > historyUndoDepth) {
+        for (let step = historyUndoDepth; step < undoNow; step += 1) {
+          pageUndoTimeline.record(historyOwner, stepOwnHistory)
+        }
+      } else {
+        for (let step = undoNow; step < historyUndoDepth; step += 1) {
+          pageUndoTimeline.moved(historyOwner, 'undo')
+        }
+      }
+    }
+    historyUndoDepth = undoNow
+    historyRedoDepth = redoNow
   }
 
   function canUndo(): boolean {
@@ -3850,6 +3895,21 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               coveredSectionsUndo = null
             }
           }
+          const redoShortcut =
+            (event.metaKey || event.ctrlKey) &&
+            !event.altKey &&
+            ((event.shiftKey && event.key.toLowerCase() === 'z') ||
+              (!event.shiftKey && event.key.toLowerCase() === 'y'))
+          if ((undoShortcut || redoShortcut) && view.editable) {
+            const direction = undoShortcut ? 'undo' : 'redo'
+            if (pageUndoTimeline.can(direction)) {
+              // FR-SECTION-051: the newest change may belong to another editor
+              // or to the page history, not to the field that has focus.
+              event.preventDefault()
+              void pageUndoTimeline.step(direction)
+              return true
+            }
+          }
           if (undoShortcut && view.editable && !canUndo()) {
             // An exhausted ProseMirror history must not fall back to native
             // undo of the temporarily editable selection-bridge DOM.
@@ -4309,7 +4369,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
           closeSlashPicker()
         })
       },
-      onTransaction: () => {
+      onTransaction: ({ editor: current }) => {
+        trackHistory(current)
         // A blur can dispatch a transaction while Svelte is rendering. Defer
         // the revision bump so toolbar reactivity never mutates state inside a
         // derived or template update.
@@ -4603,6 +4664,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         onFlowBlur?.(serializeFlowSections(editor.state.doc))
       }
       onselectionhandle?.(null)
+      pageUndoTimeline.forget(historyOwner)
       editor?.destroy()
       editor = null
     }

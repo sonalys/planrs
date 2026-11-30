@@ -18,6 +18,8 @@ export interface ChecklistClipboardEntry {
   text: string
   /** Nesting depth of the copied row in its checklist. */
   indent?: number
+  /** Whether the copied row was checked. */
+  done?: boolean
   /** Existing item document copied or cut from a checklist block. */
   reference?: {
     $ref: string
@@ -113,6 +115,7 @@ export function parseChecklistClipboard(
         html,
         text,
         ...(indent !== undefined ? { indent } : {}),
+        ...(typeof entry.done === 'boolean' ? { done: entry.done } : {}),
         ...(parsedReference ? { reference: parsedReference } : {}),
       })
     }
@@ -120,4 +123,36 @@ export function parseChecklistClipboard(
   } catch {
     return null
   }
+}
+
+/**
+ * Put the entries in `moved` where `order` has them, inside `current`.
+ *
+ * Undo and redo of a reorder replay only that move. Entries someone else
+ * added, removed, or moved in the meantime keep their place, which restoring
+ * the whole earlier list would not do.
+ */
+export function replayChecklistMove<
+  T extends { $ref: string; indent?: number },
+>(
+  current: readonly T[],
+  order: readonly T[],
+  moved: ReadonlySet<string>,
+): T[] {
+  const block = order.filter((entry) => moved.has(entry.$ref))
+  const present = new Set(current.map((entry) => entry.$ref))
+  const kept = block.filter((entry) => present.has(entry.$ref))
+  if (kept.length === 0) return [...current]
+  const rest = current.filter((entry) => !moved.has(entry.$ref))
+  const first = order.findIndex((entry) => moved.has(entry.$ref))
+  // The nearest entry before the block that is still in the list anchors it.
+  let at = 0
+  for (let index = first - 1; index >= 0; index -= 1) {
+    const anchor = rest.findIndex((entry) => entry.$ref === order[index]?.$ref)
+    if (anchor >= 0) {
+      at = anchor + 1
+      break
+    }
+  }
+  return [...rest.slice(0, at), ...kept, ...rest.slice(at)]
 }

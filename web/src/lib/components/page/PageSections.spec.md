@@ -71,8 +71,9 @@ the editor-side section nodes. Design: DR-0013.
   or removes a block, the system shall undo and redo that operation from the
   page history with the editor's usual keyboard shortcuts.
 - **FR-SECTION-012** When a writer pastes copied or cut checklist entries into
-  a page, the system shall create a new checklist block that references the
-  same item documents as the copied or cut entries.
+  a page, the system shall create a new checklist block after the block that
+  holds the caret; entries that were cut whole keep their item documents, and
+  copied entries are recreated as described in FR-CHECK-040.
 - **FR-SECTION-013** A heading shall be a native rich-text heading inside a
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.
@@ -127,6 +128,19 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-050** While the caret is after a block, the system shall show it
   as a blinking bar as tall as the block and beside the block's content, never
   on top of it; with reduced motion requested the bar shall not blink.
+
+### Undo and redo
+
+- **FR-SECTION-051** When a writer presses the undo shortcut anywhere on a
+  page, the system shall take back that writer's most recent change on the
+  page, whichever text field or block it was made in, and shall do so again
+  for each further press, for at least 30 changes.
+- **FR-SECTION-052** When a writer presses the redo shortcut, the system shall
+  reapply the changes taken back, most recently undone first; a new change
+  shall discard the changes that could still be redone.
+- **FR-SECTION-053** Undo and redo shall affect only the changes made by the
+  writer who presses the shortcut in this session: text, entries, and order
+  that other writers changed in the meantime shall stay as they are.
 
 ### Cutting across blocks
 
@@ -257,6 +271,16 @@ the editor-side section nodes. Design: DR-0013.
   a table and of a checklist measures the block's full height, sits 3px past
   the block's right edge, and runs the `block-end-caret-blink` animation
   (`app.css`).
+- `FR-SECTION-051`, `FR-SECTION-052` — `undoTimeline.test.ts` covers the order
+  across owners, thirty steps, redo, and redo dropped by a new change; the
+  live app, with the caret in one paragraph, undoes in order a label edit, a
+  paragraph edit, a row reorder, a checkbox toggle, and three added entries,
+  and redoes them (`pageUndoTimeline`, fed by `trackHistory` in
+  `RichTextEditor.svelte` and `pushPageHistory` in `App.svelte`).
+- `FR-SECTION-053` — `checklistClipboard.test.ts` replays a move on a list
+  another writer changed; the live app runs two sessions on one page: each
+  session's undo takes back only its own text, and undoing a reorder keeps an
+  entry the other session added meanwhile.
 - `FR-SECTION-030`, `FR-SECTION-032` — `virtualSections.test.ts` applies
   `deleteTextAcrossSections` over text, a table, a heading, and a view and
   asserts the trimmed end blocks, the reported covered heading, and the
