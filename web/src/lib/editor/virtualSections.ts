@@ -3,7 +3,13 @@ import { mergeAttributes, Node } from '@tiptap/core'
 import { isChangeOrigin } from '@tiptap/extension-collaboration'
 import { generateJSON } from '@tiptap/html'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import {
+  Plugin,
+  PluginKey,
+  Selection,
+  TextSelection,
+  type Transaction,
+} from '@tiptap/pm/state'
 import { mount, unmount } from 'svelte'
 import PageSectionHost from '@/lib/components/page/PageSectionHost.svelte'
 import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
@@ -620,4 +626,57 @@ export function sectionRange(
     }
   })
   return found
+}
+
+export interface CrossSectionReplace {
+  /** Text and heading sections wholly inside the range, in page order. */
+  covered: string[]
+}
+
+/**
+ * Replace a range that starts in one text or heading section and ends in a
+ * later one, without changing the section list.
+ *
+ * Every section is also a `page_blocks` entry, so the section guard rejects a
+ * plain replace over such a range: it would merge the last section into the
+ * first. This instead trims the selected tail of the first section and the
+ * selected head of the last one, so both keep their identity, and reports the
+ * sections in between for the app to remove through its own section path.
+ *
+ * Returns null, leaving the transaction untouched, when the range stays in one
+ * section, an endpoint is outside text, or the range covers an opaque widget.
+ */
+export function replaceAcrossSections(
+  transaction: Transaction,
+  from: number,
+  to: number,
+  text = '',
+): CrossSectionReplace | null {
+  const doc = transaction.doc
+  if (from < 0 || to > doc.content.size || from >= to) return null
+  const $from = doc.resolve(from)
+  const $to = doc.resolve(to)
+  if (!$from.parent.inlineContent || !$to.parent.inlineContent) return null
+  const first = $from.index(0)
+  const last = $to.index(0)
+  if (first >= last) return null
+  const covered: string[] = []
+  for (let index = first; index <= last; index += 1) {
+    const section = doc.child(index)
+    if (section.type.name !== 'flowSection') return null
+    if (index > first && index < last) {
+      covered.push(String(section.attrs.id ?? ''))
+    }
+  }
+  const tailEnd = Selection.findFrom(doc.resolve($from.end(1)), -1, true)
+  const headStart = Selection.findFrom(doc.resolve($to.start(1)), 1, true)
+  if (!tailEnd || !headStart) return null
+  // Trim the later section first so the earlier positions stay valid.
+  if (to > headStart.from) transaction.delete(headStart.from, to)
+  if (from < tailEnd.to) transaction.delete(from, tailEnd.to)
+  if (text !== '') transaction.insertText(text, from)
+  transaction.setSelection(
+    TextSelection.create(transaction.doc, from + text.length),
+  )
+  return { covered }
 }

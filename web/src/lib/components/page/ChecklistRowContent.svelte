@@ -18,7 +18,7 @@
     onSaveLabel: (item: ChecklistItemState, html: string) => void
     onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
-    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined | void
+    onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
     onReferencesChange: (
       item: ChecklistItemState,
       references: Parameters<

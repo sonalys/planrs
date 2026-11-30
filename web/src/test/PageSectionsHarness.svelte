@@ -23,6 +23,9 @@
     pageReorderMode?: boolean
     onDiscardViewDraft?: (sectionId: string) => void
     onRemoveEmptyTextSection?: (sectionId: string) => void
+    onRemoveCoveredSections?: ComponentProps<
+      typeof PageSections
+    >['removeCoveredSections']
     onActivateTable?: (sectionId: string) => void
     onRemoveBlockEnd?: (sectionId: string) => void
     checklistItems?: ChecklistItemState[]
@@ -54,6 +57,7 @@
     pageReorderMode = false,
     onDiscardViewDraft,
     onRemoveEmptyTextSection,
+    onRemoveCoveredSections,
     onActivateTable,
     onRemoveBlockEnd,
     checklistItems = [],
@@ -175,6 +179,7 @@
     setChecklistDraftLabel: () => {},
     commitNewSection: async () => {},
     removeEmptyTextSection: (id) => onRemoveEmptyTextSection?.(id),
+    removeCoveredSections: (covered) => onRemoveCoveredSections?.(covered),
     dragOverChecklistSlot: () => {},
     dragOverTableColumn: () => {},
     dragOverTableRow: () => {},
