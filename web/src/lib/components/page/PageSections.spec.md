@@ -105,6 +105,10 @@ action that changes text and blocks is recorded.
   the left of the text, at its end from the right. The selection shall not
   change while the pointer moves at one height there, and shall follow the
   content when the page scrolls under a pointer held still.
+- **FR-SECTION-069** While a pointer that is dragging a selection is over a
+  bar or panel that covers page text, the system shall end the selection on
+  the covered line at the pointer's horizontal position, as it does over
+  uncovered text, and that end shall not move while the pointer is still.
 - **FR-SECTION-020** A view's source control shall be a chain icon in the page
   gutter, outside the view's content, on a checklist view and on a table view.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
@@ -334,6 +338,17 @@ action that changes text and blocks is recorded.
   while the page scrolls under a pointer held at the top
   (`extendSelectionBesideContent` in `PageSections.svelte`,
   `selectionPointNear` in `selectionStops.ts`).
+- `FR-SECTION-069` — `PageSections.selection.browser.test.ts` puts a fixed
+  bar over the first paragraph, drags with a real mouse from a checklist
+  entry below onto the bar above a word in the middle of the covered line,
+  and asserts the selection starts at that word, holds neither end of the
+  paragraph beyond it, and returns to the same end when the pointer moves
+  along the bar and back. Verified in Firefox 161 against the running app at
+  1200×700 with real pointer input and the selection sampled every frame:
+  dragging up from page text and from a checklist entry onto the top bar and
+  on to the top edge, the selection only grows, where its end used to
+  alternate between the pointer's place and the end of the covered block
+  (`caretByLayout` in `selectionStops.ts`).
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the source control is a chain icon with no label text, and
   checks its right edge stays outside the block content; it also finds the

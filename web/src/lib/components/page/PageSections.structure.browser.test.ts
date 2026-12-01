@@ -581,13 +581,10 @@ describe('PageSections clipboard commands', () => {
     expect(after[12]).toMatch(/^text: p\(This/)
     expect(after[12]).not.toBe(before[12])
     // What was cut still has its three entries.
-    const blocks = parsePageClipboard(
+    const cut = parsePageClipboard(
       clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
-    )
-    expect(blocks?.at(-1)).toMatchObject({ type: 'checklist' })
-    expect(
-      blocks?.at(-1)?.type === 'checklist' ? blocks.at(-1)?.entries : [],
-    ).toHaveLength(3)
+    )?.at(-1)
+    expect(cut?.type === 'checklist' ? cut.entries : null).toHaveLength(3)
 
     // One undo brings the block and the text back.
     await userEvent.keyboard('{Control>}z{/Control}')

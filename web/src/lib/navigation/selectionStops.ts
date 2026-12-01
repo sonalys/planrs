@@ -306,11 +306,64 @@ export function lineSelectionPoint(
 }
 
 /**
- * The selection point for a pointer that is beside, above, or below the text:
- * the caret on the line of the stop nearest to the pointer's height, at the
- * pointer's horizontal position clamped into that line. A pointer left of the
- * text gives the start of the line and one right of it the end, so a drag in
- * the page margin selects whole lines, as it does in any text field.
+ * The caret in `stop` on the line at height `y`, nearest to `x`, found from
+ * the layout of its text. Unlike a hit test it also answers for text that
+ * something covers (a bar over the page) or that is scrolled out of view.
+ */
+function caretByLayout(
+  stop: HTMLElement,
+  x: number,
+  y: number,
+): SelectionPoint | null {
+  const nodes = textNodes(stop)
+  const total = nodes.reduce((sum, node) => sum + node.length, 0)
+  if (total === 0) return null
+  const rectAt = (offset: number): DOMRect =>
+    caretRect(pointAt(stop, nodes, offset))
+  // Text runs in reading order: a caret comes before the pointer when its
+  // line is above it, or it is on the pointer's line and left of it.
+  const before = (offset: number): boolean => {
+    const rect = rectAt(offset)
+    if (rect.bottom <= y) return true
+    if (rect.top > y) return false
+    return rect.left <= x
+  }
+  let low = 0
+  let high = total
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (before(middle)) low = middle
+    else high = middle - 1
+  }
+  // `low` is the last caret before the pointer; the one after it is nearer
+  // when the pointer is past the middle of the character between them.
+  if (low < total) {
+    const here = rectAt(low)
+    const next = rectAt(low + 1)
+    const sameLine = next.top < here.bottom && next.bottom > here.top
+    const onLine = here.top <= y && here.bottom > y
+    if (sameLine && onLine && Math.abs(next.left - x) < Math.abs(here.left - x)) {
+      low += 1
+    }
+  }
+  const point = pointAt(stop, nodes, low)
+  // A reference or mention is one unit: rest beside it, not inside.
+  const side = pastAtom(stop, point, 'backward')
+  if (side === point) return point
+  const atom = side.node.childNodes[side.offset]
+  const box = atom instanceof Element ? atom.getBoundingClientRect() : null
+  return box && x > box.left + box.width / 2
+    ? pastAtom(stop, point, 'forward')
+    : side
+}
+
+/**
+ * The selection point for a pointer that is beside, above, or below the text,
+ * or over something that covers it: the caret on the line of the stop nearest
+ * to the pointer's height, at the pointer's horizontal position clamped into
+ * that line. A pointer left of the text gives the start of the line and one
+ * right of it the end, so a drag in the page margin selects whole lines, as
+ * it does in any text field.
  *
  * This reads layout, so it only works for rendered content.
  */
@@ -336,14 +389,16 @@ export function selectionPointNear(
     if (rect.top > y) break
   }
   if (!nearest || !box) return null
-  const range = caretRangeAtPoint(
-    Math.min(Math.max(x, box.left + 1), box.right - 1),
-    Math.min(Math.max(y, box.top + 1), box.bottom - 1),
-  )
+  const column = Math.min(Math.max(x, box.left + 1), box.right - 1)
+  const height = Math.min(Math.max(y, box.top + 1), box.bottom - 1)
+  const range = caretRangeAtPoint(column, height)
   if (range && nearest.contains(range.startContainer)) {
     return { node: range.startContainer, offset: range.startOffset }
   }
-  // Off screen, or the hit test answered with page chrome.
+  // Off screen, or the hit test answered with what covers the text: the
+  // same caret, from where the text is laid out.
+  const laidOut = caretByLayout(nearest, column, height)
+  if (laidOut) return laidOut
   const before = y < box.top || (y <= box.bottom && x <= box.left)
   return before ? startOf(nearest) : endOf(nearest)
 }
