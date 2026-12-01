@@ -46,17 +46,44 @@ export function ssoErrorMessage(code: string, providerName: string): string {
   }
 }
 
-/** A query string without its `sso_error` parameter, keeping the others. */
-export function searchWithoutSsoError(search: string): string {
+function searchWithout(search: string, name: string): string {
   const params = new URLSearchParams(search)
-  params.delete('sso_error')
+  params.delete(name)
   const rest = params.toString()
   return rest === '' ? '' : `?${rest}`
+}
+
+/** A query string without its `sso_error` parameter, keeping the others. */
+export function searchWithoutSsoError(search: string): string {
+  return searchWithout(search, 'sso_error')
 }
 
 /** Drops `sso_error` from the address without changing the route (FR-OIDC-042). */
 export function dropSsoErrorFromAddress(): void {
   const search = searchWithoutSsoError(location.search)
+  history.replaceState(null, '', `${location.pathname}${search}${location.hash}`)
+}
+
+/**
+ * The parameter a sign-out reloads with (FR-SESSION-008). Browsers do not
+ * promise when they apply `Clear-Site-Data`, which may remove the signed-out
+ * mark the app just stored; the address carries the sign-out past it.
+ */
+const SIGNED_OUT_PARAM = 'signed_out'
+
+/** The sign-in screen at the app's start route, right after a sign-out. */
+export function signedOutUrl(pathname: string): string {
+  return `${pathname}?${SIGNED_OUT_PARAM}=1`
+}
+
+/** Whether a sign-out loaded this page (FR-SESSION-008). */
+export function cameFromSignOut(search: string): boolean {
+  return new URLSearchParams(search).has(SIGNED_OUT_PARAM)
+}
+
+/** Drops `signed_out` from the address without changing the route. */
+export function dropSignedOutFromAddress(): void {
+  const search = searchWithout(location.search, SIGNED_OUT_PARAM)
   history.replaceState(null, '', `${location.pathname}${search}${location.hash}`)
 }
 
@@ -76,7 +103,8 @@ interface AutoRedirectContext {
  * (FR-OIDC-041). `?login=password` keeps the password form, except when
  * password sign-in is disabled and there is no form to keep (FR-OIDC-063).
  * After a sign-out it waits for a click until the next sign-in
- * (FR-SESSION-006).
+ * (FR-SESSION-006), including on the page the sign-out loaded
+ * (FR-SESSION-008).
  */
 export function shouldAutoRedirect({
   methods,
@@ -88,6 +116,7 @@ export function shouldAutoRedirect({
   now,
 }: AutoRedirectContext): boolean {
   if (!methods.oidc?.auto_redirect || !online || signedOut) return false
+  if (cameFromSignOut(search)) return false
   if (ssoErrorShown || readSsoError(search) !== null) return false
   const params = new URLSearchParams(search)
   if (methods.password && params.get('login') === 'password') return false

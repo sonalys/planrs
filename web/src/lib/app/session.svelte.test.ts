@@ -17,6 +17,7 @@ import { connectionState, workspace } from './connection.svelte'
 import { dialogsState } from './dialogs.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import {
+  adoptSignOutFromAddress,
   confirmSignedInAccount,
   deviceDataOnHold,
   discardOtherAccountChanges,
@@ -202,7 +203,7 @@ describe('another account', () => {
     expect(isSignedOutMarked()).toBe(true)
     expect(sessionState.otherAccount).toBeNull()
     expect(readDeviceOwner()?.user_id).toBe('u-ada')
-    expect(replace).toHaveBeenCalledWith('/app/')
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
 })
 
@@ -325,7 +326,7 @@ describe('signing out', () => {
     expect(markedDuringRequest).toBe(false)
     expect(clearDeviceData).toHaveBeenCalledOnce()
     expect(isSignedOutMarked()).toBe(true)
-    expect(replace).toHaveBeenCalledWith('/app/')
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
 })
 
@@ -362,7 +363,7 @@ describe('the sign-out action', () => {
     await requestSignOut()
     expect(dialogsState.confirmDialog).toBeNull()
     expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
-    expect(replace).toHaveBeenCalledWith('/app/')
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
 
   // FR-SESSION-003
@@ -379,7 +380,7 @@ describe('the sign-out action', () => {
 
     await dialog?.action()
     expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
-    expect(replace).toHaveBeenCalledWith('/app/')
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
 
   // FR-SESSION-003
@@ -410,6 +411,45 @@ describe('signing out in another tab', () => {
     window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
   }
 
+  // FR-SESSION-008
+  it('keeps the sign-out from the address even when storage loses the mark', async () => {
+    const replaceState = vi.spyOn(history, 'replaceState').mockImplementation(() => {})
+    try {
+      vi.stubGlobal('location', {
+        hash: '#/',
+        search: '?signed_out=1&theme=dark',
+        pathname: '/app/',
+        replace,
+        reload,
+      })
+      adoptSignOutFromAddress()
+      expect(localStorage.getItem(SIGNED_OUT_KEY)).not.toBeNull()
+      // The parameter leaves the address; the route and other parameters stay.
+      expect(replaceState).toHaveBeenCalledWith(null, '', '/app/?theme=dark#/')
+
+      // `Clear-Site-Data` applied late removes the stored mark.
+      localStorage.clear()
+      expect(isSignedOutMarked()).toBe(true)
+
+      // The next sign-in ends it.
+      await confirmSignedInAccount(ada)
+      expect(isSignedOutMarked()).toBe(false)
+    } finally {
+      replaceState.mockRestore()
+    }
+  })
+
+  it('leaves an ordinary address alone', () => {
+    const replaceState = vi.spyOn(history, 'replaceState').mockImplementation(() => {})
+    try {
+      adoptSignOutFromAddress()
+      expect(replaceState).not.toHaveBeenCalled()
+      expect(isSignedOutMarked()).toBe(false)
+    } finally {
+      replaceState.mockRestore()
+    }
+  })
+
   // FR-SESSION-007
   it('reloads a signed-in tab to the sign-in screen', () => {
     const stop = watchSignOutInOtherTabs()
@@ -421,7 +461,7 @@ describe('signing out in another tab', () => {
     signOutElsewhere(SIGNED_OUT_KEY, null)
     expect(replace).not.toHaveBeenCalled()
     signOutElsewhere()
-    expect(replace).toHaveBeenCalledWith('/app/')
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
 
     stop()
     signOutElsewhere()

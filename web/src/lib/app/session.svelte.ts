@@ -10,6 +10,11 @@ import type { WhoAmI } from '@/lib/models/types'
 import { authState, type LocalAuth, showSignInScreen } from './auth.svelte'
 import { connectionState, countUnsentChanges } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
+import {
+  cameFromSignOut,
+  dropSignedOutFromAddress,
+  signedOutUrl,
+} from './sso'
 
 /*
  * What the app does with the device data when a session ends: signing out,
@@ -51,13 +56,38 @@ let pendingAccount: DeviceOwner | null = null
 /** The work started by the last ended session, so repeated reports share it. */
 let sessionEndWork: Promise<void> | null = null
 
+/**
+ * A sign-out loaded this page (FR-SESSION-008). Kept in memory as well, so
+ * the sign-in screen waits for a click even where local storage was cleared
+ * or refuses writes.
+ */
+let signedOutThisLoad = false
+
 /** Whether someone signed out on this device since the last sign-in (FR-SESSION-006). */
 export function isSignedOutMarked(): boolean {
+  if (signedOutThisLoad) return true
   try {
     return localStorage.getItem(SIGNED_OUT_KEY) !== null
   } catch {
     return false
   }
+}
+
+/**
+ * Boot: a page loaded by a sign-out records the mark again, in case the
+ * browser applied `Clear-Site-Data` after the app stored it, and drops the
+ * parameter from the address without changing the route (FR-SESSION-008).
+ */
+export function adoptSignOutFromAddress(): void {
+  if (!cameFromSignOut(location.search)) return
+  signedOutThisLoad = true
+  markSignedOut()
+  dropSignedOutFromAddress()
+}
+
+/** The sign-in screen at the app's start route, without automatic single sign-on. */
+function reloadToSignIn(): void {
+  location.replace(signedOutUrl(location.pathname))
 }
 
 function markSignedOut(): void {
@@ -69,6 +99,7 @@ function markSignedOut(): void {
 }
 
 function clearSignedOutMark(): void {
+  signedOutThisLoad = false
   try {
     localStorage.removeItem(SIGNED_OUT_KEY)
   } catch {
@@ -174,7 +205,7 @@ export async function signOutKeepingDeviceData(): Promise<boolean> {
   markSignedOut()
   sessionState.otherAccount = null
   pendingAccount = null
-  location.replace(location.pathname)
+  reloadToSignIn()
   return true
 }
 
@@ -286,7 +317,7 @@ export async function signOut(): Promise<boolean> {
   } catch {
     // The reload still drops every in-memory copy.
   }
-  location.replace(location.pathname)
+  reloadToSignIn()
   return true
 }
 
@@ -323,7 +354,7 @@ export function watchSignOutInOtherTabs(): () => void {
   const listener = (event: StorageEvent) => {
     if (event.key !== SIGNED_OUT_KEY || event.newValue === null) return
     if (!authState.session && !sessionState.ended) return
-    location.replace(location.pathname)
+    reloadToSignIn()
   }
   window.addEventListener('storage', listener)
   return () => window.removeEventListener('storage', listener)

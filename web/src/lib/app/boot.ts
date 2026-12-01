@@ -76,6 +76,7 @@ import {
 } from './references.svelte'
 import { handleHashChange, routingState } from './routing.svelte'
 import {
+  adoptSignOutFromAddress,
   clearEndedSession,
   confirmSignedInAccount,
   handleSessionEnded,
@@ -222,6 +223,9 @@ export function startApp() {
     // its message for the sign-in screen and drop it from the address.
     const ssoErrorCode = readSsoError(location.search)
     if (ssoErrorCode !== null) dropSsoErrorFromAddress()
+    // FR-SESSION-008: a sign-out reloads here with `signed_out`; keep single
+    // sign-on from starting by itself and drop it from the address.
+    adoptSignOutFromAddress()
     // Offline, the methods the server named last stand.
     const methodsRequest = refreshAuthMethods()
 

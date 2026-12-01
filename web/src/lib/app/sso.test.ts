@@ -10,12 +10,14 @@ import { ApiError, api } from '@/lib/api/client'
 import { readJson, SIGNED_OUT_KEY } from '@/lib/api/offline'
 import { sessionState } from './session.svelte'
 import {
+  cameFromSignOut,
   dropSsoErrorFromAddress,
   readAutoRedirectAt,
   readSsoError,
   recordAutoRedirect,
   searchWithoutSsoError,
   shouldAutoRedirect,
+  signedOutUrl,
   ssoErrorMessage,
   ssoLoginUrl,
   startSso,
@@ -149,6 +151,17 @@ describe('shouldAutoRedirect', () => {
   // FR-SESSION-006, FR-OIDC-041
   it('waits for a click after someone signed out on the device', () => {
     expect(shouldAutoRedirect(context({ signedOut: true }))).toBe(false)
+  })
+
+  // FR-SESSION-008: even with the mark gone, the page a sign-out loaded
+  // waits for a click.
+  it('waits for a click on the page a sign-out loaded', () => {
+    expect(signedOutUrl('/app/')).toBe('/app/?signed_out=1')
+    expect(cameFromSignOut('?signed_out=1')).toBe(true)
+    expect(cameFromSignOut('?login=password')).toBe(false)
+    expect(
+      shouldAutoRedirect(context({ search: '?signed_out=1', signedOut: false })),
+    ).toBe(false)
   })
 
   it('keeps the password form for ?login=password', () => {
