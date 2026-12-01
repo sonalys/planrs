@@ -17,6 +17,22 @@ jobs:
   backend:
     name: Rust
     runs-on: ubuntu-latest
+    # The repository and batch suites skip without a database, so the job
+    # brings one. Each test works in a schema of its own and drops it.
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: planrs
+          POSTGRES_PASSWORD: planrs_ci
+          POSTGRES_DB: planrs_test
+        options: >-
+          --health-cmd "pg_isready -U planrs -d planrs_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PLANRS_TEST_DATABASE_URL: postgres://planrs:planrs_ci@postgres:5432/planrs_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,13 +48,19 @@ jobs:
               | sh -s -- -y --profile minimal --default-toolchain 1.100 \
                   --component rustfmt --component clippy
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
           fi
+          rustup target add wasm32-unknown-unknown
 
       - name: Check formatting
         run: cargo fmt --all --check
 
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # The browser core compiles code the native build never sees.
+      - name: Lint the WASM build
+        run: cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
 
       - name: Check unused dependencies
         run: |
