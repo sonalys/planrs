@@ -106,6 +106,7 @@
     removeChecklistEntries,
     replayChecklistMove,
   } from './lib/editor/checklistClipboard'
+  import { installClipboardFallback } from './lib/editor/clipboardFallback'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
   import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { pageUndoTimeline } from './lib/editor/undoTimeline'
@@ -14406,6 +14407,10 @@
     documents = filterReadableDocuments(offlineFilteredDocuments(documents))
     rebuildAccessControl()
   }
+
+  // FR-SECTION-064: copy, cut, and paste keep working in a browser that
+  // withholds clipboard events.
+  onMount(() => installClipboardFallback())
 
   onMount(() => {
     if (
