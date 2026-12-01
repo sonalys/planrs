@@ -76,6 +76,12 @@ export interface CanvasObject extends CanvasValues {
   points: Point[]
   /** FR-CANVAS-110: the group the object belongs to, if any. */
   group: string | null
+  /**
+   * FR-CANVAS-130: the typed value the text shows when it is linked to a
+   * property that is not plain text, such as a list or a date. `text` then
+   * holds a plain reading of it.
+   */
+  textValue?: unknown
 }
 
 /** New values for some canvas properties of one object. */
@@ -229,9 +235,61 @@ export function readCanvasValue<P extends CanvasProperty>(
   }
   if (property === 'text') {
     if (raw === undefined || raw === null) return null
-    return propertyInputValue(raw) as Value
+    return canvasPlainText(raw) as Value
   }
   return isCanvasColor(value) ? (value as Value) : null
+}
+
+/** Whether a stored value is plain text, which the canvas edits in place. */
+export function isPlainTextValue(raw: unknown): boolean {
+  if (raw === undefined || raw === null || typeof raw === 'string') return true
+  if (typeof raw !== 'object' || Array.isArray(raw)) return false
+  const record = raw as { type?: unknown; value?: unknown }
+  return (
+    record.type === 'string' &&
+    (typeof record.value === 'string' ||
+      record.value === undefined ||
+      record.value === null)
+  )
+}
+
+/**
+ * A plain reading of any stored value, for the accessible name of an object
+ * and wherever a value has to be one line of text: list items joined by
+ * commas, dictionary entries as `key: value`, never JSON. A reference or a
+ * user without anything to look its name up in reads as nothing.
+ */
+export function canvasPlainText(raw: unknown): string {
+  const entry = propertyEntry(raw)
+  const value = entry.value
+  const item = (inner: unknown, type: string): string =>
+    canvasPlainText(
+      inner && typeof inner === 'object' && !Array.isArray(inner) && 'type' in inner
+        ? inner
+        : { type, value: inner },
+    )
+  switch (entry.type) {
+    case 'list':
+      return Array.isArray(value)
+        ? value
+            .map((inner) => item(inner, entry.itemType))
+            .filter((text) => text !== '')
+            .join(', ')
+        : ''
+    case 'dict':
+      return value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.entries(value as Record<string, unknown>)
+            .map(([key, inner]) => `${key}: ${item(inner, 'string')}`)
+            .join('\n')
+        : ''
+    case 'reference':
+    case 'user':
+      return ''
+    case 'boolean':
+      return value === true ? 'Yes' : 'No'
+    default:
+      return propertyInputValue(raw)
+  }
 }
 
 /** How a canvas property is stored in the object's own document. */
@@ -309,6 +367,7 @@ export function resolveCanvasObject(
   const values: Record<string, unknown> = { ...CANVAS_DEFAULTS }
   const links: CanvasObject['links'] = {}
   const locked: CanvasProperty[] = []
+  let textValue: unknown
   for (const property of CANVAS_PROPERTIES) {
     const raw = properties[property]
     const link = canvasLink(raw)
@@ -323,6 +382,12 @@ export function resolveCanvasObject(
     const linked = source?.properties[link.property]
     const value = readCanvasValue(property, linked)
     if (value !== null) values[property] = value
+    if (property === 'text' && !isPlainTextValue(linked)) {
+      // FR-CANVAS-130: shown and edited as the type it is.
+      textValue = linked
+      if (!source?.writable) locked.push(property)
+      continue
+    }
     if (
       !source?.writable ||
       linkedStoredValue(property, values[property] as never, linked) ===
@@ -345,6 +410,7 @@ export function resolveCanvasObject(
     end: readObjectRef(properties.end),
     points: readPoints(properties.points),
     group: readGroup(properties.group),
+    ...(textValue !== undefined ? { textValue } : {}),
   }
 }
 

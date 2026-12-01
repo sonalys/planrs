@@ -10,11 +10,15 @@
   import { onDestroy, type Snippet, tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ColorPicker from '@/lib/forms/ColorPicker.svelte'
+  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import type { ComponentProps } from 'svelte'
   import type { AwarenessPointer } from '@/lib/collab/awareness'
   import {
     arrowHead,
     arrowPath,
     boundsOf,
+    canvasPlainText,
     CANVAS_ARROW_GAP,
     CANVAS_CHOICES,
     CANVAS_DEFAULTS,
@@ -96,6 +100,25 @@
     /** Leave the canvas for the block above (-1) or below (1). */
     onexit?: (direction: -1 | 1) => boolean | void
     linkForm?: Snippet
+    /**
+     * FR-CANVAS-130: what a linked typed value is shown and edited with:
+     * the page's documents and members, resolved references, and the
+     * reference picker's options.
+     */
+    values?: CanvasValueContext
+    /** FR-CANVAS-131: store an edited typed value of an object's text. */
+    onvalue?: (objectId: DocumentId, value: unknown) => void
+  }
+
+  type DisplayProps = ComponentProps<typeof PropertyValueDisplay>
+  type EditorProps = ComponentProps<typeof PropertyValueEditor>
+  interface CanvasValueContext {
+    documents: DisplayProps['documents']
+    users?: DisplayProps['users']
+    referenceValues?: DisplayProps['referenceValues']
+    referenceAccess?: DisplayProps['referenceAccess']
+    linkOptions?: EditorProps['documents']
+    loadReferenceTarget?: EditorProps['loadReferenceTarget']
   }
 
   let {
@@ -117,6 +140,8 @@
     onpointer,
     onexit,
     linkForm,
+    values = { documents: [] },
+    onvalue,
   }: Props = $props()
 
   const TOOLS: Array<{ tool: Tool; label: string; key: string; digit?: string }> =
@@ -200,6 +225,8 @@
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<{ id: DocumentId; value: string } | null>(null)
   let expanded = $state(false)
+  // FR-CANVAS-131: the object whose typed value is being edited.
+  let editingValue = $state<DocumentId | null>(null)
   let spaceHeld = $state(false)
   let heightDraft = $state<number | null>(null)
   let style = $state<Style>({
@@ -475,6 +502,7 @@
     flushNudge()
     if (editing) commitEditing()
     menu = null
+    editingValue = null
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
     if (event.pointerType === 'touch' && canWrite) {
@@ -887,7 +915,39 @@
   function startEditing(object: CanvasObject): void {
     if (!canWrite || isLocked(object, 'text')) return
     selection = [object.id]
+    if (object.textValue !== undefined) {
+      if (onvalue) editingValue = object.id
+      menu = null
+      return
+    }
     editing = { id: object.id, value: object.text }
+  }
+
+  function closeValueEditor(): void {
+    if (editingValue === null) return
+    editingValue = null
+    surface?.focus({ preventScroll: true })
+  }
+
+  // The typed value editor sits under its object, in the canvas's own
+  // pixels, kept inside the canvas.
+  function valueEditorPlace(object: CanvasObject): Point {
+    const bounds = surface?.getBoundingClientRect()
+    const x = object.x * viewport.zoom + viewport.x
+    const y = (object.y + object.height) * viewport.zoom + viewport.y + 8
+    return {
+      x: Math.max(8, Math.min(x, (bounds?.width ?? 0) - 308)),
+      y: Math.max(8, Math.min(y, (bounds?.height ?? 0) - 120)),
+    }
+  }
+
+  function handleValueEditorKeydown(event: KeyboardEvent): void {
+    // Keys typed into the editor never reach the canvas or the page.
+    event.stopPropagation()
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      closeValueEditor()
+    }
   }
 
   function commitEditing(refocus = false): void {
@@ -1224,9 +1284,35 @@
     return value === '' ? '—' : String(value)
   }
 
-  function shapeLabel(object: Pick<CanvasValues, 'shape' | 'text'>): string {
+  function shapeLabel(
+    object: Pick<CanvasObject, 'shape' | 'text' | 'textValue'>,
+  ): string {
     if (object.shape === 'arrow') return 'Arrow'
-    return object.text.trim() === '' ? object.shape : object.text
+    const text =
+      object.textValue !== undefined
+        ? typedValueText(object.textValue)
+        : object.text
+    return text.trim() === '' ? object.shape : text
+  }
+
+  /** A plain reading of a typed value, with names looked up. */
+  function typedValueText(value: unknown): string {
+    const entry = value as { type?: unknown; value?: unknown } | null
+    const inner = (entry?.value ?? null) as {
+      $ref?: unknown
+      $user?: unknown
+    } | null
+    if (entry?.type === 'reference' && typeof inner?.$ref === 'string') {
+      return (
+        values.documents.find((document) => document.id === inner.$ref)
+          ?.title ?? ''
+      )
+    }
+    if (entry?.type === 'user' && typeof inner?.$user === 'string') {
+      const name = values.users?.find((user) => user.id === inner.$user)
+      return `@${name?.username ?? inner.$user}`
+    }
+    return canvasPlainText(value)
   }
 </script>
 
@@ -1416,6 +1502,19 @@
                   onkeydown={handleEditorKeydown}
                   onblur={() => commitEditing()}
                 ></textarea>
+              {:else if object.textValue !== undefined}
+                <!-- FR-CANVAS-130: the value as its type shows it. -->
+                <div class="canvas-object-value" data-canvas-value>
+                  <PropertyValueDisplay
+                    value={object.textValue}
+                    documents={values.documents}
+                    users={values.users}
+                    referenceValues={values.referenceValues}
+                    referenceAccess={values.referenceAccess}
+                    booleanLabel={object.links.text?.property}
+                    onOpenDocument={() => undefined}
+                  />
+                </div>
               {:else if object.text !== ''}
                 <div class="canvas-object-text">{object.text}</div>
               {/if}
@@ -1918,6 +2017,46 @@
         onpointerup={endHeightDrag}
         onpointercancel={endHeightDrag}
       ></div>
+    {/if}
+
+    {#if editingValue}
+      {@const object = shown.find((entry) => entry.id === editingValue)}
+      {#if object && object.textValue !== undefined}
+        {@const place = valueEditorPlace(object)}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class="canvas-value-editor"
+          role="group"
+          aria-label="Edit value"
+          style:left={`${place.x}px`}
+          style:top={`${place.y}px`}
+          onkeydown={handleValueEditorKeydown}
+        >
+          <div class="canvas-panel-head">
+            <strong>
+              {object.links.text ? linkLabel(object.links.text) : 'Value'}
+            </strong>
+            <button
+              type="button"
+              class="canvas-panel-close"
+              aria-label="Close the value editor"
+              onclick={closeValueEditor}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </div>
+          <PropertyValueEditor
+            value={object.textValue}
+            documents={values.linkOptions ?? values.documents}
+            users={values.users}
+            showType={false}
+            commitInPlace
+            loadReferenceTarget={values.loadReferenceTarget}
+            ondone={closeValueEditor}
+            onchange={(next) => onvalue?.(object.id, next)}
+          />
+        </div>
+      {/if}
     {/if}
 
     {@render linkForm?.()}

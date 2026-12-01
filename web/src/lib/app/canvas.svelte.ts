@@ -925,6 +925,29 @@ export async function saveCanvasLink(): Promise<DocumentId | null> {
 }
 
 /**
+ * FR-CANVAS-131: store a value edited on the canvas in the property the
+ * object's text is read from, as the typed value the editor gave it. Nothing
+ * is written for a document the viewer cannot write.
+ */
+export async function setLinkedCanvasText(
+  objectId: DocumentId,
+  next: unknown,
+): Promise<void> {
+  if (!requirePageWrite()) return
+  const link = canvasLink(tableDataState.tableDocValues[objectId]?.text)
+  if (!link || !canWriteReference(link.$ref)) return
+  const target = link.$ref
+  const path = link.property
+  const previous = tableDataState.tableDocValues[target]?.[path]
+  if (sameValue(previous, next)) return
+  recordHistory({
+    undo: () => writeProperties(target, { [path]: previous }),
+    redo: () => writeProperties(target, { [path]: next }),
+  })
+  await writeProperties(target, { [path]: next })
+}
+
+/**
  * FR-CANVAS-053: stop reading a property from another document. The object
  * keeps the value it showed, now as its own.
  */

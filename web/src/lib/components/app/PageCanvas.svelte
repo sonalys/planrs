@@ -3,6 +3,7 @@
   import CanvasLinkPanel from '@/lib/components/canvas/CanvasLinkPanel.svelte'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import { propertyLabel } from '@/lib/models/properties'
+  import type { DocumentId } from '@/lib/models/ids'
   import type { PageSectionEntry } from '@/lib/models/types'
   import { accessState } from '@/lib/app/access.svelte'
   import {
@@ -20,10 +21,17 @@
     openCanvasLinkEditor,
     removeCanvasObjects,
     saveCanvasLink,
+    setLinkedCanvasText,
     setCanvasHeight,
     unlinkCanvasProperty,
   } from '@/lib/app/canvas.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
   import { pageTitle } from '@/lib/app/documents.svelte'
+  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import {
+    loadReferenceTarget,
+    referencesState,
+  } from '@/lib/app/references.svelte'
   import {
     pageDocumentState,
     reportCanvasPointer,
@@ -66,6 +74,15 @@
   canWrite={accessState.pageCanWrite}
   loading={canvasLoading(section)}
   pointers={pageDocumentState.remotePointers[section.id] ?? []}
+  values={{
+    documents: pagePropertiesState.propertyDocumentOptions,
+    users: pagePropertiesState.propertyUserOptions,
+    referenceValues: referencesState.referenceValues,
+    referenceAccess: referenceDisplayAccess,
+    linkOptions: referencesState.linkOptions,
+    loadReferenceTarget: (id) => loadReferenceTarget(id as DocumentId),
+  }}
+  onvalue={(objectId, value) => void setLinkedCanvasText(objectId, value)}
   linkLabel={(link) =>
     `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
   oncreate={(values) => createCanvasObject(section.id, values)}
