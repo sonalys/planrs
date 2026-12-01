@@ -22,7 +22,7 @@ for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
 (`FR-CHECK`) for checklist editing and cross-section selection, and
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`) for
 the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
-paste.
+paste; DR-0026 for how an action that changes text and blocks is recorded.
 
 ## Actors
 
@@ -190,6 +190,9 @@ paste.
   references, and mentions. It shall drop every other element and attribute,
   shall run nothing the clipboard content names, and shall not take an
   entry's plain text as markup.
+- **FR-SECTION-065** When a writer redoes a removal under `FR-SECTION-058`
+  that was undone, the system shall remove the same text and the same blocks
+  again, and a further undo shall restore them once more.
 - **FR-SECTION-064** When the browser does not deliver copy, cut, or paste
   events to the page, the system shall give the copy and cut keyboard
   shortcuts, and a paste into page text or a checklist entry, the same result
@@ -249,7 +252,10 @@ paste.
 - Making checklist labels or table cells part of the page document; DR-0013
   keeps them as opaque widgets.
 - Removing table rows, table cell text, or view content with a cut that spans
-  blocks (`FR-SECTION-032`), and redo of a cut that spans blocks.
+  blocks (`FR-SECTION-032`).
+- Redoing, as one step, a cut that also took entries out of a checklist it
+  only partly covered: the page text and blocks are one step and the checklist
+  entries another.
 - A copy started from the browser's own menu while the browser withholds
   clipboard events (`FR-SECTION-064`): nothing announces it to the page, so
   it stays the browser's copy of the rendered text (DR-0025).
@@ -391,12 +397,19 @@ paste.
   the page returns to its fourteen blocks with the same content, and does the
   same for a cut followed by one undo: a checklist the cut wholly covers goes
   as one block and its entries are not also cut one by one
-  (`cutBridgedSelection` in `PageSections.svelte`). After a
-  Backspace and a typed character, and after a cut, a paste, and an undo of
-  that paste, further undos still bring the fourteen blocks and their content
-  back (`removeCoveredSections` in `App.svelte`, which records the removal in
-  the page history, `deleteSelectionAcrossBlocks` and
-  `cutPageRange` in `RichTextEditor.svelte`).
+  (`cutBridgedSelection` in `PageSections.svelte`). The same file, on a page
+  document as the app holds one, presses Backspace, types into the emptied
+  block, and asserts two undos bring the fourteen blocks back. The page
+  editor removes the text, the block nodes, and their entries in the block
+  list as one step of its own history (`applyCrossSectionDeletion`,
+  `deleteSelectionAcrossBlocks`, and `cutPageRange` in
+  `RichTextEditor.svelte`; DR-0026).
+- `FR-SECTION-065` — `PageSections.structure.browser.test.ts` selects all,
+  presses Backspace, then undo, redo, and undo, asserting the original
+  structure, the one empty paragraph, and the original structure again; and
+  after a cut and a paste it undoes twice and redoes twice, asserting each
+  state in turn. Verified in the running app with real `Ctrl+A`, `Ctrl+X` or
+  Backspace, `Ctrl+V`, `Ctrl+Z`, and `Ctrl+Shift+Z` in ten such sequences.
 - `FR-SECTION-059` — `pageClipboard.test.ts` asserts `pageSectionsFromClipboard`
   rebuilds each kind of block in order with new ids; `tableClone.test.ts`
   asserts a pasted table gets copies of the rows it owns and keeps linked and

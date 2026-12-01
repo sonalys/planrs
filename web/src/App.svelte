@@ -143,7 +143,6 @@
     newLocalRowId,
     newSectionId,
     tryDocumentId,
-    trySectionId,
     tryFolderKey,
     tryTableRowKey,
     tryUserId,
@@ -4769,7 +4768,14 @@
     refreshAwarenessUsers(awareness)
     refreshCollabSelection()
 
-    doc.on('update', (update: Uint8Array, origin: unknown) => {
+    doc.on(
+      'update',
+      (
+        update: Uint8Array,
+        origin: unknown,
+        _doc: Y.Doc,
+        transaction: Y.Transaction,
+      ) => {
       if (token !== connectToken || collabDoc !== doc) return
       if (origin === REMOTE_ORIGIN) return
       try {
@@ -4778,7 +4784,17 @@
         editorError = errorText(error)
       }
       queueCollabUpdate(update, pageSocket, token)
-    })
+      // The block list changed along with the text (an action recorded in the
+      // editor's history, or its undo or redo): show it, and send it at once.
+      if (
+        origin !== PAGE_STRUCTURE_ORIGIN &&
+        transaction.changed.has(pageBlocksOf(doc))
+      ) {
+        flushCollabUpdates()
+        refreshSnapshot()
+      }
+      },
+    )
 
     awareness.on(
       'update',
@@ -10104,106 +10120,22 @@
   }
 
   /**
-   * Remove the blocks that a deletion across blocks wholly covered. The editor
-   * holds the current content of text and heading blocks, which `page_blocks`
-   * may not have yet, so the returned callback restores those from the given
-   * values; an opaque block is restored as it was stored. Every block goes
-   * back to the place it had, so the page has the same structure again.
+   * The page editor is about to remove the blocks a deletion across blocks
+   * wholly covered. It removes them itself, from the text and from the block
+   * list, as one step of its history (DR-0026); undo and redo are its own.
+   * The answer is whether it may; the app forgets what it kept for them.
    */
   function removeCoveredSections(
     covered: SerializedFlowSection[],
-    options?: { placeholder?: string },
-  ): (() => void) | undefined {
-    if (!requirePageWrite()) return undefined
-    const removed = covered.flatMap((entry) => {
+    options?: { placeholder?: string; recorded?: boolean },
+  ): boolean | undefined {
+    if (!options?.recorded || !requirePageWrite()) return undefined
+    for (const entry of covered) {
       const section = findPageSection(entry.id)
-      if (!section) return []
-      const restored: PageSectionEntry =
-        section.type === 'heading'
-          ? {
-              ...section,
-              value: entry.value,
-              level: (entry.level ?? section.level ?? 2) as HeadingLevel,
-            }
-          : section.type === 'text'
-            ? { ...section, value: entry.value }
-            : section
-      return [{ index: pageSectionIndex(entry.id), section, restored }]
-    })
-    if (removed.length === 0) return undefined
-    removed.sort((left, right) => left.index - right.index)
-    // A page never has zero blocks. When everything goes, an empty text block
-    // takes its place; the restore removes that block again. The page editor
-    // has put that block in its document already and names it here.
-    const removedIds = new Set(removed.map((entry) => entry.section.id))
-    const placeholderId = trySectionId(options?.placeholder)
-    const placeholder: PageSectionEntry | null =
-      placeholderId ||
-      pageSections.every((section) => removedIds.has(section.id))
-        ? { id: placeholderId ?? newSectionId(), type: 'text', value: '' }
-        : null
-    // Removing, restoring, and removing again each take several writes; they
-    // run one after another, never interleaved.
-    let work: Promise<void> = Promise.resolve()
-    const queue = (step: () => Promise<void>): Promise<void> => {
-      work = work.then(step, step)
-      return work
+      if (section) forgetSectionState(section)
     }
-    const remove = async (): Promise<void> => {
-      if (placeholder && !findPageSection(placeholder.id)) {
-        await insertPageSection(0, placeholder)
-      }
-      for (const { restored } of removed) {
-        const current = findPageSection(restored.id)
-        if (current) await removeSection(current)
-      }
-      flowRevision += 1
-    }
-    const restore = async (): Promise<void> => {
-      for (const { index, restored } of removed) {
-        if (findPageSection(restored.id)) continue
-        await insertPageSection(Math.min(index, pageSections.length), restored)
-      }
-      const filler = placeholder ? findPageSection(placeholder.id) : null
-      if (
-        filler &&
-        isRichTextEmpty(sectionDrafts.value[filler.id] ?? filler.value ?? '')
-      ) {
-        await removeSection(filler)
-      }
-      flowRevision += 1
-    }
-    void queue(remove)
-    // The removal is a step of the page history, so it can still be undone
-    // after the writer went on editing (FR-SECTION-011, FR-SECTION-051).
-    // Set when the blocks were restored without stepping the history; the
-    // step is then spent and must not remove them again.
-    let spent = false
-    const entry: PageHistoryEntry = {
-      undo: async () => {
-        if (!spent) await queue(restore)
-      },
-      redo: async () => {
-        if (!spent) await queue(remove)
-      },
-    }
-    // A cut that also takes checklist entries gathers their removals into one
-    // step while they are saved; this step stays its own, below that one.
-    pushPageHistory(entry, true)
-    return () => {
-      // The undo used directly after the removal restores the blocks together
-      // with the text the editor takes back. That is this step, undone.
-      if (pageHistory.at(-1) === entry) {
-        void stepPageHistory('undo').catch((error) => {
-          editorError = errorText(error)
-        })
-        return
-      }
-      spent = true
-      void queue(restore).catch((error) => {
-        editorError = errorText(error)
-      })
-    }
+    touchSelectedDocument()
+    return true
   }
 
   /**
@@ -10273,10 +10205,14 @@
     sectionId: PageSectionKey,
     blocks: PageClipboardBlock[],
     replaceEmpty: boolean,
+    insert: (
+      sections: PageSectionEntry[],
+      replaceEmpty: boolean,
+    ) => { replaced: boolean } | null,
   ): void {
     if (!requirePageWrite()) return
     const pageId = selectedId
-    const work = (async () => {
+    void (async () => {
       const sections = await pageSectionsFromClipboard(blocks, {
         newSectionId,
         cloneTable: (table, sectionId) =>
@@ -10290,69 +10226,21 @@
           return created?.id ?? null
         },
       })
-      if (sections.length === 0 || selectedId !== pageId) return null
-      const anchorIndex = pageSectionIndex(sectionId)
-      const anchor = anchorIndex < 0 ? null : (pageSections[anchorIndex] ?? null)
-      let index = anchorIndex < 0 ? pageSections.length : anchorIndex + 1
-      const inserted: PageSectionEntry[] = []
-      for (const section of sections) {
-        if (!(await insertPageSection(index, section))) break
-        inserted.push(section)
-        index += 1
+      if (sections.length === 0 || selectedId !== pageId) return
+      // The page editor adds the blocks, to the text and to the block list,
+      // as one step of its history: undo and redo are its own (DR-0026). The
+      // blocks took a moment to make (a checklist, a table's rows), and the
+      // writer may have typed into the caret's block meanwhile; the editor
+      // only takes it away if it is still empty.
+      const anchor = findPageSection(sectionId)
+      const pasted = insert(sections, replaceEmpty)
+      if (!pasted) {
+        editorError = 'The page could not take the pasted blocks'
+        return
       }
-      if (inserted.length === 0) return null
-      // The blocks took a moment to make (a checklist, a table's rows): the
-      // writer may have typed into the block meanwhile. Only an empty one goes.
-      const stillThere = anchor ? findPageSection(anchor.id) : null
-      const replaced =
-        replaceEmpty &&
-        stillThere?.type === 'text' &&
-        isRichTextEmpty(
-          sectionDrafts.value[stillThere.id] ?? stillThere.value ?? '',
-        )
-          ? stillThere
-          : null
-      if (replaced) await removeSection(replaced)
-      flowRevision += 1
-      return { inserted, replaced, anchorIndex }
-    })()
-    void work.then((pasted) => {
-      if (!pasted) return
-      const { inserted, replaced, anchorIndex } = pasted
-      pushPageHistory({
-        undo: async () => {
-          if (selectedId !== pageId) return
-          if (replaced && !findPageSection(replaced.id)) {
-            await insertPageSection(
-              Math.min(anchorIndex, pageSections.length),
-              { ...replaced, value: '' },
-            )
-          }
-          for (const section of inserted.toReversed()) {
-            const current = findPageSection(section.id)
-            if (current) await removeSection(current)
-          }
-          flowRevision += 1
-        },
-        redo: async () => {
-          if (selectedId !== pageId) return
-          // After the block the paste went after, wherever it is by now.
-          const at = pageSectionIndex(sectionId)
-          let index =
-            at >= 0
-              ? at + 1
-              : Math.min(anchorIndex + 1, pageSections.length)
-          for (const section of inserted) {
-            if (findPageSection(section.id)) continue
-            if (!(await insertPageSection(index, section))) break
-            index += 1
-          }
-          const current = replaced ? findPageSection(replaced.id) : null
-          if (current) await removeSection(current)
-          flowRevision += 1
-        },
-      })
-    }).catch((error) => {
+      if (pasted.replaced && anchor) forgetSectionState(anchor)
+      touchSelectedDocument()
+    })().catch((error) => {
       editorError = errorText(error)
     })
   }
@@ -10423,7 +10311,8 @@
     await savePageSection({ ...section, level })
   }
 
-  async function removeSection(section: PageSectionEntry): Promise<void> {
+  /** Drop the drafts and open editors the app keeps for a block. */
+  function forgetSectionState(section: PageSectionEntry): void {
     const timer = sectionSaveTimers.get(section.id)
     if (timer) {
       clearTimeout(timer)
@@ -10453,6 +10342,10 @@
       tableRowDrop = null
       stopTableSubscriptions()
     }
+  }
+
+  async function removeSection(section: PageSectionEntry): Promise<void> {
+    forgetSectionState(section)
     // Never leave the page with zero sections. Clearing the only text section
     // keeps its id stable; any other final section is replaced with the
     // minimum: an empty text section at the same position.
