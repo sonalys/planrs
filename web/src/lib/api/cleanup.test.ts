@@ -11,7 +11,9 @@ import {
   queuePropertyPatch,
   readJson,
   readOfflineDocumentIds,
+  readPendingUpdates,
   readPropertyPatches,
+  removePendingUpdates,
 } from './offline'
 import {
   cacheObjectRelations,
@@ -64,7 +66,10 @@ describe('pruneWorkspaceCaches', () => {
     const staleId = documentId('0190a000-0000-7000-8000-000000000402')
     const { update } = await indexStateWithFolder('Projects', 'Programs')
     await cacheLocalUpdate(keepId, newUpdateKey(), update)
-    await cacheLocalUpdate(staleId, newUpdateKey(), update)
+    // The server acknowledged the stale document's edit.
+    const staleKey = newUpdateKey()
+    await cacheLocalUpdate(staleId, staleKey, update)
+    await removePendingUpdates(staleId, [staleKey])
     await waitForStateFlush()
     expect(await listCachedDocumentIds()).toEqual(
       expect.arrayContaining([keepId, staleId]),
@@ -78,6 +83,22 @@ describe('pruneWorkspaceCaches', () => {
     const cached = await listCachedDocumentIds()
     expect(cached).toContain(keepId)
     expect(cached).not.toContain(staleId)
+  })
+
+  // FR-SESSION-011
+  it('keeps a document whose edits still have to reach the server', async () => {
+    const pendingId = documentId('0190a000-0000-7000-8000-000000000403')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(pendingId, newUpdateKey(), update)
+    await waitForStateFlush()
+
+    await pruneWorkspaceCaches({
+      keepDocumentIds: new Set(),
+      folderKeys: new Set([WORKSPACE]),
+    })
+
+    expect(await listCachedDocumentIds()).toContain(pendingId)
+    expect(await readPendingUpdates(pendingId)).toHaveLength(1)
   })
 
   it('filters document, title, access, offline and property caches', async () => {

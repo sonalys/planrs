@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, api } from '@/lib/api/client'
+import { graphqlMe } from '@/lib/api/graphql'
 import {
   cacheJson,
   clearDeviceData,
@@ -18,6 +19,7 @@ import { dialogsState } from './dialogs.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import {
   adoptSignOutFromAddress,
+  confirmAccountAfterReconnect,
   confirmSignedInAccount,
   deviceDataOnHold,
   discardOtherAccountChanges,
@@ -25,6 +27,7 @@ import {
   handleSessionEnded,
   isSignedOutMarked,
   readDeviceOwner,
+  replayAllowed,
   requestSignOut,
   sessionState,
   signOut,
@@ -40,6 +43,11 @@ vi.mock('@/lib/api/offline', async (importOriginal) => ({
 vi.mock('@/lib/api/socket', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/socket')>()),
   reconnectAccess: vi.fn(),
+}))
+
+vi.mock('@/lib/api/graphql', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/graphql')>()),
+  graphqlMe: vi.fn(),
 }))
 
 /*
@@ -481,5 +489,94 @@ describe('signing out in another tab', () => {
     stop()
     signOutElsewhere()
     expect(replace).toHaveBeenCalledOnce()
+  })
+})
+
+describe("replaying the device owner's changes", () => {
+  // FR-SESSION-020
+  it('waits until the server confirmed the signed-in account', async () => {
+    vi.resetModules()
+    const session = await import('./session.svelte')
+    const auth = await import('./auth.svelte')
+    // A cached session restored offline is not a confirmation.
+    auth.authState.session = ada
+    expect(session.replayAllowed()).toBe(false)
+    expect(await session.confirmSignedInAccount(ada)).toBe('proceed')
+    expect(session.replayAllowed()).toBe(true)
+  })
+
+  // FR-SESSION-020
+  it("sends no queued change under another account's cookie", async () => {
+    cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
+    unsent(1)
+    const id = documentId('0190a000-0000-7000-8000-000000000c03')
+    queuePropertyPatch(id, { done: true })
+    const send = vi.spyOn(workspace, 'updateDocumentProperties')
+
+    expect(await confirmSignedInAccount(bob)).toBe('blocked')
+    authState.session = bob
+    expect(replayAllowed()).toBe(false)
+
+    expect(await flushQueuedProperties()).toBe(false)
+    expect(await workspace.flushDocumentMutations()).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(readPropertyPatches()).toEqual([
+      expect.objectContaining({ id, properties: { done: true } }),
+    ])
+  })
+
+  // FR-SESSION-011
+  it('stops when the session ends until the member signs in again', async () => {
+    authState.session = ada
+    expect(replayAllowed()).toBe(true)
+    await handleSessionEnded()
+    // Signing in offline does not confirm the account with the server.
+    sessionState.ended = false
+    authState.session = ada
+    expect(replayAllowed()).toBe(false)
+    expect(await flushQueuedProperties()).toBe(false)
+
+    expect(await confirmSignedInAccount(ada)).toBe('proceed')
+    expect(replayAllowed()).toBe(true)
+  })
+})
+
+describe('the connection coming back', () => {
+  // FR-SESSION-010
+  it("ends the member's session when the server answers as nobody", async () => {
+    vi.mocked(graphqlMe).mockResolvedValue(null)
+    authState.session = ada
+
+    expect(await confirmAccountAfterReconnect()).toBe(false)
+
+    expect(sessionState.ended).toBe(true)
+    expect(sessionState.endedUsername).toBe('ada')
+    expect(authState.session).toBeNull()
+    expect(replayAllowed()).toBe(false)
+  })
+
+  // FR-SESSION-010
+  it("ends it when the cookie is another account's", async () => {
+    vi.mocked(graphqlMe).mockResolvedValue(bob)
+    authState.session = ada
+
+    expect(await confirmAccountAfterReconnect()).toBe(false)
+
+    expect(sessionState.ended).toBe(true)
+    expect(clearDeviceData).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-020
+  it('confirms an unconfirmed member and reconnects so held updates replay', async () => {
+    authState.session = ada
+    await handleSessionEnded()
+    sessionState.ended = false
+    authState.session = ada
+    vi.mocked(graphqlMe).mockResolvedValue(ada)
+
+    expect(await confirmAccountAfterReconnect()).toBe(true)
+
+    expect(replayAllowed()).toBe(true)
+    expect(reconnectAccess).toHaveBeenCalledOnce()
   })
 })

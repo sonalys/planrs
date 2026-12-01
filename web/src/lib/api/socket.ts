@@ -155,6 +155,18 @@ const SESSION_ENDED_DETAIL = 'session ended'
 const pendingFlushUntil = new Map<string, number>()
 const PENDING_FLUSH_WINDOW = 4_000
 
+/**
+ * FR-SESSION-020: pending updates are the device owner's. They are sent only
+ * once the app has confirmed that the signed-in account owns them, never
+ * under whichever identity the transport happens to carry.
+ */
+let replayEnabled = false
+
+/** The app enables pending replay after confirming the device owner. */
+export function setReplayEnabled(enabled: boolean): void {
+  replayEnabled = enabled
+}
+
 function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
   const chunkSize = 0x8000
@@ -1598,7 +1610,7 @@ export class DocumentSocket {
   }
 
   private sendPending(pending: PendingUpdate[]): void {
-    if (pending.length === 0) return
+    if (pending.length === 0 || !replayEnabled) return
     if (this.handlers.canWrite && !this.handlers.canWrite()) return
     // Nothing can be sent yet; do not use up the replay window on it.
     if (hub.isOffline() || isUnsyncedDocument(this.documentId)) return

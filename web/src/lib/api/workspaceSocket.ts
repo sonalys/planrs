@@ -1237,6 +1237,11 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
 
 export interface WorkspaceClientOptions {
   isOnline: () => boolean
+  /**
+   * FR-SESSION-020: whether the queued changes may be sent now. They belong
+   * to the device owner and wait until that account is confirmed.
+   */
+  canReplay?: () => boolean
   onOffline?: () => void
   onMutationRejected?: (error: unknown) => void
   /** The server accepted a document that was made on this device. */
@@ -1265,6 +1270,11 @@ export class WorkspaceClient implements WorkspaceSocket {
 
   get kind(): 'remote' | 'local' {
     return this.options.isOnline() ? 'remote' : 'local'
+  }
+
+  /** Online, and the queued changes' owner is confirmed (FR-SESSION-020). */
+  private canReplay(): boolean {
+    return this.options.isOnline() && (this.options.canReplay?.() ?? true)
   }
 
   /**
@@ -1396,7 +1406,7 @@ export class WorkspaceClient implements WorkspaceSocket {
     // A second caller waits for the flush under way: what it does next (list
     // the workspace, send content) must come after the creations too.
     if (this.documentFlush) return this.documentFlush
-    if (!this.options.isOnline()) return Promise.resolve(false)
+    if (!this.canReplay()) return Promise.resolve(false)
     this.documentFlush = this.replayDocumentMutations().finally(() => {
       this.documentFlush = null
     })
@@ -1645,7 +1655,7 @@ export class WorkspaceClient implements WorkspaceSocket {
 
   /** Replay queued relation edits in order; the server validates each one. */
   async flushMutations(): Promise<void> {
-    if (this.flushing || !this.options.isOnline()) return
+    if (this.flushing || !this.canReplay()) return
     this.flushing = true
     try {
       for (const entry of readMutations()) {

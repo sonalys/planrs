@@ -3,6 +3,8 @@ import { graphqlUsers } from '@/lib/api/graphql'
 import {
   cacheJson,
   readJson,
+  readPropertyPatches,
+  readTrashMutations,
   unsyncedDocumentIds,
   writeOfflineDependencyIds,
   writeOfflinePagePolicies,
@@ -146,6 +148,9 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
     if (routingState.selectedId) keepDocumentIds.add(routingState.selectedId)
     // Not on the server yet, so absent from its list; they are not stale.
     for (const id of unsyncedDocumentIds()) keepDocumentIds.add(id)
+    // FR-SESSION-011: queued changes keep their document until they are sent.
+    for (const { id } of [...readTrashMutations(), ...readPropertyPatches()])
+      keepDocumentIds.add(id)
     const folderKeys = new Set(
       collectFolderKeys(workspaceIndexState.indexTree.nodes),
     )

@@ -26,6 +26,7 @@ import {
   warmOfflineCache,
 } from './offline.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
+import { confirmAccountAfterReconnect, replayAllowed } from './session.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 
 class ConnectionState {
@@ -58,6 +59,7 @@ export const connectionState = new ConnectionState()
 // Feature code uses this socket; it never branches on connectivity itself.
 export const workspace = new WorkspaceClient({
   isOnline: () => connectionState.networkOnline,
+  canReplay: () => replayAllowed(),
   onOffline: () => {
     connectionState.networkOnline = false
   },
@@ -194,6 +196,9 @@ export function scheduleWorkspaceCache() {
 export function handleBrowserOnline(): void {
   connectionState.networkOnline = true
   void (async () => {
+    // FR-SESSION-010, FR-SESSION-020: the server names the account first; an
+    // ended, cleared, or other account's session replays nothing.
+    if (!(await confirmAccountAfterReconnect())) return
     await refreshAccessRelations(true)
     await flushQueuedProperties()
     await resolvePageTree(true)

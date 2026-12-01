@@ -44,6 +44,7 @@ import {
   routingState,
   selectPage,
 } from './routing.svelte'
+import { confirmAccountAfterReconnect, replayAllowed } from './session.svelte'
 import { settingsState } from './settings.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { loadTrash } from './trash.svelte'
@@ -232,7 +233,15 @@ export async function connectIndex(id: DocumentId): Promise<void> {
           workspaceIndexState.indexError = detail
         if (status === 'open') {
           connectionState.networkOnline = true
-          void flushQueuedProperties()
+          // FR-SESSION-020: a transport back before anything confirmed the
+          // account (an offline boot or sign-in) asks the server first.
+          void (
+            replayAllowed()
+              ? Promise.resolve(true)
+              : confirmAccountAfterReconnect()
+          ).then((confirmed) => {
+            if (confirmed) void flushQueuedProperties()
+          })
         }
       },
       onError(message) {

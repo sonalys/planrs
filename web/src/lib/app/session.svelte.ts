@@ -1,11 +1,13 @@
 import { api } from '@/lib/api/client'
+import { graphqlMe } from '@/lib/api/graphql'
 import {
   cacheJson,
   clearDeviceData,
   readJson,
   SIGNED_OUT_KEY,
 } from '@/lib/api/offline'
-import { reconnectAccess } from '@/lib/api/socket'
+import { isSessionEndedError } from '@/lib/api/sessionEnd'
+import { reconnectAccess, setReplayEnabled } from '@/lib/api/socket'
 import type { WhoAmI } from '@/lib/models/types'
 import { authState, type LocalAuth, showSignInScreen } from './auth.svelte'
 import { connectionState, countUnsentChanges } from './connection.svelte'
@@ -55,6 +57,18 @@ export const sessionState = new SessionState()
 let pendingAccount: DeviceOwner | null = null
 /** The work started by the last ended session, so repeated reports share it. */
 let sessionEndWork: Promise<void> | null = null
+/**
+ * The server named the signed-in account and it owns the device data
+ * (FR-SESSION-020). Until then nothing of the device owner's replays.
+ */
+let ownerConfirmed = false
+/** The account check under way after the connection came back. */
+let reconnectCheck: Promise<boolean> | null = null
+
+function confirmOwner(confirmed: boolean): void {
+  ownerConfirmed = confirmed
+  setReplayEnabled(confirmed)
+}
 
 /**
  * A sign-out loaded this page (FR-SESSION-008). Kept in memory as well, so
@@ -168,12 +182,69 @@ export async function confirmSignedInAccount(
         ownerUsername: owner.username,
         unsentCount: unsent,
       }
+      confirmOwner(false)
       return 'blocked'
     }
     await clearDeviceData()
   }
   acceptAccount(account)
+  confirmOwner(true)
   return 'proceed'
+}
+
+/**
+ * Whether the device owner's queued changes may be sent now: a member is
+ * signed in, the device data is not on hold, and the server confirmed the
+ * account owns it (FR-SESSION-011, FR-SESSION-020).
+ */
+export function replayAllowed(): boolean {
+  return authState.session !== null && !deviceDataOnHold() && ownerConfirmed
+}
+
+/**
+ * FR-SESSION-010: the server answered `me` while a member is signed in. No
+ * account (it served the public user, for example after the cookie was
+ * cleared) or another account means the member's session ended here.
+ */
+export function endsMemberSession(fresh: WhoAmI | null): boolean {
+  const member = authState.session
+  if (!member || fresh?.user_id === member.user_id) return false
+  void handleSessionEnded()
+  return true
+}
+
+async function checkAccountAfterReconnect(): Promise<boolean> {
+  const member = authState.session
+  if (!member) return true
+  if (deviceDataOnHold()) return false
+  let fresh: WhoAmI | null
+  try {
+    fresh = await graphqlMe()
+  } catch (error) {
+    if (isSessionEndedError(error)) void handleSessionEnded()
+    return false
+  }
+  if (authState.session !== member || endsMemberSession(fresh) || !fresh) {
+    return false
+  }
+  const wasConfirmed = ownerConfirmed
+  if ((await confirmSignedInAccount(fresh)) === 'blocked') return false
+  // Sockets that subscribed before the check held their pending updates;
+  // a fresh transport replays them.
+  if (!wasConfirmed) reconnectAccess()
+  return true
+}
+
+/**
+ * The connection came back: before anything replays, the server names the
+ * account its cookie belongs to (FR-SESSION-010, FR-SESSION-020). Resolves
+ * whether the caller may go on; nobody signed in has nothing to confirm.
+ */
+export function confirmAccountAfterReconnect(): Promise<boolean> {
+  reconnectCheck ??= checkAccountAfterReconnect().finally(() => {
+    reconnectCheck = null
+  })
+  return reconnectCheck
 }
 
 /**
@@ -264,6 +335,8 @@ async function settleWithoutMember(clearCookie: boolean): Promise<void> {
  * visitor continues as the public user (FR-SESSION-016).
  */
 export function handleSessionEnded(clearCookie = true): Promise<void> {
+  // FR-SESSION-011: nothing replays until the member signs in again.
+  confirmOwner(false)
   // A sign-out under way ended the session itself: the server closes its
   // connections before the response arrives (FR-AUTH-015), and the sign-out
   // decides what the screen shows next (FR-SESSION-008).

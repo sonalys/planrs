@@ -42,6 +42,7 @@ import { pageDocumentState } from './pageDocument.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { referencesState } from './references.svelte'
 import { routingState } from './routing.svelte'
+import { replayAllowed } from './session.svelte'
 import { settingsState } from './settings.svelte'
 import { tableDataState } from './tableData.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
@@ -583,6 +584,9 @@ export function setOfflineLimit(value: unknown): void {
 export async function warmOfflineCache(): Promise<void> {
   if (
     !connectionState.networkOnline ||
+    // FR-SESSION-020: prefetch sockets would replay the owner's pending
+    // updates; they wait until the server confirmed the account.
+    !replayAllowed() ||
     (offlineState.offlineDocumentIds.length === 0 &&
       offlineState.offlineDependencyIds.length === 0)
   ) {
