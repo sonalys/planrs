@@ -162,7 +162,10 @@ DR-0040.
 - `FR-SESSION-010`–`FR-SESSION-016` — `session.svelte.test.ts`,
   `workspaceSocket.test.ts`, and `offline.test.ts` (refusals because the
   session ended keep every queue entry and pending edit; the public grants do
-  not replace cached access), `AuthScreens.test.ts` (the sign-in notice).
+  not replace cached access), `socketReconnect.test.ts` (a `4401` close stops
+  reconnecting until a sign-in resumes it), `client.test.ts` (logout, and a
+  GraphQL `401` read as an ended session), `AuthScreens.test.ts` (the sign-in
+  notice).
 - `FR-SESSION-020`–`FR-SESSION-022` — `session.svelte.test.ts` (another
   account never replays the owner's queue; the choice; silent clearing).
 - Running-app check: sign out from the sidebar returns to the sign-in screen
