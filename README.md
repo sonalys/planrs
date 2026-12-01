@@ -196,7 +196,10 @@ cargo build --target wasm32-unknown-unknown --lib --release
 wasm-bindgen --target web target/wasm32-unknown-unknown/release/planrs.wasm --out-dir web/src/wasm
 ```
 
-From `web/`, `bun run build:wasm` performs both steps. `WasmCrdtDocument`
+From `web/`, `bun run build:wasm` performs both steps through
+`scripts/session-build.sh wasm`, which reads the real Cargo target directory
+(it may be shared between worktrees) and holds a lock while it builds and
+generates the bindings. `WasmCrdtDocument`
 exposes `defineShape`, `setSection`, `applyUpdate`, `loadSnapshot`,
 `getSection`, and `snapshot`; schema and section values are JSON strings.
 
