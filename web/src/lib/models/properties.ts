@@ -10,6 +10,7 @@ const PROPERTY_TYPES = [
   'list',
   'dict',
   'coordinates',
+  'color',
 ] as const
 export type PropertyType = (typeof PROPERTY_TYPES)[number]
 
@@ -28,6 +29,7 @@ const LIST_ITEM_TYPES = [
   'boolean',
   'date',
   'coordinates',
+  'color',
 ] as const
 export type ListItemType = (typeof LIST_ITEM_TYPES)[number]
 
@@ -164,9 +166,34 @@ export function propertyValueAtPath(
   return current
 }
 
+const COLOR_PATTERN = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+
+/** The form a colour is stored in: without surrounding space, in lowercase. */
+export function normalizeColor(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+/**
+ * Whether `value` names a colour: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` in
+ * either case, or `transparent`. The empty string means no colour and is not
+ * one.
+ */
+export function isColorValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    (COLOR_PATTERN.test(value) || value.toLowerCase() === 'transparent')
+  )
+}
+
 export function parsePropertyValue(type: PropertyType, raw: string): unknown {
   const text = raw.trim()
   if (type === 'string') return raw
+  if (type === 'color') {
+    if (text === '') return ''
+    const color = normalizeColor(text)
+    if (!isColorValue(color)) throw new Error('Enter a colour as #rrggbb')
+    return color
+  }
   if (type === 'url') {
     if (text === '') return ''
     let url: URL

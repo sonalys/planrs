@@ -71,8 +71,11 @@ only which documents the seed creates and the access relations it installs.
 - **FR-SEED-008** The gallery shall contain one `canvas` block whose objects
   are documents that are parts of that block (`parent` is the gallery page and
   `source` is the block id), with at least one object of each shape kind
-  (`rectangle`, `ellipse`, `diamond`, `text`) and one object whose `text` is a
-  reference to another seeded page's `title` property.
+  (`rectangle`, `ellipse`, `diamond`, `text`), one object whose `text` is a
+  reference to another seeded page's `title` property, one dashed,
+  straight-cornered box, two arrows that each join two of its shapes (one of
+  them bent through a dot), and every `fill` and `stroke` stored as the colour
+  property type.
 
 ## Non-functional requirements
 
@@ -100,9 +103,12 @@ only which documents the seed creates and the access relations it installs.
   matrix.
 - `FR-SEED-008` — `src/seed.rs`
   (`seeded_pages_render_references_and_public_view_access`) asserts the gallery's
-  single canvas block, its five object documents with their `parent` and
-  `source`, the shape kinds they cover, and the one `text` reference to a page
-  `title`.
+  single canvas block, its seven object documents with their `parent` and
+  `source`, the shape kinds the five shapes cover, the one `text` reference to
+  a page `title`, the dashed, straight-cornered box, the two arrows whose
+  `start` and `end` reference shapes of the same canvas (exactly one with a
+  non-empty, even-length `points` list), and the `color` type of every `fill`
+  and `stroke`.
 - `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
   including the gallery and both read-only fixtures.
 

@@ -22,8 +22,15 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     fill: 'transparent',
     stroke: '#1e1e1e',
     stroke_width: 2,
+    stroke_style: 'solid',
+    corner: 'round',
+    text_align: 'center',
+    text_valign: 'middle',
     links: {},
     locked: [],
+    start: null,
+    end: null,
+    points: [],
     ...values,
   }
 }
@@ -83,11 +90,13 @@ function setup(props: Record<string, unknown> = {}) {
     await pointer('pointermove', to[0], to[1], init)
     await pointer('pointerup', to[0], to[1], init)
   }
+  const menu = (x: number, y: number) =>
+    pointer('contextmenu', x, y, { button: 2 })
   const selectedIds = () =>
     [...view.container.querySelectorAll('.canvas-object.selected')].map(
       (node) => (node as HTMLElement).dataset.canvasObject,
     )
-  return { ...view, ...handlers, surface, pointer, drag, selectedIds }
+  return { ...view, ...handlers, surface, pointer, drag, menu, selectedIds }
 }
 
 describe('CanvasBlock', () => {
@@ -220,9 +229,8 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-031, FR-CANVAS-033, FR-CANVAS-034
   it('deletes, duplicates, and restacks the selection', async () => {
-    const { pointer, surface, onremove, onduplicate, onlayer } = setup()
-    await pointer('pointerdown', 150, 130)
-    await pointer('pointerup', 150, 130)
+    const { pointer, menu, surface, onremove, onduplicate, onlayer } = setup()
+    await menu(150, 130)
     await fireEvent.click(screen.getByRole('button', { name: 'Bring to front' }))
     expect(onlayer).toHaveBeenCalledWith([first], 'front')
     await fireEvent.keyDown(surface, { key: 'Delete' })
@@ -233,18 +241,159 @@ describe('CanvasBlock', () => {
     expect(onduplicate).toHaveBeenCalledWith([second])
   })
 
-  // FR-CANVAS-035
-  it('applies a style to the selection from the panel', async () => {
-    const { pointer, onchange } = setup()
-    expect(screen.queryByRole('group', { name: 'Object style' })).toBeNull()
+  // FR-CANVAS-035, FR-CANVAS-100
+  it('opens the property editor on a right click and applies a style', async () => {
+    const { pointer, menu, onchange, selectedIds, surface } = setup()
     await pointer('pointerdown', 150, 130)
     await pointer('pointerup', 150, 130)
+    // Selecting alone opens nothing.
+    expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
+    await menu(350, 130)
+    expect(selectedIds()).toEqual([second])
+    expect(screen.getByRole('group', { name: 'Object properties' })).toBeTruthy()
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
+    expect(selectedIds()).toEqual([second])
+    await menu(150, 130)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Background #a5d8ff' }),
     )
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { fill: '#a5d8ff' } },
     ])
+  })
+
+  // FR-CANVAS-081, FR-CANVAS-082, FR-CANVAS-083
+  it('sets the border, the corners, and the text alignment', async () => {
+    const { menu, onchange, container, rerender } = setup()
+    await menu(150, 130)
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Straight corners' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Align text bottom' }))
+    expect(onchange.mock.calls.map(([changes]) => changes[0].values)).toEqual([
+      { stroke_style: 'dashed' },
+      { corner: 'sharp' },
+      { text_align: 'left' },
+      { text_valign: 'bottom' },
+    ])
+    await rerender({
+      objects: [
+        shape(first, {
+          stroke_style: 'dashed',
+          corner: 'sharp',
+          text_align: 'left',
+          text_valign: 'bottom',
+        }),
+      ],
+    })
+    const drawn = container.querySelector<HTMLElement>(
+      `[data-canvas-object="${first}"]`,
+    )
+    expect(drawn?.style.justifyContent).toBe('flex-start')
+    expect(drawn?.style.alignItems).toBe('flex-end')
+    const outline = drawn?.querySelector<HTMLElement>('.canvas-shape')
+    expect(outline?.classList.contains('sharp')).toBe(true)
+    expect(outline?.style.border).toContain('dashed')
+  })
+
+  // FR-CANVAS-035
+  it('offers the style of the next object while a drawing tool is chosen', async () => {
+    const { drag, oncreate, onchange } = setup()
+    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Background #ffec99' }),
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Dotted border' }))
+    expect(onchange).not.toHaveBeenCalled()
+    await drag([400, 200], [500, 280])
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.objectContaining({ fill: '#ffec99', stroke_style: 'dotted' }),
+    )
+  })
+
+  // FR-CANVAS-090, FR-CANVAS-091
+  it('draws an arrow from one object to another with the arrow tool', async () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const { drag, oncreate, container, rerender, surface } = setup()
+    await fireEvent.keyDown(surface, { key: 'a' })
+    // A drag that ends on empty canvas, or starts there, makes nothing.
+    await drag([150, 130], [150, 300])
+    await drag([20, 300], [350, 130])
+    expect(oncreate).not.toHaveBeenCalled()
+    await fireEvent.keyDown(surface, { key: 'a' })
+    await drag([150, 130], [350, 130])
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        shape: 'arrow',
+        start: first,
+        end: second,
+        points: [],
+      }),
+    )
+    await rerender({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+    })
+    const drawn = container.querySelector(`[data-canvas-object="${arrow}"]`)
+    const lines = [...(drawn?.querySelectorAll<HTMLElement>('.canvas-line') ?? [])]
+    // One stretch from the edge of the first box to the edge of the second,
+    // and the two strokes of the head.
+    expect(lines).toHaveLength(3)
+    expect(lines[0]?.style.left).toBe('204px')
+    expect(lines[0]?.style.width).toBe('92px')
+    expect(screen.getByRole('img', { name: 'Arrow' })).toBeTruthy()
+  })
+
+  // FR-CANVAS-092
+  it('adds, moves, and removes the dots an arrow passes through', async () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const { pointer, onchange, container, rerender, surface } = setup({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+    })
+    // Select the arrow by its line.
+    await pointer('pointerdown', 250, 131)
+    await pointer('pointerup', 250, 131)
+    const middle = container.querySelector('[data-canvas-midpoint="0"]')
+    if (!middle) throw new Error('no midpoint')
+    await fireEvent(
+      middle,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 250, clientY: 130 }),
+    )
+    await pointer('pointermove', 250, 220)
+    await pointer('pointerup', 250, 220)
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: arrow, values: { points: [{ x: 250, y: 220 }] } },
+    ])
+    await rerender({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          points: [{ x: 250, y: 220 }],
+        }),
+      ],
+    })
+    const dot = container.querySelector('[data-canvas-point="0"]')
+    if (!dot) throw new Error('no dot')
+    await fireEvent(
+      dot,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 250, clientY: 220 }),
+    )
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: arrow, values: { points: [] } },
+    ])
+    expect(surface).toBeTruthy()
   })
 
   // FR-CANVAS-036
@@ -278,7 +427,8 @@ describe('CanvasBlock', () => {
     await pointer('pointerup', 200, 160)
     expect(selectedIds()).toEqual([first])
     expect(container.querySelector('[data-canvas-handle]')).toBeNull()
-    expect(screen.queryByRole('group', { name: 'Object style' })).toBeNull()
+    await pointer('contextmenu', 150, 130, { button: 2 })
+    expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
     await fireEvent.keyDown(surface, { key: 'Delete' })
     await fireEvent.keyDown(surface, { key: 'r' })
     await fireEvent(
@@ -315,6 +465,21 @@ describe('CanvasBlock', () => {
       .toBe('110%')
     await fireEvent.click(screen.getByRole('button', { name: 'Reset zoom' }))
     expect(world()).toContain('scale(1)')
+  })
+
+  // FR-CANVAS-070
+  it('zooms with the wheel alone only while it fills the window', async () => {
+    const { container, surface } = setup()
+    const zoom = () =>
+      screen.getByRole('button', { name: 'Reset zoom' }).textContent?.trim()
+    await fireEvent.wheel(surface, { deltaY: -200 })
+    expect(zoom()).toBe('100%')
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Expand canvas to full screen' }),
+    )
+    await fireEvent.wheel(surface, { deltaY: -200 })
+    expect(zoom()).toBe('135%')
+    expect(container.querySelector('.canvas-root.expanded')).not.toBeNull()
   })
 
   // FR-CANVAS-070
@@ -356,7 +521,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-050, FR-CANVAS-053, FR-CANVAS-054
   it('opens the link form for a property and for a new object from a page', async () => {
-    const { pointer, onlink, onunlink } = setup({
+    const { menu, onlink, onunlink } = setup({
       objects: [
         shape(first, { links: { text: { $ref: page, property: 'title' } } }),
       ],
@@ -371,9 +536,7 @@ describe('CanvasBlock', () => {
       expect.stringContaining('data-canvas-add-page'),
       expect.objectContaining({ x: expect.any(Number) }),
     )
-    await pointer('pointerdown', 150, 130)
-    await pointer('pointerup', 150, 130)
-    await fireEvent.click(screen.getByText('Data'))
+    await menu(150, 130)
     expect(screen.getByText('Roadmap · Title')).toBeTruthy()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Link X to a page property' }),

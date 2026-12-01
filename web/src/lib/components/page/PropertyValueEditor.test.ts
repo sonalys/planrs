@@ -492,3 +492,139 @@ describe('PropertyValueEditor lists and dictionaries', () => {
     expect(key).toHaveFocus()
   })
 })
+
+describe('PropertyValueEditor colours', () => {
+  // FR-PROP-052
+  it('edits a colour through the colour picker', async () => {
+    const onchange = vi.fn()
+    const { container } = render(PropertyValueEditor, {
+      value: { type: 'color', value: '#ffc9c9' },
+      documents: [],
+      showType: false,
+      onchange,
+    })
+
+    expect(container.querySelector('.color-picker')).not.toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Property value #ffc9c9' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Property value custom')).toHaveValue(
+      '#ffc9c9',
+    )
+    expect(screen.getByLabelText('Property value hex')).toHaveValue('#ffc9c9')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Property value transparent' }),
+    )
+    expect(onchange).toHaveBeenCalledExactlyOnceWith({
+      type: 'color',
+      value: 'transparent',
+    })
+  })
+
+  // FR-PROP-054
+  it('saves a typed colour once on Enter and reports that the edit is done', async () => {
+    const onchange = vi.fn()
+    const ondone = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'color', value: '' },
+      documents: [],
+      commitInPlace: true,
+      ondone,
+      onchange,
+    })
+
+    const hex = screen.getByLabelText('Property value hex')
+    await fireEvent.input(hex, { target: { value: ' #A5D8FF ' } })
+    await fireEvent.keyDown(hex, { key: 'Enter' })
+    await fireEvent.blur(hex)
+
+    expect(onchange).toHaveBeenCalledExactlyOnceWith({
+      type: 'color',
+      value: '#a5d8ff',
+    })
+    expect(ondone).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-PROP-050, FR-PROP-054
+  it('keeps text that is not a colour, with the reason, and saves nothing', async () => {
+    const onchange = vi.fn()
+    const ondone = vi.fn()
+    const oninvalid = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'color', value: '#ffc9c9' },
+      documents: [],
+      commitInPlace: true,
+      ondone,
+      oninvalid,
+      onchange,
+    })
+
+    const hex = screen.getByLabelText('Property value hex')
+    await fireEvent.input(hex, { target: { value: 'red' } })
+    await fireEvent.keyDown(hex, { key: 'Enter' })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Enter a colour as #rrggbb',
+    )
+    expect(hex).toHaveAttribute('aria-invalid', 'true')
+    expect(hex).toHaveValue('red')
+    expect(oninvalid).toHaveBeenCalledWith(hex, 'Enter a colour as #rrggbb')
+    expect(ondone).not.toHaveBeenCalled()
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent.keyDown(hex, { key: 'Escape' })
+    expect(hex).toHaveValue('#ffc9c9')
+    expect(hex).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // FR-PROP-052
+  it('disables the colour picker for a reader', () => {
+    render(PropertyValueEditor, {
+      value: { type: 'color', value: '#ffc9c9' },
+      documents: [],
+      readOnly: true,
+      onchange: vi.fn(),
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'Property value #ffc9c9' }),
+    ).toBeDisabled()
+    expect(screen.getByLabelText('Property value custom')).toBeDisabled()
+    expect(screen.getByLabelText('Property value hex')).toBeDisabled()
+  })
+
+  // FR-PROP-048
+  it('starts a property changed to a colour with no colour', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'string', value: 'hello' },
+      documents: [],
+      onchange,
+    })
+
+    await userEvent.selectOptions(
+      screen.getByLabelText('Property value type'),
+      'color',
+    )
+    expect(onchange).toHaveBeenCalledWith({ type: 'color', value: '' })
+  })
+
+  // FR-PROP-055
+  it('types the colours of a list as text', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'list', item_type: 'color', value: ['#ffc9c9'] },
+      documents: [],
+      onchange,
+    })
+
+    expect(screen.getByRole('textbox', { name: 'List item 1' })).toHaveValue(
+      '#ffc9c9',
+    )
+    expect(
+      screen.getByRole('textbox', { name: 'New list item' }),
+    ).toHaveAttribute('placeholder', '#rrggbb')
+  })
+})

@@ -4,8 +4,8 @@ Status: implemented (2026-12-01)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: the canvas block of a page: a white sheet on which a writer places
-shapes and text freely. What an object is, where its values are stored, how a
+Scope: the canvas block of a page: a sheet on which a writer places shapes,
+text, and arrows freely. What an object is, where its values are stored, how a
 value is read from another document, the drawing and selection controls, the
 full-screen view, and the pointers of other people. How a block is placed,
 moved, and removed among the other blocks of a page stays in
@@ -28,7 +28,8 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 presence, and [`seed.spec.md`](../../../../../src/seed.spec.md) (`FR-SEED-008`)
 for the demo canvas. Design:
 [DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md),
-which builds on
+and [DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)
+for arrows and looks; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
 [DR-0023](../../../../../docs/design/0023-part-ownership.md).
 
@@ -58,10 +59,16 @@ style panel for the selection, and zoom controls in a corner.
 - **Canvas** — a page block of type `canvas`. It stores the ordered list of
   its objects, bottom to top, and its height.
 - **Object** — one document listed by a canvas, drawn as a rectangle, a
-  diamond, an ellipse, or a text.
+  diamond, an ellipse, a text, or an arrow.
 - **Canvas property** — one of `shape`, `x`, `y`, `width`, `height`, `text`,
-  `fill`, `stroke`, and `stroke_width`, stored as a property of that name in
-  the object's document.
+  `fill`, `stroke`, `stroke_width`, `stroke_style`, `corner`, `text_align`,
+  and `text_valign`, stored as a property of that name in the object's
+  document.
+- **Arrow** — an object that joins two other objects of the same canvas. Its
+  document names them in `start` and `end` and keeps the dots its path passes
+  through in `points`.
+- **Property editor** — the panel that shows and changes the properties of
+  the selection.
 - **Linked property** — a canvas property whose stored value is a reference to
   a named property of another document, instead of a value of its own.
 - **Part** — an object whose document was made for the canvas: its `parent` is
@@ -75,8 +82,7 @@ style panel for the selection, and zoom controls in a corner.
 
 - **FR-CANVAS-001** When a writer chooses the Canvas command from the block
   menu, the system shall insert an empty canvas block at that place, and the
-  page shall render it as an opaque widget with a white background in either
-  colour scheme.
+  page shall render it as an opaque widget.
 - **FR-CANVAS-002** When a canvas has just been inserted, the system shall
   move the keyboard focus into it.
 - **FR-CANVAS-003** When a writer drags the bottom edge of a canvas, the
@@ -102,10 +108,10 @@ style panel for the selection, and zoom controls in a corner.
 ### Controls
 
 - **FR-CANVAS-020** The system shall offer the hand, selection, rectangle,
-  diamond, ellipse, and text tools in a toolbar at the top of the canvas, and
-  shall select a tool when the viewer presses its letter (`H`, `V`, `R`, `D`,
-  `O`, `T`) or its number (`1`–`5`, selection first) while the canvas has the
-  focus; Escape shall return to the selection tool.
+  diamond, ellipse, arrow, and text tools in a toolbar at the top of the
+  canvas, and shall select a tool when the viewer presses its letter (`H`,
+  `V`, `R`, `D`, `O`, `A`, `T`) or its number (`1`–`6`, selection first)
+  while the canvas has the focus; Escape shall return to the selection tool.
 - **FR-CANVAS-021** When the viewer turns the wheel with Ctrl or Meta held, or
   uses the zoom buttons, the system shall zoom between 10% and 400%, keeping
   the point under the pointer (or the centre, for a button) in place; the zoom
@@ -140,12 +146,61 @@ style panel for the selection, and zoom controls in a corner.
   with one object selected, the system shall open its text for editing in
   place, and shall store the text when the editor loses focus or the writer
   presses Escape or Ctrl+Enter.
-- **FR-CANVAS-035** While a writer has a selection or a shape tool, the system
-  shall show a style panel with stroke colour, background colour, and stroke
-  width, and shall apply a choice to every selected object.
+- **FR-CANVAS-035** While a writer has a drawing tool, the system shall show
+  a panel with the stroke colour, background colour, stroke width, border,
+  corners, and text alignment the next object will get; in the property editor
+  the same controls shall apply a choice to every selected object.
+- **FR-CANVAS-100** When a writer right-clicks an object, presses and holds it
+  on a touch screen, or presses the context-menu key (or Shift+F10) with a
+  selection, the system shall select that object if it is not selected and
+  open the property editor beside that point, inside the canvas; selecting an
+  object by itself shall open no panel. Escape, or a press on the canvas, shall
+  close the editor and keep the selection.
 - **FR-CANVAS-036** When a writer presses an arrow key with a selection, the
   system shall move the selection by 1 unit, or 10 with Shift, and store the
   result once after the keys pause.
+
+### Looks
+
+- **FR-CANVAS-080** The system shall store an object's stroke and background
+  as values of the colour property type, and the colour controls shall offer
+  preset colours, a custom colour picker, a typed hex value, and, for the
+  background, transparent.
+- **FR-CANVAS-081** When a writer chooses a border, the system shall draw the
+  outline of the object, or the line of the arrow, solid, dashed, or dotted.
+- **FR-CANVAS-082** When a writer chooses corners, the system shall draw a
+  rectangle with rounded or with straight corners.
+- **FR-CANVAS-083** When a writer chooses a text alignment, the system shall
+  place the object's text at the left, centre, or right and at the top,
+  middle, or bottom of the object; a shape shall start centred both ways and a
+  text object at the top left.
+- **FR-CANVAS-072** The canvas sheet and its controls shall follow the colour
+  scheme; in the dark scheme the system shall draw objects, and the colour
+  choices that stand for them, so that a dark stored colour reads light and a
+  hue is kept, without changing the stored colour.
+- **FR-CANVAS-073** The system shall draw a faint grid behind the objects that
+  scrolls and zooms with the canvas.
+
+### Arrows
+
+- **FR-CANVAS-090** The system shall draw an arrow as a line from the outline
+  of its first object, through its dots in order, to the outline of its second
+  object, with a head at the second, and shall redraw it when either object
+  moves or changes size; while either object is not on the canvas the arrow
+  shall not be drawn.
+- **FR-CANVAS-091** When a writer drags with the arrow tool from one object to
+  another, the system shall create an arrow between them and return to the
+  selection tool; a drag that does not start and end on two different objects
+  shall create nothing.
+- **FR-CANVAS-092** While one arrow is selected by a writer, the system shall
+  show its dots and a faint dot in the middle of each stretch; dragging a dot
+  shall move it, dragging a faint dot shall add a dot there, and
+  double-clicking a dot shall remove it.
+- **FR-CANVAS-093** When an object is taken off a canvas, the system shall
+  take off the arrows that start or end at it in the same step.
+- **FR-CANVAS-094** When a selection is duplicated, the system shall copy an
+  arrow only if both of its objects are copied with it, and the copy shall
+  join the copies.
 
 ### Adding, removing, and ordering
 
@@ -205,6 +260,11 @@ style panel for the selection, and zoom controls in a corner.
   hold the value, the system shall leave that canvas property unchanged by
   canvas gestures.
 
+- **FR-CANVAS-056** When a writer opens a canvas with a property linked to a
+  document that has been deleted, the system shall replace the link with the
+  value the property last had in that document, as the object's own value; a
+  linked document that is merely unreadable shall keep its link.
+
 ### Presence
 
 - **FR-CANVAS-060** While a viewer's pointer is over a canvas, the system
@@ -220,8 +280,12 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-070** When the viewer uses the expand control in the top right
   corner, the system shall make the canvas fill the window; the same control
   or Escape (with nothing selected) shall return it to its place in the page.
-  While expanded, the wheel shall scroll the canvas; in the page, the wheel
-  without Ctrl or Meta shall scroll the page.
+  While expanded, the wheel alone shall zoom about the pointer; in the page,
+  the wheel without Ctrl or Meta shall scroll the page.
+- **FR-CANVAS-071** When the canvas expands, the system shall animate it
+  growing from its place in the page to the window, and when it returns, back
+  into that place; with reduced motion requested the change shall be
+  immediate.
 
 ## Non-functional requirements
 
@@ -231,8 +295,8 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Out of scope
 
-- Lines, arrows, connectors, free drawing, images, rotation, grouping,
-  alignment guides, and snapping.
+- Arrows with a free end, arrow labels, curved paths, free drawing, images,
+  rotation, grouping, alignment guides, and snapping to the grid.
 - Pinch zoom, and moving a whole canvas block by touch-and-hold on the canvas
   (the block's grip still drags it).
 - Rich text inside an object; an object's text is plain.
@@ -262,6 +326,20 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-030`, `FR-CANVAS-032`, `FR-CANVAS-037` — running app: drawing a
   shape creates a document under the page that survives a reload; deleting it
   and undoing restores it; undo reverts a move, a style, and a link.
+- `FR-CANVAS-080`–`FR-CANVAS-083` — `canvas.test.ts` reads and stores the
+  values; `CanvasBlock.test.ts` sets them from the editor and asserts how the
+  object is drawn; `ColorPicker.test.ts` covers the colour control.
+- `FR-CANVAS-072`, `FR-CANVAS-073`, `FR-CANVAS-071` — running app: the sheet
+  is dark with light strokes in the dark scheme, the grid follows a pan and a
+  zoom, and expanding animates from and back to the block.
+- `FR-CANVAS-090`–`FR-CANVAS-092` — `canvas.test.ts` covers the path, the
+  outline points, hit testing, and stored dots; `CanvasBlock.test.ts` draws an
+  arrow with the tool and adds and removes a dot.
+- `FR-CANVAS-093`, `FR-CANVAS-094`, `FR-CANVAS-056` — running app: deleting a
+  shape removes its arrows and undo brings them back; duplicating two joined
+  shapes copies the arrow; trashing a linked page turns the link into its last
+  value.
+- `FR-CANVAS-100` — `CanvasBlock.test.ts`.
 - `FR-CANVAS-040` — `deepClone.test.ts`.
 - `FR-CANVAS-041` — `pageClipboard.test.ts`.
 - `FR-CANVAS-050`, `FR-CANVAS-053`, `FR-CANVAS-054` — `CanvasBlock.test.ts`

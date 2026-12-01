@@ -481,6 +481,13 @@ const iconDefinitions = {
     strokeWidth: 1.5,
     shapes: [{ type: 'path', d: 'M3 10a7 6 0 1 0 14 0a7 6 0 1 0-14 0z' }],
   },
+  arrow: {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 1.5,
+    shapes: [{ type: 'path', d: 'M4 16L16 4m-6 0h6v6' }],
+  },
   text: {
     viewBox: '0 0 20 20',
     width: 18,

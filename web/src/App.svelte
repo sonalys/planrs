@@ -98,6 +98,7 @@
     settingsState,
   } from './lib/app/settings.svelte'
   import { openFolder } from './lib/app/sidebarSelection.svelte'
+  import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
   import { closeStaleTableColumnMenu } from './lib/app/tableColumns.svelte'
   import {
     stopTableDataOnPageChange,
@@ -131,6 +132,7 @@
   $effect(focusChecklistDraft)
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)
+  $effect(unbindDeletedCanvasLinks)
   $effect(syncViewTables)
   $effect(closeStaleTableColumnMenu)
   $effect(trackPagePropertyReferences)

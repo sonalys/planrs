@@ -16,6 +16,7 @@ const LIST_ITEM_TYPES: ListItemType[] = [
   'boolean',
   'date',
   'coordinates',
+  'color',
 ]
 
 export const LIST_ITEM_TYPE_OPTIONS = LIST_ITEM_TYPES.map((type) => ({
@@ -30,6 +31,7 @@ const TEXT_ITEM_TYPES: ReadonlySet<ListItemType> = new Set([
   'float',
   'date',
   'coordinates',
+  'color',
 ])
 
 /** Whether items of this type are typed as text rather than picked. */
@@ -44,7 +46,14 @@ export function listItemText(type: ListItemType, item: unknown): string {
 
 /** The value a new item of `type` starts from. */
 export function defaultListItem(type: ListItemType): unknown {
-  if (type === 'string' || type === 'url' || type === 'date') return ''
+  if (
+    type === 'string' ||
+    type === 'url' ||
+    type === 'date' ||
+    type === 'color'
+  ) {
+    return ''
+  }
   if (type === 'boolean') return false
   if (type === 'reference' || type === 'user') return null
   if (type === 'coordinates') return { lat: 0, lng: 0 }

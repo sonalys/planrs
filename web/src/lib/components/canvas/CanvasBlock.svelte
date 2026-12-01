@@ -9,9 +9,14 @@
 <script lang="ts">
   import { onDestroy, type Snippet, tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import ColorPicker from '@/lib/forms/ColorPicker.svelte'
   import type { AwarenessPointer } from '@/lib/collab/awareness'
   import {
+    arrowHead,
+    arrowPath,
     boundsOf,
+    CANVAS_ARROW_GAP,
+    CANVAS_CHOICES,
     CANVAS_DEFAULTS,
     CANVAS_FILL_COLORS,
     CANVAS_HANDLES,
@@ -25,11 +30,17 @@
     type CanvasLayerMove,
     type CanvasLink,
     type CanvasObject,
+    type CanvasObjectInit,
     type CanvasProperty,
     type CanvasShape,
     type CanvasValues,
     canvasObjectAt,
     diamondClipPaths,
+    diamondCorners,
+    outlinePoint,
+    pathBounds,
+    type PathSegment,
+    pathSegments,
     type Point,
     type Rect,
     rectContains,
@@ -44,6 +55,17 @@
   import type { DocumentId } from '@/lib/models/ids'
 
   type Tool = 'hand' | 'select' | CanvasShape
+  type Draft = Partial<CanvasValues> & { points?: Point[] }
+  type Style = Pick<
+    CanvasValues,
+    | 'stroke'
+    | 'fill'
+    | 'stroke_width'
+    | 'stroke_style'
+    | 'corner'
+    | 'text_align'
+    | 'text_valign'
+  >
 
   interface Props {
     sectionId: string
@@ -55,7 +77,7 @@
     /** Other people's pointers inside this canvas. */
     pointers?: AwarenessPointer[]
     linkLabel?: (link: CanvasLink) => string
-    oncreate: (values: Partial<CanvasValues>) => Promise<DocumentId | null>
+    oncreate: (values: CanvasObjectInit) => Promise<DocumentId | null>
     onchange: (changes: CanvasChange[]) => void
     onremove: (ids: DocumentId[]) => void
     onduplicate: (ids: DocumentId[]) => Promise<DocumentId[]>
@@ -102,7 +124,8 @@
       { tool: 'rectangle', label: 'Rectangle', key: 'r', digit: '2' },
       { tool: 'diamond', label: 'Diamond', key: 'd', digit: '3' },
       { tool: 'ellipse', label: 'Ellipse', key: 'o', digit: '4' },
-      { tool: 'text', label: 'Text', key: 't', digit: '5' },
+      { tool: 'arrow', label: 'Arrow', key: 'a', digit: '5' },
+      { tool: 'text', label: 'Text', key: 't', digit: '6' },
     ]
   const LAYERS: Array<{ move: CanvasLayerMove; label: string; glyph: string }> =
     [
@@ -120,6 +143,18 @@
     'fill',
     'stroke',
   ]
+  const STROKE_STYLES = [
+    { value: 'solid', label: 'Solid border' },
+    { value: 'dashed', label: 'Dashed border' },
+    { value: 'dotted', label: 'Dotted border' },
+  ] as const
+  const CORNERS = [
+    { value: 'round', label: 'Rounded corners' },
+    { value: 'sharp', label: 'Straight corners' },
+  ] as const
+  const ALIGN = { left: 'flex-start', center: 'center', right: 'flex-end' }
+  const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
+  const GRID = 20
   const DRAG_THRESHOLD = 3
   const TEXT_FONT_SIZE = 16
   const TEXT_LINE_HEIGHT = 20
@@ -132,8 +167,11 @@
         kind: 'move'
         start: Point
         origins: Array<{ id: DocumentId; x: number; y: number }>
+        arrows: Array<{ id: DocumentId; points: Point[] }>
         moved: boolean
       }
+    | { kind: 'arrow'; from: DocumentId; current: Point }
+    | { kind: 'point'; id: DocumentId; index: number; points: Point[] }
     | {
         kind: 'resize'
         handle: CanvasHandle
@@ -148,17 +186,27 @@
   let selection = $state<DocumentId[]>([])
   let viewport = $state<Viewport>({ x: 0, y: 0, zoom: 1 })
   let gesture = $state<Gesture | null>(null)
-  let drafts = $state<Record<string, Partial<CanvasValues>>>({})
+  let drafts = $state<Record<string, Draft>>({})
+  let slot = $state<HTMLDivElement | null>(null)
+  let root = $state<HTMLDivElement | null>(null)
+  // FR-CANVAS-100: where the property editor was opened, inside the canvas.
+  let menu = $state<Point | null>(null)
+  let animating = false
+  let holdTimer: ReturnType<typeof setTimeout> | null = null
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<{ id: DocumentId; value: string } | null>(null)
   let expanded = $state(false)
   let spaceHeld = $state(false)
   let heightDraft = $state<number | null>(null)
-  let dataOpen = $state(false)
-  let style = $state({
+  let dataOpen = $state(true)
+  let style = $state<Style>({
     stroke: CANVAS_DEFAULTS.stroke,
     fill: CANVAS_DEFAULTS.fill,
     stroke_width: CANVAS_DEFAULTS.stroke_width,
+    stroke_style: CANVAS_DEFAULTS.stroke_style,
+    corner: CANVAS_DEFAULTS.corner,
+    text_align: CANVAS_DEFAULTS.text_align,
+    text_valign: CANVAS_DEFAULTS.text_valign,
   })
   let ghostKey = 0
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
@@ -183,18 +231,48 @@
   const selected = $derived(
     shown.filter((object) => selection.includes(object.id)),
   )
-  const selectionBounds = $derived(boundsOf(selected))
+  const outlines = $derived(
+    new Map(
+      shown
+        .filter((object) => object.shape !== 'arrow')
+        .map((object) => [object.id as string, object]),
+    ),
+  )
+  // FR-CANVAS-090: the line each arrow draws between its two objects.
+  const paths = $derived.by(() => {
+    const lines = new Map<string, Point[]>()
+    for (const object of shown) {
+      if (object.shape !== 'arrow') continue
+      const path = arrowPath(object, outlines)
+      if (path) lines.set(object.id, path)
+    }
+    return lines
+  })
+  const selectedShapes = $derived(
+    selected.filter((object) => object.shape !== 'arrow'),
+  )
+  const selectionBounds = $derived(boundsOf(selectedShapes))
   const single = $derived(selected.length === 1 ? (selected[0] ?? null) : null)
-  const shapeTool = $derived(tool !== 'hand' && tool !== 'select')
+  const editedArrow = $derived(
+    canWrite && single?.shape === 'arrow' ? single : null,
+  )
+  const shapeTool = $derived(
+    tool !== 'hand' && tool !== 'select' && tool !== 'arrow',
+  )
+  const menuOpen = $derived(menu !== null && canWrite && selected.length > 0)
+  const onlyArrows = $derived(
+    menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
+  )
+  const arrowPreview = $derived.by(() => {
+    if (gesture?.kind !== 'arrow') return null
+    const from = outlines.get(gesture.from)
+    return from
+      ? [outlinePoint(from, gesture.current, CANVAS_ARROW_GAP), gesture.current]
+      : null
+  })
   const panning = $derived(tool === 'hand' || spaceHeld)
   const panelStyle = $derived(
-    selected[0]
-      ? {
-          stroke: selected[0].stroke,
-          fill: selected[0].fill,
-          stroke_width: selected[0].stroke_width,
-        }
-      : style,
+    menuOpen && selected[0] ? (selected[0] as Style) : style,
   )
   const marquee = $derived(
     gesture?.kind === 'marquee'
@@ -212,6 +290,7 @@
   const shownHeight = $derived(heightDraft ?? height)
 
   onDestroy(() => {
+    if (holdTimer) clearTimeout(holdTimer)
     flushNudge()
     if (pointerTimer) clearTimeout(pointerTimer)
     onpointer?.(null)
@@ -231,6 +310,10 @@
 
   function canvasPoint(event: { clientX: number; clientY: number }): Point {
     return toCanvasPoint(viewport, screenPoint(event))
+  }
+
+  function objectAt(point: Point): CanvasObject | null {
+    return canvasObjectAt(shown, point, paths, 6 / viewport.zoom)
   }
 
   function chooseTool(next: Tool): void {
@@ -275,11 +358,11 @@
   // FR-CANVAS-030: a new object is shown at once and listed when its
   // document exists.
   async function create(
-    values: Partial<CanvasValues>,
+    values: CanvasObjectInit,
     edit = false,
   ): Promise<void> {
     const ghost = { key: (ghostKey += 1), ...values }
-    ghosts = [...ghosts, ghost]
+    if (values.shape !== 'arrow') ghosts = [...ghosts, ghost]
     tool = 'select'
     const id = await oncreate(values)
     ghosts = ghosts.filter((entry) => entry.key !== ghost.key)
@@ -319,7 +402,13 @@
           height: CANVAS_DEFAULTS.height,
         }
       : dragged
-    void create({ shape, ...rounded(rect), ...style, text: '' })
+    void create({
+      shape,
+      ...rounded(rect),
+      ...style,
+      // A new text reads from its corner.
+      text: '',
+    })
   }
 
   function handlePointerDown(event: PointerEvent): void {
@@ -327,8 +416,20 @@
     if (target?.closest('.canvas-text-editor')) return
     flushNudge()
     if (editing) commitEditing()
+    menu = null
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
+    if (event.pointerType === 'touch' && canWrite) {
+      // A long press is the right click of a touch screen.
+      if (holdTimer) clearTimeout(holdTimer)
+      holdTimer = setTimeout(() => {
+        holdTimer = null
+        if (gesture?.kind === 'move' && gesture.moved) return
+        gesture = null
+        drafts = {}
+        openMenu(point, screen)
+      }, 550)
+    }
     const capture = () => {
       try {
         surface?.setPointerCapture(event.pointerId)
@@ -343,6 +444,30 @@
       return
     }
     if (event.button !== 0) return
+    if (tool === 'arrow' && canWrite) {
+      // FR-CANVAS-091: an arrow starts on an object.
+      const from = objectAt(point)
+      if (!from || from.shape === 'arrow') return
+      gesture = { kind: 'arrow', from: from.id, current: point }
+      capture()
+      return
+    }
+    const dot = target?.closest<HTMLElement>(
+      '[data-canvas-point], [data-canvas-midpoint]',
+    )
+    if (dot && editedArrow) {
+      // FR-CANVAS-092: drag a dot of the path, or pull a new one out of
+      // the middle of a stretch.
+      const points = editedArrow.points.map((entry) => ({ ...entry }))
+      let index = Number(dot.dataset.canvasPoint)
+      if (dot.dataset.canvasMidpoint !== undefined) {
+        index = Number(dot.dataset.canvasMidpoint)
+        points.splice(index, 0, { x: point.x, y: point.y })
+      }
+      gesture = { kind: 'point', id: editedArrow.id, index, points }
+      capture()
+      return
+    }
     if (shapeTool && canWrite) {
       gesture = {
         kind: 'draw',
@@ -360,7 +485,7 @@
         handle: handle.dataset.canvasHandle as CanvasHandle,
         start: point,
         bounds: selectionBounds,
-        origins: selected.map((object) => ({
+        origins: selectedShapes.map((object) => ({
           id: object.id,
           x: object.x,
           y: object.y,
@@ -371,7 +496,7 @@
       capture()
       return
     }
-    const hit = canvasObjectAt(shown, point)
+    const hit = objectAt(point)
     if (hit) {
       if (event.shiftKey) {
         selection = selection.includes(hit.id)
@@ -387,8 +512,14 @@
         moved: false,
         origins: shown
           .filter((object) => selection.includes(object.id))
+          .filter((object) => object.shape !== 'arrow')
           .filter((object) => !isLocked(object, 'x') || !isLocked(object, 'y'))
           .map((object) => ({ id: object.id, x: object.x, y: object.y })),
+        // The dots of a selected arrow travel with the selection.
+        arrows: shown
+          .filter((object) => selection.includes(object.id))
+          .filter((object) => object.shape === 'arrow')
+          .map((object) => ({ id: object.id, points: object.points })),
       }
       capture()
       return
@@ -426,6 +557,18 @@
     if (!active || active.kind === 'height') return
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
+    if (active.kind === 'arrow') {
+      active.current = point
+      return
+    }
+    if (active.kind === 'point') {
+      active.points[active.index] = {
+        x: roundCanvas(point.x),
+        y: roundCanvas(point.y),
+      }
+      drafts = { ...drafts, [active.id]: { points: [...active.points] } }
+      return
+    }
     if (active.kind === 'pan') {
       setViewport({
         ...active.origin,
@@ -442,7 +585,11 @@
           ...active.add,
           ...shown
             .filter((object) => !active.add.includes(object.id))
-            .filter((object) => rectContains(box, object))
+            .filter((object) => {
+              if (object.shape !== 'arrow') return rectContains(box, object)
+              const bounds = pathBounds(paths.get(object.id) ?? [])
+              return bounds !== null && rectContains(box, bounds)
+            })
             .map((object) => object.id),
         ]
       }
@@ -458,11 +605,22 @@
         return
       }
       active.moved = true
+      if (holdTimer) clearTimeout(holdTimer)
+      holdTimer = null
       const next = { ...drafts }
       for (const origin of active.origins) {
         next[origin.id] = {
           x: roundCanvas(origin.x + dx),
           y: roundCanvas(origin.y + dy),
+        }
+      }
+      for (const arrow of active.arrows) {
+        if (arrow.points.length === 0) continue
+        next[arrow.id] = {
+          points: arrow.points.map((entry) => ({
+            x: roundCanvas(entry.x + dx),
+            y: roundCanvas(entry.y + dy),
+          })),
         }
       }
       drafts = next
@@ -492,11 +650,31 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    if (holdTimer) clearTimeout(holdTimer)
+    holdTimer = null
     const active = gesture
     if (!active || active.kind === 'height') return
     gesture = null
     if (surface?.hasPointerCapture?.(event.pointerId)) {
       surface.releasePointerCapture(event.pointerId)
+    }
+    if (active.kind === 'arrow') {
+      const to = objectAt(canvasPoint(event))
+      if (!to || to.shape === 'arrow' || to.id === active.from) return
+      void create({
+        shape: 'arrow',
+        start: active.from,
+        end: to.id,
+        points: [],
+        stroke: style.stroke,
+        stroke_width: style.stroke_width,
+        stroke_style: style.stroke_style,
+      })
+      return
+    }
+    if (active.kind === 'point') {
+      commitDrafts()
+      return
     }
     if (active.kind === 'draw') {
       finishDraw(active.shape, active.start, canvasPoint(event))
@@ -506,6 +684,8 @@
   }
 
   function handlePointerCancel(): void {
+    if (holdTimer) clearTimeout(holdTimer)
+    holdTimer = null
     // The browser took the gesture (a touch scroll): nothing is stored.
     gesture = null
     drafts = {}
@@ -513,16 +693,68 @@
 
   function handleDoubleClick(event: MouseEvent): void {
     if (!canWrite || tool !== 'select') return
-    if ((event.target as HTMLElement | null)?.closest('.canvas-text-editor'))
+    const target = event.target as HTMLElement | null
+    if (target?.closest('.canvas-text-editor')) return
+    const dot = target?.closest<HTMLElement>('[data-canvas-point]')
+    if (dot && editedArrow) {
+      // FR-CANVAS-092: a double click takes a dot out of the path.
+      const index = Number(dot.dataset.canvasPoint)
+      onchange([
+        {
+          id: editedArrow.id,
+          values: {
+            points: editedArrow.points.filter((_, at) => at !== index),
+          },
+        },
+      ])
       return
+    }
     const point = canvasPoint(event)
-    const hit = canvasObjectAt(shown, point)
+    const hit = objectAt(point)
     if (hit) {
-      startEditing(hit)
+      if (hit.shape !== 'arrow') startEditing(hit)
       return
     }
     // FR-CANVAS-026: a double click on empty canvas starts a text there.
     finishDraw('text', point, point)
+  }
+
+  // FR-CANVAS-100: the property editor opens where the object was right
+  // clicked, kept inside the canvas.
+  function openMenu(point: Point, screen: Point): void {
+    if (!canWrite) return
+    const hit = objectAt(point)
+    if (!hit) return
+    if (!selection.includes(hit.id)) selection = [hit.id]
+    tool = 'select'
+    const bounds = surface?.getBoundingClientRect()
+    const width = bounds?.width ?? 0
+    const height = bounds?.height ?? 0
+    menu = {
+      x: Math.max(8, Math.min(screen.x, width - 208)),
+      y: Math.max(8, Math.min(screen.y, height - 60)),
+    }
+  }
+
+  /** Lift the open editor until all of it is inside the canvas. */
+  function keepInside(node: HTMLElement, _at: Point | null) {
+    const fit = () => {
+      if (!node.classList.contains('floating') || !surface) return
+      const room = surface.getBoundingClientRect().height
+      const over = node.offsetTop + node.offsetHeight + 8 - room
+      if (over > 0) node.style.top = `${Math.max(8, node.offsetTop - over)}px`
+    }
+    fit()
+    return { update: fit }
+  }
+
+  function handleContextMenu(event: MouseEvent): void {
+    if (!canWrite) return
+    const point = canvasPoint(event)
+    if (!objectAt(point)) return
+    event.preventDefault()
+    if (editing) commitEditing()
+    openMenu(point, screenPoint(event))
   }
 
   function startEditing(object: CanvasObject): void {
@@ -581,6 +813,16 @@
   function nudge(dx: number, dy: number): void {
     const next = { ...drafts }
     for (const object of selected) {
+      if (object.shape === 'arrow') {
+        if (object.points.length === 0) continue
+        next[object.id] = {
+          points: object.points.map((entry) => ({
+            x: entry.x + dx,
+            y: entry.y + dy,
+          })),
+        }
+        continue
+      }
       if (isLocked(object, 'x') && isLocked(object, 'y')) continue
       next[object.id] = { x: object.x + dx, y: object.y + dy }
     }
@@ -609,9 +851,9 @@
     if (ids.length > 0) selection = ids
   }
 
-  function applyStyle(values: Partial<typeof style>): void {
+  function applyStyle(values: Partial<Style>): void {
     style = { ...style, ...values }
-    if (selected.length === 0) return
+    if (!menuOpen) return
     onchange(selected.map((object) => ({ id: object.id, values })))
   }
 
@@ -627,15 +869,34 @@
       handled()
       return
     }
+    if (
+      (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) &&
+      canWrite &&
+      selected[0]
+    ) {
+      // FR-CANVAS-100: the keyboard's way to the property editor.
+      const first = selected[0]
+      const at =
+        first.shape === 'arrow'
+          ? (paths.get(first.id)?.[0] ?? { x: 0, y: 0 })
+          : { x: first.x + first.width / 2, y: first.y + first.height / 2 }
+      openMenu(at, {
+        x: at.x * viewport.zoom + viewport.x,
+        y: at.y * viewport.zoom + viewport.y,
+      })
+      handled()
+      return
+    }
     if (event.key === 'Escape') {
       flushNudge()
-      if (gesture) {
+      if (menu) menu = null
+      else if (gesture) {
         gesture = null
         drafts = {}
         heightDraft = null
       } else if (tool !== 'select') tool = 'select'
       else if (selection.length > 0) selection = []
-      else if (expanded) expanded = false
+      else if (expanded) void toggleExpanded()
       else return
       handled()
       return
@@ -676,7 +937,7 @@
       handled()
       return
     }
-    if (event.key === 'Enter' && single) {
+    if (event.key === 'Enter' && single && single.shape !== 'arrow') {
       startEditing(single)
       handled()
       return
@@ -704,15 +965,12 @@
         setViewport(zoomAt(viewport, screenPoint(event), viewport.zoom * factor))
         return
       }
-      // FR-CANVAS-070: a canvas that fills the window scrolls itself; one in
-      // the page leaves the wheel to the page.
+      // FR-CANVAS-070: a canvas that fills the window zooms with the wheel
+      // alone; one in the page leaves the wheel to the page.
       if (!expanded) return
       event.preventDefault()
-      setViewport({
-        ...viewport,
-        x: viewport.x - (event.shiftKey ? event.deltaY : event.deltaX),
-        y: viewport.y - (event.shiftKey ? 0 : event.deltaY),
-      })
+      const factor = Math.exp(-event.deltaY * 0.0015)
+      setViewport(zoomAt(viewport, screenPoint(event), viewport.zoom * factor))
     }
     node.addEventListener('wheel', listener, { passive: false })
     return { destroy: () => node.removeEventListener('wheel', listener) }
@@ -720,7 +978,7 @@
 
   // The shortcuts belong to the surface, so a control hands the focus back.
   function refocus(event: MouseEvent): void {
-    if ((event.target as HTMLElement | null)?.closest('summary')) return
+    if ((event.target as HTMLElement | null)?.closest('summary, input')) return
     surface?.focus({ preventScroll: true })
   }
 
@@ -744,8 +1002,48 @@
     )
   }
 
-  function toggleExpanded(): void {
-    expanded = !expanded
+  // FR-CANVAS-071: the canvas grows out of its place in the page and
+  // shrinks back into it.
+  async function toggleExpanded(): Promise<void> {
+    if (animating) return
+    const place = slot?.getBoundingClientRect()
+    const moves =
+      place !== undefined &&
+      root !== null &&
+      typeof root.animate === 'function' &&
+      !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const inPlace = {
+      top: `${place?.top ?? 0}px`,
+      left: `${place?.left ?? 0}px`,
+      width: `${place?.width ?? 0}px`,
+      height: `${place?.height ?? 0}px`,
+      borderRadius: '8px',
+    }
+    const filling = {
+      top: '0px',
+      left: '0px',
+      width: `${window.innerWidth}px`,
+      height: `${window.innerHeight}px`,
+      borderRadius: '0px',
+    }
+    const timing = { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+    menu = null
+    if (!expanded) {
+      expanded = true
+      await tick()
+      if (moves) root?.animate([inPlace, filling], timing)
+    } else {
+      if (moves && root) {
+        animating = true
+        try {
+          await root.animate([filling, inPlace], timing).finished
+        } catch {
+          // An interrupted animation still ends in the page.
+        }
+        animating = false
+      }
+      expanded = false
+    }
     surface?.focus({ preventScroll: true })
   }
 
@@ -794,460 +1092,608 @@
   function valueText(object: CanvasObject, property: CanvasProperty): string {
     const value = object[property]
     if (typeof value === 'number') return String(Math.round(value))
-    return value === '' ? '—' : value
+    return value === '' ? '—' : String(value)
   }
 
   function shapeLabel(object: Pick<CanvasValues, 'shape' | 'text'>): string {
+    if (object.shape === 'arrow') return 'Arrow'
     return object.text.trim() === '' ? object.shape : object.text
   }
 </script>
 
-{#snippet shapeArt(
-  shape: CanvasShape,
-  width: number,
-  height: number,
-  fill: string,
+{#snippet strokes(
+  segments: PathSegment[],
   stroke: string,
   strokeWidth: number,
+  strokeStyle: string,
 )}
-  {#if shape === 'diamond'}
-    {@const paths = diamondClipPaths(width, height, strokeWidth)}
+  {#each segments as segment, index (index)}
+    <span
+      class="canvas-line"
+      style:left={`${segment.x}px`}
+      style:top={`${segment.y - strokeWidth / 2}px`}
+      style:width={`${segment.length}px`}
+      style:border-top={`${strokeWidth}px ${strokeStyle} ${stroke}`}
+      style:transform={`rotate(${segment.angle}deg)`}
+    ></span>
+  {/each}
+{/snippet}
+
+{#snippet shapeArt(values: CanvasValues)}
+  {@const box = { x: 0, y: 0, width: values.width, height: values.height }}
+  {#if values.shape === 'diamond' && values.stroke_style === 'solid'}
+    {@const paths = diamondClipPaths(
+      values.width,
+      values.height,
+      values.stroke_width,
+    )}
     {#if paths.fill}
       <span
         class="canvas-shape"
-        style:background={fill}
+        style:background={values.fill}
         style:clip-path={paths.fill}
       ></span>
     {/if}
     <span
       class="canvas-shape"
-      style:background={stroke}
+      style:background={values.stroke}
       style:clip-path={paths.stroke}
     ></span>
-  {:else if shape !== 'text'}
+  {:else if values.shape === 'diamond'}
+    <!-- A broken line cannot be cut out of a band, so each side is a line. -->
+    {@const corners = diamondCorners(box, values.stroke_width / 2)}
     <span
       class="canvas-shape"
-      class:ellipse={shape === 'ellipse'}
-      style:background={fill}
-      style:border={`${strokeWidth}px solid ${stroke}`}
+      style:background={values.fill}
+      style:clip-path={diamondClipPaths(values.width, values.height, 0).fill}
+    ></span>
+    {@render strokes(
+      pathSegments([...corners, corners[0] as Point]),
+      values.stroke,
+      values.stroke_width,
+      values.stroke_style,
+    )}
+  {:else if values.shape === 'rectangle' || values.shape === 'ellipse'}
+    <span
+      class="canvas-shape"
+      class:ellipse={values.shape === 'ellipse'}
+      class:sharp={values.corner === 'sharp'}
+      style:background={values.fill}
+      style:border={`${values.stroke_width}px ${values.stroke_style} ${values.stroke}`}
     ></span>
   {/if}
 {/snippet}
 
+{#snippet choices(
+  property: 'stroke_style' | 'corner' | 'text_align' | 'text_valign',
+  labels: Record<string, string>,
+)}
+  <div class="canvas-swatches">
+    {#each CANVAS_CHOICES[property] as choice (choice)}
+      <button
+        type="button"
+        class="canvas-width canvas-choice"
+        class:active={panelStyle[property] === choice}
+        aria-pressed={panelStyle[property] === choice}
+        aria-label={labels[choice]}
+        title={labels[choice]}
+        data-choice={`${property}:${choice}`}
+        onclick={() => applyStyle({ [property]: choice })}
+      >
+        <span></span>
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
 <div
-  class="canvas-root"
-  class:expanded
-  class:read-only={!canWrite}
-  data-canvas={sectionId}
+  bind:this={slot}
+  class="canvas-slot"
   style:--canvas-height={`${shownHeight}px`}
-  style:--canvas-inverse={1 / viewport.zoom}
 >
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
-    bind:this={surface}
-    class="canvas-surface"
-    class:panning
-    class:dragging={gesture?.kind === 'pan'}
-    class:drawing={shapeTool}
-    tabindex="0"
-    role="application"
-    aria-label="Canvas"
-    aria-roledescription="canvas"
-    data-tool={tool}
-    use:wheel
-    onpointerdown={handlePointerDown}
-    onpointermove={handlePointerMove}
-    onpointerup={handlePointerUp}
-    onpointercancel={handlePointerCancel}
-    onpointerleave={leavePointer}
-    ondblclick={handleDoubleClick}
-    onkeydown={handleKeydown}
-    onkeyup={handleKeyup}
-    onblur={() => (spaceHeld = false)}
+    bind:this={root}
+    class="canvas-root"
+    class:expanded
+    class:read-only={!canWrite}
+    data-canvas={sectionId}
+    style:--canvas-inverse={1 / viewport.zoom}
   >
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
-      class="canvas-world"
-      style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
+      bind:this={surface}
+      class="canvas-surface"
+      class:panning
+      class:dragging={gesture?.kind === 'pan'}
+      class:drawing={shapeTool || tool === 'arrow'}
+      tabindex="0"
+      role="application"
+      aria-label="Canvas"
+      aria-roledescription="canvas"
+      data-tool={tool}
+      style:--canvas-grid={`${(viewport.zoom < 0.5 ? GRID * 5 : GRID) * viewport.zoom}px`}
+      style:--canvas-grid-x={`${viewport.x}px`}
+      style:--canvas-grid-y={`${viewport.y}px`}
+      use:wheel
+      onpointerdown={handlePointerDown}
+      onpointermove={handlePointerMove}
+      onpointerup={handlePointerUp}
+      onpointercancel={handlePointerCancel}
+      onpointerleave={leavePointer}
+      ondblclick={handleDoubleClick}
+      oncontextmenu={handleContextMenu}
+      onkeydown={handleKeydown}
+      onkeyup={handleKeyup}
+      onblur={() => (spaceHeld = false)}
     >
-      {#each shown as object (object.id)}
-        <div
-          class="canvas-object"
-          class:selected={selection.includes(object.id)}
-          class:text-shape={object.shape === 'text'}
-          data-canvas-object={object.id}
-          data-shape={object.shape}
-          role="img"
-          aria-label={shapeLabel(object)}
-          style:left={`${object.x}px`}
-          style:top={`${object.y}px`}
-          style:width={`${object.width}px`}
-          style:height={`${object.height}px`}
-          style:color={object.stroke}
-        >
-          {@render shapeArt(
-            object.shape,
-            object.width,
-            object.height,
-            object.fill,
-            object.stroke,
-            object.stroke_width,
-          )}
-          {#if editing?.id === object.id}
-            <textarea
-              class="canvas-text-editor"
-              aria-label="Object text"
-              value={editing?.value ?? ''}
-              oninput={(event) => {
-                if (editing) editing.value = event.currentTarget.value
-              }}
-              use:focusEditor
-              onkeydown={handleEditorKeydown}
-              onblur={() => commitEditing()}
-            ></textarea>
-          {:else if object.text !== ''}
-            <div class="canvas-object-text">{object.text}</div>
+      <div
+        class="canvas-world"
+        style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
+      >
+        {#each shown as object (object.id)}
+          {#if object.shape === 'arrow'}
+            {@const path = paths.get(object.id)}
+            {#if path}
+              <div
+                class="canvas-object canvas-arrow"
+                class:selected={selection.includes(object.id)}
+                data-canvas-object={object.id}
+                data-shape="arrow"
+                role="img"
+                aria-label="Arrow"
+              >
+                {@render strokes(
+                  pathSegments(path),
+                  object.stroke,
+                  object.stroke_width,
+                  object.stroke_style,
+                )}
+                {@render strokes(
+                  arrowHead(path, object.stroke_width),
+                  object.stroke,
+                  object.stroke_width,
+                  'solid',
+                )}
+              </div>
+            {/if}
+          {:else}
+            <div
+              class="canvas-object"
+              class:selected={selection.includes(object.id)}
+              class:text-shape={object.shape === 'text'}
+              data-canvas-object={object.id}
+              data-shape={object.shape}
+              role="img"
+              aria-label={shapeLabel(object)}
+              style:left={`${object.x}px`}
+              style:top={`${object.y}px`}
+              style:width={`${object.width}px`}
+              style:height={`${object.height}px`}
+              style:color={object.stroke}
+              style:justify-content={ALIGN[object.text_align]}
+              style:align-items={VALIGN[object.text_valign]}
+              style:text-align={object.text_align}
+            >
+              {@render shapeArt(object)}
+              {#if editing?.id === object.id}
+                <textarea
+                  class="canvas-text-editor"
+                  aria-label="Object text"
+                  value={editing?.value ?? ''}
+                  oninput={(event) => {
+                    if (editing) editing.value = event.currentTarget.value
+                  }}
+                  use:focusEditor
+                  onkeydown={handleEditorKeydown}
+                  onblur={() => commitEditing()}
+                ></textarea>
+              {:else if object.text !== ''}
+                <div class="canvas-object-text">{object.text}</div>
+              {/if}
+              {#if object.links.text}
+                <span
+                  class="canvas-object-linked"
+                  title="Text is read from another page"
+                >
+                  <Icon name="link" size={10} />
+                </span>
+              {/if}
+            </div>
           {/if}
-          {#if object.links.text}
-            <span class="canvas-object-linked" title="Text is read from another page">
-              <Icon name="link" size={10} />
+        {/each}
+
+        {#each ghosts as ghost (ghost.key)}
+          {@const values = { ...CANVAS_DEFAULTS, ...ghost }}
+          <div
+            class="canvas-object pending"
+            class:text-shape={values.shape === 'text'}
+            style:left={`${values.x}px`}
+            style:top={`${values.y}px`}
+            style:width={`${values.width}px`}
+            style:height={`${values.height}px`}
+          >
+            {@render shapeArt(values)}
+          </div>
+        {/each}
+
+        {#if drawing && drawing.shape !== 'text'}
+          <div
+            class="canvas-object pending"
+            style:left={`${drawing.x}px`}
+            style:top={`${drawing.y}px`}
+            style:width={`${Math.max(1, drawing.width)}px`}
+            style:height={`${Math.max(1, drawing.height)}px`}
+          >
+            {@render shapeArt({
+              ...CANVAS_DEFAULTS,
+              ...style,
+              shape: drawing.shape,
+              width: Math.max(1, drawing.width),
+              height: Math.max(1, drawing.height),
+            })}
+          </div>
+        {/if}
+
+        {#if arrowPreview}
+          <div class="canvas-object canvas-arrow pending">
+            {@render strokes(
+              pathSegments(arrowPreview),
+              style.stroke,
+              style.stroke_width,
+              style.stroke_style,
+            )}
+            {@render strokes(
+              arrowHead(arrowPreview, style.stroke_width),
+              style.stroke,
+              style.stroke_width,
+              'solid',
+            )}
+          </div>
+        {/if}
+
+        {#if selectionBounds && !editing}
+          <div
+            class="canvas-selection"
+            style:left={`${selectionBounds.x}px`}
+            style:top={`${selectionBounds.y}px`}
+            style:width={`${selectionBounds.width}px`}
+            style:height={`${selectionBounds.height}px`}
+          >
+            {#if canWrite}
+              {#each CANVAS_HANDLES as handle (handle)}
+                <span
+                  class="canvas-handle"
+                  data-canvas-handle={handle}
+                  aria-hidden="true"
+                ></span>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+
+        {#if editedArrow}
+          {@const path = paths.get(editedArrow.id) ?? []}
+          {#each path.slice(0, -1) as from, index (index)}
+            {@const to = path[index + 1] as Point}
+            <span
+              class="canvas-dot ghost"
+              data-canvas-midpoint={index}
+              aria-hidden="true"
+              style:left={`${(from.x + to.x) / 2}px`}
+              style:top={`${(from.y + to.y) / 2}px`}
+            ></span>
+          {/each}
+          {#each editedArrow.points as point, index (index)}
+            <span
+              class="canvas-dot"
+              data-canvas-point={index}
+              aria-hidden="true"
+              style:left={`${point.x}px`}
+              style:top={`${point.y}px`}
+            ></span>
+          {/each}
+        {/if}
+
+        {#if marquee}
+          <div
+            class="canvas-marquee"
+            style:left={`${marquee.x}px`}
+            style:top={`${marquee.y}px`}
+            style:width={`${marquee.width}px`}
+            style:height={`${marquee.height}px`}
+          ></div>
+        {/if}
+
+        {#each pointers as pointer (pointer.clientId)}
+          <div
+            class="canvas-pointer"
+            data-canvas-pointer={pointer.name}
+            style:left={`${pointer.x}px`}
+            style:top={`${pointer.y}px`}
+            style:color={pointer.color}
+          >
+            <Icon name="cursor" />
+            <span class="canvas-pointer-name" style:background={pointer.color}>
+              {pointer.name}
             </span>
-          {/if}
-        </div>
-      {/each}
+          </div>
+        {/each}
+      </div>
 
-      {#each ghosts as ghost (ghost.key)}
-        {@const values = { ...CANVAS_DEFAULTS, ...ghost }}
-        <div
-          class="canvas-object pending"
-          class:text-shape={values.shape === 'text'}
-          style:left={`${values.x}px`}
-          style:top={`${values.y}px`}
-          style:width={`${values.width}px`}
-          style:height={`${values.height}px`}
-        >
-          {@render shapeArt(
-            values.shape,
-            values.width,
-            values.height,
-            values.fill,
-            values.stroke,
-            values.stroke_width,
-          )}
-        </div>
-      {/each}
-
-      {#if drawing && drawing.shape !== 'text'}
-        <div
-          class="canvas-object pending"
-          style:left={`${drawing.x}px`}
-          style:top={`${drawing.y}px`}
-          style:width={`${Math.max(1, drawing.width)}px`}
-          style:height={`${Math.max(1, drawing.height)}px`}
-        >
-          {@render shapeArt(
-            drawing.shape,
-            Math.max(1, drawing.width),
-            Math.max(1, drawing.height),
-            style.fill,
-            style.stroke,
-            style.stroke_width,
-          )}
-        </div>
+      {#if loading && objects.length === 0}
+        <p class="canvas-hint">Loading canvas…</p>
+      {:else if objects.length === 0 && ghosts.length === 0 && !drawing}
+        <p class="canvas-hint">
+          {canWrite
+            ? 'Pick a shape and drag to draw. Double-click to add text. Right-click an object for its properties.'
+            : 'This canvas is empty.'}
+        </p>
       {/if}
-
-      {#if selectionBounds && !editing}
-        <div
-          class="canvas-selection"
-          style:left={`${selectionBounds.x}px`}
-          style:top={`${selectionBounds.y}px`}
-          style:width={`${selectionBounds.width}px`}
-          style:height={`${selectionBounds.height}px`}
-        >
-          {#if canWrite}
-            {#each CANVAS_HANDLES as handle (handle)}
-              <span
-                class="canvas-handle"
-                data-canvas-handle={handle}
-                aria-hidden="true"
-              ></span>
-            {/each}
-          {/if}
-        </div>
-      {/if}
-
-      {#if marquee}
-        <div
-          class="canvas-marquee"
-          style:left={`${marquee.x}px`}
-          style:top={`${marquee.y}px`}
-          style:width={`${marquee.width}px`}
-          style:height={`${marquee.height}px`}
-        ></div>
-      {/if}
-
-      {#each pointers as pointer (pointer.clientId)}
-        <div
-          class="canvas-pointer"
-          data-canvas-pointer={pointer.name}
-          style:left={`${pointer.x}px`}
-          style:top={`${pointer.y}px`}
-          style:color={pointer.color}
-        >
-          <Icon name="cursor" />
-          <span class="canvas-pointer-name" style:background={pointer.color}>
-            {pointer.name}
-          </span>
-        </div>
-      {/each}
     </div>
 
-    {#if loading && objects.length === 0}
-      <p class="canvas-hint">Loading canvas…</p>
-    {:else if objects.length === 0 && ghosts.length === 0 && !drawing}
-      <p class="canvas-hint">
-        {canWrite
-          ? 'Pick a shape and drag to draw. Double-click to add text.'
-          : 'This canvas is empty.'}
-      </p>
-    {/if}
-  </div>
-
-  <div class="canvas-toolbar" role="toolbar" aria-label="Canvas tools">
-    {#each TOOLS as entry (entry.tool)}
-      {#if canWrite || entry.tool === 'hand' || entry.tool === 'select'}
+    <div class="canvas-toolbar" role="toolbar" aria-label="Canvas tools">
+      {#each TOOLS as entry (entry.tool)}
+        {#if canWrite || entry.tool === 'hand' || entry.tool === 'select'}
+          <button
+            type="button"
+            class="canvas-tool"
+            class:active={tool === entry.tool}
+            aria-pressed={tool === entry.tool}
+            aria-label={entry.label}
+            title={`${entry.label} — ${entry.key.toUpperCase()}${entry.digit ? ` or ${entry.digit}` : ''}`}
+            data-canvas-tool={entry.tool}
+            onclick={() => chooseTool(entry.tool)}
+          >
+            <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
+            {#if entry.digit}
+              <span class="canvas-tool-key" aria-hidden="true">
+                {entry.digit}
+              </span>
+            {/if}
+          </button>
+        {/if}
+      {/each}
+      {#if canWrite}
+        <span class="canvas-toolbar-divider" aria-hidden="true"></span>
         <button
           type="button"
           class="canvas-tool"
-          class:active={tool === entry.tool}
-          aria-pressed={tool === entry.tool}
-          aria-label={entry.label}
-          title={`${entry.label} — ${entry.key.toUpperCase()}${entry.digit ? ` or ${entry.digit}` : ''}`}
-          data-canvas-tool={entry.tool}
-          onclick={() => chooseTool(entry.tool)}
+          aria-label="Add an object from a page"
+          title="Add an object from a page"
+          data-canvas-add-page
+          onclick={addFromPage}
         >
-          <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
-          {#if entry.digit}
-            <span class="canvas-tool-key" aria-hidden="true">{entry.digit}</span>
-          {/if}
+          <Icon name="page" size={16} />
         </button>
       {/if}
-    {/each}
-    {#if canWrite}
-      <span class="canvas-toolbar-divider" aria-hidden="true"></span>
-      <button
-        type="button"
-        class="canvas-tool"
-        aria-label="Add an object from a page"
-        title="Add an object from a page"
-        data-canvas-add-page
-        onclick={addFromPage}
-      >
-        <Icon name="page" size={16} />
-      </button>
-    {/if}
-  </div>
+    </div>
 
-  <button
-    type="button"
-    class="canvas-expand"
-    aria-label={expanded ? 'Exit full screen' : 'Expand canvas to full screen'}
-    title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
-    aria-pressed={expanded}
-    onclick={toggleExpanded}
-  >
-    <Icon name={expanded ? 'collapse' : 'expand'} />
-  </button>
-
-  {#if canWrite && (selected.length > 0 || shapeTool)}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <div
-      class="canvas-panel"
-      role="group"
-      aria-label="Object style"
-      onclick={refocus}
+    <button
+      type="button"
+      class="canvas-expand"
+      aria-label={expanded ? 'Exit full screen' : 'Expand canvas to full screen'}
+      title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
+      aria-pressed={expanded}
+      onclick={() => void toggleExpanded()}
     >
-      <fieldset>
-        <legend>Stroke</legend>
-        <div class="canvas-swatches">
-          {#each CANVAS_STROKE_COLORS as color (color)}
-            <button
-              type="button"
-              class="canvas-swatch"
-              class:active={panelStyle.stroke === color}
-              aria-pressed={panelStyle.stroke === color}
-              aria-label={`Stroke ${color}`}
-              style:background={color}
-              onclick={() => applyStyle({ stroke: color })}
-            ></button>
-          {/each}
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>Background</legend>
-        <div class="canvas-swatches">
-          {#each CANVAS_FILL_COLORS as color (color)}
-            <button
-              type="button"
-              class="canvas-swatch"
-              class:transparent={color === 'transparent'}
-              class:active={panelStyle.fill === color}
-              aria-pressed={panelStyle.fill === color}
-              aria-label={`Background ${color}`}
-              style:background={color === 'transparent' ? undefined : color}
-              onclick={() => applyStyle({ fill: color })}
-            ></button>
-          {/each}
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>Stroke width</legend>
-        <div class="canvas-swatches">
-          {#each CANVAS_STROKE_WIDTHS as width (width)}
-            <button
-              type="button"
-              class="canvas-width"
-              class:active={panelStyle.stroke_width === width}
-              aria-pressed={panelStyle.stroke_width === width}
-              aria-label={`Stroke width ${width}`}
-              onclick={() => applyStyle({ stroke_width: width })}
-            >
-              <span style:height={`${width}px`}></span>
-            </button>
-          {/each}
-        </div>
-      </fieldset>
-      {#if selected.length > 0}
+      <Icon name={expanded ? 'collapse' : 'expand'} />
+    </button>
+
+    {#if canWrite && (menuOpen || shapeTool || tool === 'arrow')}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="canvas-panel"
+        class:floating={menuOpen}
+        role="group"
+        aria-label={menuOpen ? 'Object properties' : 'Style of the next object'}
+        style:left={menuOpen && menu ? `${menu.x}px` : undefined}
+        style:top={menuOpen && menu ? `${menu.y}px` : undefined}
+        use:keepInside={menu}
+        onclick={refocus}
+      >
         <fieldset>
-          <legend>Layers and actions</legend>
+          <legend>Stroke</legend>
+          <ColorPicker
+            value={panelStyle.stroke}
+            ariaLabel="Stroke"
+            allowTransparent={false}
+            presets={CANVAS_STROKE_COLORS}
+            onchange={(color) => {
+              if (color !== '') applyStyle({ stroke: color })
+            }}
+          />
+        </fieldset>
+        {#if !onlyArrows}
+          <fieldset>
+            <legend>Background</legend>
+            <ColorPicker
+              value={panelStyle.fill}
+              ariaLabel="Background"
+              presets={CANVAS_FILL_COLORS}
+              onchange={(color) =>
+                applyStyle({ fill: color === '' ? 'transparent' : color })}
+            />
+          </fieldset>
+        {/if}
+        <fieldset>
+          <legend>Stroke width</legend>
           <div class="canvas-swatches">
-            {#each LAYERS as layer (layer.move)}
+            {#each CANVAS_STROKE_WIDTHS as width (width)}
               <button
                 type="button"
                 class="canvas-width"
-                aria-label={layer.label}
-                title={layer.label}
-                onclick={() =>
-                  onlayer(
-                    selected.map((object) => object.id),
-                    layer.move,
-                  )}
+                class:active={panelStyle.stroke_width === width}
+                aria-pressed={panelStyle.stroke_width === width}
+                aria-label={`Stroke width ${width}`}
+                onclick={() => applyStyle({ stroke_width: width })}
               >
-                {layer.glyph}
+                <span style:height={`${width}px`}></span>
               </button>
             {/each}
-            <button
-              type="button"
-              class="canvas-width"
-              aria-label="Duplicate"
-              title="Duplicate — Ctrl+D"
-              onclick={() => void duplicateSelected()}
-            >
-              <Icon name="copy" size={14} />
-            </button>
-            <button
-              type="button"
-              class="canvas-width"
-              aria-label="Delete"
-              title="Delete — Del"
-              onclick={removeSelected}
-            >
-              <Icon name="trash" size={14} />
-            </button>
           </div>
         </fieldset>
-      {/if}
-      {#if single}
-        <details class="canvas-data" bind:open={dataOpen}>
-          <summary>Data</summary>
-          {#each DATA_PROPERTIES as property (property)}
-            {@const link = single.links[property]}
-            <div class="canvas-data-row" class:linked={Boolean(link)}>
-              <span class="canvas-data-name">
-                {CANVAS_PROPERTY_LABELS[property]}
-              </span>
-              <span
-                class="canvas-data-value"
-                title={link ? linkLabel(link) : undefined}
-              >
-                {link ? linkLabel(link) : valueText(single, property)}
-              </span>
+        <fieldset>
+          <legend>Border</legend>
+          {@render choices(
+            'stroke_style',
+            Object.fromEntries(STROKE_STYLES.map((s) => [s.value, s.label])),
+          )}
+        </fieldset>
+        {#if !onlyArrows}
+          <fieldset>
+            <legend>Corners</legend>
+            {@render choices(
+              'corner',
+              Object.fromEntries(CORNERS.map((c) => [c.value, c.label])),
+            )}
+          </fieldset>
+          <fieldset>
+            <legend>Text</legend>
+            {@render choices('text_align', {
+              left: 'Align text left',
+              center: 'Align text centre',
+              right: 'Align text right',
+            })}
+            {@render choices('text_valign', {
+              top: 'Align text top',
+              middle: 'Align text middle',
+              bottom: 'Align text bottom',
+            })}
+          </fieldset>
+        {/if}
+        {#if menuOpen}
+          <fieldset>
+            <legend>Layers and actions</legend>
+            <div class="canvas-swatches">
+              {#each LAYERS as layer (layer.move)}
+                <button
+                  type="button"
+                  class="canvas-width"
+                  aria-label={layer.label}
+                  title={layer.label}
+                  onclick={() =>
+                    onlayer(
+                      selected.map((object) => object.id),
+                      layer.move,
+                    )}
+                >
+                  {layer.glyph}
+                </button>
+              {/each}
               <button
                 type="button"
-                class="canvas-data-link"
-                class:active={Boolean(link)}
-                aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
-                title={link
-                  ? 'Change the linked property'
-                  : 'Read this from a page property'}
-                data-canvas-link={property}
-                onclick={() =>
-                  onlink(single.id, property, linkAnchor(property), {
-                    x: single.x,
-                    y: single.y,
-                  })}
+                class="canvas-width"
+                aria-label="Duplicate"
+                title="Duplicate — Ctrl+D"
+                onclick={() => void duplicateSelected()}
               >
-                <Icon name="link" size={12} />
+                <Icon name="copy" size={14} />
               </button>
-              {#if link}
+              <button
+                type="button"
+                class="canvas-width"
+                aria-label="Delete"
+                title="Delete — Del"
+                onclick={removeSelected}
+              >
+                <Icon name="trash" size={14} />
+              </button>
+            </div>
+          </fieldset>
+        {/if}
+        {#if menuOpen && single && single.shape !== 'arrow'}
+          <details class="canvas-data" bind:open={dataOpen}>
+            <summary>Data</summary>
+            {#each DATA_PROPERTIES as property (property)}
+              {@const link = single.links[property]}
+              <div class="canvas-data-row" class:linked={Boolean(link)}>
+                <span class="canvas-data-name">
+                  {CANVAS_PROPERTY_LABELS[property]}
+                </span>
+                <span
+                  class="canvas-data-value"
+                  title={link ? linkLabel(link) : undefined}
+                >
+                  {link ? linkLabel(link) : valueText(single, property)}
+                </span>
                 <button
                   type="button"
                   class="canvas-data-link"
-                  aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
-                  title="Unlink and keep the value"
-                  onclick={() => onunlink(single.id, property)}
+                  class:active={Boolean(link)}
+                  aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
+                  title={link
+                    ? 'Change the linked property'
+                    : 'Read this from a page property'}
+                  data-canvas-link={property}
+                  onclick={() =>
+                    onlink(single.id, property, linkAnchor(property), {
+                      x: single.x,
+                      y: single.y,
+                    })}
                 >
-                  <Icon name="close" size={12} />
+                  <Icon name="link" size={12} />
                 </button>
-              {/if}
-            </div>
-          {/each}
-        </details>
-      {/if}
+                {#if link}
+                  <button
+                    type="button"
+                    class="canvas-data-link"
+                    aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
+                    title="Unlink and keep the value"
+                    onclick={() => onunlink(single.id, property)}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                {/if}
+              </div>
+            {/each}
+          </details>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+    <div class="canvas-zoom" role="group" aria-label="Zoom" onclick={refocus}>
+      <button
+        type="button"
+        aria-label="Zoom out"
+        title="Zoom out"
+        onclick={() => zoomBy(-1)}
+      >
+        −
+      </button>
+      <button
+        type="button"
+        class="canvas-zoom-value"
+        aria-label="Reset zoom"
+        title="Reset zoom"
+        onclick={resetZoom}
+      >
+        {Math.round(viewport.zoom * 100)}%
+      </button>
+      <button
+        type="button"
+        aria-label="Zoom in"
+        title="Zoom in"
+        onclick={() => zoomBy(1)}
+      >
+        +
+      </button>
     </div>
-  {/if}
 
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div class="canvas-zoom" role="group" aria-label="Zoom" onclick={refocus}>
-    <button
-      type="button"
-      aria-label="Zoom out"
-      title="Zoom out"
-      onclick={() => zoomBy(-1)}
-    >
-      −
-    </button>
-    <button
-      type="button"
-      class="canvas-zoom-value"
-      aria-label="Reset zoom"
-      title="Reset zoom"
-      onclick={resetZoom}
-    >
-      {Math.round(viewport.zoom * 100)}%
-    </button>
-    <button
-      type="button"
-      aria-label="Zoom in"
-      title="Zoom in"
-      onclick={() => zoomBy(1)}
-    >
-      +
-    </button>
+    {#if canWrite && !expanded}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="canvas-height-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize canvas height"
+        onpointerdown={startHeightDrag}
+        onpointermove={moveHeightDrag}
+        onpointerup={endHeightDrag}
+        onpointercancel={endHeightDrag}
+      ></div>
+    {/if}
+
+    {@render linkForm?.()}
   </div>
-
-  {#if canWrite && !expanded}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="canvas-height-handle"
-      role="separator"
-      aria-orientation="horizontal"
-      aria-label="Resize canvas height"
-      onpointerdown={startHeightDrag}
-      onpointermove={moveHeightDrag}
-      onpointerup={endHeightDrag}
-      onpointercancel={endHeightDrag}
-    ></div>
-  {/if}
-
-  {@render linkForm?.()}
 </div>

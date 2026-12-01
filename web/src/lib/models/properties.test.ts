@@ -2,13 +2,21 @@ import { describe, expect, it } from 'vitest'
 import {
   applyPropertyPatch,
   defaultTablePropertyValue,
+  isColorValue,
   newPropertyProblem,
+  normalizeColor,
   parsePropertyValue,
   PROPERTY_TYPE_OPTIONS,
   propertyInputValue,
   propertyValueHtml,
   renamePropertyKey,
 } from './properties'
+import {
+  defaultListItem,
+  isTextItemType,
+  LIST_ITEM_TYPE_OPTIONS,
+  parseListItems,
+} from './compoundValues'
 
 /*
  * Requirements: a page shows a table of CRDT-backed properties, including the
@@ -272,5 +280,108 @@ describe('newPropertyProblem', () => {
       message: 'Enter a number',
     })
     expect(newPropertyProblem('Tags', 'list', 'abc', [])).toBeNull()
+  })
+})
+
+describe('color properties', () => {
+  // FR-PROP-048
+  it('offers color wherever a property type is chosen', () => {
+    expect(PROPERTY_TYPE_OPTIONS.map((option) => option.value)).toContain(
+      'color',
+    )
+    expect(LIST_ITEM_TYPE_OPTIONS.map((option) => option.value)).toContain(
+      'color',
+    )
+  })
+
+  // FR-PROP-048
+  it('starts a table cell of a color column with no colour', () => {
+    expect(defaultTablePropertyValue('color')).toEqual({
+      type: 'color',
+      value: '',
+    })
+  })
+
+  // FR-PROP-049
+  it('recognises hex colours in either case and transparent', () => {
+    for (const value of [
+      '#abc',
+      '#ABCD',
+      '#a1b2c3',
+      '#A1B2C3D4',
+      'transparent',
+      'Transparent',
+    ]) {
+      expect(isColorValue(value)).toBe(true)
+    }
+    for (const value of [
+      '',
+      '#ab',
+      '#abcde',
+      '#abcdefg',
+      '#abcdef123',
+      'abcdef',
+      '#ggg',
+      'red',
+      ' #abc',
+      null,
+      7,
+    ]) {
+      expect(isColorValue(value)).toBe(false)
+    }
+  })
+
+  // FR-PROP-049
+  it('normalises a colour without validating it', () => {
+    expect(normalizeColor('  #FFC9C9 ')).toBe('#ffc9c9')
+    expect(normalizeColor('Transparent')).toBe('transparent')
+    expect(normalizeColor(' Red ')).toBe('red')
+    expect(normalizeColor('')).toBe('')
+  })
+
+  // FR-PROP-049
+  it('stores an accepted colour in lowercase and keeps no colour empty', () => {
+    expect(parsePropertyValue('color', '')).toBe('')
+    expect(parsePropertyValue('color', '   ')).toBe('')
+    expect(parsePropertyValue('color', ' #FFC9C9 ')).toBe('#ffc9c9')
+    expect(parsePropertyValue('color', '#FA0')).toBe('#fa0')
+    expect(parsePropertyValue('color', '#FA08')).toBe('#fa08')
+    expect(parsePropertyValue('color', '#11223344')).toBe('#11223344')
+    expect(parsePropertyValue('color', 'TRANSPARENT')).toBe('transparent')
+  })
+
+  // FR-PROP-050
+  it('rejects text that is not a colour with its own message', () => {
+    for (const raw of ['red', '#12', '#12345', 'ffc9c9', '#zzzzzz']) {
+      expect(() => parsePropertyValue('color', raw)).toThrow(
+        'Enter a colour as #rrggbb',
+      )
+    }
+    expect(newPropertyProblem('tint', 'color', 'red', [])).toEqual({
+      field: 'value',
+      message: 'Enter a colour as #rrggbb',
+    })
+    expect(newPropertyProblem('tint', 'color', '#ffc9c9', [])).toBeNull()
+  })
+
+  // FR-PROP-049
+  it('edits and copies a colour as its text', () => {
+    const value = { type: 'color', value: '#ffc9c9' }
+    expect(propertyInputValue(value)).toBe('#ffc9c9')
+    expect(propertyInputValue({ type: 'color', value: '' })).toBe('')
+    expect(propertyValueHtml(value)).toBe('#ffc9c9')
+  })
+
+  // FR-PROP-055
+  it('reads list items of colours and starts a new one empty', () => {
+    expect(isTextItemType('color')).toBe(true)
+    expect(defaultListItem('color')).toBe('')
+    expect(parseListItems('color', ['#FFC9C9', 'transparent'])).toEqual([
+      '#ffc9c9',
+      'transparent',
+    ])
+    expect(() => parseListItems('color', ['red'])).toThrow(
+      'Enter a colour as #rrggbb',
+    )
   })
 })
