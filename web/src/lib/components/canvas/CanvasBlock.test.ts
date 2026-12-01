@@ -607,6 +607,34 @@ describe('CanvasBlock', () => {
     expect(outline?.style.border).toContain('dashed')
   })
 
+  // FR-CANVAS-142
+  it('leaves focus in a colour popup that is pressed', async () => {
+    const { surface } = setup()
+    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    const button = screen.getByRole('button', { name: /^Background: / })
+    const popup = document.getElementById(
+      button.getAttribute('popovertarget') ?? '',
+    )
+    if (!popup) throw new Error('no colour popup')
+    popup.dispatchEvent(
+      Object.assign(new Event('beforetoggle'), { newState: 'open' }),
+    )
+    // jsdom renders, and so focuses, a dialog's contents only while it is open.
+    popup.setAttribute('open', '')
+    await tick()
+
+    // The panel takes focus back to the sheet after a press, which would
+    // close the popup.
+    const hex = screen.getByRole('textbox', { name: 'Background hex' })
+    hex.focus()
+    expect(document.activeElement).toBe(hex)
+    const head = popup.querySelector<HTMLElement>('.color-field-head')
+    if (!head) throw new Error('no popup head')
+    await fireEvent.click(head)
+    expect(document.activeElement).toBe(hex)
+    expect(document.activeElement).not.toBe(surface)
+  })
+
   // FR-CANVAS-035, FR-CANVAS-142
   it('offers the style of the next object while a drawing tool is chosen', async () => {
     const { drag, oncreate, onchange } = setup()

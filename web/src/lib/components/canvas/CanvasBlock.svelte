@@ -75,6 +75,7 @@
     zoomAt,
   } from '@/lib/models/canvas'
   import type { DocumentId, UserId } from '@/lib/models/ids'
+  import { propertyEntry } from '@/lib/models/properties'
 
   type Tool = 'hand' | 'select' | CanvasShape
   /** FR-CANVAS-099: where a dragged arrow end would be attached. */
@@ -1287,9 +1288,13 @@
     const bounds = surface?.getBoundingClientRect()
     const x = object.x * viewport.zoom + viewport.x
     const y = (object.y + object.height) * viewport.zoom + viewport.y + 8
+    // A colour is edited with the whole picker in place (FR-PROP-063), which
+    // needs far more room below than a field does.
+    const height =
+      propertyEntry(object.textValue).type === 'color' ? 330 : 120
     return {
       x: Math.max(8, Math.min(x, (bounds?.width ?? 0) - 308)),
-      y: Math.max(8, Math.min(y, (bounds?.height ?? 0) - 120)),
+      y: Math.max(8, Math.min(y, (bounds?.height ?? 0) - height)),
     }
   }
 
@@ -1518,7 +1523,15 @@
 
   // The shortcuts belong to the surface, so a control hands the focus back.
   function refocus(event: MouseEvent): void {
-    if ((event.target as HTMLElement | null)?.closest('summary, input')) return
+    // A colour field keeps focus in its popup; taking it back to the surface
+    // would close the popup (FR-CANVAS-142).
+    if (
+      (event.target as HTMLElement | null)?.closest(
+        'summary, input, .color-field',
+      )
+    ) {
+      return
+    }
     surface?.focus({ preventScroll: true })
   }
 

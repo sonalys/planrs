@@ -286,6 +286,74 @@ describe('ColorPicker expanded', () => {
   })
 
   // FR-PROP-053
+  it('saves a hue moved by a held key once, when the key is let go', async () => {
+    const onchange = vi.fn()
+    render(ColorPicker, {
+      value: '#ff0000',
+      ariaLabel: 'Fill',
+      expanded: true,
+      onchange,
+    })
+
+    // A native range input sends input and change for every step a key takes.
+    const hue = screen.getByRole('slider', { name: 'Fill hue' })
+    for (const value of ['1', '2', '3']) {
+      await fireEvent.keyDown(hue, { key: 'ArrowRight' })
+      await fireEvent.input(hue, { target: { value } })
+      await fireEvent.change(hue, { target: { value } })
+    }
+    expect(onchange).not.toHaveBeenCalled()
+
+    await fireEvent.keyUp(hue, { key: 'ArrowRight' })
+    expect(onchange).toHaveBeenCalledOnce()
+    expect(onchange.mock.calls[0][1]).toBe('custom')
+  })
+
+  // FR-PROP-053
+  it('takes saturation to its ends and brightness by tens with the paging keys', async () => {
+    const onchange = vi.fn()
+    render(ColorPicker, {
+      value: '#ff0000',
+      ariaLabel: 'Fill',
+      expanded: true,
+      onchange,
+    })
+
+    const area = screen.getByRole('slider', {
+      name: 'Fill saturation and brightness',
+    })
+    await fireEvent.keyDown(area, { key: 'Home' })
+    expect(area).toHaveAttribute('aria-valuetext', 'Saturation 0%, brightness 100%')
+    await fireEvent.keyDown(area, { key: 'End' })
+    await fireEvent.keyDown(area, { key: 'PageDown' })
+    expect(area).toHaveAttribute('aria-valuetext', 'Saturation 100%, brightness 90%')
+    await fireEvent.keyUp(area, { key: 'PageDown' })
+    expect(onchange).toHaveBeenCalledExactlyOnceWith('#e60000', 'custom')
+  })
+
+  // FR-PROP-054
+  it('clears a refused hex mark once the colour area moves', async () => {
+    render(ColorPicker, {
+      value: '#ff0000',
+      ariaLabel: 'Fill',
+      expanded: true,
+      onchange: vi.fn(),
+    })
+
+    const hex = screen.getByLabelText('Fill hex')
+    await fireEvent.input(hex, { target: { value: 'red' } })
+    await fireEvent.keyDown(hex, { key: 'Enter' })
+    expect(hex).toHaveAttribute('aria-invalid', 'true')
+
+    await fireEvent.keyDown(
+      screen.getByRole('slider', { name: 'Fill saturation and brightness' }),
+      { key: 'ArrowLeft' },
+    )
+    expect(hex).not.toHaveAttribute('aria-invalid')
+    expect(hex).toHaveValue('#ff0303')
+  })
+
+  // FR-PROP-053
   it('keeps the alpha of the stored colour and the hue of a grey', async () => {
     const onchange = vi.fn()
     const { rerender } = render(ColorPicker, {

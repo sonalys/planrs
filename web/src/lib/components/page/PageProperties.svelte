@@ -468,6 +468,9 @@
                 <ColorField
                   value={newPropertyValue}
                   ariaLabel="New property value"
+                  describedBy={draftProblem?.field === 'value'
+                    ? 'new-property-problem'
+                    : undefined}
                   onchange={(next) => {
                     draftProblem = null
                     newPropertyValue = next

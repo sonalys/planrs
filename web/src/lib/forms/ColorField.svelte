@@ -28,6 +28,8 @@
     onchange: (value: string) => void
     /** Enter in the hex field saved a colour and closed the popup. */
     ondone?: () => void
+    /** The id of an element that explains a problem with this value. */
+    describedBy?: string
   }
 
   let {
@@ -38,6 +40,7 @@
     presets,
     onchange,
     ondone,
+    describedBy,
   }: Props = $props()
 
   const popupId = $props.id()
@@ -59,13 +62,22 @@
   const anchoredByCss =
     typeof CSS !== 'undefined' && CSS.supports('position-area: block-end')
 
+  /**
+   * Close the popup and put focus back on its button (FR-PROP-061). The
+   * browser does that only when focus reached the popup from the button,
+   * and a click does not focus a button in every browser.
+   */
   function close(): void {
     if (!open || !popup || typeof popup.hidePopover !== 'function') return
+    const active = document.activeElement
+    const hadFocus =
+      active === null || active === document.body || popup.contains(active)
     try {
       popup.hidePopover()
     } catch {
       // Light dismiss may have closed it already; there is nothing to do.
     }
+    if (hadFocus) trigger?.focus()
   }
 
   function handleBeforeToggle(event: ToggleEvent): void {
@@ -86,6 +98,7 @@
     }
     if (!popup) return
     if (!anchoredByCss) {
+      popup.style.setProperty('position-area', 'none')
       popup.style.inset = 'auto'
       popup.style.margin = '0'
       placement = positionFloatingPanel(popup, () => trigger, {
@@ -94,6 +107,14 @@
       })
     }
     await tick()
+    // Script places the popup on the next frame and keeps it hidden until
+    // then, and a hidden control cannot take focus.
+    if (placement) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      )
+    }
+    if (!open) return
     // Start in the hex field, ready to type over. On a touch screen that
     // would raise the keyboard over the picker, so start on the stored
     // colour's swatch there instead.
@@ -162,14 +183,15 @@
   }
 
   /**
-   * Escape closes the popup natively. It is kept from the row or cell editor
-   * around the field, which would otherwise close too. This listener sits on
-   * the popup itself because those editors listen on their own elements,
-   * which an event delegated to the document root reaches too late.
+   * Escape closes the open popup natively, wherever focus is in the field,
+   * the button included. It is kept from the row or cell editor around the
+   * field, which would otherwise close too. This listener sits on the field
+   * itself because those editors listen on their own elements, which an
+   * event delegated to the document root reaches too late.
    */
   const keepEscape: Attachment<HTMLElement> = (node) => {
     const stop = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || !open) return
       event.stopPropagation()
       // Closing returns focus to the button, and the hex field saves what it
       // holds when it loses focus. Escape abandons that text, so put the
@@ -183,13 +205,14 @@
   $effect(() => () => placement?.destroy())
 </script>
 
-<span class="color-field">
+<span class="color-field" {@attach keepEscape}>
   <button
     bind:this={trigger}
     type="button"
     class="color-field-trigger"
     popovertarget={popupId}
     aria-label={label}
+    aria-describedby={describedBy}
     title={current === '' ? 'No colour' : current}
     {disabled}
   >
@@ -216,7 +239,6 @@
       if (isHexField(event.target)) problem = null
     }}
     onfocusout={handleFocusOut}
-    {@attach keepEscape}
   >
     {#if open}
       <div class="color-field-head">
@@ -224,9 +246,8 @@
         <button
           type="button"
           class="color-field-close"
-          popovertarget={popupId}
-          popovertargetaction="hide"
           aria-label="Close colour picker"
+          onclick={close}
         >
           <Icon name="close" size={12} />
         </button>

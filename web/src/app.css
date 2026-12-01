@@ -9076,6 +9076,12 @@ th {
   color: var(--text);
 }
 
+/* The canvas panel takes every button's minimum height away; this one keeps
+   a target of 24px. */
+.canvas-panel button.color-field-trigger {
+  min-height: 24px;
+}
+
 .color-field-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -9208,6 +9214,8 @@ th {
   background:
     linear-gradient(to top, #000, transparent),
     linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
+  /* Its white corner would vanish into a light page without an edge. */
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--text) 35%, transparent);
   cursor: crosshair;
   /* Every touch movement here picks a colour; nothing else should scroll. */
   touch-action: none;
@@ -9256,6 +9264,8 @@ th {
   block-size: var(--slider-track-size);
   border-radius: 999px;
   background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  /* Yellow and cyan alone fall below 3:1 on a light page. */
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--text) 35%, transparent);
 }
 
 .color-picker.expanded input.color-picker-hue::-webkit-slider-thumb {
@@ -9274,6 +9284,8 @@ th {
   block-size: var(--slider-track-size);
   border-radius: 999px;
   background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  /* Yellow and cyan alone fall below 3:1 on a light page. */
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--text) 35%, transparent);
 }
 
 .color-picker.expanded input.color-picker-hue::-moz-range-thumb {

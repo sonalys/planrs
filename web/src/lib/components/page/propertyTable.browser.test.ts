@@ -3,6 +3,24 @@ import { page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
 import PagePropertiesHarness from '@/test/PagePropertiesHarness.svelte'
 
+/** The suite runs as a touch device; the hex field starts focused only for a
+ * mouse (FR-PROP-060). */
+function mousePointer(): void {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener() {},
+        removeEventListener() {},
+        addListener() {},
+        removeListener() {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList,
+  )
+}
+
 describe('Property table', () => {
   it('aligns the new property controls with existing rows', async () => {
     await page.viewport(1024, 768)
@@ -60,21 +78,7 @@ describe('Property table', () => {
   // FR-PROP-057, FR-PROP-058
   it('adds a colour property chosen in the new-property row popup', async () => {
     await page.viewport(1024, 768)
-    // The suite runs as a touch device; the hex field starts focused only
-    // for a mouse (FR-PROP-060).
-    vi.spyOn(window, 'matchMedia').mockImplementation(
-      (query: string) =>
-        ({
-          matches: false,
-          media: query,
-          onchange: null,
-          addEventListener() {},
-          removeEventListener() {},
-          addListener() {},
-          removeListener() {},
-          dispatchEvent: () => false,
-        }) as MediaQueryList,
-    )
+    mousePointer()
     const onadd = vi.fn()
     const { unmount } = render(PagePropertiesHarness, { onadd })
 
@@ -98,6 +102,32 @@ describe('Property table', () => {
     await expect
       .poll(() => document.activeElement)
       .toBe(screen.getByLabelText('New property name'))
+    unmount()
+    vi.restoreAllMocks()
+  })
+
+  // FR-PROP-061, FR-PROP-020
+  it('finishes a colour row on Enter in its popup, with focus on the row', async () => {
+    await page.viewport(1024, 768)
+    mousePointer()
+    const { unmount } = render(PagePropertiesHarness, {
+      initial: { Accent: { type: 'color', value: '#e03131' } },
+    })
+
+    // The edit control only shows on hover; opening the row is not what this
+    // test is about.
+    screen.getByRole('button', { name: 'Edit Accent' }).click()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Property value: #e03131' }),
+    )
+    const hex = await screen.findByRole('textbox', { name: 'Property value hex' })
+    await expect.poll(() => document.activeElement).toBe(hex)
+    await userEvent.keyboard('#1971C2{Enter}')
+
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(screen.getByRole('button', { name: 'Edit Accent' }))
+    expect(screen.getByText('#1971c2')).toBeInTheDocument()
     unmount()
     vi.restoreAllMocks()
   })

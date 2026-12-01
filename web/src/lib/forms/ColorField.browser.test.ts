@@ -188,6 +188,79 @@ describe('ColorField', () => {
   })
 
   // FR-PROP-062
+  it('keeps Escape from the editor around it while open, even from the button', async () => {
+    pointer(false)
+    const around = vi.fn()
+    const { container } = render(ColorField, {
+      value: '#e03131',
+      ariaLabel: 'Accent',
+      onchange: vi.fn(),
+    })
+    container.addEventListener('keydown', (event) => around(event.key))
+
+    const button = await open('Accent: #e03131')
+    button.focus()
+    await userEvent.keyboard('{Escape}')
+    await expect.poll(() => popup().matches(':popover-open')).toBe(false)
+    expect(around).not.toHaveBeenCalledWith('Escape')
+
+    // Closed, Escape belongs to the editor around the field again.
+    await userEvent.keyboard('{Escape}')
+    expect(around).toHaveBeenCalledWith('Escape')
+  })
+
+  // FR-PROP-061
+  it('returns focus to the button from the close button', async () => {
+    pointer(false)
+    render(ColorField, { value: '#e03131', ariaLabel: 'Accent', onchange: vi.fn() })
+
+    const button = await open('Accent: #e03131')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Close colour picker' }),
+    )
+
+    await expect.poll(() => popup().matches(':popover-open')).toBe(false)
+    expect(document.activeElement).toBe(button)
+  })
+
+  // FR-PROP-059, FR-PROP-060
+  it('places the popup by script and still focuses the hex field where CSS cannot tether it', async () => {
+    pointer(false)
+    const supports = CSS.supports.bind(CSS)
+    vi.spyOn(CSS, 'supports').mockImplementation(
+      (property: string, value?: string) => {
+        if (property.startsWith('position-area')) return false
+        return value === undefined ? supports(property) : supports(property, value)
+      },
+    )
+    render(ColorField, { value: '#e03131', ariaLabel: 'Accent', onchange: vi.fn() })
+
+    const button = await open('Accent: #e03131')
+
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(screen.getByRole('textbox', { name: 'Accent hex' }))
+    const below = button.getBoundingClientRect().bottom
+    const top = popup().getBoundingClientRect().top
+    expect(top).toBeGreaterThanOrEqual(below)
+    expect(top - below).toBeLessThan(20)
+  })
+
+  // FR-PROP-032
+  it('names the element that describes a problem with the value', () => {
+    render(ColorField, {
+      value: '',
+      ariaLabel: 'New property value',
+      describedBy: 'new-property-problem',
+      onchange: vi.fn(),
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'New property value: no colour' }),
+    ).toHaveAttribute('aria-describedby', 'new-property-problem')
+  })
+
+  // FR-PROP-062
   it('closes on a press outside it', async () => {
     pointer(false)
     render(ColorField, { value: '#e03131', ariaLabel: 'Accent', onchange: vi.fn() })

@@ -131,6 +131,8 @@
   function moveTo(next: Hsv): void {
     hsv = next
     draft = formatHexColor({ ...hsvToRgb(next), a: alpha })
+    // The hex field now shows this colour, not text that was refused.
+    invalid = false
   }
 
   /** Save the colour a drag or a key arrived at, once. */
@@ -170,25 +172,49 @@
     syncSpectrum()
   }
 
-  const AREA_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
+  /** Keys that move a slider; a held one repeats. */
+  const MOVE_KEYS = [
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'ArrowDown',
+    'PageUp',
+    'PageDown',
+    'Home',
+    'End',
+  ]
 
-  /** Left and right set saturation, up and down brightness; Shift goes 10%. */
+  /**
+   * Left and right set saturation and up and down brightness, by 1%, or 10%
+   * with Shift or Page Up and Page Down; Home and End take saturation to its
+   * ends.
+   */
   function handleAreaKeydown(event: KeyboardEvent): void {
-    if (disabled || !AREA_KEYS.includes(event.key)) return
+    if (disabled || !MOVE_KEYS.includes(event.key)) return
     event.preventDefault()
     const step = event.shiftKey ? 0.1 : 0.01
-    const along = event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -step : step
-    moveTo(
-      event.key === 'ArrowLeft' || event.key === 'ArrowRight'
-        ? { ...hsv, s: clamp(hsv.s + along) }
-        : { ...hsv, v: clamp(hsv.v + along) },
-    )
+    const next = { ...hsv }
+    if (event.key === 'ArrowLeft') next.s = clamp(hsv.s - step)
+    else if (event.key === 'ArrowRight') next.s = clamp(hsv.s + step)
+    else if (event.key === 'ArrowUp') next.v = clamp(hsv.v + step)
+    else if (event.key === 'ArrowDown') next.v = clamp(hsv.v - step)
+    else if (event.key === 'PageUp') next.v = clamp(hsv.v + 0.1)
+    else if (event.key === 'PageDown') next.v = clamp(hsv.v - 0.1)
+    else if (event.key === 'Home') next.s = 0
+    else next.s = 1
+    moveTo(next)
   }
 
-  function handleAreaKeyup(event: KeyboardEvent): void {
-    // A held key moves the colour along; it is saved once, when let go.
-    if (AREA_KEYS.includes(event.key)) commitDraft()
+  /** A held key moves the colour along; it is saved once, when let go. */
+  function handleMoveKeyup(event: KeyboardEvent): void {
+    if (MOVE_KEYS.includes(event.key)) commitDraft()
   }
+
+  /**
+   * The hue slider sends `change` for every step a key takes, so while a key
+   * moves it the save waits for the key to be let go, as on the colour area.
+   */
+  let hueKeyMoving = false
 
   /** Save the typed text. Text that is not a colour stays, marked invalid. */
   function commitText(input: HTMLInputElement): void {
@@ -268,7 +294,7 @@
           aria-valuetext={`Saturation ${Math.round(hsv.s * 100)}%, brightness ${Math.round(hsv.v * 100)}%`}
           aria-disabled={disabled ? 'true' : undefined}
           onkeydown={handleAreaKeydown}
-          onkeyup={handleAreaKeyup}
+          onkeyup={handleMoveKeyup}
         ></span>
       </div>
       <input
@@ -281,13 +307,26 @@
         aria-label={`${ariaLabel} hue`}
         aria-valuetext={`${Math.round(hsv.h)} degrees`}
         {disabled}
+        onkeydown={(event) => {
+          if (MOVE_KEYS.includes(event.key)) hueKeyMoving = true
+        }}
+        onkeyup={(event) => {
+          if (!MOVE_KEYS.includes(event.key)) return
+          hueKeyMoving = false
+          commitDraft()
+        }}
+        onblur={() => {
+          if (!hueKeyMoving) return
+          hueKeyMoving = false
+          commitDraft()
+        }}
         oninput={(event) =>
           moveTo({ ...hsv, h: Number(event.currentTarget.value) })}
         onchange={(event) => {
           // Read the slider again: a value set without moving it may arrive
           // with no input event before the change.
           moveTo({ ...hsv, h: Number(event.currentTarget.value) })
-          commitDraft()
+          if (!hueKeyMoving) commitDraft()
         }}
       />
     </div>

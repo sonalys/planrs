@@ -474,8 +474,8 @@ style panel for the selection, and zoom controls in a corner.
   and undoing restores it; undo reverts a move, a style, and a link.
 - `FR-CANVAS-080`–`FR-CANVAS-083`, `FR-CANVAS-142` — `canvas.test.ts` reads
   and stores the values; `CanvasBlock.test.ts` sets them from the editor,
-  picking a background through the colour field's popup, and asserts how the
-  object is drawn; `ColorPicker.test.ts` and `ColorField.browser.test.ts`
+  picking a background through the colour field's popup, keeps focus in that
+  popup when it is pressed, and asserts how the object is drawn; `ColorPicker.test.ts` and `ColorField.browser.test.ts`
   cover the colour control; the running app shows the stroke and background
   circles in the style panel.
 - `FR-CANVAS-072`, `FR-CANVAS-073`, `FR-CANVAS-071` — running app: the sheet
