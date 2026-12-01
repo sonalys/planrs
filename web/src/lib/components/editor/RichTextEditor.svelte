@@ -1412,6 +1412,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       commandId: SectionCommandId,
       html: string,
       sectionId?: string,
+      /**
+       * Page editor only: add the command's block at the caret as one step
+       * of this editor's history, as a paste adds blocks (FR-SECTION-075).
+       * Null when this editor is not bound to a page document.
+       */
+      insert?: (
+        sections: FlowSectionInput[],
+        blocks: readonly object[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
     ) => (() => void) | undefined
     onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
     /** The caret left an empty trailing flow section; the app may drop it. */
@@ -3751,6 +3761,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         command.command,
         source?.value ?? '',
         sectionId ?? undefined,
+        sectionId
+          ? (sections, blocks, replaceEmpty) =>
+              insertPageSections(sectionId, sections, blocks, replaceEmpty)
+          : undefined,
       )
       emitFlowSections()
       if (typeof cancel === 'function') {

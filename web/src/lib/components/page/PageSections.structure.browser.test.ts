@@ -9,6 +9,7 @@ import {
 } from '@/test/clipboard'
 import {
   PAGE_CLIPBOARD_MIME,
+  type PageClipboardBlock,
   parsePageClipboard,
   serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
@@ -365,8 +366,19 @@ describe('PageSections paste at the caret', () => {
     return data
   }
 
-  /** Put the caret after `before` in the paragraph and paste a checklist. */
-  async function pasteAt(container: HTMLElement, before: string) {
+  function copied(block: PageClipboardBlock): DataTransfer {
+    const data = new DataTransfer()
+    data.setData(PAGE_CLIPBOARD_MIME, serializePageClipboard([block]))
+    data.setData('text/plain', 'pasted')
+    return data
+  }
+
+  /** Put the caret after `before` in the paragraph and paste. */
+  async function pasteAt(
+    container: HTMLElement,
+    before: string,
+    data: DataTransfer = copiedChecklist(),
+  ) {
     const paragraph = [...flowEditor(container).querySelectorAll('p')].find(
       (entry) => entry.textContent === TEXT,
     )
@@ -377,9 +389,7 @@ describe('PageSections paste at the caret', () => {
     window.getSelection()?.collapse(text, before.length)
     document.dispatchEvent(new Event('selectionchange'))
     await new Promise((resolve) => requestAnimationFrame(resolve))
-    flowEditor(container).dispatchEvent(
-      clipboardEvent('paste', copiedChecklist()),
-    )
+    flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
   }
 
   // Two entries, the second ticked: the pasted checklist, whatever the
@@ -422,6 +432,55 @@ describe('PageSections paste at the caret', () => {
     expect(after[12]).toMatch(pasted)
     expect(after[13]).toBe(before[12])
     expect(after[14]).toBe(before[13])
+  })
+
+  // FR-SECTION-075
+  it('puts a pasted table between the two parts of the text', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await pasteAt(
+      container,
+      'This checklist belongs',
+      copied({ type: 'table', table: tableConfig(2) }),
+    )
+
+    await waitFor(() => expect(structure(container)).toHaveLength(16), {
+      timeout: 5000,
+    })
+    const after = structure(container)
+    expect(after[12]).toBe('text: p(This checklist belongs)')
+    expect(after[13]).toMatch(/^table: \d+ headers, 2 rows$/)
+    expect(after[14]).toBe('text: p(to the gallery itself.)')
+    expect(after[15]).toBe(before[13])
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+  })
+
+  // FR-SECTION-075
+  it('puts a pasted view between the two parts of the text', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await pasteAt(
+      container,
+      'This checklist belongs',
+      copied({ type: 'view', view: { $ref: SOURCE, section: 'table' } }),
+    )
+
+    await waitFor(() => expect(structure(container)).toHaveLength(16), {
+      timeout: 5000,
+    })
+    const after = structure(container)
+    expect(after[12]).toBe('text: p(This checklist belongs)')
+    expect(after[13]).toBe(before[7])
+    expect(after[14]).toBe('text: p(to the gallery itself.)')
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
   })
 
   // FR-SECTION-059
