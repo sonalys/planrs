@@ -6,7 +6,7 @@
 //! * [`juniper`] executes the schema synchronously (no async runtime, no HTTP).
 //! * [`gluesql`] runs SQL in Rust over an in-memory [`MemoryStorage`].
 //! * `MemoryStorage` is bincode-serializable, so the host persists one snapshot
-//!   (for example in IndexedDB) and restores it on the next boot.
+//!   (for example in `IndexedDB`) and restores it on the next boot.
 //!
 //! The browser owns persistence; this module owns query execution and schema
 //! validation. The same operations can therefore run locally, offline, and
@@ -696,7 +696,7 @@ fn execute_with_database(
     }
 }
 
-/// Serialize the entire database. Persist this byte array in IndexedDB.
+/// Serialize the entire database. Persist this byte array in `IndexedDB`.
 pub fn snapshot() -> Vec<u8> {
     let database = global_database();
     let guard = match database.lock() {
@@ -917,7 +917,7 @@ mod tests {
         );
 
         let snapshot = snapshot();
-        assert!(!snapshot.is_empty());
+        assert_ne!(snapshot, [] as [u8; 0]);
         assert!(restore(&snapshot));
         let pages = execute(
             "{ documents(filterJson: \"{\\\"content_type\\\":\\\"page\\\"}\") { items { id } } }",

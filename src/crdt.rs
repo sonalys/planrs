@@ -199,7 +199,7 @@ impl<'de> Deserialize<'de> for SectionType {
                             "view section targets must not be empty",
                         ));
                     }
-                    if matches!(section.section_type, SectionType::View { .. }) {
+                    if matches!(section.section_type, Self::View { .. }) {
                         return Err(serde::de::Error::custom(
                             "view sections cannot reference another view",
                         ));
@@ -309,7 +309,7 @@ pub struct ObjectShape {
     pub sections: BTreeMap<String, SectionType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrdtSnapshot {
     pub shape: Option<ObjectShape>,
     pub sections: BTreeMap<String, Value>,
@@ -319,7 +319,7 @@ pub struct CrdtSnapshot {
     pub blocks: Vec<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetSection {
     pub section: String,
     pub value: Value,
@@ -904,7 +904,7 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::*;
+    use super::{Array, CrdtDocument, Map, ReadTxn, SetSection, StateVector};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]

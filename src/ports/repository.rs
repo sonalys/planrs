@@ -472,7 +472,7 @@ pub struct UserSummary {
 impl User {
     #[builder]
     pub fn new(username: String, password: String) -> Self {
-        User {
+        Self {
             id: UserId::new(),
             username,
             password_hash: Self::compute_password_hash(&password),
@@ -492,7 +492,7 @@ impl User {
     // Computes a hash of the password using bcrypt.
     fn compute_password_hash(password: &str) -> String {
         bcrypt::hash(password, bcrypt::DEFAULT_COST).unwrap_or_else(|_| {
-            panic!("Failed to hash password: {}", password);
+            panic!("Failed to hash password: {password}");
         })
     }
 

@@ -8,7 +8,7 @@ use authz::{Engine, Error, MemoryStore, Model, Object, RelationshipTuple, Subjec
 
 fn model() -> Model {
     Model::parse(
-        r#"
+        r"
 model
   schema 1.1
 
@@ -32,7 +32,7 @@ type repository
     define can_write: writer
     define blocked: [user, service, team#member]
     define visible: can_read but not blocked
-"#,
+",
     )
     .unwrap()
 }
@@ -116,7 +116,7 @@ fn usersets_satisfy_their_own_relation_on_the_same_object() {
 #[test]
 fn a_wildcard_does_not_grant_a_userset_subject() {
     let model = Model::parse(
-        r#"
+        r"
 model
   schema 1.1
 type user
@@ -127,7 +127,7 @@ type document
   relations
     define open: [group:*]
     define viewer: [group#member]
-"#,
+",
     )
     .unwrap();
     let mut store = MemoryStore::new();
@@ -229,14 +229,14 @@ fn model_json_round_trips() {
 #[test]
 fn invalid_models_are_rejected() {
     let error = Model::parse(
-        r#"
+        r"
 model
   schema 1.1
 type user
 type document
   relations
     define viewer: [group#member]
-"#,
+",
     )
     .unwrap_err();
     assert!(matches!(error, Error::InvalidModel(_)));
@@ -250,14 +250,14 @@ fn depth_limit_returns_code_2002() {
     // partial list. Exclusions and computed relations do not add steps of
     // their own, matching the model's resolution semantics.
     let model = Model::parse(
-        r#"
+        r"
 model
   schema 1.1
 type user
 type group
   relations
     define member: [user, group#member]
-"#,
+",
     )
     .unwrap();
     let mut store = MemoryStore::new();

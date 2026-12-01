@@ -74,9 +74,7 @@ pub fn router(dependencies: Dependencies) -> Router {
 /// `cargo run` works from the repository root; the container image points this
 /// at the bundled frontend with `PLANRS_WEB_DIR`.
 fn default_web_dir() -> PathBuf {
-    std::env::var_os("PLANRS_WEB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("web/dist"))
+    std::env::var_os("PLANRS_WEB_DIR").map_or_else(|| PathBuf::from("web/dist"), PathBuf::from)
 }
 
 /// Builds the API router and, when [`web_dir`] contains a built frontend,
@@ -669,8 +667,7 @@ async fn delete_user(
     let username = users
         .iter()
         .find(|user| user.id == user_id)
-        .map(|user| user.username.clone())
-        .unwrap_or_default();
+        .map_or_default(|user| user.username.clone());
     match state
         .dependencies
         .user_repository
@@ -1318,7 +1315,7 @@ fn can_create_in_folder(
 }
 
 /// Builds the principal's relation snapshot without document metadata. Used
-/// for workspace-wide capabilities so checks go through the same ReBAC engine
+/// for workspace-wide capabilities so checks go through the same `ReBAC` engine
 /// as document access.
 async fn principal_control(
     state: &AppState,
@@ -1454,7 +1451,7 @@ async fn effective_relations(
 async fn document_access_context(
     state: &AppState,
     principal: &AccessPrincipal,
-    document: &ports::repository::DocumentSummary,
+    document: &DocumentSummary,
 ) -> Result<(AccessControl, Vec<DocumentMeta>), String> {
     let document_meta = DocumentMeta::from_properties(document.id, &document.properties);
     let relations = effective_relations(state, principal).await?;
@@ -1494,7 +1491,7 @@ async fn document_access_context(
 async fn document_access_control(
     state: &AppState,
     principal: &AccessPrincipal,
-    document: &ports::repository::DocumentSummary,
+    document: &DocumentSummary,
 ) -> Result<AccessControl, String> {
     Ok(document_access_context(state, principal, document).await?.0)
 }
@@ -1503,7 +1500,7 @@ async fn document_access_control(
 async fn document_access(
     state: &AppState,
     principal: &AccessPrincipal,
-    document: &ports::repository::DocumentSummary,
+    document: &DocumentSummary,
 ) -> Result<AccessLevel, String> {
     let control = document_access_control(state, principal, document).await?;
     let access = control.document_access(&DocumentMeta::from_properties(
@@ -1686,7 +1683,7 @@ async fn validate_document_placement_among(
         match document_access_by_id(state, principal, parent_id).await {
             Ok(Some(access)) if access.can_write() => {}
             Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
-            Ok(Some(_)) | Ok(None) => return Err(ServiceError::NotFound),
+            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
             Err(error) => return Err(service_backend(error)),
         }
     } else if !can_manage_workspace(state, principal)
@@ -1708,7 +1705,7 @@ async fn create_document_service(
     create_document_with_id_service(state, principal, properties, None).await
 }
 
-/// A client-chosen document id must be a UUIDv7, like the ids the server
+/// A client-chosen document id must be a `UUIDv7`, like the ids the server
 /// allocates: listings page by id order, which is creation order for v7.
 fn validate_requested_document_id(id: DocumentId) -> Result<(), ServiceError> {
     if id.as_uuid().get_version_num() == 7 {
@@ -2072,9 +2069,12 @@ async fn apply_document_batch_service(
             }
             // A clone mirrors its source's direct grants, so it is writable
             // exactly when the source is.
-            Some(source_id) => match (pending.get(&source_id), relations.get(&source_id)) {
-                (Some(parent), Some(direct)) => (*parent, direct.clone()),
-                _ => {
+            Some(source_id) => {
+                if let (Some(parent), Some(direct)) =
+                    (pending.get(&source_id), relations.get(&source_id))
+                {
+                    (*parent, direct.clone())
+                } else {
                     let source = state
                         .dependencies
                         .document_repository
@@ -2104,7 +2104,7 @@ async fn apply_document_batch_service(
                     };
                     (parent, direct)
                 }
-            },
+            }
         };
         pending.insert(operation.id, parent);
         relations.insert(operation.id, direct.clone());
@@ -2212,7 +2212,7 @@ async fn update_document_properties_service(
     match document_access_by_id(state, principal, document_id).await {
         Ok(Some(access)) if access.can_write() => {}
         Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
-        Ok(Some(_)) | Ok(None) => return Err(ServiceError::NotFound),
+        Ok(Some(_) | None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
     }
     if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
@@ -2261,7 +2261,7 @@ async fn delete_document_service(
     match document_access_by_id(state, principal, document_id).await {
         Ok(Some(access)) if access.can_write() => {}
         Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
-        Ok(Some(_)) | Ok(None) => return Err(ServiceError::NotFound),
+        Ok(Some(_) | None) => return Err(ServiceError::NotFound),
         Err(error) => return Err(service_backend(error)),
     }
     let descendants = state
@@ -2366,16 +2366,15 @@ async fn restore_document_service(
 async fn filter_readable_documents(
     state: &AppState,
     principal: &AccessPrincipal,
-    mut documents: Vec<ports::repository::DocumentSummary>,
-) -> Result<Vec<ports::repository::DocumentSummary>, String> {
+    mut documents: Vec<DocumentSummary>,
+) -> Result<Vec<DocumentSummary>, String> {
     let relations = effective_relations(state, principal).await?;
     let control = AccessControl::new(
         principal.role,
         relations,
         documents
             .iter()
-            .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
-            .collect::<Vec<_>>(),
+            .map(|document| DocumentMeta::from_properties(document.id, &document.properties)),
     );
     documents.retain(|document| {
         control.can_read_document(&DocumentMeta::from_properties(
@@ -2603,7 +2602,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         query: UserPageQuery,
     ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
         let before = parse_created_document_cursor(query.before.as_deref())
-            .map_err(|_| workspace_invalid("Invalid document cursor"))?;
+            .map_err(|()| workspace_invalid("Invalid document cursor"))?;
         let limit = page_size(query.limit);
         let fetch_limit = i64::from(limit) * 4 + 1;
         let mut documents = self
@@ -2928,9 +2927,7 @@ fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Docum
     )
 }
 
-fn graphql_summary_document(
-    document: ports::repository::DocumentSummary,
-) -> crate::local_graphql::Document {
+fn graphql_summary_document(document: DocumentSummary) -> crate::local_graphql::Document {
     crate::local_graphql::Document::from_parts(
         document.id.to_string(),
         document.created_at.to_rfc3339(),
@@ -3114,7 +3111,7 @@ impl GraphqlQuery {
                 .map(|entry| GraphqlUserActivityEntry {
                     document: graphql_document(entry.document),
                     last_activity_at: entry.last_activity_at,
-                    activity_count: entry.activity_count.clamp(0, i32::MAX as i64) as i32,
+                    activity_count: entry.activity_count.clamp(0, i64::from(i32::MAX)) as i32,
                 })
                 .collect(),
             next_cursor: page.next_cursor,
@@ -3146,7 +3143,7 @@ impl GraphqlQuery {
         let document_id = graphql_document_id(&id)?;
         match document_access_by_id(&context.state, &context.principal, document_id).await {
             Ok(Some(access)) if access.can_read() => {}
-            Ok(Some(_)) | Ok(None) => return Err(graphql_message("Not found")),
+            Ok(Some(_) | None) => return Err(graphql_message("Not found")),
             Err(error) => return Err(graphql_message(error)),
         }
         let summary = context
@@ -3192,7 +3189,7 @@ impl GraphqlQuery {
         let document_id = graphql_document_id(&id)?;
         match document_access_by_id(&context.state, &context.principal, document_id).await {
             Ok(Some(access)) if access.can_read() => {}
-            Ok(Some(_)) | Ok(None) => return Err(graphql_message("Not found")),
+            Ok(Some(_) | None) => return Err(graphql_message("Not found")),
             Err(error) => return Err(graphql_message(error)),
         }
         let before = before
@@ -3257,7 +3254,7 @@ struct RelationChangeInput {
 #[derive(juniper::GraphQLInputObject)]
 #[graphql(name = "DocumentBatchOperation")]
 struct DocumentBatchOperationInput {
-    /// Client-chosen UUIDv7 of the new document.
+    /// Client-chosen `UUIDv7` of the new document.
     id: String,
     /// Clone this document; omitted creates an empty one.
     source_id: Option<String>,
@@ -3551,7 +3548,7 @@ struct Subscription {
     last_access_check: Instant,
     /// Document plus its ancestor chain, kept so relation changes can be
     /// re-evaluated in memory without another query per subscription.
-    metas: Vec<crate::auth::DocumentMeta>,
+    metas: Vec<DocumentMeta>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -4419,8 +4416,9 @@ async fn apply_access_relations(
         let access = subscription
             .metas
             .first()
-            .map(|meta| effective_access(control.document_access(meta), subscription.deleted))
-            .unwrap_or(AccessLevel::None);
+            .map_or(AccessLevel::None, |meta| {
+                effective_access(control.document_access(meta), subscription.deleted)
+            });
         if access.can_read() {
             subscription.can_write = access.can_write();
             subscription.last_access_check = Instant::now();
@@ -4762,8 +4760,10 @@ async fn publish_subject_relations(state: &AppState, subject_id: &SubjectId) -> 
             .user_repository
             .get_user_by_id(user_id)
             .await?
-            .map(|user| (Role::parse(&user.role), user.role))
-            .unwrap_or_else(|| (Role::Member, Role::Member.as_str().to_string())),
+            .map_or_else(
+                || (Role::Member, Role::Member.as_str().to_string()),
+                |user| (Role::parse(&user.role), user.role),
+            ),
         None => (Role::Public, Role::Public.as_str().to_string()),
     };
     let relations = effective_relations_for(state, subject_id, role, &role_name).await?;
@@ -5068,14 +5068,12 @@ async fn issue_session_cookie(state: &AppState, user_id: UserId) -> Result<Heade
 /// localhost. A deployment that intentionally serves HTTP on a trusted LAN can
 /// opt out with `PLANRS_COOKIE_SECURE=false`.
 fn session_cookie_secure() -> bool {
-    std::env::var("PLANRS_COOKIE_SECURE")
-        .map(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        })
-        .unwrap_or(true)
+    std::env::var("PLANRS_COOKIE_SECURE").map_or(true, |value| {
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    })
 }
 
 #[derive(serde::Deserialize)]

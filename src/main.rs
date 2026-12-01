@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let maintenance_repository = document_repository.clone();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
+        let mut interval = tokio::time::interval(Duration::from_hours(1));
         loop {
             interval.tick().await;
             let tick = tracing::info_span!("maintenance.tick");
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match onboarding.run().await {
         Ok(false) => {}
         Ok(true) => info!("Workspace setup is waiting for the first administrator"),
-        Err(e) => eprintln!("Onboarding error: {}", e),
+        Err(e) => eprintln!("Onboarding error: {e}"),
     }
 
     let router = router::router(Dependencies {
@@ -114,7 +114,7 @@ async fn shutdown_signal() {
     let terminate = std::future::pending::<()>();
 
     tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
+        () = ctrl_c => {}
+        () = terminate => {}
     }
 }

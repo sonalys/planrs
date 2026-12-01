@@ -147,7 +147,7 @@ impl UserRepository for PostgresRepository {
             .map_err(|error| {
                 if error
                     .as_database_error()
-                    .and_then(|error| error.code())
+                    .and_then(sqlx::error::DatabaseError::code)
                     .as_deref()
                     == Some("23505")
                 {
@@ -219,7 +219,7 @@ impl UserRepository for PostgresRepository {
         .map_err(|error| {
             if error
                 .as_database_error()
-                .and_then(|error| error.code())
+                .and_then(sqlx::error::DatabaseError::code)
                 .as_deref()
                 == Some("23505")
             {
@@ -493,7 +493,7 @@ impl OnboardingRepository for PostgresRepository {
         .map_err(|error| {
             if error
                 .as_database_error()
-                .and_then(|error| error.code())
+                .and_then(sqlx::error::DatabaseError::code)
                 .as_deref()
                 == Some("23505")
             {
@@ -975,25 +975,24 @@ impl DocumentRepository for PostgresRepository {
                 None => None,
             }
         };
-        let (mut document, since_snapshot) = match cached {
-            Some(entry) => (entry.document, entry.since_snapshot),
-            None => {
-                let tail = if state_current {
-                    Vec::new()
-                } else {
-                    load_updates_after(&mut *transaction, id, snapshot_event_id).await?
-                };
-                let since_snapshot = tail.len() as u32;
-                let document = CrdtDocument::restore(
-                    &snapshot,
-                    &tail
-                        .into_iter()
-                        .map(|(_, update)| update)
-                        .collect::<Vec<_>>(),
-                )
-                .map_err(|error| format!("Stored document is invalid: {error}"))?;
-                (document, since_snapshot)
-            }
+        let (mut document, since_snapshot) = if let Some(entry) = cached {
+            (entry.document, entry.since_snapshot)
+        } else {
+            let tail = if state_current {
+                Vec::new()
+            } else {
+                load_updates_after(&mut *transaction, id, snapshot_event_id).await?
+            };
+            let since_snapshot = tail.len() as u32;
+            let document = CrdtDocument::restore(
+                &snapshot,
+                &tail
+                    .into_iter()
+                    .map(|(_, update)| update)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|error| format!("Stored document is invalid: {error}"))?;
+            (document, since_snapshot)
         };
         let delta = document
             .apply_update_and_encode_delta(update)

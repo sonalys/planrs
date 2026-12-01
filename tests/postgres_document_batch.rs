@@ -486,7 +486,9 @@ async fn batch_stores_documents_events_activity_and_relations() {
                 (
                     last_event_id,
                     true,
-                    authors.first().map(|author| author.as_uuid())
+                    authors
+                        .first()
+                        .map(planrs::ports::repository::UserId::as_uuid)
                 ),
                 "{}",
                 document.id
@@ -599,7 +601,10 @@ async fn batch_stores_documents_events_activity_and_relations() {
         assert_eq!(database.relations(ids[0]).await, page_relations);
         assert_eq!(database.relations(ids[1]).await, mirrored_relations);
         assert_eq!(database.relations(ids[2]).await, mirrored_relations);
-        assert!(database.relations(ids[3]).await.is_empty());
+        assert_eq!(
+            database.relations(ids[3]).await,
+            [] as [(std::string::String, std::string::String); 0]
+        );
         assert_eq!(
             database.relations(ids[4]).await,
             vec![user(caller, "owner")]
@@ -772,8 +777,14 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
                     .unwrap()
                     .is_none()
             );
-            assert!(database.activity_rows(id).await.is_empty());
-            assert!(database.relations(id).await.is_empty());
+            assert_eq!(
+                database.activity_rows(id).await,
+                [] as [(uuid::Uuid, i64, chrono::DateTime<chrono::Utc>, i64); 0]
+            );
+            assert_eq!(
+                database.relations(id).await,
+                [] as [(std::string::String, std::string::String); 0]
+            );
         }
         assert_eq!(database.events(taken).await.len(), 1);
         assert_eq!(

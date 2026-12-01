@@ -24,7 +24,7 @@ pub struct InMemoryUserRepository {
 
 impl InMemoryUserRepository {
     pub fn new() -> Self {
-        InMemoryUserRepository {
+        Self {
             users: std::sync::Mutex::new(Vec::new()),
             roles: std::sync::Mutex::new(BTreeMap::new()),
             deleted: std::sync::Mutex::new(HashSet::new()),
@@ -288,7 +288,7 @@ impl AccessRepository for InMemoryAccessRepository {
 pub struct InMemoryOnboardingRepository {
     users: std::sync::Arc<dyn UserRepository>,
     onboarding_complete: std::sync::Mutex<bool>,
-    setup_lock: tokio::sync::Mutex<()>,
+    setup_lock: Mutex<()>,
 }
 
 impl InMemoryOnboardingRepository {
@@ -298,10 +298,10 @@ impl InMemoryOnboardingRepository {
 
     /// Shares the user table used by the rest of the in-memory server.
     pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
-        InMemoryOnboardingRepository {
+        Self {
             users,
             onboarding_complete: std::sync::Mutex::new(false),
-            setup_lock: tokio::sync::Mutex::new(()),
+            setup_lock: Mutex::new(()),
         }
     }
 }
@@ -466,7 +466,7 @@ impl SessionRepository for InMemorySessionRepository {
     }
 
     async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String> {
-        Ok(self.sessions.lock().await.get(token_hash).cloned())
+        Ok(self.sessions.lock().await.get(token_hash).copied())
     }
 
     async fn delete_user_sessions(&self, user_id: UserId) -> Result<u64, String> {

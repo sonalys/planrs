@@ -37,7 +37,7 @@ impl Default for Limits {
 }
 
 impl Limits {
-    pub const LIST: Limits = Limits {
+    pub const LIST: Self = Self {
         check_depth: 25,
         inline_depth: 24,
     };
@@ -60,7 +60,7 @@ pub struct TraceNode {
     pub label: String,
     pub result: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<TraceNode>,
+    pub children: Vec<Self>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<TraceEvidence>,
 }
@@ -77,7 +77,7 @@ impl TraceNode {
     }
 
     fn count(&self) -> usize {
-        1 + self.children.iter().map(TraceNode::count).sum::<usize>()
+        1 + self.children.iter().map(Self::count).sum::<usize>()
     }
 }
 
@@ -541,7 +541,7 @@ fn paginate_subjects(all: Vec<Subject>, limit: Option<usize>) -> Vec<AccessibleS
         _ => (&all[..], false),
     };
     let cursor = if has_more {
-        page.last().map(|subject| subject.to_string_form())
+        page.last().map(super::types::Subject::to_string_form)
     } else {
         None
     };
@@ -566,9 +566,9 @@ enum SubjectExpr {
         tupleset: String,
         computed: String,
     },
-    Union(Vec<SubjectExpr>),
-    Intersection(Vec<SubjectExpr>),
-    Difference(Box<SubjectExpr>, Box<SubjectExpr>),
+    Union(Vec<Self>),
+    Intersection(Vec<Self>),
+    Difference(Box<Self>, Box<Self>),
 }
 
 impl SubjectExpr {
@@ -631,8 +631,7 @@ impl Resolver<'_> {
         let recursive = self
             .engine
             .info(&object.type_name, relation)
-            .map(|info| info.recursive)
-            .unwrap_or(false);
+            .is_some_and(|info| info.recursive);
         self.eval(
             &definition.rewrite,
             subject,
@@ -766,8 +765,7 @@ impl Resolver<'_> {
                 let compatible = self
                     .engine
                     .info(&target.type_name, target_relation)
-                    .map(|info| info.closure_compatible)
-                    .unwrap_or(true);
+                    .map_or(true, |info| info.closure_compatible);
                 let target_visited = if compatible {
                     visited.to_vec()
                 } else {
@@ -855,8 +853,7 @@ impl Resolver<'_> {
                     .is_some_and(|target_relation| {
                         self.engine
                             .info(tuple.subject.type_name(), target_relation)
-                            .map(|info| info.closure_compatible)
-                            .unwrap_or(true)
+                            .map_or(true, |info| info.closure_compatible)
                     })
             })
     }
@@ -985,7 +982,7 @@ impl Resolver<'_> {
                     if after.is_some_and(|after| canonical.as_str() <= after) {
                         continue;
                     }
-                    if !seen.insert(canonical.clone()) {
+                    if !seen.insert(canonical) {
                         continue;
                     }
                     if userset_resolver.check_at(&candidate, relation, object, &[])? {
@@ -1009,8 +1006,7 @@ impl Resolver<'_> {
             if has_wildcard {
                 let wildcard = Subject::new(&type_name, "*");
                 let canonical = wildcard.to_string_form();
-                if !after.is_some_and(|after| canonical.as_str() <= after) && seen.insert(canonical)
-                {
+                if after.is_none_or(|after| canonical.as_str() > after) && seen.insert(canonical) {
                     accessible.push(wildcard);
                 }
             }
@@ -1443,7 +1439,7 @@ impl Resolver<'_> {
             if let Ok(subject) = Subject::parse(&raw)
                 && !subject.is_wildcard()
             {
-                ids.insert(subject.object.id.clone());
+                ids.insert(subject.object.id);
             }
         }
         for tuple in self.context {
@@ -1911,7 +1907,7 @@ impl Analysis {
             .map(|(type_name, relation)| {
                 model
                     .relation(type_name, relation)
-                    .map(|definition| {
+                    .is_some_and(|definition| {
                         !definition.rewrite.has_tuple_to_userset()
                             && !definition.rewrite.has_difference()
                             && !definition.rewrite.has_intersection()
@@ -1920,7 +1916,6 @@ impl Analysis {
                                 .iter()
                                 .any(DirectTypeRef::is_userset)
                     })
-                    .unwrap_or(false)
             })
             .collect();
 

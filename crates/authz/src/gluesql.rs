@@ -78,7 +78,7 @@ impl GlueStore {
             gluesql::params![
                 subject.type_name(),
                 subject.id(),
-                subject.relation.clone().unwrap_or_default(),
+                subject.relation.unwrap_or_default(),
                 tuple.relation.clone(),
                 object.type_name,
                 object.id

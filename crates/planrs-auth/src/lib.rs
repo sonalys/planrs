@@ -61,7 +61,7 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// the folder and edit existing ones. The separate `can_create` relation keeps
 /// the creation capability explicit so the server and the client can gate
 /// creation without implying folder write access for future grant types.
-pub const AUTH_MODEL: &str = r#"model
+pub const AUTH_MODEL: &str = r"model
   schema 1.1
 
 type user
@@ -97,7 +97,7 @@ type document
     define inherited_write: folder_write or parent_write
     define can_read: direct or (inherited_read but not direct)
     define can_write: direct_write or (inherited_write but not direct)
-"#;
+";
 
 /// The subject used for every tuple in the per-principal snapshot.
 const PRINCIPAL_TYPE: &str = "user";

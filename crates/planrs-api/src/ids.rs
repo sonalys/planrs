@@ -175,13 +175,13 @@ impl SubjectId {
     }
 }
 
-impl std::fmt::Display for SubjectId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SubjectId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::str::FromStr for SubjectId {
+impl FromStr for SubjectId {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -248,8 +248,8 @@ impl From<&str> for ObjectId {
     }
 }
 
-impl std::fmt::Display for ObjectId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ObjectId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }

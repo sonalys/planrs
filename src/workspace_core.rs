@@ -142,8 +142,7 @@ impl WorkspaceCore {
         let now = chrono::Utc::now().to_rfc3339();
         let created_at = existing
             .as_ref()
-            .map(|document| document.created_at.clone())
-            .unwrap_or_else(|| now.clone());
+            .map_or_else(|| now.clone(), |document| document.created_at.clone());
         self.graphql.upsert_document(DocumentInput {
             id: document_id.to_string(),
             created_at,
@@ -162,8 +161,7 @@ impl WorkspaceCore {
     pub fn document_state(&self, document_id: &str) -> Vec<u8> {
         self.documents
             .get(document_id)
-            .map(CrdtDocument::encode_state)
-            .unwrap_or_default()
+            .map_or_default(CrdtDocument::encode_state)
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {

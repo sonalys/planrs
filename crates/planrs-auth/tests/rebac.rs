@@ -279,7 +279,7 @@ fn parent_document_relations_inherit_to_child_documents() {
 
     let editor = member(
         vec![relation("editor", "folder", ROOT_FOLDER)],
-        vec![page.clone(), child.clone()],
+        vec![page, child.clone()],
     );
     assert!(editor.can_read_document(&child));
     assert!(editor.can_write_document(&child));

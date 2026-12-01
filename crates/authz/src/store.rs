@@ -167,8 +167,7 @@ impl TupleStore for MemoryStore {
         let mut ids: Vec<String> = self
             .objects_by_type
             .get(object_type)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|set| set.iter().cloned().collect());
         ids.sort();
         ids
     }
@@ -177,8 +176,7 @@ impl TupleStore for MemoryStore {
         let mut refs: Vec<String> = self
             .subjects_by_type
             .get(subject_type)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|set| set.iter().cloned().collect());
         refs.sort();
         refs
     }

@@ -11,20 +11,20 @@ use authz::{Engine, Error, MemoryStore, Model, Object, RelationshipTuple, Subjec
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
-pub struct TestFile {
+pub(crate) struct TestFile {
     #[serde(default)]
     pub tests: Vec<TestCase>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct TestCase {
+pub(crate) struct TestCase {
     pub name: String,
     #[serde(default)]
     pub stages: Vec<Stage>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Stage {
+pub(crate) struct Stage {
     pub model: String,
     #[serde(default)]
     pub tuples: Vec<TupleYaml>,
@@ -54,13 +54,13 @@ impl From<&TupleYaml> for RelationshipTuple {
 }
 
 impl Stage {
-    pub fn relationship_tuples(&self) -> Vec<RelationshipTuple> {
+    pub(crate) fn relationship_tuples(&self) -> Vec<RelationshipTuple> {
         self.tuples.iter().map(RelationshipTuple::from).collect()
     }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct CheckAssertion {
+pub(crate) struct CheckAssertion {
     #[serde(default)]
     pub name: Option<String>,
     pub tuple: TupleYaml,
@@ -73,7 +73,7 @@ pub struct CheckAssertion {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ListObjectsRequest {
+pub(crate) struct ListObjectsRequest {
     pub user: String,
     #[serde(rename = "type")]
     pub object_type: String,
@@ -81,7 +81,7 @@ pub struct ListObjectsRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ListObjectsAssertion {
+pub(crate) struct ListObjectsAssertion {
     pub request: ListObjectsRequest,
     #[serde(default, rename = "contextualTuples")]
     pub contextual_tuples: Vec<TupleYaml>,
@@ -92,7 +92,7 @@ pub struct ListObjectsAssertion {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ListUsersRequest {
+pub(crate) struct ListUsersRequest {
     #[serde(default)]
     pub filters: Vec<String>,
     pub object: String,
@@ -100,7 +100,7 @@ pub struct ListUsersRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ListUsersAssertion {
+pub(crate) struct ListUsersAssertion {
     pub request: ListUsersRequest,
     #[serde(default, rename = "contextualTuples")]
     pub contextual_tuples: Vec<TupleYaml>,
@@ -110,13 +110,13 @@ pub struct ListUsersAssertion {
     pub error_code: Option<i32>,
 }
 
-pub struct Fixture {
+pub(crate) struct Fixture {
     pub file_name: String,
     pub case: TestCase,
 }
 
 /// Load every YAML fixture.
-pub fn load_fixtures() -> Vec<Fixture> {
+pub(crate) fn load_fixtures() -> Vec<Fixture> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
     let entries = std::fs::read_dir(directory).expect("fixtures directory exists");
     let mut fixtures = Vec::new();
@@ -141,7 +141,7 @@ pub fn load_fixtures() -> Vec<Fixture> {
 }
 
 /// Build an engine for a stage from a store snapshot.
-pub fn build_engine(stage: &Stage, store: Arc<dyn TupleStore>) -> Engine {
+pub(crate) fn build_engine(stage: &Stage, store: Arc<dyn TupleStore>) -> Engine {
     let model = Model::parse(&stage.model).unwrap_or_else(|error| {
         panic!("model failed to parse: {error}");
     });
@@ -149,7 +149,7 @@ pub fn build_engine(stage: &Stage, store: Arc<dyn TupleStore>) -> Engine {
 }
 
 /// Run one stage against an engine and return human-readable failures.
-pub fn run_stage(
+pub(crate) fn run_stage(
     file_name: &str,
     case_name: &str,
     stage_index: usize,
@@ -197,7 +197,7 @@ pub fn run_stage(
                 Ok(actual) if actual == expected => {}
                 Ok(actual) => failures.push(format!("{label}: expected {expected}, got {actual}")),
                 Err(error) => {
-                    failures.push(format!("{label}: expected {expected}, got error {error}"))
+                    failures.push(format!("{label}: expected {expected}, got error {error}"));
                 }
             }
         }
@@ -247,7 +247,7 @@ pub fn run_stage(
                     }
                 }
                 Err(error) => {
-                    failures.push(format!("{label}: expected {expected:?}, got error {error}"))
+                    failures.push(format!("{label}: expected {expected:?}, got error {error}"));
                 }
             }
         }
@@ -297,7 +297,7 @@ pub fn run_stage(
                     }
                 }
                 Err(error) => {
-                    failures.push(format!("{label}: expected {expected:?}, got error {error}"))
+                    failures.push(format!("{label}: expected {expected:?}, got error {error}"));
                 }
             }
         }
@@ -319,7 +319,7 @@ fn is_too_complex(error: &Error) -> bool {
 /// The factory receives the stage's tuples and returns a store populated with
 /// them. Every store adapter therefore runs the exact same checks, lists, and
 /// depth assertions.
-pub fn run_suite(
+pub(crate) fn run_suite(
     label: &str,
     factory: impl Fn(&[RelationshipTuple]) -> Result<Arc<dyn TupleStore>, String>,
 ) {
@@ -366,7 +366,7 @@ pub fn run_suite(
 
 /// Memory-backed store factory, shared by the memory test and available to
 /// other tests that only need a baseline.
-pub fn memory_factory(tuples: &[RelationshipTuple]) -> Result<Arc<dyn TupleStore>, String> {
+pub(crate) fn memory_factory(tuples: &[RelationshipTuple]) -> Result<Arc<dyn TupleStore>, String> {
     MemoryStore::from_wire(tuples.to_vec())
         .map(|store| Arc::new(store) as Arc<dyn TupleStore>)
         .map_err(|error| error.to_string())

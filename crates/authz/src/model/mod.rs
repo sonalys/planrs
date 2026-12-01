@@ -102,51 +102,51 @@ pub enum Rewrite {
     /// Tuple-to-userset: `viewer from parent`.
     TupleToUserset { tupleset: String, computed: String },
     /// `a or b or c`.
-    Union { children: Vec<Rewrite> },
+    Union { children: Vec<Self> },
     /// `a and b and c`.
-    Intersection { children: Vec<Rewrite> },
+    Intersection { children: Vec<Self> },
     /// `a but not b`.
     Difference {
-        base: Box<Rewrite>,
-        subtract: Box<Rewrite>,
+        base: Box<Self>,
+        subtract: Box<Self>,
     },
 }
 
 impl Rewrite {
-    pub fn union(children: Vec<Rewrite>) -> Rewrite {
+    pub fn union(children: Vec<Self>) -> Self {
         match children.len() {
-            0 => Rewrite::Union { children },
+            0 => Self::Union { children },
             1 => children.into_iter().next().expect("length checked"),
-            _ => Rewrite::Union { children },
+            _ => Self::Union { children },
         }
     }
 
-    pub fn intersection(children: Vec<Rewrite>) -> Rewrite {
+    pub fn intersection(children: Vec<Self>) -> Self {
         match children.len() {
-            0 => Rewrite::Intersection { children },
+            0 => Self::Intersection { children },
             1 => children.into_iter().next().expect("length checked"),
-            _ => Rewrite::Intersection { children },
+            _ => Self::Intersection { children },
         }
     }
 
-    pub fn difference(base: Rewrite, subtract: Rewrite) -> Rewrite {
-        Rewrite::Difference {
+    pub fn difference(base: Self, subtract: Self) -> Self {
+        Self::Difference {
             base: Box::new(base),
             subtract: Box::new(subtract),
         }
     }
 
     /// Visit every subtree in evaluation order.
-    pub fn walk(&self, visitor: &mut impl FnMut(&Rewrite)) {
+    pub fn walk(&self, visitor: &mut impl FnMut(&Self)) {
         visitor(self);
         match self {
-            Rewrite::This | Rewrite::Computed { .. } | Rewrite::TupleToUserset { .. } => {}
-            Rewrite::Union { children } | Rewrite::Intersection { children } => {
+            Self::This | Self::Computed { .. } | Self::TupleToUserset { .. } => {}
+            Self::Union { children } | Self::Intersection { children } => {
                 for child in children {
                     child.walk(visitor);
                 }
             }
-            Rewrite::Difference { base, subtract } => {
+            Self::Difference { base, subtract } => {
                 base.walk(visitor);
                 subtract.walk(visitor);
             }
@@ -156,19 +156,19 @@ impl Rewrite {
     /// True when the rewrite has a positive direct assignment.
     pub fn has_direct(&self) -> bool {
         match self {
-            Rewrite::This => true,
-            Rewrite::Computed { .. } | Rewrite::TupleToUserset { .. } => false,
-            Rewrite::Union { children } | Rewrite::Intersection { children } => {
-                children.iter().any(Rewrite::has_direct)
+            Self::This => true,
+            Self::Computed { .. } | Self::TupleToUserset { .. } => false,
+            Self::Union { children } | Self::Intersection { children } => {
+                children.iter().any(Self::has_direct)
             }
-            Rewrite::Difference { base, .. } => base.has_direct(),
+            Self::Difference { base, .. } => base.has_direct(),
         }
     }
 
     pub fn has_tuple_to_userset(&self) -> bool {
         let mut found = false;
         self.walk(&mut |rewrite| {
-            if matches!(rewrite, Rewrite::TupleToUserset { .. }) {
+            if matches!(rewrite, Self::TupleToUserset { .. }) {
                 found = true;
             }
         });
@@ -178,7 +178,7 @@ impl Rewrite {
     pub fn has_intersection(&self) -> bool {
         let mut found = false;
         self.walk(&mut |rewrite| {
-            if matches!(rewrite, Rewrite::Intersection { .. }) {
+            if matches!(rewrite, Self::Intersection { .. }) {
                 found = true;
             }
         });
@@ -188,7 +188,7 @@ impl Rewrite {
     pub fn has_difference(&self) -> bool {
         let mut found = false;
         self.walk(&mut |rewrite| {
-            if matches!(rewrite, Rewrite::Difference { .. }) {
+            if matches!(rewrite, Self::Difference { .. }) {
                 found = true;
             }
         });
@@ -206,14 +206,14 @@ impl Model {
 
     /// Deserialize a model previously produced by [`Model::to_json`].
     pub fn from_json(input: &str) -> Result<Self> {
-        let model: Model = serde_json::from_str(input)?;
+        let model: Self = serde_json::from_str(input)?;
         model.validate()?;
         Ok(model)
     }
 
     /// Deserialize a model from a JSON value.
     pub fn from_json_value(value: serde_json::Value) -> Result<Self> {
-        let model: Model = serde_json::from_value(value)?;
+        let model: Self = serde_json::from_value(value)?;
         model.validate()?;
         Ok(model)
     }
@@ -244,14 +244,13 @@ impl Model {
     /// Relations that accept a direct tuple on objects of this type.
     pub fn assignable_relations(&self, type_name: &str) -> Vec<&RelationDefinition> {
         self.type_definition(type_name)
-            .map(|definition| {
+            .map_or_default(|definition| {
                 definition
                     .relations
                     .iter()
                     .filter(|relation| !relation.direct_types.is_empty())
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// Every type that can appear as a subject.

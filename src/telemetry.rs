@@ -132,8 +132,8 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
     })
 }
 
-/// Turns SQLx's per-query tracing events into short client spans with the real
-/// execution duration. SQLx emits the event after the query finishes, so the
+/// Turns `SQLx`'s per-query tracing events into short client spans with the real
+/// execution duration. `SQLx` emits the event after the query finishes, so the
 /// span start time is derived from the reported elapsed time.
 #[derive(Clone)]
 struct SqlxQuerySpans {
@@ -255,8 +255,7 @@ pub async fn trace_http(request: Request, next: Next) -> Response {
     let route = request
         .extensions()
         .get::<MatchedPath>()
-        .map(|matched| matched.as_str().to_string())
-        .unwrap_or_else(|| path.clone());
+        .map_or_else(|| path.clone(), |matched| matched.as_str().to_string());
     let user_agent = request
         .headers()
         .get(USER_AGENT)
@@ -306,7 +305,7 @@ impl Extractor for HeaderExtractor<'_> {
     }
 
     fn keys(&self) -> Vec<&str> {
-        self.0.keys().map(|name| name.as_str()).collect()
+        self.0.keys().map(axum::http::HeaderName::as_str).collect()
     }
 }
 

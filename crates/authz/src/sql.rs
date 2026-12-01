@@ -62,7 +62,7 @@ fn sql_subject_row(row: AccessibleSubjectRow) -> AccessibleSubjectRow {
     }
 }
 
-impl<'a> SqlApi<'a> {
+impl SqlApi<'_> {
     /// `check_permission`: `1` allowed, `0` denied.
     pub fn check_permission(
         &self,

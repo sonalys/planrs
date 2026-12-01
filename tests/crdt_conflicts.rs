@@ -731,7 +731,7 @@ fn three_replicas_with_check_reorder_and_rename_converge_in_any_order() {
     let mut item_b = clone_document(&item);
 
     page_a.apply_update(&page_update).unwrap();
-    for update in item_updates.iter() {
+    for update in &item_updates {
         item_a.apply_update(update).unwrap();
     }
     for update in item_updates.iter().rev() {
