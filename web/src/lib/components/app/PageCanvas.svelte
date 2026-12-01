@@ -1,0 +1,85 @@
+<script lang="ts">
+  import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
+  import CanvasLinkPanel from '@/lib/components/canvas/CanvasLinkPanel.svelte'
+  import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
+  import { propertyLabel } from '@/lib/models/properties'
+  import type { PageSectionEntry } from '@/lib/models/types'
+  import { accessState } from '@/lib/app/access.svelte'
+  import {
+    applyCanvasChanges,
+    canvasLinkEditorLinked,
+    canvasLoading,
+    canvasObjects,
+    canvasState,
+    chooseCanvasLinkDocument,
+    chooseCanvasLinkProperty,
+    closeCanvasLinkEditor,
+    createCanvasObject,
+    duplicateCanvasObjects,
+    moveCanvasLayer,
+    openCanvasLinkEditor,
+    removeCanvasObjects,
+    saveCanvasLink,
+    setCanvasHeight,
+    unlinkCanvasProperty,
+  } from '@/lib/app/canvas.svelte'
+  import { pageTitle } from '@/lib/app/documents.svelte'
+  import {
+    pageDocumentState,
+    reportCanvasPointer,
+  } from '@/lib/app/pageDocument.svelte'
+  import { focusAdjacentPageSection } from '@/lib/app/pageSections.svelte'
+
+  /** Binds a canvas block of the open page to the canvas module (DR-0028). */
+  let { section }: { section: PageSectionEntry } = $props()
+
+  const editor = $derived(
+    canvasState.linkEditor?.sectionId === section.id
+      ? canvasState.linkEditor
+      : null,
+  )
+</script>
+
+{#snippet linkForm()}
+  {#if editor}
+    <CanvasLinkPanel
+      {editor}
+      pageOptions={canvasState.linkDocOptions}
+      fieldOptions={canvasState.linkFieldOptions}
+      linked={canvasLinkEditorLinked()}
+      onclose={closeCanvasLinkEditor}
+      onChooseDoc={chooseCanvasLinkDocument}
+      onChooseProperty={chooseCanvasLinkProperty}
+      onUnlink={() => {
+        if (editor.objectId)
+          void unlinkCanvasProperty(section.id, editor.objectId, editor.property)
+      }}
+      onLink={() => void saveCanvasLink()}
+    />
+  {/if}
+{/snippet}
+
+<CanvasBlock
+  sectionId={section.id}
+  objects={canvasObjects(section)}
+  height={section.canvas?.height ?? CANVAS_DEFAULT_HEIGHT}
+  canWrite={accessState.pageCanWrite}
+  loading={canvasLoading(section)}
+  pointers={pageDocumentState.remotePointers[section.id] ?? []}
+  linkLabel={(link) =>
+    `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
+  oncreate={(values) => createCanvasObject(section.id, values)}
+  onchange={(changes) => void applyCanvasChanges(changes)}
+  onremove={(ids) => void removeCanvasObjects(section.id, ids)}
+  onduplicate={(ids) => duplicateCanvasObjects(section.id, ids)}
+  onlayer={(ids, move) => void moveCanvasLayer(section.id, ids, move)}
+  onheight={(height) => void setCanvasHeight(section.id, height)}
+  onlink={(objectId, property, anchor, at) =>
+    openCanvasLinkEditor(section.id, objectId, property, anchor, at)}
+  onunlink={(objectId, property) =>
+    void unlinkCanvasProperty(section.id, objectId, property)}
+  onpointer={(point) =>
+    reportCanvasPointer(point ? { block: section.id, ...point } : null)}
+  onexit={(direction) => focusAdjacentPageSection(section.id, direction)}
+  {linkForm}
+/>

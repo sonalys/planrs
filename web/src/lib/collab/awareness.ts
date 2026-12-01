@@ -12,6 +12,8 @@ export interface AwarenessPresence {
 /** The single awareness field that carries a client's continuous selection. */
 export const SELECTION_FIELD = 'selection'
 export const CELL_FOCUS_FIELD = 'cellFocus'
+/** FR-CANVAS-060: where a client's pointer is inside a canvas block. */
+export const POINTER_FIELD = 'pointer'
 export const MAX_SELECTION_TEXT = 280
 export const MAX_SELECTION_CONTEXT = 48
 export const MAX_SELECTION_PARTS = 64
@@ -80,11 +82,30 @@ export interface AwarenessBlockSelection extends AwarenessPresence {
   topmost?: boolean
 }
 
+/** A pointer inside a canvas block, in that canvas's own coordinates. */
+export interface AwarenessPointer extends AwarenessPresence {
+  x: number
+  y: number
+}
+
+function normalizePointer(
+  value: unknown,
+): { block: string; x: number; y: number } | null {
+  if (!value || typeof value !== 'object') return null
+  const { block, x, y } = value as Record<string, unknown>
+  if (typeof block !== 'string' || block === '') return null
+  if (typeof x !== 'number' || !Number.isFinite(x)) return null
+  if (typeof y !== 'number' || !Number.isFinite(y)) return null
+  return { block, x, y }
+}
+
 export interface AwarenessPresenceResult {
   users: AwarenessPresence[]
   focused: Record<string, AwarenessPresence[]>
   selections: Record<string, AwarenessBlockSelection[]>
   cells: Record<string, AwarenessPresence[]>
+  /** Pointers inside canvas blocks, by block; one per person. */
+  pointers: Record<string, AwarenessPointer[]>
 }
 
 /** Read the target key out of a `focus`/`cellFocus` awareness payload. */
@@ -377,6 +398,11 @@ export function collectAwarenessPresence(
   const focused: Record<string, AwarenessPresence[]> = {}
   const selections: Record<string, AwarenessBlockSelection[]> = {}
   const cells: Record<string, AwarenessPresence[]> = {}
+  // One person with several tabs shows one pointer: the latest to move.
+  const pointerOf = new Map<
+    string,
+    { block: string; pointer: AwarenessPointer; updatedAt: number }
+  >()
   const entries = [...states]
   // One user can have several connected clients (tabs). Render the newest
   // selection report only, so the name tag appears once per person.
@@ -443,6 +469,18 @@ export function collectAwarenessPresence(
         selections[block] = [...(selections[block] ?? []), entry]
       }
     }
+    const pointer = normalizePointer(state[POINTER_FIELD])
+    if (pointer) {
+      const moved = updatedAt?.(clientId) ?? 0
+      const current = pointerOf.get(dedupeKey)
+      if (!current || moved > current.updatedAt) {
+        pointerOf.set(dedupeKey, {
+          block: pointer.block,
+          pointer: { ...presence, x: pointer.x, y: pointer.y },
+          updatedAt: moved,
+        })
+      }
+    }
     const focusKey = awarenessFocusKey(state.focus)
     const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
     const hasTextSelection = report !== null
@@ -459,5 +497,9 @@ export function collectAwarenessPresence(
     users.push(presence)
   }
   users.sort((left, right) => left.name.localeCompare(right.name))
-  return { users: users.slice(0, 8), focused, selections, cells }
+  const pointers: Record<string, AwarenessPointer[]> = {}
+  for (const { block, pointer } of pointerOf.values()) {
+    pointers[block] = [...(pointers[block] ?? []), pointer]
+  }
+  return { users: users.slice(0, 8), focused, selections, cells, pointers }
 }

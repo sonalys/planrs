@@ -46,6 +46,12 @@ describe('section commands', () => {
         (command) => command.command,
       ),
     ).toEqual(['table'])
+    // FR-CANVAS-001
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'whiteboard').map(
+        (command) => command.command,
+      ),
+    ).toEqual(['canvas'])
   })
 
   it('prefers the exact command over an alias that mentions it', () => {

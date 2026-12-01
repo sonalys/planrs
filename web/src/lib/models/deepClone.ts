@@ -199,6 +199,31 @@ export async function planDeepClone(
         ),
       )
     }
+    if (block.type === 'canvas' && block.canvas) {
+      // FR-CANVAS-040: the objects made for a canvas are parts of it, as
+      // rows are of a table; anything else it lists stays a link.
+      const canvas = block.canvas
+      const read = await cloneRows(
+        canvas.objects.map((object) => object.$ref),
+        block.id,
+      )
+      if (!read) return null
+      if (!canvas.objects.some((object) => copies.has(object.$ref))) continue
+      updates.push(
+        root.setPageBlock(
+          index,
+          JSON.stringify({
+            ...block,
+            canvas: {
+              ...canvas,
+              objects: canvas.objects.map((object) => ({
+                $ref: copyOf(object.$ref) as DocumentId,
+              })),
+            },
+          }),
+        ),
+      )
+    }
   }
 
   const update = merged(updates)

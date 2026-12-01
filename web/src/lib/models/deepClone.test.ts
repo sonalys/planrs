@@ -191,6 +191,73 @@ describe('planDeepClone', () => {
     ])
   })
 
+  // FR-CANVAS-040
+  it('copies the objects made for a canvas of the page and keeps the others shared', async () => {
+    const canvasBlock = newSectionId()
+    const shapeDocument = id('0a101')
+    const borrowed = id('0a102')
+    const elsewhere = id('0a103')
+    const blocks: PageSectionEntry[] = [
+      {
+        id: canvasBlock,
+        type: 'canvas',
+        canvas: {
+          objects: [
+            { $ref: shapeDocument },
+            { $ref: borrowed },
+            { $ref: elsewhere },
+          ],
+          height: 300,
+        },
+      },
+    ]
+    const root = new WasmCrdtDocument()
+    root.setPageBlocks(JSON.stringify(blocks))
+    const madeFor = (block: string): Uint8Array => {
+      const document = new WasmCrdtDocument()
+      document.setProperty('source', JSON.stringify(block))
+      return document.encodeState()
+    }
+    const states = new Map<DocumentId, Uint8Array>([
+      [page, root.encodeState()],
+      [shapeDocument, madeFor(canvasBlock)],
+      // Made for another canvas of this page.
+      [borrowed, madeFor(newSectionId())],
+    ])
+    const parents = new Map<DocumentId, string>([
+      [shapeDocument, page],
+      [borrowed, page],
+      // Names this canvas but belongs to another page.
+      [elsewhere, otherPage],
+    ])
+    const plan = await planDeepClone({
+      rootId: page,
+      rootProperties: {},
+      state: async (documentId) => states.get(documentId) ?? null,
+      parentOf: async (documentId) => parents.get(documentId) ?? null,
+      newId: () => id('0b101'),
+    })
+    if (!plan) throw new Error('no plan')
+    expect(plan.operations.map((operation) => operation.sourceId)).toEqual([
+      page,
+      shapeDocument,
+    ])
+    expect(plan.operations[1]?.properties).toEqual({ parent: plan.rootId })
+    const copied = applied(root.encodeState(), plan.operations[0]?.update)
+    expect(copied.blocks?.[0]).toMatchObject({
+      id: canvasBlock,
+      type: 'canvas',
+      canvas: {
+        objects: [
+          { $ref: plan.operations[1]?.id },
+          { $ref: borrowed },
+          { $ref: elsewhere },
+        ],
+        height: 300,
+      },
+    })
+  })
+
   // FR-DOC-011
   it('plans nothing when a list of the page cannot be read', async () => {
     const root = new WasmCrdtDocument()

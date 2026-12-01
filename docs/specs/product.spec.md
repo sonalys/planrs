@@ -50,6 +50,7 @@ members or public links.
 | Properties and typed values | `FR-PROP` | [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
 | Loading placeholders | `FR-LOADING` | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | implemented |
+| Canvas blocks | `FR-CANVAS` | [`CanvasBlock.spec.md`](../../web/src/lib/components/canvas/CanvasBlock.spec.md) | implemented |
 | Checklist read-only, selection, copy, cut, and paste | `FR-CHECK` | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) | implemented |
 | Editor and block content | `FR-EDITOR` | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) (empty text section Backspace); remaining editor content is a gap | gap |
 | Search and mentions | — | no requirement-ID spec yet | gap |

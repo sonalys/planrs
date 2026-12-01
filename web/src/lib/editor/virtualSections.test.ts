@@ -165,6 +165,21 @@ describe('opaque section widgets', () => {
     { id: 's4', type: 'text', value: '<p>After</p>' },
   ])
 
+  // FR-CANVAS-001
+  it('keeps a canvas as a canvas in the page document', () => {
+    const page = documentFrom([
+      { id: 'c1', type: 'widget', widget: 'canvas' },
+      { id: 't1', type: 'text', value: '<p>After</p>' },
+    ])
+    expect(page.child(0).attrs).toEqual({ id: 'c1', kind: 'canvas' })
+    expect(serializeFlowSections(page)[0]).toEqual({
+      id: 'c1',
+      type: 'widget',
+      value: '',
+      widget: 'canvas',
+    })
+  })
+
   // FR-EDITOR-008
   it('stores identity and kind only and keeps page order', () => {
     const widget = doc.child(1)

@@ -36,6 +36,7 @@ import {
   requireLocalWrite,
   requirePageWrite,
 } from './access.svelte'
+import { forgetCanvasState } from './canvas.svelte'
 import { blockChecklistsState } from './blockChecklists.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
@@ -453,6 +454,22 @@ export function pastePageBlocks(
       newSectionId,
       cloneTable: (table, sectionId) =>
         cloneTableForPaste(table, pageId, sectionId),
+      cloneCanvas: async (canvas, sectionId) => {
+        // FR-CANVAS-041: a pasted canvas gets its own copies of the objects
+        // made for the copied one, as a pasted table does of its rows.
+        const copied = await cloneTableForPaste(
+          { columns: [], rows: canvas.objects, cells: {} },
+          pageId,
+          sectionId,
+        )
+        return {
+          ...canvas,
+          objects: copied.rows.flatMap((row) => {
+            const id = tryDocumentId(row.$ref)
+            return id ? [{ $ref: id }] : []
+          }),
+        }
+      },
       createChecklist: async (entries) => {
         if (!pageSectionsState.isTemplatePage) return null
         const created = await createChecklistSourceDocument(
@@ -566,6 +583,7 @@ export function forgetSectionState(section: PageSectionEntry): void {
       removeRichTextReferences(`checklist:${item.targetId}`)
     }
   }
+  if (section.type === 'canvas') forgetCanvasState(section.id)
   if (section.type === 'table') {
     tableCellsState.tableCellEdit = null
     tableColumnsState.tableColumnEditor = null

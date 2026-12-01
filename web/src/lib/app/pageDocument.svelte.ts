@@ -13,9 +13,11 @@ import {
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,
+  type AwarenessPointer,
   type AwarenessPresence,
   CELL_FOCUS_FIELD,
   collectAwarenessPresence,
+  POINTER_FIELD,
 } from '@/lib/collab/awareness'
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
 import {
@@ -86,6 +88,7 @@ class PageDocumentState {
   awarenessUsers = $state<AwarenessPresence[]>([])
   focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
   remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
+  remotePointers = $state.raw<Record<string, AwarenessPointer[]>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
   crdt: WasmCrdtDocument | null = null
   socket: DocumentSocket | null = null
@@ -222,7 +225,21 @@ function refreshAwarenessUsers(awareness: Awareness): void {
   pageDocumentState.awarenessUsers = presence.users
   pageDocumentState.focusedSections = presence.focused
   pageDocumentState.remoteCellFocus = presence.cells
+  pageDocumentState.remotePointers = presence.pointers
   pageDocumentState.remoteSelections = presence.selections
+}
+
+/**
+ * FR-CANVAS-060: tell the others on the page where this client's pointer is
+ * inside a canvas, in the canvas's coordinates; null when it has left.
+ */
+export function reportCanvasPointer(
+  pointer: { block: string; x: number; y: number } | null,
+): void {
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  if (pointer === null && !awareness.getLocalState()?.[POINTER_FIELD]) return
+  awareness.setLocalStateField(POINTER_FIELD, pointer)
 }
 
 export function refreshCollaborationIdentity(): void {
@@ -294,6 +311,7 @@ export function destroyCollaboration(): void {
   pageDocumentState.awarenessUsers = []
   pageDocumentState.focusedSections = {}
   pageDocumentState.remoteCellFocus = {}
+  pageDocumentState.remotePointers = {}
   pageDocumentState.remoteSelections = {}
 }
 

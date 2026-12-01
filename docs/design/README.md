@@ -44,6 +44,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0026](0026-page-structure-transactions.md) | The editor's replica writes the page's block list; an action is one transaction and one undo step; changes in other documents are recorded as inverse operations | `FR-SECTION`, `FR-EDITOR`, `FR-CHECK`, `FR-SYNC` |
 | [DR-0027](0027-caught-paste.md) | A paste the browser makes without a paste event is caught in an element of the app's own and handed to the clipboard owners; the clipboard is never read | `FR-SECTION`, `FR-CHECK`, `FR-EDITOR` |
 | [DR-0028](0028-app-composition.md) | The web app is domain modules with module-level state under `web/src/lib/app/`; `App.svelte` is the shell that registers their effects | — |
+| [DR-0029](0029-canvas-objects-are-documents.md) | A canvas block lists its objects; each object is a document holding its own position and looks, and any of those properties may be a reference to a property of another document | `FR-CANVAS`, `FR-DOC`, `FR-PROP`, `FR-PRESENCE` |
 
 ## Conventions
 

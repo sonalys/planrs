@@ -4,6 +4,7 @@ import {
   MAX_SELECTION_CONTEXT,
   MAX_SELECTION_PARTS,
   MAX_SELECTION_TEXT,
+  POINTER_FIELD,
   SELECTION_FIELD,
   awarenessFocusKey,
   collectAwarenessPresence,
@@ -183,6 +184,32 @@ describe('collectAwarenessPresence', () => {
     expect(result.users.map((user) => user.name)).toEqual(['Alice'])
     expect(result.selections['section-1']).toBeUndefined()
     expect(result.selections['section-2']).toHaveLength(1)
+  })
+
+  // FR-CANVAS-060, FR-CANVAS-061
+  it('groups canvas pointers by block, one per person, and skips the local client', () => {
+    const result = collectAwarenessPresence(
+      [
+        [1, state('Alice', alice, { [POINTER_FIELD]: { block: 'canvas-1', x: 10, y: 20 } })],
+        [2, state('Alice', alice, { [POINTER_FIELD]: { block: 'canvas-2', x: 30, y: 40 } })],
+        [3, state('Bob', bob, { [POINTER_FIELD]: { block: 'canvas-2', x: 5, y: 6 } })],
+        [4, state('Cara', bob, { [POINTER_FIELD]: { block: '', x: 1, y: 1 } })],
+        [5, state('Dan', bob, { [POINTER_FIELD]: { block: 'canvas-1', x: 'left', y: 1 } })],
+        [99, state('Me', alice, { [POINTER_FIELD]: { block: 'canvas-1', x: 1, y: 1 } })],
+      ],
+      99,
+      (clientId) => clientId,
+    )
+
+    // Alice's newest client is the one inside the second canvas.
+    expect(result.pointers['canvas-1']).toBeUndefined()
+    expect(
+      result.pointers['canvas-2']?.map(({ name, x, y }) => ({ name, x, y })),
+    ).toEqual([
+      { name: 'Alice', x: 30, y: 40 },
+      { name: 'Bob', x: 5, y: 6 },
+    ])
+    expect(result.pointers['canvas-2']?.[0]?.color).toBe('#123456')
   })
 
   it('maps focused table cells and hides the coarse section marker', () => {

@@ -27,6 +27,13 @@ export const SECTION_COMMANDS = [
     icon: '▦',
     aliases: 'table grid',
   },
+  {
+    command: 'canvas',
+    type: 'canvas',
+    label: 'Canvas',
+    icon: '◇',
+    aliases: 'canvas whiteboard board draw diagram shapes',
+  },
 ] as const
 
 export type SectionCommand = (typeof SECTION_COMMANDS)[number]

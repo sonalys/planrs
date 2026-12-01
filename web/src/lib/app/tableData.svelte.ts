@@ -10,6 +10,7 @@ import {
   referenceAccess,
   referenceVisible,
 } from './access.svelte'
+import { canvasDocumentIds } from './canvas.svelte'
 import { documentsState } from './documents.svelte'
 import { pageSectionsState, savePageSection } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
@@ -200,7 +201,15 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
 
 export function syncTableData() {
   const page = routingState.selectedId
-  const tables = tableDataState.tableConfigs
+  // FR-CANVAS-010: the objects of the page's canvases, and the documents
+  // their properties point at, are subscribed and redacted like table rows.
+  const others = canvasDocumentIds()
+  const tables = [
+    ...tableDataState.tableConfigs,
+    ...(others.length > 0
+      ? [{ columns: [], rows: others.map((ref) => ({ $ref: ref })), cells: {} }]
+      : []),
+  ]
   const views = Object.values(tableDataState.viewTableConfigs)
   accessState.accessRelations
   accessState.accessControl
