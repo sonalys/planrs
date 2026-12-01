@@ -80,6 +80,9 @@ struct CanvasObjectSpec {
     style: &'static [(&'static str, &'static str)],
 }
 
+/// A seeded canvas object that keeps every default look.
+const NO_STYLE: &[(&str, &str)] = &[];
+
 /// One seeded canvas arrow. `points` are the dots its path passes through, in
 /// canvas coordinates; none makes it straight.
 struct CanvasArrowSpec<'a> {
@@ -521,7 +524,6 @@ impl Seeder<'_> {
         // is chosen first and the block is appended once the gallery exists.
         let canvas_id = new_id();
         let mut canvas_objects = Vec::new();
-        const NO_STYLE: &[(&str, &str)] = &[];
         for (shape, x, y, width, height, label, fill, style) in [
             (
                 "rectangle",
