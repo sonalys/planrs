@@ -11,7 +11,8 @@ and `FR-SECTION`. This spec covers only those behaviors; the rest of the editor
 content contract remains the `FR-EDITOR` gap.
 
 Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
-`virtualSections.ts`, `PageSections.svelte`, `App.svelte`.
+`virtualSections.ts`, `PageSections.svelte`,
+`web/src/lib/app/pageSections.svelte.ts`, `PageView.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 [`product.spec.md`](../../../../../docs/specs/product.spec.md).
 
@@ -311,7 +312,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-025` — `virtualSections.test.ts` asserts the covered section is
   reported and left in the transaction; `PageSections.crossSection.browser.test.ts`
   presses Delete across a covered heading and asserts the app is asked to
-  remove it with its current value. `App.svelte` removes it through
+  remove it with its current value. `pageSections.svelte.ts` removes it through
   `removeCoveredSections` and `removeSection`.
 - `FR-EDITOR-027` — `virtualSections.test.ts` asserts `replaceAcrossSections`
   declines a range over a checklist widget and leaves the transaction

@@ -106,7 +106,7 @@ Relevant behavior is specified by `FR-DOC`, `FR-SECTION`, `FR-CHECK`,
   used by the page root.
 - `web/src/lib/models/pageFlow.ts` — existing flow-run grouping retained for
   live pages during the prototype.
-- `web/src/App.svelte` — section commands and access checks the page root must
+- `web/src/lib/app/sectionCommands.svelte.ts`, `web/src/lib/app/access.svelte.ts` — section commands and access checks the page root must
   reuse.
 - `web/src/lib/components/page/ChecklistBlock.svelte`,
   `web/src/lib/components/table/TableBlock.svelte` — opaque widget content

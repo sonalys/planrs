@@ -11,7 +11,7 @@ profile route shape are out of scope.
 
 Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
 `SettingsPage.svelte`, `Sidebar.svelte`, and the profile orchestration in
-`App.svelte`.
+`web/src/lib/app/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-MEMBER-001` lets a user update their own profile),
@@ -117,7 +117,7 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
   `onSavePassword` resolve to `null` on success or to the reason on failure.
 - Both changes go through `PATCH /api/users/<id>`; the server remains the
   authority (`FR-MEMBER-001`, `FR-AUTH-006`).
-- `applyUserSummary` in `App.svelte` propagates a rename to the session, the
+- `applyUserSummary` in `members.svelte.ts` propagates a rename to the session, the
   cached directory, the offline sign-in identity, and collaboration presence.
   `saveLocalAuth` stores the offline verifier for `FR-PROFILE-034`.
 - Field naming and focus after an invalid submit follow the signed-out form

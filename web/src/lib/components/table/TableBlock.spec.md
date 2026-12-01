@@ -12,13 +12,15 @@ linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
-column handlers in `App.svelte`. `cellEditorSurface.ts` sizes and places the
+column handlers in `web/src/lib/app/` (`tableRows.svelte.ts`,
+`tableCells.svelte.ts`, `tableColumns.svelte.ts`). `cellEditorSurface.ts` sizes and places the
 open cell editor, and `cellEditSaves.svelte.ts` orders the saves made from it.
 `ColumnResizer.svelte`, `columnResize.svelte.ts`, and
 `columnWidths.ts` resize columns and remember their widths, for local tables
 and, through `ViewTableBlock.svelte`, for linked table views.
 `TableColumnMenu.svelte` is the menu a column header opens; the header itself
-is the `tableHeaderSnippet` in `App.svelte`. `virtualSections.ts` mounts the
+is the `tableHeaderSnippet` in
+`web/src/lib/components/app/PageView.svelte`. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -312,7 +314,7 @@ reader can arrange a table they cannot edit.
 - `FR-TABLE-001` — `TableBlock.test.ts` dispatches a drag from a nested
   draggable grip and proves the row handler receives it; `dragImage.test.ts`
   covers the preview helper with a table-row element, `dragPreview.test.ts`
-  covers the table-wrapper clone, and `beginTableRowDrag` in `App.svelte`
+  covers the table-wrapper clone, and `beginTableRowDrag` in `tableRows.svelte.ts`
   passes the dragged `<tr>`; `PropertyValueDisplay.test.ts` covers reference
   and URL links opting out of the native drag source.
 - `FR-TABLE-002` — `PageSections.test.ts` renders two tables with the same row
@@ -324,13 +326,13 @@ reader can arrange a table they cannot edit.
   drag sources or drop handlers.
 - `FR-TABLE-004` — `TableBlock.test.ts` proves the row keeps its touch hold
   source but is not a browser-native drag source; the gutter grip in
-  `App.svelte` remains the native drag source.
+  `PageView.svelte` remains the native drag source.
 - `FR-TABLE-005` — `tableCells.test.ts` covers a section or property reference
   pasted from HTML and from a typed value.
 - `FR-TABLE-006` — `PropertyValueDisplay.test.ts` covers a reference-valued cell
   whose target differs from its source page, as used by local and linked tables.
 - `FR-TABLE-007` — `LinkedTableView.test.ts` rerenders the view with a shorter
-  source row list and asserts the removed row disappears; `App.svelte` refreshes
+  source row list and asserts the removed row disappears; `tableData.svelte.ts` refreshes
   each view config from its source stream on every update.
 - `FR-TABLE-008` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
@@ -347,7 +349,7 @@ reader can arrange a table they cannot edit.
   add-row, row grip, or remove-row control and pressing a cell opens no editor,
   while the local table beside it has all of them. `PageSections.svelte` gives
   `LinkedTableView` display snippets only (`viewTableHeaderSnippet` and
-  `viewTableCellSnippet` in `App.svelte`).
+  `viewTableCellSnippet` in `PageView.svelte`).
 - `FR-TABLE-011` — `ViewTableCell.browser.test.ts` renders a row with a short
   and a tall cell and asserts the short cell matches the row height and receives
   a hit at its bottom edge.
@@ -440,7 +442,7 @@ reader can arrange a table they cannot edit.
   other with only the last stored, that a cell keeps its latest value while
   another cell is edited and saved, and that a failed save does not stop the
   next; the cell an edit is stored in is resolved when the edit is made
-  (`tableCellSaveTarget` in `App.svelte`), not when its save runs; the live app types
+  (`tableCellSaveTarget` in `tableCells.svelte.ts`), not when its save runs; the live app types
   five list items into a cell without a pause and finds all five stored.
 - `FR-TABLE-038` — `cellEditorSurface.browser.test.ts` shows a dictionary in a
   120px cell and asserts each value stays on one line and the cell stays a few
@@ -452,7 +454,7 @@ reader can arrange a table they cannot edit.
   being unavailable at the table's ends, and Escape, Tab, an outside press,
   and focus moving elsewhere asking to close. Closing the menu before an
   action runs, a second press on the header, and a drag closing it are wired
-  in `App.svelte` (`runTableColumnMenuAction`, `toggleTableColumnMenu`,
+  in `tableColumns.svelte.ts` (`runTableColumnMenuAction`, `toggleTableColumnMenu`,
   `beginTableColumnDrag`) and verified in the running app, which opens the
   menu with the mouse and the keyboard and runs every action in Chromium and
   Firefox.
@@ -511,7 +513,7 @@ reader can arrange a table they cannot edit.
   mismatch; the live app shows `abc` marked in an integer column with its
   reason, refuses `seven`, and clears the mark once `7` is saved.
 - `FR-TABLE-059`, `FR-TABLE-060` — verified in the running app
-  (`tableRowSource`, `documentParent`, and `removeTableRow` in `App.svelte`):
+  (`tableRowSource`, `documentParent`, and `removeTableRow` in `tableRows.svelte.ts`):
   a row filled in on a
   table makes a document placed under the page whose `source` is that table's
   block; removing the row moves that document to the trash, and removing a row

@@ -94,7 +94,7 @@ is scoped to that editor.
 - `web/src/lib/collab/selectionReport.ts` — registry and the app-level report
   builder for plain holders and references.
 - `web/src/lib/collab/textSelectionState.ts` — native selection to block parts.
-- `web/src/App.svelte` — the single publisher and remote report state.
+- `web/src/lib/app/presence.svelte.ts`, `web/src/lib/app/pageDocument.svelte.ts` — the single publisher and remote report state.
 - `web/src/lib/components/editor/RichTextEditor.svelte` — editor serializer and
   selection-derived remote cursor decorations.
 - `web/src/lib/components/editor/RemoteTextSelection.svelte`,

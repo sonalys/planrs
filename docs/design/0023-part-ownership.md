@@ -107,7 +107,7 @@ this record are not migrated; such data is pruned rather than carried forward.
   `parentOf` and, for rows, `partSource`.
 - `web/src/lib/models/deepClone.test.ts` — parts are cloned; links, a view of
   another page's list, and a row made for another table stay shared.
-- `web/src/App.svelte` — `ownsChecklistView`, `createChecklistEntry`,
+- `web/src/lib/app/pageSections.svelte.ts`, `web/src/lib/app/checklistEntries.svelte.ts`, `web/src/lib/app/checklistPaste.ts`, `web/src/lib/app/duplicate.ts` — `ownsChecklistView`, `createChecklistEntry`,
   `pasteChecklist`, `createChecklistSourceDocument`, `unlinkChecklistBlock`,
   `duplicatePage`, `createTableRowDocument`, `tableRowSource`,
   `documentParent`, `removeTableRow`.

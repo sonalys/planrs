@@ -1,0 +1,242 @@
+import { tick } from 'svelte'
+import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { cacheJson, readJson } from '@/lib/api/offline'
+import { errorText } from '@/lib/api/wasm'
+import {
+  findFolderById,
+  firstFolderWithFilter,
+  folderTrail,
+  type ResolvedFolder,
+} from '@/lib/models/folders'
+import type { DocumentId } from '@/lib/models/ids'
+import {
+  cloneTree,
+  findNodeAtPath,
+  type IndexNode,
+  nextFolderKey,
+} from '@/lib/models/indexTree'
+import { requireLocalWrite } from './access.svelte'
+import { dialogsState } from './dialogs.svelte'
+import {
+  documentsState,
+  pageTitle,
+  pendingPageRenames,
+} from './documents.svelte'
+import { noticesState, showNotice } from './notices.svelte'
+import { newPage } from './pageCreate.svelte'
+import { pageTitleState } from './pageTitle.svelte'
+import { pushRoute, routingState } from './routing.svelte'
+import { saveTree, workspaceIndexState } from './workspaceIndex.svelte'
+
+const storedSidebarCollapsedFolders = readJson<unknown>(
+  'sidebarCollapsedFolders',
+  [],
+)
+
+class WorkspaceTreeState {
+  sidebarCollapsedFolders = $state<string[]>(
+    Array.isArray(storedSidebarCollapsedFolders)
+      ? storedSidebarCollapsedFolders.filter(
+          (id): id is string => typeof id === 'string',
+        )
+      : [],
+  )
+  creatingFolderParentId = $state<string | null>(null)
+  renamingFolderId = $state<string | null>(null)
+  renamingPageId = $state<DocumentId | null>(null)
+  selectedFolder = $derived(
+    findFolderById(
+      workspaceIndexState.pageTree,
+      routingState.selectedFolderId,
+    ) ?? firstFolderWithFilter(workspaceIndexState.pageTree),
+  )
+}
+
+export const workspaceTreeState = new WorkspaceTreeState()
+
+export function folderDocuments(
+  folder: ResolvedFolder | null,
+): Array<{ id: DocumentId; label: string }> {
+  if (!folder) return []
+  return folder.pages.map((page) => ({
+    id: page.id,
+    label: pageTitle(page.id),
+  }))
+}
+
+let folderDocumentFocusKey: string | null = null
+
+export function focusFirstFolderDocument() {
+  const folderId = routingState.selectedFolderId
+  if (!folderId || routingState.selectedId) {
+    if (routingState.selectedId) folderDocumentFocusKey = null
+    return
+  }
+  if (folderDocumentFocusKey === folderId) return
+  const first = workspaceTreeState.selectedFolder?.pages[0]
+  if (!first) return
+  folderDocumentFocusKey = folderId
+  void tick().then(() => {
+    if (routingState.selectedId || routingState.selectedFolderId !== folderId)
+      return
+    document
+      .querySelector<HTMLElement>(
+        `.folder-document[data-page-id="${CSS.escape(first.id)}"]`,
+      )
+      ?.focus()
+  })
+}
+
+export function toggleSidebarFolder(folderId: string): void {
+  workspaceTreeState.sidebarCollapsedFolders =
+    workspaceTreeState.sidebarCollapsedFolders.includes(folderId)
+      ? workspaceTreeState.sidebarCollapsedFolders.filter(
+          (id) => id !== folderId,
+        )
+      : [...workspaceTreeState.sidebarCollapsedFolders, folderId]
+  cacheJson(
+    'sidebarCollapsedFolders',
+    workspaceTreeState.sidebarCollapsedFolders,
+  )
+}
+
+export function expandSidebarFolderPath(
+  folderId: string | null | undefined,
+): void {
+  if (!folderId) return
+  const trail = folderTrail(workspaceIndexState.pageTree, folderId)
+  if (trail.length === 0) return
+  const collapsed = new Set(
+    trail
+      .map((folder) => folder.id)
+      .filter((id) => workspaceTreeState.sidebarCollapsedFolders.includes(id)),
+  )
+  if (collapsed.size === 0) return
+  workspaceTreeState.sidebarCollapsedFolders =
+    workspaceTreeState.sidebarCollapsedFolders.filter(
+      (id) => !collapsed.has(id),
+    )
+  cacheJson(
+    'sidebarCollapsedFolders',
+    workspaceTreeState.sidebarCollapsedFolders,
+  )
+}
+
+export function startCreateFolder(parentId: string): void {
+  expandSidebarFolderPath(parentId === 'root' ? null : parentId)
+  workspaceTreeState.creatingFolderParentId = parentId
+  workspaceTreeState.renamingFolderId = null
+  workspaceTreeState.renamingPageId = null
+  dialogsState.contextMenu = null
+}
+
+export function cancelFolderEdit(): void {
+  workspaceTreeState.creatingFolderParentId = null
+  workspaceTreeState.renamingFolderId = null
+}
+
+export async function createFolder(
+  parentId: string,
+  draftName: string,
+): Promise<void> {
+  const name = draftName.trim()
+  if (name === '') return
+  const tree = cloneTree(workspaceIndexState.indexTree)
+  let parentNode: IndexNode | null = null
+  if (parentId !== 'root') {
+    parentNode = findNodeAtPath(tree.nodes, parentId)
+    if (!parentNode) return
+  }
+  const key = nextFolderKey(parentNode?.filter ?? {})
+  const node: IndexNode = {
+    name,
+    icon: '📁',
+    filter: { folder: key },
+    children: [],
+  }
+  let newPath: string
+  if (parentNode) {
+    parentNode.children = [...(parentNode.children ?? []), node]
+    newPath = `${parentId}.${parentNode.children.length - 1}`
+  } else {
+    tree.nodes.push(node)
+    newPath = String(tree.nodes.length - 1)
+  }
+  workspaceTreeState.creatingFolderParentId = null
+  const saved = await saveTree(tree)
+  if (!saved) return
+  routingState.selectedFolderId = newPath
+  pushRoute(routingState.selectedId, newPath)
+  showNotice(`Folder "${name}" created.`)
+}
+
+export function startFolderRename(folder: ResolvedFolder): void {
+  workspaceTreeState.renamingFolderId = folder.id
+  workspaceTreeState.creatingFolderParentId = null
+  workspaceTreeState.renamingPageId = null
+  dialogsState.contextMenu = null
+}
+
+export async function saveFolderRename(draftName: string): Promise<void> {
+  if (!workspaceTreeState.renamingFolderId) return
+  const name = draftName.trim()
+  if (name === '') return
+  const tree = cloneTree(workspaceIndexState.indexTree)
+  const node = findNodeAtPath(tree.nodes, workspaceTreeState.renamingFolderId)
+  workspaceTreeState.renamingFolderId = null
+  if (!node || node.name === name) return
+  node.name = name
+  const saved = await saveTree(tree)
+  if (saved) showNotice(`Folder renamed to "${name}".`)
+}
+
+export function startPageRename(id: DocumentId): void {
+  workspaceTreeState.renamingPageId = id
+  workspaceTreeState.renamingFolderId = null
+  workspaceTreeState.creatingFolderParentId = null
+  dialogsState.contextMenu = null
+}
+
+export function cancelPageRename(): void {
+  workspaceTreeState.renamingPageId = null
+}
+
+export async function savePageRename(draftTitle: string): Promise<void> {
+  if (!workspaceTreeState.renamingPageId) return
+  const id = workspaceTreeState.renamingPageId
+  workspaceTreeState.renamingPageId = null
+  await renamePage(id, draftTitle)
+}
+
+export async function renamePage(id: DocumentId, title: string): Promise<void> {
+  if (!requireLocalWrite(id)) return
+  const stored = documentsState.documents.find((document) => document.id === id)
+    ?.properties.title
+  if (typeof stored === 'string' && stored === title) return
+  const previous = documentsState.pageTitles[id] ?? '📄 Untitled'
+  const optimistic = title.trim() || '📄 Untitled'
+  documentsState.pageTitles = { ...documentsState.pageTitles, [id]: optimistic }
+  if (id === routingState.selectedId && !pageTitleState.titleEditing)
+    pageTitleState.titleDraft.value = title
+  pendingPageRenames.set(id, previous)
+  try {
+    await withDocumentSocket(
+      id,
+      (document, pageSocket) => {
+        const update = document.setProperty('title', JSON.stringify(title))
+        if (update.length > 0) pageSocket.sendUpdate(update)
+      },
+      'properties',
+    )
+    pendingPageRenames.delete(id)
+  } catch (error) {
+    pendingPageRenames.delete(id)
+    documentsState.pageTitles = { ...documentsState.pageTitles, [id]: previous }
+    noticesState.editorError = errorText(error)
+  }
+}
+
+export function newPageInFolder(folderId: string): void {
+  const folder = findFolderById(workspaceIndexState.pageTree, folderId)
+  if (folder) void newPage(folder)
+}

@@ -89,7 +89,7 @@ one update-log row, and one offline-cache entry per keystroke.
 ## Code anchors
 
 - `web/src/lib/collab/updateBatcher.ts` — debounce, max wait, merge, fallback.
-- `web/src/App.svelte` — per-socket batchers, flush boundaries, remote-origin
+- `web/src/lib/app/pageDocument.svelte.ts`, `web/src/lib/app/pageSections.svelte.ts` — per-socket batchers, flush boundaries, remote-origin
   gate, and the text/heading persistence guard.
 - `web/src/lib/components/page/PageSections.svelte` — flow drafts and the
   callbacks that no longer persist text/heading values while collaborating.

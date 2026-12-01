@@ -43,5 +43,5 @@ The behavior requirements are `FR-INDEX-001`–`FR-INDEX-010` and
 
 - `web/src/lib/models/indexTree.ts` — `IndexNode.order`, parsing, structure key.
 - `web/src/lib/models/folders.ts` — page sort.
-- `web/src/lib/components/navigation/Sidebar.svelte`, `App.svelte` — drag/drop
+- `web/src/lib/components/navigation/Sidebar.svelte`, `web/src/lib/app/sidebarDrag.svelte.ts` — drag/drop
   ordering.

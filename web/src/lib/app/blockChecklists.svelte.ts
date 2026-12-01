@@ -1,0 +1,542 @@
+import { untrack } from 'svelte'
+import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
+import { DocumentSocket } from '@/lib/api/socket'
+import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  checklistEntryMapping,
+  type ChecklistItemState,
+} from '@/lib/models/checklist'
+import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { checklistViewItems } from '@/lib/models/checklistView'
+import type { DocumentId } from '@/lib/models/ids'
+import {
+  isReferenceAnnotation,
+  type ReferenceAnnotation,
+} from '@/lib/models/types'
+import { canReadReference } from './access.svelte'
+import { checklistItemsState } from './checklistItems.svelte'
+import { documentSummary } from './documents.svelte'
+import {
+  linkedChecklistState,
+  updateLinkedChecklistArray,
+} from './linkedChecklist.svelte'
+import { noticesState } from './notices.svelte'
+import { applySectionValues } from './pageDocument.svelte'
+import { pagePropertiesState } from './pageProperties.svelte'
+import { pageSectionsState } from './pageSections.svelte'
+import { routingState } from './routing.svelte'
+import { documentParent } from './tableRows.svelte'
+
+class BlockChecklistsState {
+  /**
+   * Per-block checklist content for view blocks that point at their own
+   * checklist document. Direct checklist blocks keep using the page-level
+   * source above.
+   */
+  // DR-0023: a list belongs to the document it is placed under. The parent of
+  // a list is kept here when it was learned without a document summary: at
+  // the paste or unlink that made the list, or by asking for it.
+  checklistListParents = $state<Record<string, string | null>>({})
+  blockChecklists = $state<Record<string, BlockChecklistState>>({})
+}
+
+export const blockChecklistsState = new BlockChecklistsState()
+
+export function noteChecklistListParent(
+  id: DocumentId,
+  parent: string | null,
+): void {
+  if (blockChecklistsState.checklistListParents[id] === parent) return
+  blockChecklistsState.checklistListParents = {
+    ...blockChecklistsState.checklistListParents,
+    [id]: parent,
+  }
+}
+
+interface BlockChecklistState {
+  sourceId: DocumentId
+  section: string
+  sectionId: string
+  annotations: ReferenceAnnotation[]
+  items: ChecklistItemState[]
+}
+
+export function blockChecklistKey(sourceId: DocumentId, section: string) {
+  return `${sourceId}|${section}`
+}
+
+function blockChecklist(sourceId: DocumentId, section: string) {
+  return (
+    blockChecklistsState.blockChecklists[
+      blockChecklistKey(sourceId, section)
+    ] ?? null
+  )
+}
+
+function blockChecklistMaps(key: string): {
+  values: Map<DocumentId, Record<string, unknown>>
+  redacted: Set<DocumentId>
+} {
+  let values = blockChecklistItemValues.get(key)
+  if (!values) {
+    values = new Map()
+    blockChecklistItemValues.set(key, values)
+  }
+  let redacted = blockChecklistItemRedacted.get(key)
+  if (!redacted) {
+    redacted = new Set()
+    blockChecklistItemRedacted.set(key, redacted)
+  }
+  return { values, redacted }
+}
+
+/** Recompute a view's rows from the item values already received. */
+function refreshBlockChecklistItems(key: string): void {
+  const state = blockChecklistsState.blockChecklists[key]
+  if (!state) return
+  const { values, redacted } = blockChecklistMaps(key)
+  const items = checklistViewItems(
+    state.sectionId,
+    state.annotations,
+    values,
+    redacted,
+    pagePropertiesState.propertyDocumentOptions,
+  )
+  blockChecklistsState.blockChecklists = {
+    ...blockChecklistsState.blockChecklists,
+    [key]: { ...state, items },
+  }
+}
+
+/**
+ * Keep every linked checklist view live. A view reads its source array and
+ * each entry page; without these sockets a row added, removed, relabelled, or
+ * toggled in the source never reaches an open view.
+ */
+function syncBlockChecklistItemSockets(
+  key: string,
+  sourceId: DocumentId,
+  annotations: ReferenceAnnotation[],
+): void {
+  const { values, redacted } = blockChecklistMaps(key)
+  let sockets = blockChecklistItemSockets.get(key)
+  if (!sockets) {
+    sockets = new Map()
+    blockChecklistItemSockets.set(key, sockets)
+  }
+  const active = new Set(annotations.map((annotation) => annotation.$ref))
+  for (const [id, socket] of sockets) {
+    if (active.has(id)) continue
+    socket.close()
+    sockets.delete(id)
+    values.delete(id)
+    redacted.delete(id)
+  }
+  for (const annotation of annotations) {
+    const id = annotation.$ref
+    if (sockets.has(id)) continue
+    if (!canReadReference(id, sourceId)) {
+      redacted.add(id)
+      values.set(id, {})
+      continue
+    }
+    const paths = new Set<string>()
+    for (const entry of annotations) {
+      if (entry.$ref !== id) continue
+      const mapping = checklistEntryMapping(entry)
+      if (mapping.label !== '') paths.add(mapping.label)
+      if (mapping.done !== '') paths.add(mapping.done)
+    }
+    const socket = new DocumentSocket(
+      id,
+      { kind: 'sections', sections: ['properties', ...paths] },
+      {
+        canWrite: () => false,
+        onSectionEvent(event) {
+          const current = { ...(values.get(id) ?? {}) }
+          if (event.present) current[event.section] = event.value
+          else delete current[event.section]
+          values.set(id, current)
+          redacted.delete(id)
+          refreshBlockChecklistItems(key)
+        },
+      },
+    )
+    sockets.set(id, socket)
+    socket.connect()
+  }
+}
+
+/**
+ * Show a block checklist's new list of entries. Used for changes that arrive
+ * from the list document and for the ones this session writes, so a local
+ * change never waits on reading the document back: that read can run ahead
+ * of the server saving the write and return the list as it was before.
+ */
+function applyBlockChecklistAnnotations(
+  key: string,
+  sourceId: DocumentId,
+  annotations: ReferenceAnnotation[],
+): void {
+  const state = blockChecklistsState.blockChecklists[key]
+  if (!state) return
+  blockChecklistRevisions.set(key, (blockChecklistRevisions.get(key) ?? 0) + 1)
+  blockChecklistsState.blockChecklists = {
+    ...blockChecklistsState.blockChecklists,
+    [key]: { ...state, annotations },
+  }
+  syncBlockChecklistItemSockets(key, sourceId, annotations)
+  refreshBlockChecklistItems(key)
+  void readBlockChecklistItemValues(key, annotations)
+    .then(() => refreshBlockChecklistItems(key))
+    .catch((error) => {
+      noticesState.editorError = errorText(error)
+    })
+}
+
+function connectBlockChecklistSource(
+  key: string,
+  sourceId: DocumentId,
+  section: string,
+): void {
+  if (blockChecklistSourceSockets.has(key)) return
+  const socket = new DocumentSocket(
+    sourceId,
+    { kind: 'sections', sections: [section] },
+    {
+      canWrite: () => false,
+      onSectionEvent(event) {
+        if (event.section !== section) return
+        applyBlockChecklistAnnotations(
+          key,
+          sourceId,
+          Array.isArray(event.value)
+            ? event.value.filter(isReferenceAnnotation)
+            : [],
+        )
+      },
+    },
+  )
+  blockChecklistSourceSockets.set(key, socket)
+  socket.connect()
+}
+
+async function readBlockChecklistItemValues(
+  key: string,
+  annotations: ReferenceAnnotation[],
+): Promise<void> {
+  const { values, redacted } = blockChecklistMaps(key)
+  await Promise.all(
+    annotations.map(async (annotation) => {
+      if (values.has(annotation.$ref) || redacted.has(annotation.$ref)) {
+        return
+      }
+      try {
+        const itemInitial = await readPageState(annotation.$ref)
+        const itemDocument = new WasmCrdtDocument()
+        itemDocument.loadSnapshot(itemInitial)
+        const itemSnapshot = parseSnapshot(itemDocument)
+        values.set(annotation.$ref, {
+          ...itemSnapshot.sections,
+          properties: itemSnapshot.properties,
+        })
+        redacted.delete(annotation.$ref)
+      } catch {
+        redacted.add(annotation.$ref)
+        values.set(annotation.$ref, {})
+      }
+    }),
+  )
+}
+
+function stopBlockChecklist(key: string): void {
+  blockChecklistSourceSockets.get(key)?.close()
+  blockChecklistSourceSockets.delete(key)
+  const sockets = blockChecklistItemSockets.get(key)
+  if (sockets) {
+    for (const socket of sockets.values()) socket.close()
+    blockChecklistItemSockets.delete(key)
+  }
+  blockChecklistItemValues.delete(key)
+  blockChecklistItemRedacted.delete(key)
+  if (key in blockChecklistsState.blockChecklists) {
+    const next = { ...blockChecklistsState.blockChecklists }
+    delete next[key]
+    blockChecklistsState.blockChecklists = next
+  }
+}
+
+function stopAllBlockChecklists(): void {
+  for (const key of new Set([
+    ...blockChecklistSourceSockets.keys(),
+    ...blockChecklistItemSockets.keys(),
+    ...Object.keys(blockChecklistsState.blockChecklists),
+  ])) {
+    stopBlockChecklist(key)
+  }
+}
+
+/**
+ * Build the rendered rows for a checklist block from a known annotation
+ * list. Writers use this with the annotations they just wrote, so a block
+ * never has to read back a document that was created moments ago.
+ */
+export async function buildBlockChecklistItems(
+  sectionId: string,
+  annotations: ReferenceAnnotation[],
+  key: string,
+): Promise<ChecklistItemState[]> {
+  await readBlockChecklistItemValues(key, annotations)
+  const { values, redacted } = blockChecklistMaps(key)
+  return checklistViewItems(
+    sectionId,
+    annotations,
+    values,
+    redacted,
+    pagePropertiesState.propertyDocumentOptions,
+  )
+}
+
+export function primeBlockChecklist(
+  sourceId: DocumentId,
+  section: string,
+  sectionId: string,
+  annotations: ReferenceAnnotation[],
+  items: ChecklistItemState[],
+): void {
+  const key = blockChecklistKey(sourceId, section)
+  blockChecklistRevisions.set(key, (blockChecklistRevisions.get(key) ?? 0) + 1)
+  blockChecklistsState.blockChecklists = {
+    ...blockChecklistsState.blockChecklists,
+    [key]: {
+      sourceId,
+      section,
+      sectionId,
+      annotations,
+      items,
+    },
+  }
+}
+
+export async function loadBlockChecklist(
+  sectionId: string,
+  sourceId: DocumentId,
+  section: string,
+): Promise<void> {
+  const key = blockChecklistKey(sourceId, section)
+  if (blockChecklistLoads.has(key)) return
+  blockChecklistLoads.add(key)
+  try {
+    const revision = blockChecklistRevisions.get(key) ?? 0
+    const initial = await readPageState(sourceId)
+    if ((blockChecklistRevisions.get(key) ?? 0) !== revision) {
+      // The list was set while this read was under way (a paste primes it,
+      // a write or a live event replaces it). The read may predate that, so
+      // keep what is there and only make sure it stays live.
+      const current = blockChecklistsState.blockChecklists[key]
+      connectBlockChecklistSource(key, sourceId, section)
+      if (current) {
+        syncBlockChecklistItemSockets(key, sourceId, current.annotations)
+        refreshBlockChecklistItems(key)
+      }
+      return
+    }
+    const document = new WasmCrdtDocument()
+    document.loadSnapshot(initial)
+    const source = parseSnapshot(document)
+    if (
+      !documentSummary(sourceId) &&
+      !(sourceId in blockChecklistsState.checklistListParents)
+    ) {
+      // Not in the document list (it is cut down to the offline set, and a
+      // list another session pasted moments ago is not in it yet): ask whose
+      // list this is, so the page's own checklist is not shown as a view.
+      void documentParent(sourceId)
+        .then((parent) => noteChecklistListParent(sourceId, parent))
+        .catch(() => {})
+    }
+    const raw = source.sections[section]
+    const annotations = Array.isArray(raw)
+      ? raw.filter(isReferenceAnnotation)
+      : []
+    // A first load shows placeholder rows until the entries resolve. A
+    // reload keeps the resolved rows and swaps them once the new ones exist.
+    const reloading = blockChecklistsState.blockChecklists[key] !== undefined
+    if (!reloading) {
+      primeBlockChecklist(
+        sourceId,
+        section,
+        sectionId,
+        annotations,
+        checklistViewItems(
+          sectionId,
+          annotations,
+          new Map(),
+          new Set(),
+          pagePropertiesState.propertyDocumentOptions,
+        ),
+      )
+    }
+    const loaded = blockChecklistRevisions.get(key) ?? 0
+    connectBlockChecklistSource(key, sourceId, section)
+    syncBlockChecklistItemSockets(key, sourceId, annotations)
+    const items = await buildBlockChecklistItems(sectionId, annotations, key)
+    const current = blockChecklistsState.blockChecklists[key]
+    if (current && (blockChecklistRevisions.get(key) ?? 0) === loaded) {
+      blockChecklistsState.blockChecklists = {
+        ...blockChecklistsState.blockChecklists,
+        [key]: reloading
+          ? { ...current, annotations, items }
+          : { ...current, items },
+      }
+    } else if (current) {
+      // Replaced while the entries were resolving: show the newer list.
+      refreshBlockChecklistItems(key)
+    }
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+  } finally {
+    blockChecklistLoads.delete(key)
+  }
+}
+
+export function blockChecklistItems(sectionId: string): ChecklistItemState[] {
+  const section = pageSectionsState.pageSections.find(
+    (entry) => entry.id === sectionId,
+  )
+  if (section?.type !== 'view' || section.draft)
+    return checklistItemsState.checklistItems
+  if (section.view?.section !== 'checklist')
+    return checklistItemsState.checklistItems
+  return blockChecklist(section.view.$ref, 'checklist')?.items ?? []
+}
+
+export function blockChecklistForSection(
+  sectionId: string,
+): BlockChecklistState | null {
+  const section = pageSectionsState.pageSections.find(
+    (entry) => entry.id === sectionId,
+  )
+  if (section?.type !== 'view' || section.draft) return null
+  if (section.view?.section !== 'checklist') return null
+  return blockChecklist(section.view.$ref, 'checklist')
+}
+
+export async function refreshBlockChecklist(sectionId: string): Promise<void> {
+  const state = blockChecklistForSection(sectionId)
+  if (!state) return
+  const key = blockChecklistKey(state.sourceId, state.section)
+  blockChecklistItemValues.delete(key)
+  blockChecklistItemRedacted.delete(key)
+  // Keep the rendered entries while the reload runs. Dropping them unmounts
+  // every label editor and the entry being typed, and takes focus with them.
+  await loadBlockChecklist(sectionId, state.sourceId, state.section)
+}
+
+export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
+  const block = sectionId ? blockChecklistForSection(sectionId) : null
+  if (block) return block.annotations
+  if (linkedChecklistState.checklistSourceId)
+    return linkedChecklistState.linkedChecklistAnnotations
+  return checklistItemsState.checklistRefs.map((entry) => entry.annotation)
+}
+
+export async function setChecklistList(
+  sectionId: string | undefined,
+  next: ReferenceAnnotation[],
+): Promise<boolean> {
+  // Every write to a checklist array goes through here or through the
+  // paste/draft paths, so normalize once to keep removed parents from
+  // leaving orphaned indents.
+  const normalized = normalizeChecklistIndents(next)
+  if (sectionId && blockChecklistForSection(sectionId)) {
+    return updateBlockChecklistArray(sectionId, () => normalized)
+  }
+  if (linkedChecklistState.checklistSourceId) {
+    await updateLinkedChecklistArray(normalized)
+    return true
+  }
+  applySectionValues([['checklist', normalized]])
+  return true
+}
+
+export async function updateBlockChecklistArray(
+  sectionId: string,
+  change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
+): Promise<boolean> {
+  const state = blockChecklistForSection(sectionId)
+  if (!state) return false
+  const next = change(state.annotations)
+  try {
+    await withDocumentSocket(
+      state.sourceId,
+      (document, socket) => {
+        const update = document.setSection(state.section, JSON.stringify(next))
+        if (update.length > 0) socket.sendUpdate(update)
+      },
+      state.section,
+    )
+    applyBlockChecklistAnnotations(
+      blockChecklistKey(state.sourceId, state.section),
+      state.sourceId,
+      next,
+    )
+    return true
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+    return false
+  }
+}
+
+const blockChecklistLoads = new Set<string>()
+
+// Bumped whenever a block checklist's list is set from something this
+// session knows to be current (a paste, a local write, a live event), so a
+// slower read of the list document cannot put an older list back.
+const blockChecklistRevisions = new Map<string, number>()
+
+const blockChecklistSourceSockets = new Map<string, DocumentSocket>()
+
+const blockChecklistItemSockets = new Map<
+  string,
+  Map<DocumentId, DocumentSocket>
+>()
+
+const blockChecklistItemValues = new Map<
+  string,
+  Map<DocumentId, Record<string, unknown>>
+>()
+
+const blockChecklistItemRedacted = new Map<string, Set<DocumentId>>()
+
+export function syncBlockChecklists() {
+  const page = routingState.selectedId
+  if (!page) return
+  const wanted = new Set<string>()
+  for (const section of pageSectionsState.pageSections) {
+    if (section.type !== 'view' || section.draft) continue
+    if (section.view?.section !== 'checklist') continue
+    const key = blockChecklistKey(section.view.$ref, 'checklist')
+    wanted.add(key)
+    const state = blockChecklistsState.blockChecklists[key]
+    if (state) {
+      connectBlockChecklistSource(key, state.sourceId, state.section)
+      syncBlockChecklistItemSockets(key, state.sourceId, state.annotations)
+      continue
+    }
+    void loadBlockChecklist(section.id, section.view.$ref, 'checklist')
+  }
+  const stale = Object.keys(blockChecklistsState.blockChecklists).filter(
+    (key) => !wanted.has(key),
+  )
+  for (const key of stale) stopBlockChecklist(key)
+}
+
+export function stopBlockChecklistsOnPageChange() {
+  const page = routingState.selectedId
+  void page
+  return () =>
+    untrack(() => {
+      stopAllBlockChecklists()
+    })
+}

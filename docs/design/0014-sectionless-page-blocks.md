@@ -78,7 +78,7 @@ configuration, or view link.
 - `src/seed.rs` — seed bodies written through `set_page_blocks`.
 - `web/src/lib/models/types.ts` — `Snapshot.blocks`.
 - `web/src/lib/api/documentSockets.ts` — template block writer.
-- `web/src/App.svelte` — block persistence, no arrangement entry point.
+- `web/src/lib/app/pageSections.svelte.ts` — block persistence, no arrangement entry point.
 - `web/src/lib/components/page/PageSections.svelte` — ordered block rendering,
   grips, trailing carets, and per-block checklist items.
 - `web/src/lib/editor/virtualSections.ts` — rail, caret, dropzone, and widget

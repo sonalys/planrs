@@ -92,7 +92,7 @@ a block a collaborator added in between is kept.
 ## Code anchors
 
 - `web/src/lib/collab/pageBlocks.ts` — the block list in the page document.
-- `web/src/App.svelte` — `applyPageSectionUpdate`, `sendPageUpdate`, and the
+- `web/src/lib/app/pageSections.svelte.ts`, `web/src/lib/app/pageDocument.svelte.ts` — `applyPageSectionUpdate`, `sendPageUpdate`, and the
   update listener in `createCollaboration`.
 - `web/src/lib/components/editor/RichTextEditor.svelte` —
   `applyCrossSectionDeletion` and `insertPageSections`, the recorded actions.

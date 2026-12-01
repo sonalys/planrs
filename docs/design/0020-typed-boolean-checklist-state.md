@@ -55,7 +55,7 @@ still treated as the checked state until the next toggle rewrites it.
 
 - `web/src/lib/models/checklist.ts` — checked-state reading and typed boolean
   property helpers.
-- `web/src/App.svelte` — checklist page creation, property creation, and the
+- `web/src/lib/app/linkedChecklist.svelte.ts`, `web/src/lib/app/checklistEntryEditor.svelte.ts`, `web/src/lib/app/checklistItems.svelte.ts` — checklist page creation, property creation, and the
   toggle write path.
 - `web/src/lib/models/checklistView.ts` — linked checklist view rows.
 - `web/src/lib/models/checklistView.test.ts`, `checklist.test.ts`,

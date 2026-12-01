@@ -10,7 +10,7 @@ except where a clipboard action changes them.
 
 Implemented by: `ChecklistBlock.svelte`, the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
-checklist paste handler in `App.svelte`, and `deepClone.ts` for which entries
+checklist paste handler in `web/src/lib/app/checklistPaste.ts`, and `deepClone.ts` for which entries
 a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
@@ -267,7 +267,7 @@ remain references.
   label.
 - `FR-CHECK-005` — `ChecklistBlock.clipboard.browser.test.ts` pastes a checklist
   payload into a label and proves the paste handler receives one entry per
-  copied label. The `App.svelte` handler creates the new entries and inserts
+  copied label. The `checklistPaste.ts` handler creates the new entries and inserts
   them after the receiving row.
 - `FR-CHECK-006` — `tableCells.test.ts` covers one and several copied labels
   pasted into string and typed table columns, including a nested reference.
@@ -284,7 +284,7 @@ remain references.
   move does not.
 - `FR-CHECK-011` — `checklistClipboard.test.ts` covers insertion after the
   receiving entry and removal by entry ID; the checklist paste command in
-  `App.svelte` uses those helpers so undo removes only pasted entries, and then
+  `checklistPaste.ts` uses those helpers so undo removes only pasted entries, and then
   drops a checklist block it created only for that paste when it is empty.
 - `FR-CHECK-012` — `checklist.test.ts` covers mapped reference and text values;
   `ChecklistBlock.clipboard.browser.test.ts` covers copying a mapped reference
@@ -318,8 +318,8 @@ remain references.
 - `FR-CHECK-021` — `checklistView.test.ts` rebuilds a view after an entry is
   inserted above it and after a different entry is removed, asserting current
   order, redaction, and stable target keys; `ChecklistBlock.test.ts` keeps the
-  same mounted label editors when another entry is added or removed. `App.svelte`
-  listens to the source section and each item page so an open view follows the
+  same mounted label editors when another entry is added or removed.
+  `blockChecklists.svelte.ts` listens to the source section and each item page so an open view follows the
   source without a reload.
 - `FR-CHECK-051` — `selectionStops.test.ts` walks a selection focus backward
   and forward over text blocks and labels, asserting the order, that a table is
@@ -349,7 +349,7 @@ remain references.
   still be selected; the same file renders a checklist the page owns
   (`FR-CHECK-041`) and asserts it stays editable. `ChecklistBlock.test.ts`
   asserts a read-only entry offers no edit or remove action. `isReadOnlyView`
-  in `App.svelte` refuses every checklist write that names a view section.
+  in `pageSections.svelte.ts` refuses every checklist write that names a view section.
   Verified in the running app on the "All features" page as the workspace
   owner: the view's checkboxes are disabled and its labels are not editable,
   while the page's own checklist stays editable.
@@ -362,18 +362,18 @@ remain references.
   `checklist.test.ts` covers both shapes plus non-boolean values.
 - `FR-CHECK-026` — verified in the running app: `/checklist` on a new page
   leaves the caret in the first entry row; `insertBuiltInBlockAfter` in
-  `App.svelte` opens it.
+  `sectionCommands.svelte.ts` opens it.
 - `FR-CHECK-027` — `ChecklistBlock.test.ts` presses Enter in a draft with text
   and asserts the row is emptied and still focused; the running app enters five
   entries without pausing and shows them in entry order after a reload
-  (`queueChecklistEntry` in `App.svelte`).
+  (`queueChecklistEntry` in `checklistEntries.svelte.ts`).
 - `FR-CHECK-028` — `ChecklistBlock.test.ts` presses Enter in an entry and
   asserts its label keeps focus when the page opens the next entry; the running
   app edits a label, presses Enter, and finds the edit saved and the caret in
   the new row.
 - `FR-CHECK-029` — `ChecklistBlock.test.ts` asserts a draft row reports its own
   key with its blur; `commitChecklistDraft` and `setChecklistDraftLabel` in
-  `App.svelte` drop reports whose key is not the current draft's.
+  `checklistEntries.svelte.ts` drop reports whose key is not the current draft's.
 - `FR-CHECK-030` — `referenceState.test.ts` finds a re-keyed entry by what it
   points at and skips redacted and unmoved entries; the running app inserts an
   entry mid-list and shows no loading placeholder on the rows below it.
@@ -382,33 +382,33 @@ remain references.
   the value it would store).
 - `FR-CHECK-032` — `reconcileChildren.test.ts` inserts a row without detaching
   the rows that stay and keeps focus on a focused row; `loadBlockChecklist` in
-  `App.svelte` keeps resolved entries rendered during a reload.
+  `blockChecklists.svelte.ts` keeps resolved entries rendered during a reload.
 - `FR-CHECK-033` — verified in the running app on the "All features" page:
   ArrowDown and ArrowUp walk every entry of the checklist view and leave it at
-  either end (`focusAdjacentChecklistEntry` in `App.svelte` navigates the items
+  either end (`focusAdjacentChecklistEntry` in `checklistEntries.svelte.ts` navigates the items
   of the section the key came from).
 - `FR-CHECK-034` — the live app drags a row's grip to the top slot, and moves a
   row with Alt+ArrowUp from its label, then uses `Ctrl+Z`/`Ctrl+Shift+Z` in
-  Chromium and Firefox; `App.svelte` records both orders through
+  Chromium and Firefox; `checklistReorder.svelte.ts`, `pageHistory.ts` records both orders through
   `recordChecklistReorder` and `pushPageHistory`.
 - `FR-CHECK-035` — `ChecklistBlock.test.ts` presses Backspace in an empty entry
   and expects the callback with that entry, and in an entry with text and
   expects none; verified in the running app in Chromium and Firefox: the entry
   goes and the caret lands at the end of the entry above
-  (`backspaceEmptyChecklistEntry` in `App.svelte`).
+  (`backspaceEmptyChecklistEntry` in `checklistEntries.svelte.ts`).
 - `FR-CHECK-036` — `ChecklistBlock.test.ts` dispatches Tab on a row's checkbox
   and expects no indent callback and the default action left alone.
 - `FR-CHECK-037` — `ChecklistBlock.test.ts` presses Backspace in the empty
   new-entry row and expects the callback; verified in the running app in
   Chromium and Firefox: with entries the row closes and the caret lands in the
   last entry, and with none the block is removed and the caret lands at the end
-  of the paragraph above (`removeEmptyChecklistBlock` in `App.svelte`).
+  of the paragraph above (`removeEmptyChecklistBlock` in `checklistEntries.svelte.ts`).
 - `FR-CHECK-038` — `ChecklistBlock.test.ts` asserts the grip's `tabindex`; the
   focus-visible opacity rule in `app.css` was verified in the running app by
   tabbing to "Edit entry" and "Remove checklist item".
 - `FR-CHECK-039` — verified in the running app: repeated undo removes the
   entries of a new checklist one by one and redo restores them
-  (`createChecklistEntry` in `App.svelte`).
+  (`createChecklistEntry` in `checklistEntries.svelte.ts`).
 - `FR-CHECK-040` — `checklistClipboard.test.ts` round-trips the checked state;
   the live app copies a checked entry and the first three letters of the next
   and pastes them into the page text: a new checklist holds a checked `Two`
@@ -416,7 +416,7 @@ remain references.
   after a reload.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
   `Checklist` label, no view bar, and no source control, before and after a
-  reload (`ownsChecklistView` in `App.svelte`). When the document list does
+  reload (`ownsChecklistView` in `pageSections.svelte.ts`). When the document list does
   not hold the pasted list (an offline set, a list another session made
   moments ago), the list's parent is taken from the paste that made it or
   asked for (DR-0023), so the page's checklist is not mistaken for a
@@ -425,7 +425,7 @@ remain references.
   checklist: Alt+ArrowUp twice moves the entry two places and typing continues
   in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
   moves it back, and the order survives a reload (`reorderBlockChecklist` in
-  `App.svelte`).
+  `checklistReorder.svelte.ts`).
 - `FR-CHECK-043` — `workspaceSocket.test.ts` asserts one request carrying one
   aliased clone per source; the live app pastes four whole entries with one
   `CreateDocument` (the list) and one `CloneDocuments` mutation.
@@ -433,16 +433,16 @@ remain references.
   unlinking the checklist view from its source picker sends one
   `ApplyDocumentBatch`, the block reads as an editable checklist with no source
   control, and one undo makes it a view again (`unlinkChecklistBlock` in
-  `App.svelte`).
+  `checklistPaste.ts`).
 - `FR-CHECK-044` — verified in the running app: six of six pastes followed by
   a keyboard reorder kept every row rendered; before, a read that ran ahead of
   the save emptied the block (`blockChecklistRevisions` and
-  `applyBlockChecklistAnnotations` in `App.svelte`).
+  `applyBlockChecklistAnnotations` in `blockChecklists.svelte.ts`).
 - `FR-CHECK-048` — `deepClone.test.ts` clones the entries placed under the
   page and under its pasted list, once each however many blocks show the
   list. An entry is placed under the checklist that receives it by
   `createChecklistEntry`, `pasteChecklist`, `createChecklistSourceDocument`,
-  and `unlinkChecklistBlock` in `App.svelte`, and by `create_checklist_item`
+  and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `create_checklist_item`
   in `src/seed.rs`; verified in the running app: duplicating a page with its
   own checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
   page, the list, and every entry, and unticking an entry of the copy leaves

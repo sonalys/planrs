@@ -1,0 +1,279 @@
+import { tick } from 'svelte'
+import { isRichTextEmpty } from '@/lib/editor/richText'
+import { createDraft } from '@/lib/forms/draft.svelte'
+import { newColumnId, newLocalRowId, newSectionId } from '@/lib/models/ids'
+import {
+  filterSectionCommands,
+  SECTION_COMMANDS,
+  type SectionCommandId,
+} from '@/lib/models/sectionCommands'
+import type { PageSectionEntry } from '@/lib/models/types'
+import { focusTableCell } from '@/lib/navigation/focusNavigation'
+import { requirePageWrite } from './access.svelte'
+import { beginChecklistDraft } from './checklistEntries.svelte'
+import { checklistPasteState } from './checklistPaste'
+import { documentsState, touchSelectedDocument } from './documents.svelte'
+import {
+  addSectionAfter,
+  findPageSection,
+  forgetSectionState,
+  insertPageSection,
+  pageSectionIndex,
+  type PageSectionKey,
+  pageSectionsState,
+  removeSection,
+} from './pageSections.svelte'
+import { openViewSourceEditor, viewSourceState } from './viewSource.svelte'
+
+class SectionCommandsState {
+  newSectionAfterKey = $state<PageSectionKey | null>(null)
+  newSectionDraft = createDraft('')
+  newSectionMenuIndex = $state(0)
+  // The block a slash command just inserted, while Ctrl+Z can still take the
+  // command back. Typing or choosing another command clears it.
+  pendingSectionCommandUndo: (() => void) | null = null
+  editorSectionCommands = $derived(SECTION_COMMANDS)
+}
+
+export const sectionCommandsState = new SectionCommandsState()
+
+function cancelNewSection(): void {
+  sectionCommandsState.newSectionAfterKey = null
+  sectionCommandsState.newSectionDraft.value = ''
+  sectionCommandsState.newSectionMenuIndex = 0
+}
+
+export function availableNewSectionCommands() {
+  const draft = sectionCommandsState.newSectionDraft.value.trim()
+  if (!draft.startsWith('/')) return []
+  const query = draft.slice(1).trim().toLowerCase()
+  return filterSectionCommands(SECTION_COMMANDS, query)
+}
+
+async function insertBuiltInBlockAfter(
+  commandId: SectionCommandId,
+  afterKey: PageSectionKey,
+): Promise<void> {
+  const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
+  if (!command) return
+  if (command.type === 'text') {
+    await addSectionAfter(afterKey)
+    return
+  }
+  const made = builtInBlock(command.type)
+  const index = pageSectionIndex(afterKey)
+  const saved = await insertPageSection(
+    index >= 0 ? index + 1 : pageSectionsState.pageSections.length,
+    made.block,
+  )
+  if (saved) await made.settle()
+}
+
+/**
+ * A new checklist, table, or view block, and what the page does once it is
+ * on the page: a view opens its source picker, a table and a checklist
+ * take the caret (FR-SECTION-024, FR-CHECK-026).
+ */
+function builtInBlock(type: 'checklist' | 'table' | 'view'): {
+  block: PageSectionEntry
+  settle: () => Promise<void>
+} {
+  const sectionId = newSectionId()
+  if (type === 'view') {
+    return {
+      block: { id: sectionId, type: 'view', draft: true },
+      settle: async () => {
+        viewSourceState.viewDraftSection = sectionId
+        await tick()
+        // Skip the extra click: open the source picker straight away.
+        openViewSourceEditor(sectionId)
+      },
+    }
+  }
+  if (type === 'table') {
+    const firstColumnId = newColumnId()
+    const firstRowRef = newLocalRowId()
+    return {
+      block: {
+        id: sectionId,
+        type,
+        table: {
+          columns: [{ id: firstColumnId, name: 'Name', type: 'string' }],
+          rows: [{ $ref: firstRowRef }],
+          cells: {},
+        },
+      },
+      settle: async () => {
+        // FR-SECTION-024: a new table takes the caret, so typing does not
+        // continue in the text above it. The cell mounts a moment after
+        // the section.
+        let attempts = 180
+        const focusFirstCell = () => {
+          if (focusTableCell(firstRowRef, firstColumnId)) return
+          attempts -= 1
+          if (attempts > 0) requestAnimationFrame(focusFirstCell)
+        }
+        await tick()
+        focusFirstCell()
+      },
+    }
+  }
+  return {
+    block: { id: sectionId, type },
+    settle: async () => {
+      // FR-CHECK-026: an empty checklist has no row to type in, so open
+      // its first entry instead of leaving the caret in the text above it.
+      await tick()
+      beginChecklistDraft(null, sectionId)
+    },
+  }
+}
+
+export function chooseNewSectionCommand(commandId: SectionCommandId): void {
+  const afterKey = sectionCommandsState.newSectionAfterKey
+  cancelNewSection()
+  if (!afterKey) return
+  void insertBuiltInBlockAfter(commandId, afterKey)
+}
+
+/**
+ * Runs a slash command typed directly inside a text section. The editor has
+ * already removed the `/query` text before calling this.
+ */
+export function applyTextSectionCommand(
+  sectionId: PageSectionKey,
+  commandId: SectionCommandId,
+  html: string,
+  insert?: (
+    sections: PageSectionEntry[],
+    replaceEmpty: boolean,
+  ) => { replaced: boolean } | null,
+): (() => void) | undefined {
+  if (!requirePageWrite()) return
+  checklistPasteState.pendingChecklistPasteUndo = null
+  const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
+  if (!command || command.type === 'text') return
+  if (insert) {
+    // FR-SECTION-075: the block goes where the command was typed, dividing
+    // the text around it, as one step of the page editor's history. Undo
+    // and redo are the editor's own, so nothing is handed back to take the
+    // command back with.
+    const made = builtInBlock(command.type)
+    const source = findPageSection(sectionId)
+    const placed = insert([made.block], isRichTextEmpty(html))
+    if (placed) {
+      if (placed.replaced && source) forgetSectionState(source)
+      touchSelectedDocument()
+      void made.settle()
+      return
+    }
+  }
+  const pageId = documentsState.selectedDocument?.id ?? null
+  const before = pageSectionsState.pageSections.map((section) => ({
+    ...section,
+  }))
+  const beforeIds = new Set(before.map((section) => section.id))
+  let createdIds: string[] = []
+  let undone = false
+  let settled = false
+  let restoring = false
+
+  // Take the command back: drop the section it inserted and reinstate any
+  // section it replaced (the view command swaps a checklist out).
+  const restore = async (): Promise<void> => {
+    if (restoring) return
+    restoring = true
+    try {
+      // Reinstate replaced or removed sections first. Removing a created
+      // section while it is the page's only section would otherwise insert
+      // an extra empty text section.
+      for (const [index, section] of before.entries()) {
+        if (findPageSection(section.id)) continue
+        await insertPageSection(
+          Math.min(index, pageSectionsState.pageSections.length),
+          section,
+        )
+      }
+      for (const section of [...pageSectionsState.pageSections]) {
+        if (!createdIds.includes(section.id)) continue
+        await removeSection(section)
+      }
+      pageSectionsState.flowRevision += 1
+    } finally {
+      restoring = false
+    }
+  }
+
+  const work = (async () => {
+    await insertBuiltInBlockAfter(commandId, sectionId)
+    if (undone) return
+    createdIds = pageSectionsState.pageSections
+      .filter((section) => !beforeIds.has(section.id))
+      .map((section) => section.id)
+    if (createdIds.length === 0 || !isRichTextEmpty(html)) return
+    // The source text held only the command; drop it so the page does not
+    // keep an empty text block above the inserted section.
+    const source = findPageSection(sectionId)
+    if (source?.type === 'text') await removeSection(source)
+  })()
+
+  const undo = (): void => {
+    if (sectionCommandsState.pendingSectionCommandUndo === undo) {
+      sectionCommandsState.pendingSectionCommandUndo = null
+    }
+    // Never take a command back on a page the user has since left.
+    if ((documentsState.selectedDocument?.id ?? null) !== pageId) return
+    undone = true
+    if (settled) void restore()
+  }
+
+  const settle = (): void => {
+    settled = true
+    if (undone) void restore()
+  }
+  void work.then(settle, settle)
+  sectionCommandsState.pendingSectionCommandUndo = undo
+  return undo
+}
+
+export async function commitNewSection(): Promise<void> {
+  const afterKey = sectionCommandsState.newSectionAfterKey
+  if (!afterKey) return
+  const draft = sectionCommandsState.newSectionDraft.value.trim()
+  if (draft === '' || draft.startsWith('/')) {
+    cancelNewSection()
+    return
+  }
+  cancelNewSection()
+  await addSectionAfter(afterKey, draft)
+}
+
+export function handleNewSectionKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelNewSection()
+    return
+  }
+  const commands = availableNewSectionCommands()
+  if (sectionCommandsState.newSectionDraft.value.trim().startsWith('/')) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (commands.length === 0) return
+      const offset = event.key === 'ArrowDown' ? 1 : -1
+      sectionCommandsState.newSectionMenuIndex =
+        (sectionCommandsState.newSectionMenuIndex + offset + commands.length) %
+        commands.length
+      return
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      const command =
+        commands[sectionCommandsState.newSectionMenuIndex] ?? commands[0]
+      if (command) chooseNewSectionCommand(command.command)
+      return
+    }
+  } else if (event.key === 'Enter') {
+    event.preventDefault()
+    void commitNewSection()
+  }
+}
