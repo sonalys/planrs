@@ -17,6 +17,10 @@
     type PageClipboardBlock,
     type PageCopyDetail,
   } from '@/lib/editor/pageClipboard'
+  import {
+    type CopyRequest,
+    registerClipboardOwner,
+  } from '@/lib/editor/clipboardCommands'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
@@ -1107,78 +1111,83 @@
   // The page editor that should take focus at its own caret after a cut.
   let cutCaretHandle: RichTextSelectionHandle | null = null
 
-  function finishPageSelectionClipboard(event: ClipboardEvent): void {
+  /**
+   * Copy or cut a selection that crosses blocks the page editor does not
+   * hold. False leaves the selection to the checklist or editor it is in.
+   */
+  function copyPageSelection({ target, cut, data }: CopyRequest): boolean {
     const selection = window.getSelection()
-    if (!selectionBridgeActive && !selectionBridgeElement?.contains(eventElement(event))) return
+    if (!selectionBridgeActive && !selectionBridgeElement?.contains(target)) {
+      return false
+    }
+    let taken = false
     if (usePageRoot && selection && opaqueSelectionBoundary(selection)) {
-      const data = event.clipboardData
-      if (data) {
-        // FR-SECTION-057: keep the block boundaries of the selection, so a
-        // paste rebuilds the same blocks. Read them before a cut removes them.
-        const copied = pageSelectionBlocks(selection.getRangeAt(0))
-        const plain = selection.toString()
+      // FR-SECTION-057: keep the block boundaries of the selection, so a
+      // paste rebuilds the same blocks. Read them before a cut removes them.
+      const copied = pageSelectionBlocks(selection.getRangeAt(0))
+      const plain = selection.toString()
+      data.setData(
+        'text/plain',
+        plain.trim() === ''
+          ? pageClipboardText(copied.blocks, copied.rendered)
+          : plain,
+      )
+      if (pageClipboardHasStructure(copied.blocks)) {
         data.setData(
-          'text/plain',
-          plain.trim() === ''
-            ? pageClipboardText(copied.blocks, copied.rendered)
-            : plain,
+          PAGE_CLIPBOARD_MIME,
+          serializePageClipboard(copied.blocks),
         )
-        if (pageClipboardHasStructure(copied.blocks)) {
-          try {
-            data.setData(
-              PAGE_CLIPBOARD_MIME,
-              serializePageClipboard(copied.blocks),
-            )
-          } catch {
-            // A browser that refuses custom clipboard types still gets the
-            // text flavours.
+      }
+      if (!cut) {
+        // The page document can't serialize the contents of its widget atoms.
+        // Use the rendered selection, leaving out editor controls and node IDs.
+        const contents = document.createElement('div')
+        contents.append(selection.getRangeAt(0).cloneContents())
+        for (const control of contents.querySelectorAll(
+          'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, [aria-hidden="true"], .document-reference-tooltip',
+        )) control.remove()
+        for (const element of contents.querySelectorAll(
+          '[data-section-id], [data-section-widget], [data-page-section], [data-focus-key], [contenteditable]',
+        )) {
+          for (const attribute of [
+            'data-section-id',
+            'data-section-widget',
+            'data-page-section',
+            'data-focus-key',
+            'data-section-kind',
+            'contenteditable',
+          ]) {
+            element.removeAttribute(attribute)
           }
         }
-        if (event.type === 'copy') {
-          // The page document can't serialize the contents of its widget atoms.
-          // Use the rendered selection, leaving out editor controls and node IDs.
-          const contents = document.createElement('div')
-          contents.append(selection.getRangeAt(0).cloneContents())
-          for (const control of contents.querySelectorAll(
-            'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, [aria-hidden="true"], .document-reference-tooltip',
-          )) control.remove()
-          for (const element of contents.querySelectorAll(
-            '[data-section-id], [data-section-widget], [data-page-section], [data-focus-key], [contenteditable]',
-          )) {
-            for (const attribute of [
-              'data-section-id',
-              'data-section-widget',
-              'data-page-section',
-              'data-focus-key',
-              'data-section-kind',
-              'contenteditable',
-            ]) {
-              element.removeAttribute(attribute)
-            }
-          }
-          for (const reference of contents.querySelectorAll('.reference-redacted')) {
-            reference.replaceWith(reference.textContent ?? '')
-          }
-          data.setData('text/html', contents.innerHTML)
+        for (const reference of contents.querySelectorAll('.reference-redacted')) {
+          reference.replaceWith(reference.textContent ?? '')
         }
+        data.setData('text/html', contents.innerHTML)
       }
       // The browser must not delete DOM across independently owned editors;
       // each owner removes its own part of the range instead.
-      event.preventDefault()
-      event.stopPropagation()
-      if (event.type === 'cut' && pageCanWrite) {
-        cutBridgedSelection(selection)
-      }
+      taken = true
+      if (cut && pageCanWrite) cutBridgedSelection(selection)
     }
-    // Let the browser finish its default copy/cut with the selection intact,
-    // then drop the editable ancestor before the next interaction.
+    // Whoever copies or cuts next needs the selection intact. Drop the
+    // editable ancestor once that is done, before the next interaction.
     const anchor = bridgeAnchor
     setTimeout(() => {
       if (bridgeAnchor === anchor) deactivatePageSelectionBridge(true)
       cutCaretHandle?.focusSelection?.()
       cutCaretHandle = null
     }, 0)
+    return taken
   }
+
+  // The page is asked first about any copy or cut on it.
+  $effect(() =>
+    registerClipboardOwner(document.documentElement, {
+      order: 'outer',
+      copy: copyPageSelection,
+    }),
+  )
 
   function widgetFrame(id: string): HTMLElement | null {
     return (
@@ -2069,8 +2078,6 @@
   onpointercancelcapture={endPointerGesture}
   onpointerup={releasePageSelectionBridge}
   onpointercancel={deactivatePageSelectionBridge}
-  oncopycapture={finishPageSelectionClipboard}
-  oncutcapture={finishPageSelectionClipboard}
   onkeydowncapture={extendSelectionWithKeyboard}
   onpointermovecapture={extendSelectionBesideContent}
   onscrollcapture={selectBesideContent}

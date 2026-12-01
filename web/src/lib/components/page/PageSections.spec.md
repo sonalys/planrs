@@ -21,8 +21,8 @@ for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
 (`FR-TABLE`) for row drags, [`ChecklistBlock.spec.md`](ChecklistBlock.spec.md)
 (`FR-CHECK`) for checklist editing and cross-section selection, and
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`) for
-the editor-side section nodes. Design: DR-0013; DR-0024 for the clipboard when
-the browser withholds its events.
+the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
+paste.
 
 ## Actors
 
@@ -252,7 +252,7 @@ the browser withholds its events.
   blocks (`FR-SECTION-032`), and redo of a cut that spans blocks.
 - A copy started from the browser's own menu while the browser withholds
   clipboard events (`FR-SECTION-064`): nothing announces it to the page, so
-  it stays the browser's copy of the rendered text (DR-0024).
+  it stays the browser's copy of the rendered text (DR-0025).
 - Splitting a text block at the caret for a paste under `FR-SECTION-059`: the
   pasted blocks land after the block that holds the caret, as a pasted
   checklist does (`FR-CHECK-007`).
@@ -416,19 +416,22 @@ the browser withholds its events.
   `ChecklistBlock.clipboard.browser.test.ts` paste checklist entries and
   assert the labels the app receives are the sanitized ones
   (`handlePaste` in `RichTextEditor.svelte`).
-- `FR-SECTION-064` — `clipboardFallback.test.ts` asserts the app's own
+- `FR-SECTION-064` — `clipboardCommands.test.ts` asserts the app's own
   formats survive being packed into and unpacked from the HTML, that other
   formats and damaged payloads are ignored, and that nothing in the HTML
   runs. `PageSections.structure.browser.test.ts` selects all on the "All
-  features" structure, sends the cut shortcut and then the browser's
-  `insertFromPaste` announcement with no clipboard event following either,
-  and asserts one empty paragraph and then the original structure; it also
-  asserts the fallback stays idle when the cut event is delivered. Verified
-  in Firefox 161 with `dom.event.clipboardevents.enabled` off, against the
-  running app: a cut across a heading, text, and a checklist with `Ctrl+Z`
-  restoring it; part of a checklist, text plus a checklist, and the whole
-  page copied and pasted as the same blocks (`installClipboardFallback` in
-  `clipboardFallback.ts`; DR-0024).
+  features" structure and, with no clipboard event at any point, (a) presses
+  the cut shortcut and then sends the browser's `insertFromPaste`
+  announcement, asserting one empty paragraph and then the original
+  structure, (b) presses the copy shortcut, asserting the fourteen blocks on
+  the clipboard and an unchanged page, and (c) sends a `deleteByCut`
+  announcement, asserting the page removes its blocks itself; it also asserts
+  an announced paste is left alone once a paste event was delivered. Verified
+  in Firefox 161 with `dom.event.clipboardevents.enabled` off and on, and in
+  Chromium, against the running app: a cut across a heading, text, and a
+  checklist with `Ctrl+Z` restoring it; part of a checklist, text plus a
+  checklist, and the whole page copied and pasted as the same blocks
+  (`clipboardCommands.ts`; DR-0025).
 - `FR-SECTION-060` — verified in the running app: `Ctrl+Z` after that paste
   leaves the one empty block and `Ctrl+Shift+Z` or `Ctrl+Y` shows the fourteen
   blocks again.

@@ -8,6 +8,7 @@ import {
 } from '@/lib/editor/checklistClipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
+import { copiedContent } from '@/test/clipboard'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
 /*
@@ -227,7 +228,7 @@ describe('ChecklistBlock copy and cut', () => {
 
     expect(event.defaultPrevented).toBe(true)
     const [copied] =
-      parseChecklistClipboard(data.getData(CHECKLIST_CLIPBOARD_MIME)) ?? []
+      parseChecklistClipboard(copiedContent(data).getData(CHECKLIST_CLIPBOARD_MIME)) ?? []
     expect(copied?.html).toContain(`data-doc-ref="${id}"`)
     expect(copied?.html).toContain('data-doc-property="owner"')
   })
@@ -254,7 +255,7 @@ describe('ChecklistBlock copy and cut', () => {
 
     expect(event.defaultPrevented).toBe(true)
     const entries = parseChecklistClipboard(
-      data.getData(CHECKLIST_CLIPBOARD_MIME),
+      copiedContent(data).getData(CHECKLIST_CLIPBOARD_MIME),
     )
     expect(entries).toHaveLength(2)
     expect(entries?.[0]?.text).toBe('alpha')
@@ -278,7 +279,7 @@ describe('ChecklistBlock copy and cut', () => {
 
     expect(event.defaultPrevented).toBe(true)
     const entries = parseChecklistClipboard(
-      data.getData(CHECKLIST_CLIPBOARD_MIME),
+      copiedContent(data).getData(CHECKLIST_CLIPBOARD_MIME),
     )
     expect(entries).toHaveLength(1)
     expect(entries?.[0]?.text).toBe('alpha')

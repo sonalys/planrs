@@ -1,6 +1,6 @@
 # DR-0024: The clipboard works without clipboard events
 
-Status: accepted (2026-12-01)
+Status: superseded by DR-0025 (2026-12-01)
 
 ## Context
 

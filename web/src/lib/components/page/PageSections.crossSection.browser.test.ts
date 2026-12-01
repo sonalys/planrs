@@ -5,6 +5,7 @@ import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
 import { trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { useTestClipboard } from '@/test/clipboard'
 
 /*
  * Requirements: typing or deleting over a selection that starts in one text or
@@ -202,19 +203,18 @@ describe('PageSections cross-section replace', () => {
     const a = await textBlock(container, textA)
     const b = await textBlock(container, textB)
     await dragSelect(a, 'gamma', b, 'zeta', ['gamma delta', 'epsilon zeta'])
+    const testClipboard = useTestClipboard()
     let clipboard = ''
-    const read = (event: ClipboardEvent): void => {
-      clipboard = event.clipboardData?.getData('text/plain') ?? ''
+    try {
+      await userEvent.keyboard('{Control>}x{/Control}')
+      await waitFor(() => {
+        expect(a.textContent).toBe('alpha beta ')
+        expect(b.textContent).toBe(' eta theta')
+      })
+      clipboard = testClipboard.written()?.getData('text/plain') ?? ''
+    } finally {
+      testClipboard.restore()
     }
-    document.addEventListener('cut', read)
-
-    await userEvent.keyboard('{Control>}x{/Control}')
-    document.removeEventListener('cut', read)
-
-    await waitFor(() => {
-      expect(a.textContent).toBe('alpha beta ')
-      expect(b.textContent).toBe(' eta theta')
-    })
     expect(clipboard).toContain('gamma delta')
     expect(clipboard).toContain('epsilon zeta')
     expect(sectionIds(container)).toEqual([textA, textB])

@@ -3,6 +3,7 @@ import type { Editor } from '@tiptap/core'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { useTestClipboard } from '@/test/clipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
@@ -237,15 +238,15 @@ describe('PageSections flow run', () => {
     expect(selected).toContain('Reference Label')
     expect(selected).toContain('Neighbor heading text')
 
+    // The copy shortcut puts the whole selection on the clipboard.
+    const testClipboard = useTestClipboard()
     let copied = ''
-    const onCopy = () => {
-      copied = window.getSelection()?.toString() ?? ''
-    }
-    document.addEventListener('copy', onCopy, true)
     try {
       await userEvent.copy()
+      await waitFor(() => expect(testClipboard.written()).not.toBeNull())
+      copied = testClipboard.written()?.getData('text/plain') ?? ''
     } finally {
-      document.removeEventListener('copy', onCopy, true)
+      testClipboard.restore()
     }
     expect(copied).toContain('Reference Label')
     expect(copied).toContain('Neighbor heading text')

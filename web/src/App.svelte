@@ -106,7 +106,7 @@
     removeChecklistEntries,
     replayChecklistMove,
   } from './lib/editor/checklistClipboard'
-  import { installClipboardFallback } from './lib/editor/clipboardFallback'
+  import { onClipboardCommand } from './lib/editor/clipboardCommands'
   import { isRichTextEmpty, richTextToPlainText } from './lib/editor/richText'
   import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { pageUndoTimeline } from './lib/editor/undoTimeline'
@@ -14408,9 +14408,12 @@
     rebuildAccessControl()
   }
 
-  // FR-SECTION-064: copy, cut, and paste keep working in a browser that
-  // withholds clipboard events.
-  onMount(() => installClipboardFallback())
+  // A paste is a newer edit than a checklist paste or a cut before it.
+  onMount(() =>
+    onClipboardCommand((command) => {
+      if (command === 'paste') pendingChecklistPasteUndo = null
+    }),
+  )
 
   onMount(() => {
     if (
@@ -15151,7 +15154,6 @@
     pendingChecklistPasteUndo = null
     pendingChecklistIndentHistory = null
   }}
-  onpastecapture={() => { pendingChecklistPasteUndo = null }}
   onkeydowncapture={(event) => {
     if (event.defaultPrevented) return
     const pendingIndentHistory = pendingChecklistIndentHistory

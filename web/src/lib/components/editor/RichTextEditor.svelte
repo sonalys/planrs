@@ -87,6 +87,12 @@
     parseChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
   import {
+    type ClipboardData,
+    ClipboardContent,
+    type PasteRequest,
+    registerClipboardOwner,
+  } from '@/lib/editor/clipboardCommands'
+  import {
     clipboardTextFromSlice,
     mentionifySlice,
     PLANRS_CLIPBOARD_MIME,
@@ -1954,6 +1960,32 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
   }
 
+  // What the paste command that is running read from the clipboard.
+  let pastedContent: ClipboardContent | null = null
+
+  /**
+   * Paste clipboard content at the caret through the editor's own paste
+   * handling (`handlePaste` below, then the schema's parser).
+   */
+  function pasteFromClipboard(view: EditorView, request: PasteRequest): boolean {
+    if (!view.editable) return false
+    const html = request.data.getData('text/html')
+    const text = request.data.getData('text/plain')
+    // Code keeps the text as it was typed, whatever markup came with it.
+    const asText =
+      request.plain ||
+      html === '' ||
+      (text !== '' && view.state.selection.$from.parent.type.spec.code === true)
+    pastedContent = request.data
+    try {
+      return asText
+        ? view.pasteText(text, request.event)
+        : view.pasteHTML(html, request.event)
+    } finally {
+      pastedContent = null
+    }
+  }
+
   /**
    * Copy/cut with every clipboard flavour the current platform accepts:
    * text/html for rich destinations, text/plain for plain destinations, and a
@@ -1962,7 +1994,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    */
   function copySelectionToClipboard(
     view: EditorView,
-    event: ClipboardEvent,
+    data: ClipboardData,
     cut: boolean,
   ): boolean {
     if (cut && !view.editable) return false
@@ -1981,44 +2013,36 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const { selection } = view.state
     if (selection.empty) return false
-    const data = event.clipboardData
-    if (!data) return false
     let serialized: ReturnType<EditorView['serializeForClipboard']>
     try {
       serialized = view.serializeForClipboard(selection.content())
     } catch {
       return false
     }
-    event.preventDefault()
     data.clearData()
     data.setData('text/html', serialized.dom.innerHTML)
     data.setData('text/plain', serialized.text)
-    try {
-      data.setData(
-        PLANRS_CLIPBOARD_MIME,
-        serializePlanrsClipboard(serialized.slice),
+    data.setData(
+      PLANRS_CLIPBOARD_MIME,
+      serializePlanrsClipboard(serialized.slice),
+    )
+    if (flowMode) {
+      // A selection across several text blocks keeps its block boundaries,
+      // so a paste rebuilds them instead of merging them (FR-SECTION-057).
+      const parts = pageRangeSections(
+        view.state.doc,
+        selection.from,
+        selection.to,
       )
-      if (flowMode) {
-        // A selection across several text blocks keeps its block boundaries,
-        // so a paste rebuilds them instead of merging them (FR-SECTION-057).
-        const parts = pageRangeSections(
-          view.state.doc,
-          selection.from,
-          selection.to,
-        )
-        const blocks = parts.map(
-          (part): PageClipboardBlock => ({ type: 'text', html: part.html }),
-        )
-        if (
-          parts.every((part) => !part.widget) &&
-          pageClipboardHasStructure(blocks)
-        ) {
-          data.setData(PAGE_CLIPBOARD_MIME, serializePageClipboard(blocks))
-        }
+      const blocks = parts.map(
+        (part): PageClipboardBlock => ({ type: 'text', html: part.html }),
+      )
+      if (
+        parts.every((part) => !part.widget) &&
+        pageClipboardHasStructure(blocks)
+      ) {
+        data.setData(PAGE_CLIPBOARD_MIME, serializePageClipboard(blocks))
       }
-    } catch {
-      // Some browsers refuse custom clipboard types. The HTML flavour still
-      // carries references and user tags, so copying keeps working.
     }
     if (
       cut &&
@@ -3939,21 +3963,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           dragover: (_view, event) =>
             isInternalDrag(event.dataTransfer ?? null),
           drop: (_view, event) => suppressInternalDrag(event as DragEvent),
-          copy: (view, event) =>
-            copySelectionToClipboard(
-              view,
-              event as ClipboardEvent,
-              false,
-            ),
-          cut: (view, event) =>
-            copySelectionToClipboard(
-              view,
-              event as ClipboardEvent,
-              true,
-            ),
         },
         handlePaste: (view, event, slice) => {
-          const data = event.clipboardData
+          // A paste command hands over what it read; a paste the editor took
+          // from the browser itself has it on the event.
+          const data: ClipboardData | null =
+            pastedContent ??
+            (event.clipboardData
+              ? ClipboardContent.fromDataTransfer(event.clipboardData)
+              : null)
           if (!data) return false
           // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
           const pageBlocks =
@@ -4873,6 +4891,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
+    const clipboardView = editor.view
+    const releaseClipboard = registerClipboardOwner(clipboardView.dom, {
+      order: 'target',
+      copy: ({ cut, data }) => copySelectionToClipboard(clipboardView, data, cut),
+      paste: (request) => pasteFromClipboard(clipboardView, request),
+    })
     editorElement.addEventListener(
       'planrs-focus-section',
       focusSectionListener,
@@ -4919,6 +4943,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
+      releaseClipboard()
       editorElement?.removeEventListener(
         'planrs-focus-section',
         focusSectionListener,

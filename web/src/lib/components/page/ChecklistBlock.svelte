@@ -21,6 +21,10 @@
     serializeChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
   import {
+    type ClipboardData,
+    registerClipboardOwner,
+  } from '@/lib/editor/clipboardCommands'
+  import {
     PAGE_COPY_EVENT,
     type PageCopyDetail,
   } from '@/lib/editor/pageClipboard'
@@ -781,11 +785,9 @@
   }
 
   function writeChecklistClipboard(
-    event: ClipboardEvent,
+    data: ClipboardData,
     parts: SelectedLabelPart[],
   ): boolean {
-    const data = event.clipboardData
-    if (!data) return false
     const values = copiedLabels(parts)
     if (values.length === 0) return false
     data.clearData()
@@ -808,26 +810,28 @@
     return true
   }
 
-  function handleChecklistCopy(event: ClipboardEvent): void {
+  /**
+   * Copy a selection that lies wholly in this checklist. False leaves it to
+   * the label editor that holds it.
+   */
+  function copyChecklistSelection(data: ClipboardData): boolean {
     const parts = checklistClipboardParts()
-    if (!parts || !writeChecklistClipboard(event, parts)) return
-    event.preventDefault()
-    event.stopPropagation()
+    if (!parts || !writeChecklistClipboard(data, parts)) return false
     deactivateSelectionBridge(true)
+    return true
   }
 
-  function handleChecklistCut(event: ClipboardEvent): void {
+  function cutChecklistSelection(data: ClipboardData): boolean {
     const parts = checklistClipboardParts()
-    if (!parts) return
+    if (!parts) return false
     const writable = parts.filter((part) =>
       part.writable && (part.full || !part.item?.labelIsReference),
     )
-    if (writable.length === 0) return
-    if (!writeChecklistClipboard(event, parts)) return
-    event.preventDefault()
-    event.stopPropagation()
+    if (writable.length === 0) return false
+    if (!writeChecklistClipboard(data, parts)) return false
     removeCutParts(writable)
     deactivateSelectionBridge(true)
+    return true
   }
 
   function removeCutParts(parts: SelectedLabelPart[]): void {
@@ -952,10 +956,18 @@
     event.preventDefault()
   }
 
-  function preventUnlabelledPaste(event: ClipboardEvent): void {
-    if (eventElement(event)?.closest('.rich-text-editor')) return
-    event.preventDefault()
-  }
+  // Clipboard commands for selections inside this checklist reach it before
+  // the label editors do.
+  $effect(() => {
+    if (!checklistElement) return
+    return registerClipboardOwner(checklistElement, {
+      order: 'outer',
+      copy: ({ cut, data }) =>
+        cut ? cutChecklistSelection(data) : copyChecklistSelection(data),
+      // Only a label takes a paste; anywhere else in the list it is dropped.
+      paste: ({ target }) => !target.closest('.rich-text-editor'),
+    })
+  })
 
   function setListEditable(editable: boolean): void {
     const list = checklistElement?.querySelector<HTMLElement>('.checklist-list')
@@ -1115,9 +1127,6 @@
     onpointerdowncapture={activateSelectionBridge}
     onpointermovecapture={extendChecklistSelection}
     onmousedowncapture={activateSelectionBridge}
-    oncopycapture={handleChecklistCopy}
-    oncutcapture={handleChecklistCut}
-    onpastecapture={preventUnlabelledPaste}
     onbeforeinput={preventUnlabelledInput}
   >
     <div class="checklist-editor" bind:this={listRoot}></div>
