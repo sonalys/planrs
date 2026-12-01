@@ -318,13 +318,34 @@
     ),
   )
   // FR-CANVAS-090, FR-CANVAS-098: the route each arrow draws between its
-  // two objects.
+  // two objects. A route is worked out again only when what it depends on
+  // changes, so a drag reroutes just the arrows of what is dragged.
+  const routeCache = new Map<string, { key: string; route: ArrowRoute | null }>()
   const routes = $derived.by(() => {
     const lines = new Map<string, ArrowRoute>()
+    const seen = new Set<string>()
     for (const object of shown) {
       if (object.shape !== 'arrow') continue
-      const route = arrowRoute(object, outlines)
-      if (route) lines.set(object.id, route)
+      seen.add(object.id)
+      const ends = [object.start, object.end].map((id) => {
+        const end = id ? outlines.get(id) : undefined
+        return end ? [end.shape, end.x, end.y, end.width, end.height] : null
+      })
+      const key = JSON.stringify([
+        ends,
+        object.start_anchor,
+        object.end_anchor,
+        object.points,
+      ])
+      let cached = routeCache.get(object.id)
+      if (cached?.key !== key) {
+        cached = { key, route: arrowRoute(object, outlines) }
+        routeCache.set(object.id, cached)
+      }
+      if (cached.route) lines.set(object.id, cached.route)
+    }
+    for (const id of routeCache.keys()) {
+      if (!seen.has(id)) routeCache.delete(id)
     }
     return lines
   })
