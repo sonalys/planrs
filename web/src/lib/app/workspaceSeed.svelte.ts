@@ -20,6 +20,12 @@ import {
   saveTree,
   workspaceIndexState,
 } from './workspaceIndex.svelte'
+import { loadWorkspace } from './workspaceLoad'
+
+/** How often a session without a workspace index looks for one again. */
+const MISSING_INDEX_RETRY_MS = 20_000
+
+const OFFLINE_MESSAGE = 'Adding the demo content needs a connection.'
 
 /** The empty workspace and the administrator's demo action (FR-SEED). */
 class WorkspaceSeedState {
@@ -41,16 +47,47 @@ class WorkspaceSeedState {
 
 export const workspaceSeedState = new WorkspaceSeedState()
 
-/** FR-SEED-010, FR-SEED-013: add the demo content to an empty workspace. */
+/**
+ * FR-SEED-015: while the workspace has no index this session may create,
+ * look for one again now and then, so a member's tab follows once an
+ * administrator sets the workspace up. Registered as an effect by the shell.
+ */
+export function retryMissingWorkspaceIndex(): (() => void) | undefined {
+  if (
+    !workspaceIndexState.indexMissing ||
+    !connectionState.networkOnline ||
+    !authState.session
+  )
+    return undefined
+  const timer = setInterval(() => void loadWorkspace(), MISSING_INDEX_RETRY_MS)
+  return () => clearInterval(timer)
+}
+
+/** FR-SEED-010, FR-SEED-013, FR-SEED-014, FR-SEED-016 */
 export async function seedDemoWorkspace(): Promise<void> {
   const session = authState.session
   if (workspaceSeedState.seeding || !session || !authState.isAdmin) return
-  workspaceSeedState.seeding = true
   workspaceSeedState.error = ''
+  if (!connectionState.networkOnline) {
+    workspaceSeedState.error = OFFLINE_MESSAGE
+    return
+  }
+  if (!workspaceIndexState.indexReady || workspaceIndexState.indexMissing) {
+    workspaceSeedState.error =
+      'The page index has not loaded yet. Reload the page and try again.'
+    return
+  }
+  workspaceSeedState.seeding = true
   try {
     const outcome = await addDemoContent(
       {
-        listPages: () => fetchAllPages({ content_type: PAGE_CONTENT_TYPE }),
+        async listPages() {
+          const pages = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
+          // Offline the list comes from this device's cache, which cannot
+          // say the workspace is empty.
+          if (!connectionState.networkOnline) throw new Error(OFFLINE_MESSAGE)
+          return pages
+        },
         async ensureFolders() {
           const { tree, changed } = withDemoFolders(
             workspaceIndexState.indexTree,
@@ -82,7 +119,16 @@ export async function seedDemoWorkspace(): Promise<void> {
     }
     await selectPage(outcome.welcomeId)
     pushRoute(outcome.welcomeId, routingState.selectedFolderId)
-    showNotice('Added the demo content.')
+    if (outcome.sharingError !== null) {
+      showNotice(
+        `Added the demo pages, but sharing them failed (${errorText(
+          outcome.sharingError,
+        )}). Share the Resources folder and the read-only pages from the Share dialog.`,
+        'warning',
+      )
+    } else {
+      showNotice('Added the demo content.')
+    }
   } catch (error) {
     workspaceSeedState.error = errorText(error)
   } finally {

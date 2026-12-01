@@ -86,9 +86,9 @@ export async function refreshUserDirectory(): Promise<void> {
 
 export async function loadWorkspace(): Promise<void> {
   void refreshUserDirectory()
-  workspaceIndexState.indexMissing = false
   try {
     const indexInfo = await ensureIndexDocument()
+    workspaceIndexState.indexMissing = false
     await connectIndex(documentId(indexInfo.id))
     void loadTrash()
     void cleanupDanglingWorkspaceData()

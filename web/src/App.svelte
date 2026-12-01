@@ -108,6 +108,7 @@
   } from './lib/app/tableData.svelte'
   import { workspaceIndexState } from './lib/app/workspaceIndex.svelte'
   import {
+    retryMissingWorkspaceIndex,
     seedDemoWorkspace,
     workspaceSeedState,
   } from './lib/app/workspaceSeed.svelte'
@@ -121,6 +122,7 @@
   $effect(pollPendingSyncCount)
   $effect(trackOfflineDependencies)
   $effect(focusFirstFolderDocument)
+  $effect(retryMissingWorkspaceIndex)
   $effect(resetReferenceAccessOnChange)
   $effect(syncRouteHash)
   $effect(ensureMinimumPageSection)

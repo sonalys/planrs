@@ -100,18 +100,27 @@ access relations it installs.
   content only to an administrator.
 - **FR-SEED-011** For anyone who is not an administrator, the empty state shall
   say the workspace is empty and offer no action.
-- **FR-SEED-012** When a non-administrator signs in to a workspace that has no
-  workspace index yet, the client shall show the empty state rather than try to
-  create the index or report an error.
+- **FR-SEED-012** When the server refuses to let a signed-in session create the
+  missing workspace index, the client shall show the empty state rather than
+  report an error.
 - **FR-SEED-013** While the demo is being added, the action shall be disabled
   and say so; when it finishes, the client shall reload the page tree and open
-  the welcome page; when it fails, the empty state shall show the error and
-  offer the action again.
+  the welcome page; when it fails before any document is stored, the empty
+  state shall show the error and offer the action again.
+- **FR-SEED-014** When the demo documents are stored but installing their
+  access grants fails, the client shall still open the welcome page and shall
+  warn that sharing the demo failed.
+- **FR-SEED-015** While a session shows the empty state because the workspace
+  has no index, the client shall look for the index again periodically and
+  shall load the workspace once one exists.
+- **FR-SEED-016** The action shall write nothing, and shall say why, when the
+  client is offline or the page index is not loaded.
 
 ## Non-functional requirements
 
-- **NFR-SEED-001** Adding the demo shall list the workspace again immediately
-  before writing and stop without writing when a live page exists; it shall
+- **NFR-SEED-001** Adding the demo shall list the workspace again from the
+  server immediately before writing and stop without writing when a live page
+  exists or the listing came from the device cache; it shall
   create every seeded document in one all-or-nothing request, and shall first
   add any of the Workspace, Projects, and Resources folders missing from the
   index, so no seeded page is left outside the tree.
@@ -148,6 +157,21 @@ access relations it installs.
   `demoWorkspace.test.ts` (`isWorkspaceEmpty`, `addDemoContent`) covers when
   the workspace counts as empty, that seeding stops without writing when the
   fresh listing has a page, and the order folders → batch → grants.
+- `FR-SEED-013`, `FR-SEED-014` — `demoWorkspace.test.ts` (`addDemoContent`):
+  a refused batch rejects without installing grants; a refused grant step
+  after the batch is reported in the outcome.
+- `FR-SEED-003`, `FR-SEED-007` (guest access) — `demoWorkspace.test.ts`
+  ("demo access fixtures") evaluates the planned grants in the WASM access
+  model: a guest reads the shared page, the gallery, and both fixtures without
+  writing them, and reads neither the private notes nor the welcome page.
+- `FR-SEED-012`, `FR-SEED-015` — running app: with the administrator created
+  through `POST /api/setup` only (so no client made an index), a member who
+  joins sees the empty state and no error while `createDocument` answers
+  `Forbidden`; the tab asks again every twenty seconds, and leaves the empty
+  state within one interval of an administrator creating the index.
+- `FR-SEED-016` — the guards at the top of `seedDemoWorkspace` and in its
+  `listPages`; no automated test (`workspaceSeed.svelte.ts` has none of its
+  own).
 - `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
   including the gallery and both read-only fixtures.
 - Running app: after setup the administrator sees the empty state with the

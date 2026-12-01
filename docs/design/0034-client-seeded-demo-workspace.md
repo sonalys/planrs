@@ -31,7 +31,11 @@ one request (`applyRelationChanges`, DR-0008).
   grants them before the account is created and fails setup if it cannot. It
   creates no documents.
 - The client creates the workspace index, as it already did when none existed
-  (an administrator's first load).
+  (an administrator's first load). The server decides who may: a refused
+  creation means the workspace is not set up yet, so that session shows the
+  empty state and looks again now and then (`FR-SEED-012`, `FR-SEED-015`).
+  The client does not decide from its own copy of the relations, which can be
+  stale.
 - The client decides that a workspace is empty when a complete online listing
   holds no live page documents (`FR-SEED-009`). An administrator then gets an
   action that adds the demo content; anyone else sees that the workspace is
@@ -54,9 +58,13 @@ one request (`applyRelationChanges`, DR-0008).
 - **Negative** — two administrators adding the demo at the same moment can
   both pass the emptiness check and get two copies. The window is one listing
   round trip and the action is manual, so no server-side lock is kept.
-- **Negative** — the documents and the relations are two requests. If the
-  second fails, the demo exists without its public and member fixtures; the
-  person sees the error and can share those pages by hand.
+- **Negative** — the documents and the relations are two requests (a grant
+  needs its document to exist). If the second fails, the demo exists without
+  its public and member fixtures; the client still opens it and warns that
+  sharing failed, and the person can share those pages by hand (`FR-SEED-014`).
+- **Negative** — a session on a workspace without an index polls for it every
+  twenty seconds until one exists. Only a member who signs in before any
+  administrator has loaded the app can be in that state.
 - **Negative** — server tests no longer cover the demo content; the web suite
   checks the planned batch instead.
 - **Invariants** — setup never creates documents (`FR-WORKSPACE-003`); only an

@@ -767,13 +767,20 @@ export interface DemoSeedPort {
 }
 
 export type DemoSeedOutcome =
-  | { kind: 'seeded'; welcomeId: DocumentId }
+  | {
+      kind: 'seeded'
+      welcomeId: DocumentId
+      /** Set when the pages exist but their grants could not be installed. */
+      sharingError: unknown
+    }
   | { kind: 'not-empty' }
 
 /**
  * NFR-SEED-001: list the workspace again and stop without writing when a
  * page exists; otherwise make sure the folders exist, then create every
- * document in one batch and install the fixtures' grants.
+ * document in one batch and install the fixtures' grants. A failure before
+ * the batch is stored rejects; a failure of the grants after it is reported
+ * in the outcome, because the pages exist by then (FR-SEED-014).
  */
 export async function addDemoContent(
   port: DemoSeedPort,
@@ -783,8 +790,13 @@ export async function addDemoContent(
   await port.ensureFolders()
   const plan = planDemoWorkspace(options)
   await port.applyDocumentBatch(plan.operations)
-  await port.applyRelationChanges(plan.relations)
-  return { kind: 'seeded', welcomeId: plan.welcomeId }
+  let sharingError: unknown = null
+  try {
+    await port.applyRelationChanges(plan.relations)
+  } catch (error) {
+    sharingError = error
+  }
+  return { kind: 'seeded', welcomeId: plan.welcomeId, sharingError }
 }
 
 function findFolderNode(nodes: IndexNode[], key: string): IndexNode | null {

@@ -7,6 +7,7 @@ import {
   planDemoWorkspace,
   withDemoFolders,
 } from './demoWorkspace'
+import { createDocumentAccessControl, documentMeta } from './documentAccess'
 import { userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
 import {
   collectFolderKeys,
@@ -15,7 +16,7 @@ import {
   RESOURCES_FOLDER_KEY,
   type IndexTree,
 } from './indexTree'
-import type { Snapshot } from './types'
+import type { AccessRelation, Snapshot } from './types'
 
 const OWNER = userId('0190a000-0000-7000-8000-0000000000aa')
 
@@ -458,10 +459,72 @@ describe('addDemoContent', () => {
     expect(outcome).toEqual({
       kind: 'seeded',
       welcomeId: expect.any(String),
+      sharingError: null,
     })
     if (outcome.kind === 'seeded') {
       expect(operations.map(({ id }) => id)).toContain(outcome.welcomeId)
     }
+  })
+
+  // FR-SEED-013: nothing is stored when the batch fails, so the action can
+  // be offered again.
+  it('rejects when the batch is refused', async () => {
+    const workspace = port([])
+    workspace.applyDocumentBatch.mockRejectedValueOnce(new Error('Forbidden'))
+    await expect(addDemoContent(workspace, options)).rejects.toThrow(
+      'Forbidden',
+    )
+    expect(workspace.applyRelationChanges).not.toHaveBeenCalled()
+  })
+
+  // FR-SEED-014
+  it('reports a failure of the grants once the pages exist', async () => {
+    const workspace = port([])
+    const refused = new Error('Internal error')
+    workspace.applyRelationChanges.mockRejectedValueOnce(refused)
+    const outcome = await addDemoContent(workspace, options)
+    expect(outcome).toEqual({
+      kind: 'seeded',
+      welcomeId: expect.any(String),
+      sharingError: refused,
+    })
+  })
+})
+
+describe('demo access fixtures', () => {
+  beforeAll(() => initWasm())
+
+  // FR-SEED-003, FR-SEED-007: a guest reads the Resources folder and the
+  // fixtures, writes none of them, and never reads workspace-only pages.
+  it('gives a guest read-only access to the public pages only', () => {
+    const { relations, operations, page } = plan()
+    const control = createDocumentAccessControl(
+      'public',
+      relations.map((change) => ({
+        subject_id: change.subject_id,
+        object_type: change.object_type,
+        object_id: change.object_id,
+        relation: change.kind === 'set_relation' ? change.relation : 'viewer',
+      })) as AccessRelation[],
+      operations.map(({ id, properties }) => documentMeta(id, properties)),
+    )
+    if (!control) throw new Error('no access control')
+    for (const title of [
+      '🌐 Shared resources',
+      '🧪 All features',
+      '🔒 Read-only checklist',
+      '🔒 Read-only table entry',
+    ]) {
+      const id = page(title).operation.id
+      expect(control.canReadDocumentById(id), title).toBe(true)
+      expect(control.canWriteDocumentById(id), title).toBe(false)
+    }
+    for (const title of ['🔐 Private notes', '👋 Welcome to planrs']) {
+      expect(control.canReadDocumentById(page(title).operation.id), title).toBe(
+        false,
+      )
+    }
+    control.free()
   })
 })
 
