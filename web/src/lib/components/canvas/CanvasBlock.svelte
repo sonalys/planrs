@@ -16,6 +16,7 @@
   import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
   import type {
     AwarenessCanvasSelection,
+    AwarenessCanvasView,
     AwarenessPointer,
     AwarenessPresence,
   } from '@/lib/collab/awareness'
@@ -52,6 +53,7 @@
     canvasObjectAt,
     diamondClipPaths,
     diamondCorners,
+    followViewport,
     nearestAnchor,
     pathBounds,
     type PathSegment,
@@ -66,6 +68,7 @@
     scaleRectInto,
     stepZoom,
     toCanvasPoint,
+    viewOf,
     withGroups,
     recenter,
     zoomAt,
@@ -100,6 +103,10 @@
     selections?: AwarenessCanvasSelection[]
     /** FR-CANVAS-075: the other people viewing the page. */
     people?: AwarenessPresence[]
+    /** FR-CANVAS-065: where other people are looking in this canvas. */
+    views?: AwarenessCanvasView[]
+    /** FR-CANVAS-064: where this viewer is looking, as it changes. */
+    onview?: (view: { x: number; y: number; zoom: number } | null) => void
     onopenuser?: (id: UserId) => void
     linkLabel?: (link: CanvasLink) => string
     oncreate: (values: CanvasObjectInit) => Promise<DocumentId | null>
@@ -151,6 +158,8 @@
     pointers = [],
     selections = [],
     people = [],
+    views = [],
+    onview,
     onopenuser,
     onselection,
     linkLabel = (link) => link.property,
@@ -290,6 +299,14 @@
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   let pointerSentAt = 0
   let pointerTimer: ReturnType<typeof setTimeout> | null = null
+  // FR-CANVAS-064: the size of the view, and when this viewer's view was
+  // last published.
+  let viewSize = $state({ width: 0, height: 0 })
+  let viewSentAt = 0
+  let viewTimer: ReturnType<typeof setTimeout> | null = null
+  let viewSent = ''
+  // FR-CANVAS-065: the person being followed, by name as presence lists them.
+  let following = $state<string | null>(null)
 
   $effect.pre(() => {
     viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 }
@@ -300,13 +317,16 @@
   // its centre stays there. Dragging the bottom edge keeps the top instead.
   $effect(() => {
     const node = surface
-    if (!node || typeof ResizeObserver === 'undefined') return
+    if (!node) return
     let size = { width: node.clientWidth, height: node.clientHeight }
+    viewSize = size
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       const next = { width: node.clientWidth, height: node.clientHeight }
       if (next.width === size.width && next.height === size.height) return
       const from = size
       size = next
+      viewSize = next
       // A surface that was hidden has no centre to keep.
       if (from.width === 0 || from.height === 0) return
       if (gesture?.kind === 'height') return
@@ -319,6 +339,66 @@
   function setViewport(next: Viewport): void {
     viewport = next
     viewports.set(sectionId, next)
+  }
+
+  /** FR-CANVAS-066: the viewer moves the view, and stops following. */
+  function moveView(next: Viewport): void {
+    following = null
+    setViewport(next)
+  }
+
+  // FR-CANVAS-064: the others can see, and follow, where this viewer looks.
+  $effect(() => {
+    const size = viewSize
+    if (size.width === 0 || size.height === 0) return
+    const view = viewOf(viewport, size)
+    untrack(() => publishView(view))
+  })
+
+  function publishView(view: { x: number; y: number; zoom: number }): void {
+    if (!onview) return
+    const send = () => {
+      viewTimer = null
+      const key = `${view.x},${view.y},${view.zoom}`
+      if (key === viewSent) return
+      viewSent = key
+      viewSentAt = Date.now()
+      onview?.(view)
+    }
+    if (viewTimer) clearTimeout(viewTimer)
+    const wait = 50 - (Date.now() - viewSentAt)
+    // The last view of a burst is sent too, a moment later.
+    if (wait <= 0) send()
+    else viewTimer = setTimeout(send, wait)
+  }
+
+  // FR-CANVAS-065: the view of the person followed, while it is known.
+  const followed = $derived(
+    following === null
+      ? null
+      : (views.find((view) => view.name.toLowerCase() === following) ?? null),
+  )
+  $effect(() => {
+    if (following === null) return
+    const view = followed
+    // FR-CANVAS-066: they left this canvas, so there is nothing to follow.
+    if (!view) {
+      untrack(() => (following = null))
+      return
+    }
+    const size = viewSize
+    untrack(() => setViewport(followViewport(view, size)))
+  })
+
+  /** FR-CANVAS-065, FR-CANVAS-066: pick a person to follow, or stop. */
+  function pickPerson(person: AwarenessPresence): void {
+    const key = person.name.toLowerCase()
+    if (following === key) {
+      following = null
+      return
+    }
+    if (!views.some((view) => view.name.toLowerCase() === key)) return
+    following = key
   }
 
   const shown = $derived(
@@ -544,6 +624,8 @@
     if (pointerTimer) clearTimeout(pointerTimer)
     onpointer?.(null)
     if (reportedSelection !== '') onselection?.([])
+    if (viewTimer) clearTimeout(viewTimer)
+    if (viewSent !== '') onview?.(null)
   })
 
   function isLocked(object: CanvasObject, property: CanvasProperty): boolean {
@@ -925,7 +1007,7 @@
       return
     }
     if (active.kind === 'pan') {
-      setViewport({
+      moveView({
         ...active.origin,
         x: active.origin.x + screen.x - active.start.x,
         y: active.origin.y + screen.y - active.start.y,
@@ -1427,7 +1509,7 @@
       // FR-CANVAS-021: zoom about the centre of the view.
       event.preventDefault()
       const factor = Math.exp(-event.deltaY * 0.0015)
-      setViewport(zoomAt(viewport, viewCenter(), viewport.zoom * factor))
+      moveView(zoomAt(viewport, viewCenter(), viewport.zoom * factor))
     }
     node.addEventListener('wheel', listener, { passive: false })
     return { destroy: () => node.removeEventListener('wheel', listener) }
@@ -1446,13 +1528,13 @@
   }
 
   function zoomBy(direction: 1 | -1): void {
-    setViewport(
+    moveView(
       zoomAt(viewport, viewCenter(), stepZoom(viewport.zoom, direction)),
     )
   }
 
   function resetZoom(): void {
-    setViewport(zoomAt(viewport, viewCenter(), 1))
+    moveView(zoomAt(viewport, viewCenter(), 1))
   }
 
   // FR-CANVAS-071: the canvas grows out of its place in the page and
@@ -1680,8 +1762,10 @@
     class="canvas-root"
     class:expanded
     class:read-only={!canWrite}
+    class:following={followed !== null}
     data-canvas={sectionId}
     style:--canvas-inverse={1 / viewport.zoom}
+    style:--canvas-follow={followed?.color}
   >
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -2031,10 +2115,27 @@
       {/if}
     </div>
 
+    {#if followed}
+      <!-- FR-CANVAS-065: whose view this one follows. -->
+      <div
+        class="canvas-following"
+        role="status"
+        style:background={followed.color}
+      >
+        Following {followed.name}
+      </div>
+    {/if}
+
     {#if expanded && people.length > 0}
       <!-- FR-CANVAS-075: who else is on the page, while the top bar is covered. -->
       <div class="canvas-presence">
-        <PresenceAvatars users={people} {onopenuser} />
+        <PresenceAvatars
+          users={people}
+          {onopenuser}
+          onpick={pickPerson}
+          picked={people.find((person) => person.name.toLowerCase() === following)
+            ?.clientId ?? null}
+        />
       </div>
     {/if}
 

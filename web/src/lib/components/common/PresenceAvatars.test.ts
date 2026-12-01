@@ -38,6 +38,21 @@ afterEach(() => {
 })
 
 describe('PresenceAvatars', () => {
+  // FR-CANVAS-065
+  it('picks a person instead of opening their card when asked to', async () => {
+    const onpick = vi.fn()
+    const view = render(PresenceAvatars, {
+      props: { users, onpick, picked: 2 },
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Follow Ada Lovelace' }))
+    expect(onpick).toHaveBeenCalledWith(users[0])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const picked = screen.getByRole('button', { name: 'Stop following Grace Hopper' })
+    expect(picked.getAttribute('aria-pressed')).toBe('true')
+    expect(picked.classList.contains('picked')).toBe(true)
+    view.unmount()
+  })
+
   it('opens user info and navigates to the profile', async () => {
     const onopenuser = vi.fn()
     render(PresenceAvatars, { users, onopenuser })

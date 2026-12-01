@@ -34,6 +34,8 @@ import {
   scaleRectInto,
   stepZoom,
   toCanvasPoint,
+  followViewport,
+  viewOf,
   withGroups,
   zoomAt,
 } from './canvas'
@@ -889,5 +891,19 @@ describe('a linked value of every property type', () => {
     )
     expect(reader.textValue).toEqual({ type: 'list', value: ['a'] })
     expect(reader.locked).toContain('text')
+  })
+})
+
+describe('following a view', () => {
+  // FR-CANVAS-064, FR-CANVAS-065
+  it('puts what another view looks at in the middle of this one, at its zoom', () => {
+    const view = viewOf({ x: -200, y: 100, zoom: 2 }, { width: 800, height: 600 })
+    expect(view).toEqual({ x: 300, y: 100, zoom: 2 })
+    // A view of another size looks at the same point, at the same zoom.
+    const followed = followViewport(view, { width: 400, height: 300 })
+    expect(followed).toEqual({ x: -400, y: -50, zoom: 2 })
+    expect(viewOf(followed, { width: 400, height: 300 })).toEqual(view)
+    // A zoom this canvas does not allow is brought within its range.
+    expect(followViewport({ x: 0, y: 0, zoom: 40 }, { width: 0, height: 0 }).zoom).toBe(4)
   })
 })

@@ -14,6 +14,13 @@
     avatarSize?: number
     overlap?: number
     onopenuser?: (id: UserId) => void
+    /**
+     * FR-CANVAS-065: picking a person does this instead of opening their
+     * card; `picked` is the client whose avatar shows as picked.
+     */
+    onpick?: (user: PresenceUser) => void
+    picked?: number | null
+    pickLabel?: (user: PresenceUser, picked: boolean) => string
   }
 
   let {
@@ -21,6 +28,10 @@
     avatarSize = 24,
     overlap = 5,
     onopenuser,
+    onpick,
+    picked = null,
+    pickLabel = (user, isPicked) =>
+      isPicked ? `Stop following ${user.name}` : `Follow ${user.name}`,
   }: Props = $props()
 
   let host = $state<HTMLDivElement | null>(null)
@@ -186,19 +197,38 @@
 >
   <div class="presence-row" aria-label="People viewing this page">
     {#each visibleUsers as user (user.clientId)}
-      <button
-        type="button"
-        class="presence-avatar presence-avatar-button"
-        class:open={cardUser?.clientId === user.clientId}
-        style={`background: ${user.color}`}
-        title={`${user.name} is viewing this page`}
-        aria-label={`${user.name} is viewing this page. Open user info`}
-        aria-haspopup="dialog"
-        aria-expanded={cardUser?.clientId === user.clientId}
-        onclick={(event) => openCard(event, user)}
-      >
-        {user.name.slice(0, 1).toUpperCase()}
-      </button>
+      {#if onpick}
+        {@const isPicked = picked === user.clientId}
+        <button
+          type="button"
+          class="presence-avatar presence-avatar-button"
+          class:picked={isPicked}
+          style={`background: ${user.color}; --presence-color: ${user.color}`}
+          title={pickLabel(user, isPicked)}
+          aria-label={pickLabel(user, isPicked)}
+          aria-pressed={isPicked}
+          onclick={(event) => {
+            event.stopPropagation()
+            onpick(user)
+          }}
+        >
+          {user.name.slice(0, 1).toUpperCase()}
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="presence-avatar presence-avatar-button"
+          class:open={cardUser?.clientId === user.clientId}
+          style={`background: ${user.color}`}
+          title={`${user.name} is viewing this page`}
+          aria-label={`${user.name} is viewing this page. Open user info`}
+          aria-haspopup="dialog"
+          aria-expanded={cardUser?.clientId === user.clientId}
+          onclick={(event) => openCard(event, user)}
+        >
+          {user.name.slice(0, 1).toUpperCase()}
+        </button>
+      {/if}
     {/each}
     {#if hiddenUsers.length > 0}
       <button
@@ -234,7 +264,20 @@
             >
               {user.name.slice(0, 1).toUpperCase()}
             </span>
-            {#if onopenuser && personId}
+            {#if onpick}
+              <button
+                type="button"
+                class="presence-person-name presence-person-link"
+                title={pickLabel(user, picked === user.clientId)}
+                aria-pressed={picked === user.clientId}
+                onclick={() => {
+                  open = false
+                  onpick(user)
+                }}
+              >
+                {user.name}
+              </button>
+            {:else if onopenuser && personId}
               <button
                 type="button"
                 class="presence-person-name presence-person-link"
@@ -357,6 +400,14 @@
 
   .presence-avatar:hover,
   .presence-avatar:focus-visible,
+  /* FR-CANVAS-065: the person being followed. */
+  .presence-avatar.picked {
+    z-index: 2;
+    box-shadow:
+      0 0 0 2px var(--page),
+      0 0 0 4px var(--presence-color, var(--accent));
+  }
+
   .presence-avatar.open {
     z-index: 2;
     transform: translateY(-1px);

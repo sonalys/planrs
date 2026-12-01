@@ -14,9 +14,11 @@ import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,
   type AwarenessCanvasSelection,
+  type AwarenessCanvasView,
   type AwarenessPointer,
   type AwarenessPresence,
   CANVAS_SELECTION_FIELD,
+  CANVAS_VIEW_FIELD,
   CELL_FOCUS_FIELD,
   collectAwarenessPresence,
   MAX_CANVAS_SELECTION,
@@ -101,6 +103,8 @@ class PageDocumentState {
   remoteCanvasSelections = $state.raw<
     Record<string, AwarenessCanvasSelection[]>
   >({})
+  /** FR-CANVAS-064: where other people are looking in each canvas. */
+  remoteCanvasViews = $state.raw<Record<string, AwarenessCanvasView[]>>({})
   /** DR-0031: the objects each canvas of the page lists, by block id. */
   canvasOverlays = $state.raw<Record<string, CanvasOverlay>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
@@ -253,6 +257,8 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     )
   )
     pageDocumentState.remoteCanvasSelections = presence.canvasSelections
+  if (!sameValue(pageDocumentState.remoteCanvasViews, presence.canvasViews))
+    pageDocumentState.remoteCanvasViews = presence.canvasViews
   if (!sameValue(pageDocumentState.remoteSelections, presence.selections))
     pageDocumentState.remoteSelections = presence.selections
 }
@@ -294,6 +300,29 @@ export function reportCanvasSelection(
     block,
     ids: ids.slice(0, MAX_CANVAS_SELECTION),
   })
+}
+
+/**
+ * FR-CANVAS-064: tell the others on the page where this client is looking
+ * inside a canvas. Null clears what that canvas published, and never what
+ * another canvas of the page published since.
+ */
+export function reportCanvasView(
+  block: string,
+  view: { x: number; y: number; zoom: number } | null,
+): void {
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  if (view === null) {
+    const current = awareness.getLocalState()?.[CANVAS_VIEW_FIELD] as
+      | { block?: unknown }
+      | null
+      | undefined
+    if (current?.block !== block) return
+    awareness.setLocalStateField(CANVAS_VIEW_FIELD, null)
+    return
+  }
+  awareness.setLocalStateField(CANVAS_VIEW_FIELD, { block, ...view })
 }
 
 export function refreshCollaborationIdentity(): void {
@@ -372,6 +401,7 @@ export function destroyCollaboration(): void {
   pageDocumentState.remoteCellFocus = {}
   pageDocumentState.remotePointers = {}
   pageDocumentState.remoteCanvasSelections = {}
+  pageDocumentState.remoteCanvasViews = {}
   pageDocumentState.remoteSelections = {}
 }
 

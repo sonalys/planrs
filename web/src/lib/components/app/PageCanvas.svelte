@@ -36,6 +36,7 @@
     pageDocumentState,
     reportCanvasPointer,
     reportCanvasSelection,
+    reportCanvasView,
   } from '@/lib/app/pageDocument.svelte'
   import { openUserProfile } from '@/lib/app/routing.svelte'
   import { focusAdjacentPageSection } from '@/lib/app/pageSections.svelte'
@@ -78,6 +79,8 @@
   pointers={pageDocumentState.remotePointers[section.id] ?? []}
   selections={pageDocumentState.remoteCanvasSelections[section.id] ?? []}
   people={pageDocumentState.awarenessUsers}
+  views={pageDocumentState.remoteCanvasViews[section.id] ?? []}
+  onview={(view) => reportCanvasView(section.id, view)}
   onopenuser={openUserProfile}
   values={{
     documents: pagePropertiesState.propertyDocumentOptions,

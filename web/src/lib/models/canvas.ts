@@ -610,6 +610,41 @@ export function recenter(
   }
 }
 
+/**
+ * FR-CANVAS-064: what a viewer is looking at: the canvas point at the centre
+ * of a view of a size, and the zoom.
+ */
+export function viewOf(
+  viewport: Viewport,
+  size: { width: number; height: number },
+): { x: number; y: number; zoom: number } {
+  const center = toCanvasPoint(viewport, {
+    x: size.width / 2,
+    y: size.height / 2,
+  })
+  return {
+    x: roundCanvas(center.x),
+    y: roundCanvas(center.y),
+    zoom: Math.round(viewport.zoom * 1000) / 1000,
+  }
+}
+
+/**
+ * FR-CANVAS-065: the viewport of a view of a size that looks at what another
+ * viewer looks at: their centre point at its centre, at their zoom.
+ */
+export function followViewport(
+  view: { x: number; y: number; zoom: number },
+  size: { width: number; height: number },
+): Viewport {
+  const zoom = clampZoom(view.zoom)
+  return {
+    zoom,
+    x: size.width / 2 - view.x * zoom,
+    y: size.height / 2 - view.y * zoom,
+  }
+}
+
 /** The next zoom level a zoom button moves to, in steps of ten percent. */
 export function stepZoom(zoom: number, direction: 1 | -1): number {
   const steps = Math.round(zoom * 10)

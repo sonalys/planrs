@@ -18,6 +18,8 @@ export const POINTER_FIELD = 'pointer'
 export const CANVAS_SELECTION_FIELD = 'canvasSelection'
 /** More selected objects than this are not published. */
 export const MAX_CANVAS_SELECTION = 200
+/** FR-CANVAS-064: where a client is looking inside a canvas block. */
+export const CANVAS_VIEW_FIELD = 'canvasView'
 export const MAX_SELECTION_TEXT = 280
 export const MAX_SELECTION_CONTEXT = 48
 export const MAX_SELECTION_PARTS = 64
@@ -97,6 +99,28 @@ export interface AwarenessCanvasSelection extends AwarenessPresence {
   ids: DocumentId[]
 }
 
+/**
+ * Where another person is looking inside a canvas block: the canvas point at
+ * the centre of their view, and their zoom.
+ */
+export interface AwarenessCanvasView extends AwarenessPresence {
+  x: number
+  y: number
+  zoom: number
+}
+
+function normalizeCanvasView(
+  value: unknown,
+): { block: string; x: number; y: number; zoom: number } | null {
+  const point = normalizePointer(value)
+  if (!point) return null
+  const { zoom } = value as Record<string, unknown>
+  if (typeof zoom !== 'number' || !Number.isFinite(zoom) || zoom <= 0) {
+    return null
+  }
+  return { ...point, zoom }
+}
+
 function normalizeCanvasSelection(
   value: unknown,
 ): { block: string; ids: DocumentId[] } | null {
@@ -132,6 +156,8 @@ export interface AwarenessPresenceResult {
   pointers: Record<string, AwarenessPointer[]>
   /** FR-CANVAS-063: selections inside canvas blocks, by block; one per person. */
   canvasSelections: Record<string, AwarenessCanvasSelection[]>
+  /** FR-CANVAS-064: views of canvas blocks, by block; one per person. */
+  canvasViews: Record<string, AwarenessCanvasView[]>
 }
 
 /** Read the target key out of a `focus`/`cellFocus` awareness payload. */
@@ -434,6 +460,11 @@ export function collectAwarenessPresence(
     string,
     { block: string; selection: AwarenessCanvasSelection; updatedAt: number }
   >()
+  // One person with several tabs is followed in the tab that moved last.
+  const canvasViewOf = new Map<
+    string,
+    { block: string; view: AwarenessCanvasView; updatedAt: number }
+  >()
   const entries = [...states]
   // One user can have several connected clients (tabs). Render the newest
   // selection report only, so the name tag appears once per person.
@@ -526,6 +557,19 @@ export function collectAwarenessPresence(
         })
       }
     }
+    const canvasView = normalizeCanvasView(state[CANVAS_VIEW_FIELD])
+    if (canvasView) {
+      const changed = updatedAt?.(clientId) ?? 0
+      const current = canvasViewOf.get(dedupeKey)
+      if (!current || changed > current.updatedAt) {
+        const { block, ...view } = canvasView
+        canvasViewOf.set(dedupeKey, {
+          block,
+          view: { ...presence, ...view },
+          updatedAt: changed,
+        })
+      }
+    }
     const focusKey = awarenessFocusKey(state.focus)
     const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
     const hasTextSelection = report !== null
@@ -550,6 +594,10 @@ export function collectAwarenessPresence(
   for (const { block, selection } of canvasSelectionOf.values()) {
     canvasSelections[block] = [...(canvasSelections[block] ?? []), selection]
   }
+  const canvasViews: Record<string, AwarenessCanvasView[]> = {}
+  for (const { block, view } of canvasViewOf.values()) {
+    canvasViews[block] = [...(canvasViews[block] ?? []), view]
+  }
   return {
     users: users.slice(0, 8),
     focused,
@@ -557,5 +605,6 @@ export function collectAwarenessPresence(
     cells,
     pointers,
     canvasSelections,
+    canvasViews,
   }
 }

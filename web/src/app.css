@@ -8274,6 +8274,36 @@ th {
   transform-origin: 0 100%;
 }
 
+/* FR-CANVAS-065: a frame and a label in the colour of the person followed;
+   the view glides between the positions their view reports. */
+.canvas-root.following::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 2px solid var(--canvas-follow);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.canvas-root.following .canvas-world {
+  transition: transform 90ms linear;
+}
+
+.canvas-following {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 4;
+  padding: 3px 10px;
+  border-radius: 10px;
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
 /* FR-CANVAS-075: the page's avatars, beside the full-screen control. */
 .canvas-presence {
   position: absolute;

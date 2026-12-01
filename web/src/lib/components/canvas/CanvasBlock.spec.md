@@ -384,6 +384,19 @@ style panel for the selection, and zoom controls in a corner.
   objects, with the person's name beside the first, one selection per person
   and never the viewer's own; when several people select the same object,
   each of their outlines shall stay visible.
+- **FR-CANVAS-064** While a canvas is on the viewer's page, the system shall
+  publish the canvas point at the centre of the viewer's view and their zoom,
+  with the canvas block's id, through the page's awareness channel, following
+  each scroll, zoom, and change of the view's size, and shall clear it when
+  the canvas leaves the page.
+- **FR-CANVAS-065** When the viewer picks another person's avatar inside a
+  canvas while that person's view of the canvas is known, the system shall
+  keep the viewer's view centred on the point at the centre of that person's
+  view, at their zoom, through each change, and shall show whom it follows
+  with a frame and a label in that person's colour.
+- **FR-CANVAS-066** When a following viewer scrolls or zooms the canvas
+  themselves, picks the followed person's avatar again, or the followed
+  person's view of the canvas goes away, the system shall stop following.
 
 ### Full screen
 
@@ -398,7 +411,8 @@ style panel for the selection, and zoom controls in a corner.
   immediate.
 - **FR-CANVAS-075** While a canvas fills the window, the system shall show the
   avatars of the other people viewing the page in its top right corner, as the
-  page's top bar shows them.
+  page's top bar shows them; picking one follows that person
+  (`FR-CANVAS-065`) instead of opening their card.
 
 ## Non-functional requirements
 
@@ -503,6 +517,13 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-075` — `CanvasBlock.test.ts` shows the avatars only while the
   canvas is expanded; running app: the expanded canvas shows a second tab's
   avatar.
+- `FR-CANVAS-064`–`FR-CANVAS-066` — `canvas.test.ts` (`viewOf`,
+  `followViewport`); `awareness.test.ts` groups views by canvas, one per
+  person; `CanvasBlock.test.ts` publishes the view, follows a picked person
+  through a change, shows the frame and label, and stops on a wheel, a zoom
+  button, a second pick, and the view going away; `PresenceAvatars.test.ts`
+  picks instead of opening the card; running app: a second tab pans and zooms
+  and the first follows until it scrolls.
 - `FR-CANVAS-021`, `FR-CANVAS-074` — `canvas.test.ts` (`recenter`, `zoomAt`);
   `CanvasBlock.test.ts` zooms with the wheel and the buttons and resizes the
   view; running app: expanding and returning keep the centre object centred.
