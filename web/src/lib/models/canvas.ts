@@ -74,12 +74,15 @@ export interface CanvasObject extends CanvasValues {
   start: DocumentId | null
   end: DocumentId | null
   points: Point[]
+  /** FR-CANVAS-110: the group the object belongs to, if any. */
+  group: string | null
 }
 
 /** New values for some canvas properties of one object. */
 export interface CanvasChange {
   id: DocumentId
-  values: Partial<CanvasValues> & { points?: Point[] }
+  /** `group: null` takes the object out of its group. */
+  values: Partial<CanvasValues> & { points?: Point[]; group?: string | null }
 }
 
 /** What a new object starts with; an arrow also names its two objects. */
@@ -341,7 +344,36 @@ export function resolveCanvasObject(
     start: readObjectRef(properties.start),
     end: readObjectRef(properties.end),
     points: readPoints(properties.points),
+    group: readGroup(properties.group),
   }
+}
+
+function readGroup(raw: unknown): string | null {
+  const value = storedValue(raw)
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/**
+ * FR-CANVAS-110: a selection always holds whole groups. Adds to `ids` every
+ * object that shares a group with one of them, in list order.
+ */
+export function withGroups<T extends { id: string; group: string | null }>(
+  objects: readonly T[],
+  ids: readonly string[],
+): T['id'][] {
+  const chosen = new Set(ids)
+  const groups = new Set(
+    objects
+      .filter((object) => chosen.has(object.id) && object.group !== null)
+      .map((object) => object.group),
+  )
+  return objects
+    .filter(
+      (object) =>
+        chosen.has(object.id) ||
+        (object.group !== null && groups.has(object.group)),
+    )
+    .map((object) => object.id)
 }
 
 function readObjectRef(raw: unknown): DocumentId | null {
@@ -578,6 +610,11 @@ export function arrowPath(
   }
   const first = arrow.points[0] ?? centerOf(end)
   const last = arrow.points[arrow.points.length - 1] ?? centerOf(start)
+  // Two objects on the same spot have no direction to draw a line in.
+  if (arrow.points.length === 0) {
+    const from = centerOf(start)
+    if (from.x === first.x && from.y === first.y) return null
+  }
   return [
     outlinePoint(start, first, CANVAS_ARROW_GAP),
     ...arrow.points,

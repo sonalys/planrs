@@ -150,15 +150,33 @@ style panel for the selection, and zoom controls in a corner.
   a panel with the stroke colour, background colour, stroke width, border,
   corners, and text alignment the next object will get; in the property editor
   the same controls shall apply a choice to every selected object.
-- **FR-CANVAS-100** When a writer right-clicks an object, presses and holds it
-  on a touch screen, or presses the context-menu key (or Shift+F10) with a
-  selection, the system shall select that object if it is not selected and
-  open the property editor beside that point, inside the canvas; selecting an
-  object by itself shall open no panel. Escape, or a press on the canvas, shall
-  close the editor and keep the selection.
-- **FR-CANVAS-036** When a writer presses an arrow key with a selection, the
-  system shall move the selection by 1 unit, or 10 with Shift, and store the
-  result once after the keys pause.
+- **FR-CANVAS-101** When a writer right-clicks an object, presses and holds it
+  on a touch screen without moving, or presses the context-menu key (or
+  Shift+F10) with a selection, the system shall open a menu beside that point,
+  inside the canvas, offering Properties, Group or Ungroup where they apply,
+  Duplicate, the four layer moves, and Delete. A right click on an object that
+  is not selected shall select it first; a right click on empty canvas inside
+  the frame drawn around the selection, and the keyboard, shall open the menu
+  for the selection as it is. Choosing an action, Escape, or a press on the canvas shall close
+  the menu and keep the selection.
+- **FR-CANVAS-100** When a writer chooses Properties from that menu, the system
+  shall open the property editor in its place: a title naming the selection, a
+  Style tab (stroke, background, width, border, corners), a Text tab
+  (horizontal and vertical alignment), and, for a single object that is not an
+  arrow, a Data tab with the linked properties. Selecting an object by itself
+  shall open no panel, and the editor shall close when the selection is
+  removed.
+
+### Groups
+
+- **FR-CANVAS-110** When a writer chooses Group, or presses Ctrl+G, with two
+  or more objects selected, the system shall make them one group, stored in
+  each object's document; selecting, Shift-selecting, or box-selecting any
+  member shall then select every member, so the group is moved, resized,
+  restyled, duplicated, and deleted as one. The copies of a duplicated group
+  shall form a group of their own.
+- **FR-CANVAS-111** When a writer chooses Ungroup, or presses Ctrl+Shift+G,
+  the system shall take every selected object out of its group.
 
 ### Looks
 
@@ -299,7 +317,7 @@ style panel for the selection, and zoom controls in a corner.
 ## Out of scope
 
 - Arrows with a free end, arrow labels, curved paths, free drawing, images,
-  rotation, grouping, alignment guides, and snapping to the grid.
+  rotation, nested groups, alignment guides, and snapping to the grid.
 - Pinch zoom, and moving a whole canvas block by touch-and-hold on the canvas
   (the block's grip still drags it).
 - Rich text inside an object; an object's text is plain.
@@ -342,7 +360,10 @@ style panel for the selection, and zoom controls in a corner.
   shape removes its arrows and undo brings them back; duplicating two joined
   shapes copies the arrow; trashing a linked page turns the link into its last
   value.
-- `FR-CANVAS-100` — `CanvasBlock.test.ts`.
+- `FR-CANVAS-100`, `FR-CANVAS-101`, `FR-CANVAS-110`, `FR-CANVAS-111` —
+  `CanvasBlock.test.ts` opens the menu and the editor and groups and ungroups;
+  `canvas.test.ts` widens a selection to whole groups; running app: a group
+  survives a reload and moves as one.
 - `FR-CANVAS-040`, `FR-CANVAS-095` — `deepClone.test.ts`; `canvas.test.ts`
   rewrites the ends of a copied arrow.
 - `FR-CANVAS-041` — `pageClipboard.test.ts`.

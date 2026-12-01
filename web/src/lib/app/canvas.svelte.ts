@@ -302,6 +302,17 @@ export async function applyCanvasChanges(
   for (const change of changes) {
     const own = all[change.id]
     if (!own) continue
+    if (change.values.group !== undefined && canWriteReference(change.id)) {
+      // FR-CANVAS-110: the group is a property of each of its objects.
+      put(
+        change.id,
+        'group',
+        change.values.group === null
+          ? undefined
+          : { type: 'string', value: change.values.group },
+        own.group,
+      )
+    }
     if (change.values.points && canWriteReference(change.id)) {
       put(
         change.id,
@@ -527,7 +538,8 @@ async function createObjects(
   const ids = planned.map(({ id }) => id)
   recordHistory({
     undo: async () => {
-      await detachObjects(sectionId, ids)
+      // Arrows drawn to the new objects since then go with them.
+      await detachObjects(sectionId, objectsAndArrows(sectionId, ids))
     },
     redo: () => attachObjects(sectionId, entries),
   })
@@ -542,27 +554,42 @@ export async function createCanvasObject(
   return id ?? null
 }
 
+/**
+ * FR-CANVAS-093: the objects and the arrows that start or end at one of
+ * them. An arrow goes with either of the objects it joins.
+ */
+function objectsAndArrows(
+  sectionId: string,
+  ids: readonly DocumentId[],
+): DocumentId[] {
+  const gone = new Set<string>(ids)
+  const end = (ref: DocumentId, name: string): string =>
+    String(
+      (
+        tableDataState.tableDocValues[ref]?.[name] as
+          | { value?: { $ref?: unknown } }
+          | undefined
+      )?.value?.$ref,
+    )
+  return [
+    ...ids,
+    ...(canvasConfig(sectionId)?.objects ?? [])
+      .map((object) => object.$ref)
+      .filter(
+        (ref) =>
+          !gone.has(ref) &&
+          (gone.has(end(ref, 'start')) || gone.has(end(ref, 'end'))),
+      ),
+  ]
+}
+
 /** FR-CANVAS-031: remove the chosen objects from a canvas. */
 export async function removeCanvasObjects(
   sectionId: string,
   ids: readonly DocumentId[],
 ): Promise<void> {
   if (!requirePageWrite()) return
-  // FR-CANVAS-093: an arrow goes with either of the objects it joins.
-  const gone = new Set<string>(ids)
-  const withArrows = [
-    ...ids,
-    ...(canvasConfig(sectionId)?.objects ?? [])
-      .map((object) => object.$ref)
-      .filter((ref) => {
-        if (gone.has(ref)) return false
-        const properties = tableDataState.tableDocValues[ref]
-        const end = (name: string) =>
-          (properties?.[name] as { value?: { $ref?: unknown } } | undefined)
-            ?.value?.$ref
-        return gone.has(String(end('start'))) || gone.has(String(end('end')))
-      }),
-  ]
+  const withArrows = objectsAndArrows(sectionId, ids)
   const entries = await detachObjects(sectionId, withArrows)
   if (entries.length === 0) return
   recordHistory({
@@ -597,11 +624,18 @@ export async function duplicateCanvasObjects(
   }
   const copies: Array<Record<string, unknown>> = []
   const copyIds: DocumentId[] = []
+  const groupCopies = new Map<string, string>()
   for (const ref of sources) {
     const properties = tableDataState.tableDocValues[ref] ?? {}
     const copy: Record<string, unknown> = {}
     for (const property of CANVAS_PROPERTIES) {
       if (properties[property] !== undefined) copy[property] = properties[property]
+    }
+    // FR-CANVAS-110: the copies of a group are a group of their own.
+    const group = (properties.group as { value?: unknown } | undefined)?.value
+    if (typeof group === 'string' && group !== '') {
+      if (!groupCopies.has(group)) groupCopies.set(group, newDocumentId())
+      copy.group = { type: 'string', value: groupCopies.get(group) }
     }
     if (properties.start !== undefined || properties.end !== undefined) {
       // An arrow is copied only together with both of its objects, and
@@ -880,23 +914,36 @@ export async function unlinkCanvasProperty(
   await writeProperties(objectId, { [property]: stored })
 }
 
-// Linked documents that were looked up to see whether they are in the trash.
-const trashChecks = new Set<DocumentId>()
+// What is known about the documents canvas properties are read from, for the
+// page that is open. `seen` is what the app knew when the answer was given:
+// a document found alive is asked about again only when that changes.
+type TrashVerdict =
+  | { state: 'checking' | 'failed' }
+  | { state: 'live'; seen: string }
+  | { state: 'deleted'; last: Record<string, unknown> }
+const trashVerdicts = new Map<DocumentId, TrashVerdict>()
+let trashVerdictsPage: DocumentId | null = null
 
 /**
  * FR-CANVAS-056: when the document a canvas property is read from has been
  * deleted, the object stops reading it and keeps the value it last had. A
- * document in the trash can still be read, so the value is taken from it.
- * Registered as an effect of the open page.
+ * document in the trash can still be read, so the value is taken from it,
+ * and its values keep arriving: what gives it away is that the list of
+ * documents, which holds no deleted ones, does not have it. Registered as an
+ * effect of the open page.
  */
 export function unbindDeletedCanvasLinks(): void {
-  if (!accessState.pageCanWrite || !routingState.selectedId) return
+  const pageId = routingState.selectedId
+  if (!accessState.pageCanWrite || !pageId) return
+  if (trashVerdictsPage !== pageId) {
+    trashVerdicts.clear()
+    trashVerdictsPage = pageId
+  }
   const values = tableDataState.tableDocValues
-  // A deleted document's subscription is refused, which marks it redacted.
   const redacted = tableDataState.tableDocRedacted
   void documentsState.documentDeletedAt
   const live = documentsState.documentsById
-  const links = new Map<
+  const uses = new Map<
     DocumentId,
     Array<{ object: DocumentId; property: CanvasProperty; path: string }>
   >()
@@ -908,51 +955,53 @@ export function unbindDeletedCanvasLinks(): void {
       for (const property of CANVAS_PROPERTIES) {
         const link = canvasLink(properties[property])
         if (!link) continue
-        // A document in the trash can still be read, so its values keep
-        // arriving; what gives it away is that the list of documents, which
-        // holds no deleted ones, does not have it.
-        if (
-          live.has(link.$ref) &&
-          !redacted[link.$ref] &&
-          !isDocumentTrashed(link.$ref)
-        ) {
-          continue
-        }
-        links.set(link.$ref, [
-          ...(links.get(link.$ref) ?? []),
+        uses.set(link.$ref, [
+          ...(uses.get(link.$ref) ?? []),
           { object: entry.$ref, property, path: link.property },
         ])
       }
     }
   }
-  const pageId = routingState.selectedId
-  for (const [target, uses] of links) {
-    if (trashChecks.has(target)) continue
-    trashChecks.add(target)
+  for (const [target, links] of uses) {
+    const seen = `${live.has(target)}|${redacted[target] === true}|${isDocumentTrashed(target)}`
+    const verdict = trashVerdicts.get(target)
+    if (verdict?.state === 'deleted') {
+      // Every object that reads it, including one that loaded later.
+      for (const use of links) {
+        if (!canWriteReference(use.object)) continue
+        const value =
+          readCanvasValue(use.property, verdict.last[use.path]) ??
+          CANVAS_DEFAULTS[use.property]
+        void writeProperties(use.object, {
+          [use.property]: canvasStoredValue(use.property, value),
+        })
+      }
+      continue
+    }
+    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen)) continue
+    // A listed, readable document that is not marked deleted is alive.
+    if (seen === 'true|false|false') {
+      trashVerdicts.set(target, { state: 'live', seen })
+      continue
+    }
+    trashVerdicts.set(target, { state: 'checking' })
     void (async () => {
+      let next: TrashVerdict = { state: 'live', seen }
       try {
         const summary = await workspace.getDocument(target)
         // Missing or not readable is not the same as deleted: leave it.
-        if (!summary || summary.deleted_at == null) return
-        const document = new WasmCrdtDocument()
-        document.loadSnapshot(await readPageState(target))
-        const last = parseSnapshot(document).properties
-        if (routingState.selectedId !== pageId) return
-        for (const use of uses) {
-          const current = tableDataState.tableDocValues[use.object]
-          const link = canvasLink(current?.[use.property])
-          if (link?.$ref !== target || !canWriteReference(use.object)) continue
-          const value =
-            readCanvasValue(use.property, last[use.path]) ??
-            CANVAS_DEFAULTS[use.property]
-          await writeProperties(use.object, {
-            [use.property]: canvasStoredValue(use.property, value),
-          })
+        if (summary && summary.deleted_at != null) {
+          const document = new WasmCrdtDocument()
+          document.loadSnapshot(await readPageState(target))
+          next = { state: 'deleted', last: parseSnapshot(document).properties }
         }
       } catch {
-        // Looked at again the next time the page is opened.
-        trashChecks.delete(target)
+        // Asked again the next time the page is opened.
+        next = { state: 'failed' }
       }
+      if (routingState.selectedId !== pageId) return
+      trashVerdicts.set(target, next)
+      if (next.state === 'deleted') unbindDeletedCanvasLinks()
     })()
   }
 }

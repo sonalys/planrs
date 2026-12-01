@@ -50,6 +50,7 @@
     scaleRectInto,
     stepZoom,
     toCanvasPoint,
+    withGroups,
     zoomAt,
   } from '@/lib/models/canvas'
   import type { DocumentId } from '@/lib/models/ids'
@@ -190,7 +191,9 @@
   let slot = $state<HTMLDivElement | null>(null)
   let root = $state<HTMLDivElement | null>(null)
   // FR-CANVAS-100: where the property editor was opened, inside the canvas.
-  let menu = $state<Point | null>(null)
+  let menu = $state<(Point & { view: 'menu' | 'properties' }) | null>(null)
+  let panelTab = $state<'style' | 'text' | 'data'>('style')
+  let holdStart: Point | null = null
   let animating = false
   let holdTimer: ReturnType<typeof setTimeout> | null = null
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
@@ -198,7 +201,6 @@
   let expanded = $state(false)
   let spaceHeld = $state(false)
   let heightDraft = $state<number | null>(null)
-  let dataOpen = $state(true)
   let style = $state<Style>({
     stroke: CANVAS_DEFAULTS.stroke,
     fill: CANVAS_DEFAULTS.fill,
@@ -259,7 +261,28 @@
   const shapeTool = $derived(
     tool !== 'hand' && tool !== 'select' && tool !== 'arrow',
   )
-  const menuOpen = $derived(menu !== null && canWrite && selected.length > 0)
+  const menuOpen = $derived(
+    menu?.view === 'properties' && canWrite && selected.length > 0,
+  )
+  // FR-CANVAS-101: the menu of things to do with the selection.
+  const actionsOpen = $derived(
+    menu?.view === 'menu' && canWrite && selected.length > 0,
+  )
+  const canGroup = $derived(
+    selected.length > 1 &&
+      !(
+        selected[0]?.group != null &&
+        selected.every((object) => object.group === selected[0]?.group)
+      ),
+  )
+  const canUngroup = $derived(selected.some((object) => object.group !== null))
+  const panelTitle = $derived(
+    !menuOpen
+      ? 'Next object'
+      : selected.length > 1
+        ? `${selected.length} objects`
+        : (single?.shape ?? '').replace(/^./, (letter) => letter.toUpperCase()),
+  )
   const onlyArrows = $derived(
     menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
   )
@@ -314,6 +337,19 @@
 
   function objectAt(point: Point): CanvasObject | null {
     return canvasObjectAt(shown, point, paths, 6 / viewport.zoom)
+  }
+
+  /** The topmost shape under a point, through any arrow that crosses it. */
+  function shapeAt(point: Point): CanvasObject | null {
+    return canvasObjectAt(
+      shown.filter((object) => object.shape !== 'arrow'),
+      point,
+    )
+  }
+
+  // FR-CANVAS-110: an object of a group brings its group with it.
+  function grouped(ids: readonly DocumentId[]): DocumentId[] {
+    return withGroups(shown, ids)
   }
 
   function chooseTool(next: Tool): void {
@@ -422,12 +458,15 @@
     if (event.pointerType === 'touch' && canWrite) {
       // A long press is the right click of a touch screen.
       if (holdTimer) clearTimeout(holdTimer)
+      holdStart = screen
       holdTimer = setTimeout(() => {
         holdTimer = null
-        if (gesture?.kind === 'move' && gesture.moved) return
+        // Any movement ended the wait, so the finger is still where it
+        // came down: this is a press, not a drag.
         gesture = null
         drafts = {}
-        openMenu(point, screen)
+        const hit = objectAt(point)
+        if (hit || inSelectionFrame(point)) openMenu(screen, hit)
       }, 550)
     }
     const capture = () => {
@@ -446,8 +485,8 @@
     if (event.button !== 0) return
     if (tool === 'arrow' && canWrite) {
       // FR-CANVAS-091: an arrow starts on an object.
-      const from = objectAt(point)
-      if (!from || from.shape === 'arrow') return
+      const from = shapeAt(point)
+      if (!from) return
       gesture = { kind: 'arrow', from: from.id, current: point }
       capture()
       return
@@ -499,12 +538,13 @@
     const hit = objectAt(point)
     if (hit) {
       if (event.shiftKey) {
+        const whole = grouped([hit.id])
         selection = selection.includes(hit.id)
-          ? selection.filter((id) => id !== hit.id)
-          : [...selection, hit.id]
+          ? selection.filter((id) => !whole.includes(id))
+          : [...selection, ...whole.filter((id) => !selection.includes(id))]
         return
       }
-      if (!selection.includes(hit.id)) selection = [hit.id]
+      if (!selection.includes(hit.id)) selection = grouped([hit.id])
       if (!canWrite) return
       gesture = {
         kind: 'move',
@@ -553,6 +593,13 @@
 
   function handlePointerMove(event: PointerEvent): void {
     reportPointer(event)
+    if (holdTimer && holdStart) {
+      const at = screenPoint(event)
+      if (Math.hypot(at.x - holdStart.x, at.y - holdStart.y) > DRAG_THRESHOLD) {
+        clearTimeout(holdTimer)
+        holdTimer = null
+      }
+    }
     const active = gesture
     if (!active || active.kind === 'height') return
     const screen = screenPoint(event)
@@ -581,7 +628,7 @@
       active.current = point
       if (active.kind === 'marquee') {
         const box = rectFromPoints(active.start, point)
-        selection = [
+        selection = grouped([
           ...active.add,
           ...shown
             .filter((object) => !active.add.includes(object.id))
@@ -591,7 +638,7 @@
               return bounds !== null && rectContains(box, bounds)
             })
             .map((object) => object.id),
-        ]
+        ])
       }
       return
     }
@@ -659,8 +706,8 @@
       surface.releasePointerCapture(event.pointerId)
     }
     if (active.kind === 'arrow') {
-      const to = objectAt(canvasPoint(event))
-      if (!to || to.shape === 'arrow' || to.id === active.from) return
+      const to = shapeAt(canvasPoint(event))
+      if (!to || to.id === active.from) return
       void create({
         shape: 'arrow',
         start: active.from,
@@ -719,25 +766,71 @@
     finishDraw('text', point, point)
   }
 
-  // FR-CANVAS-100: the property editor opens where the object was right
-  // clicked, kept inside the canvas.
-  function openMenu(point: Point, screen: Point): void {
+  // FR-CANVAS-101: the menu opens where the object was right clicked, kept
+  // inside the canvas. `hit` is the object under the pointer; from the
+  // keyboard there is none and the selection stays as it is.
+  function openMenu(screen: Point, hit: CanvasObject | null = null): void {
     if (!canWrite) return
-    const hit = objectAt(point)
-    if (!hit) return
-    if (!selection.includes(hit.id)) selection = [hit.id]
+    if (hit && !selection.includes(hit.id)) selection = grouped([hit.id])
+    if (selection.length === 0) return
     tool = 'select'
     const bounds = surface?.getBoundingClientRect()
     const width = bounds?.width ?? 0
     const height = bounds?.height ?? 0
     menu = {
+      view: 'menu',
       x: Math.max(8, Math.min(screen.x, width - 208)),
       y: Math.max(8, Math.min(screen.y, height - 60)),
     }
   }
 
+  /** Whether a point is inside the frame drawn around the selection. */
+  function inSelectionFrame(point: Point): boolean {
+    const frame = selectionBounds
+    return (
+      frame !== null &&
+      point.x >= frame.x &&
+      point.y >= frame.y &&
+      point.x <= frame.x + frame.width &&
+      point.y <= frame.y + frame.height
+    )
+  }
+
+  // FR-CANVAS-100: the property editor takes the place of the menu.
+  function openProperties(): void {
+    if (!menu) return
+    const bounds = surface?.getBoundingClientRect()
+    panelTab = 'style'
+    menu = {
+      view: 'properties',
+      x: Math.max(8, Math.min(menu.x, (bounds?.width ?? 0) - 268)),
+      y: menu.y,
+    }
+  }
+
+  function act(action: () => void): void {
+    menu = null
+    action()
+    surface?.focus({ preventScroll: true })
+  }
+
+  // FR-CANVAS-110: grouped objects are selected, moved, and copied as one.
+  function groupSelected(): void {
+    if (!canGroup) return
+    const group = crypto.randomUUID()
+    onchange(selected.map((object) => ({ id: object.id, values: { group } })))
+  }
+
+  function ungroupSelected(): void {
+    const members = selected.filter((object) => object.group !== null)
+    if (members.length === 0) return
+    onchange(
+      members.map((object) => ({ id: object.id, values: { group: null } })),
+    )
+  }
+
   /** Lift the open editor until all of it is inside the canvas. */
-  function keepInside(node: HTMLElement, _at: Point | null) {
+  function keepInside(node: HTMLElement, _at: unknown) {
     const fit = () => {
       if (!node.classList.contains('floating') || !surface) return
       const room = surface.getBoundingClientRect().height
@@ -751,10 +844,11 @@
   function handleContextMenu(event: MouseEvent): void {
     if (!canWrite) return
     const point = canvasPoint(event)
-    if (!objectAt(point)) return
+    const hit = objectAt(point)
+    if (!hit && !inSelectionFrame(point)) return
     event.preventDefault()
     if (editing) commitEditing()
-    openMenu(point, screenPoint(event))
+    openMenu(screenPoint(event), hit)
   }
 
   function startEditing(object: CanvasObject): void {
@@ -843,6 +937,7 @@
     if (selected.length === 0) return
     onremove(selected.map((object) => object.id))
     selection = []
+    menu = null
   }
 
   async function duplicateSelected(): Promise<void> {
@@ -874,13 +969,13 @@
       canWrite &&
       selected[0]
     ) {
-      // FR-CANVAS-100: the keyboard's way to the property editor.
+      // FR-CANVAS-101: the keyboard's way to the menu.
       const first = selected[0]
       const at =
         first.shape === 'arrow'
           ? (paths.get(first.id)?.[0] ?? { x: 0, y: 0 })
           : { x: first.x + first.width / 2, y: first.y + first.height / 2 }
-      openMenu(at, {
+      openMenu({
         x: at.x * viewport.zoom + viewport.x,
         y: at.y * viewport.zoom + viewport.y,
       })
@@ -923,6 +1018,11 @@
       if (key === 'a') {
         tool = 'select'
         selection = objects.map((object) => object.id)
+        handled()
+      } else if (key === 'g' && canWrite) {
+        // FR-CANVAS-110: Ctrl+G groups, Ctrl+Shift+G ungroups.
+        if (event.shiftKey) ungroupSelected()
+        else groupSelected()
         handled()
       } else if (key === 'd' && canWrite) {
         void duplicateSelected()
@@ -1479,7 +1579,97 @@
       <Icon name={expanded ? 'collapse' : 'expand'} />
     </button>
 
+    {#if actionsOpen && menu}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="canvas-menu floating"
+        role="menu"
+        aria-label="Object actions"
+        style:left={`${menu.x}px`}
+        style:top={`${menu.y}px`}
+        use:keepInside={menu}
+      >
+        <button type="button" role="menuitem" onclick={openProperties}>
+          <Icon name="palette" size={14} />
+          <span>Properties…</span>
+        </button>
+        {#if canGroup}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => act(groupSelected)}
+          >
+            <Icon name="list" size={14} />
+            <span>Group</span>
+            <kbd>Ctrl G</kbd>
+          </button>
+        {/if}
+        {#if canUngroup}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => act(ungroupSelected)}
+          >
+            <Icon name="list" size={14} />
+            <span>Ungroup</span>
+            <kbd>Ctrl ⇧ G</kbd>
+          </button>
+        {/if}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => act(() => void duplicateSelected())}
+        >
+          <Icon name="copy" size={14} />
+          <span>Duplicate</span>
+          <kbd>Ctrl D</kbd>
+        </button>
+        <span class="canvas-menu-divider" role="separator"></span>
+        {#each LAYERS.toReversed() as layer (layer.move)}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() =>
+              act(() =>
+                onlayer(
+                  selected.map((object) => object.id),
+                  layer.move,
+                ),
+              )}
+          >
+            <span class="canvas-menu-glyph" aria-hidden="true">
+              {layer.glyph}
+            </span>
+            <span>{layer.label}</span>
+          </button>
+        {/each}
+        <span class="canvas-menu-divider" role="separator"></span>
+        <button
+          type="button"
+          role="menuitem"
+          class="danger"
+          onclick={() => act(removeSelected)}
+        >
+          <Icon name="trash" size={14} />
+          <span>Delete</span>
+          <kbd>Del</kbd>
+        </button>
+      </div>
+    {/if}
+
     {#if canWrite && (menuOpen || shapeTool || tool === 'arrow')}
+      {@const tabs = [
+        { id: 'style', label: 'Style', show: true },
+        { id: 'text', label: 'Text', show: !onlyArrows },
+        {
+          id: 'data',
+          label: 'Data',
+          show: menuOpen && single !== null && single.shape !== 'arrow',
+        },
+      ].filter((entry) => entry.show)}
+      {@const tab = tabs.some((entry) => entry.id === panelTab)
+        ? panelTab
+        : 'style'}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
       <div
         class="canvas-panel"
@@ -1488,165 +1678,161 @@
         aria-label={menuOpen ? 'Object properties' : 'Style of the next object'}
         style:left={menuOpen && menu ? `${menu.x}px` : undefined}
         style:top={menuOpen && menu ? `${menu.y}px` : undefined}
-        use:keepInside={menu}
+        use:keepInside={[menu, panelTab]}
         onclick={refocus}
       >
-        <fieldset>
-          <legend>Stroke</legend>
-          <ColorPicker
-            value={panelStyle.stroke}
-            ariaLabel="Stroke"
-            allowTransparent={false}
-            presets={CANVAS_STROKE_COLORS}
-            onchange={(color) => {
-              if (color !== '') applyStyle({ stroke: color })
-            }}
-          />
-        </fieldset>
-        {#if !onlyArrows}
-          <fieldset>
-            <legend>Background</legend>
-            <ColorPicker
-              value={panelStyle.fill}
-              ariaLabel="Background"
-              presets={CANVAS_FILL_COLORS}
-              onchange={(color) =>
-                applyStyle({ fill: color === '' ? 'transparent' : color })}
-            />
-          </fieldset>
-        {/if}
-        <fieldset>
-          <legend>Stroke width</legend>
-          <div class="canvas-swatches">
-            {#each CANVAS_STROKE_WIDTHS as width (width)}
+        <div class="canvas-panel-head">
+          <strong>{panelTitle}</strong>
+          {#if menuOpen}
+            <button
+              type="button"
+              class="canvas-panel-close"
+              aria-label="Close properties"
+              onclick={() => (menu = null)}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          {/if}
+        </div>
+        {#if tabs.length > 1}
+          <div class="canvas-tabs" role="tablist" aria-label="Properties">
+            {#each tabs as entry (entry.id)}
               <button
                 type="button"
-                class="canvas-width"
-                class:active={panelStyle.stroke_width === width}
-                aria-pressed={panelStyle.stroke_width === width}
-                aria-label={`Stroke width ${width}`}
-                onclick={() => applyStyle({ stroke_width: width })}
+                role="tab"
+                aria-selected={tab === entry.id}
+                class:active={tab === entry.id}
+                onclick={() => (panelTab = entry.id as typeof panelTab)}
               >
-                <span style:height={`${width}px`}></span>
+                {entry.label}
               </button>
             {/each}
           </div>
-        </fieldset>
-        <fieldset>
-          <legend>Border</legend>
-          {@render choices(
-            'stroke_style',
-            Object.fromEntries(STROKE_STYLES.map((s) => [s.value, s.label])),
-          )}
-        </fieldset>
-        {#if !onlyArrows}
-          <fieldset>
-            <legend>Corners</legend>
+        {/if}
+
+        {#if tab === 'style'}
+          <div class="canvas-field wide">
+            <span class="canvas-field-name">Stroke</span>
+            <ColorPicker
+              value={panelStyle.stroke}
+              ariaLabel="Stroke"
+              allowTransparent={false}
+              presets={CANVAS_STROKE_COLORS}
+              onchange={(color) => {
+                if (color !== '' && color !== 'transparent')
+                  applyStyle({ stroke: color })
+              }}
+            />
+          </div>
+          {#if !onlyArrows}
+            <div class="canvas-field wide">
+              <span class="canvas-field-name">Background</span>
+              <ColorPicker
+                value={panelStyle.fill}
+                ariaLabel="Background"
+                presets={CANVAS_FILL_COLORS}
+                onchange={(color) =>
+                  applyStyle({ fill: color === '' ? 'transparent' : color })}
+              />
+            </div>
+          {/if}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Width</span>
+            <div class="canvas-swatches">
+              {#each CANVAS_STROKE_WIDTHS as width (width)}
+                <button
+                  type="button"
+                  class="canvas-width"
+                  class:active={panelStyle.stroke_width === width}
+                  aria-pressed={panelStyle.stroke_width === width}
+                  aria-label={`Stroke width ${width}`}
+                  title={`Stroke width ${width}`}
+                  onclick={() => applyStyle({ stroke_width: width })}
+                >
+                  <span style:height={`${width}px`}></span>
+                </button>
+              {/each}
+            </div>
+          </div>
+          <div class="canvas-field">
+            <span class="canvas-field-name">Border</span>
             {@render choices(
-              'corner',
-              Object.fromEntries(CORNERS.map((c) => [c.value, c.label])),
+              'stroke_style',
+              Object.fromEntries(STROKE_STYLES.map((s) => [s.value, s.label])),
             )}
-          </fieldset>
-          <fieldset>
-            <legend>Text</legend>
+          </div>
+          {#if !onlyArrows}
+            <div class="canvas-field">
+              <span class="canvas-field-name">Corners</span>
+              {@render choices(
+                'corner',
+                Object.fromEntries(CORNERS.map((c) => [c.value, c.label])),
+              )}
+            </div>
+          {/if}
+        {:else if tab === 'text'}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Horizontal</span>
             {@render choices('text_align', {
               left: 'Align text left',
               center: 'Align text centre',
               right: 'Align text right',
             })}
+          </div>
+          <div class="canvas-field">
+            <span class="canvas-field-name">Vertical</span>
             {@render choices('text_valign', {
               top: 'Align text top',
               middle: 'Align text middle',
               bottom: 'Align text bottom',
             })}
-          </fieldset>
-        {/if}
-        {#if menuOpen}
-          <fieldset>
-            <legend>Layers and actions</legend>
-            <div class="canvas-swatches">
-              {#each LAYERS as layer (layer.move)}
-                <button
-                  type="button"
-                  class="canvas-width"
-                  aria-label={layer.label}
-                  title={layer.label}
-                  onclick={() =>
-                    onlayer(
-                      selected.map((object) => object.id),
-                      layer.move,
-                    )}
-                >
-                  {layer.glyph}
-                </button>
-              {/each}
+          </div>
+        {:else if single}
+          <p class="canvas-panel-note">
+            Read a value from a property of another page.
+          </p>
+          {#each DATA_PROPERTIES as property (property)}
+            {@const link = single.links[property]}
+            <div class="canvas-data-row" class:linked={Boolean(link)}>
+              <span class="canvas-data-name">
+                {CANVAS_PROPERTY_LABELS[property]}
+              </span>
+              <span
+                class="canvas-data-value"
+                title={link ? linkLabel(link) : undefined}
+              >
+                {link ? linkLabel(link) : valueText(single, property)}
+              </span>
               <button
                 type="button"
-                class="canvas-width"
-                aria-label="Duplicate"
-                title="Duplicate — Ctrl+D"
-                onclick={() => void duplicateSelected()}
+                class="canvas-data-link"
+                class:active={Boolean(link)}
+                aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
+                title={link
+                  ? 'Change the linked property'
+                  : 'Read this from a page property'}
+                data-canvas-link={property}
+                onclick={() =>
+                  onlink(single.id, property, linkAnchor(property), {
+                    x: single.x,
+                    y: single.y,
+                  })}
               >
-                <Icon name="copy" size={14} />
+                <Icon name="link" size={12} />
               </button>
-              <button
-                type="button"
-                class="canvas-width"
-                aria-label="Delete"
-                title="Delete — Del"
-                onclick={removeSelected}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-          </fieldset>
-        {/if}
-        {#if menuOpen && single && single.shape !== 'arrow'}
-          <details class="canvas-data" bind:open={dataOpen}>
-            <summary>Data</summary>
-            {#each DATA_PROPERTIES as property (property)}
-              {@const link = single.links[property]}
-              <div class="canvas-data-row" class:linked={Boolean(link)}>
-                <span class="canvas-data-name">
-                  {CANVAS_PROPERTY_LABELS[property]}
-                </span>
-                <span
-                  class="canvas-data-value"
-                  title={link ? linkLabel(link) : undefined}
-                >
-                  {link ? linkLabel(link) : valueText(single, property)}
-                </span>
+              {#if link}
                 <button
                   type="button"
                   class="canvas-data-link"
-                  class:active={Boolean(link)}
-                  aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
-                  title={link
-                    ? 'Change the linked property'
-                    : 'Read this from a page property'}
-                  data-canvas-link={property}
-                  onclick={() =>
-                    onlink(single.id, property, linkAnchor(property), {
-                      x: single.x,
-                      y: single.y,
-                    })}
+                  aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
+                  title="Unlink and keep the value"
+                  onclick={() => onunlink(single.id, property)}
                 >
-                  <Icon name="link" size={12} />
+                  <Icon name="close" size={12} />
                 </button>
-                {#if link}
-                  <button
-                    type="button"
-                    class="canvas-data-link"
-                    aria-label={`Unlink ${CANVAS_PROPERTY_LABELS[property]}`}
-                    title="Unlink and keep the value"
-                    onclick={() => onunlink(single.id, property)}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                {/if}
-              </div>
-            {/each}
-          </details>
+              {/if}
+            </div>
+          {/each}
         {/if}
       </div>
     {/if}

@@ -29,6 +29,9 @@ that keeps DR-0029's rule: nothing about an object is stored in the block.
   `stroke_style`, `corner`, `text_align`, `text_valign`. `fill` and `stroke`
   are stored as the `color` property type (`FR-PROP-048`); a colour stored as
   plain text before that is still read.
+- A group is a `group` property holding the same id on each member's
+  document; there is no group document and no nesting. The canvas widens every
+  selection to whole groups.
 - The dark sheet does not change stored colours. Objects are drawn through one
   filter that inverts lightness and keeps hue, so a document looks right on
   either sheet and for two people on different colour schemes.

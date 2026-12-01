@@ -31,6 +31,7 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     start: null,
     end: null,
     points: [],
+    group: null,
     ...values,
   }
 }
@@ -92,11 +93,26 @@ function setup(props: Record<string, unknown> = {}) {
   }
   const menu = (x: number, y: number) =>
     pointer('contextmenu', x, y, { button: 2 })
+  /** Right click, then the menu's way into the property editor. */
+  const properties = async (x: number, y: number, tab?: string) => {
+    await menu(x, y)
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Properties…' }))
+    if (tab) await fireEvent.click(screen.getByRole('tab', { name: tab }))
+  }
   const selectedIds = () =>
     [...view.container.querySelectorAll('.canvas-object.selected')].map(
       (node) => (node as HTMLElement).dataset.canvasObject,
     )
-  return { ...view, ...handlers, surface, pointer, drag, menu, selectedIds }
+  return {
+    ...view,
+    ...handlers,
+    surface,
+    pointer,
+    drag,
+    menu,
+    properties,
+    selectedIds,
+  }
 }
 
 describe('CanvasBlock', () => {
@@ -231,30 +247,58 @@ describe('CanvasBlock', () => {
   it('deletes, duplicates, and restacks the selection', async () => {
     const { pointer, menu, surface, onremove, onduplicate, onlayer } = setup()
     await menu(150, 130)
-    await fireEvent.click(screen.getByRole('button', { name: 'Bring to front' }))
+    await fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Bring to front' }),
+    )
     expect(onlayer).toHaveBeenCalledWith([first], 'front')
-    await fireEvent.keyDown(surface, { key: 'Delete' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    await menu(150, 130)
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Delete/ }))
     expect(onremove).toHaveBeenCalledWith([first])
+    // The menu does not come back with the next selection.
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    expect(screen.queryByRole('menu')).toBeNull()
+    await pointer('pointerdown', 20, 400)
+    await pointer('pointerup', 20, 400)
     await pointer('pointerdown', 350, 130)
     await pointer('pointerup', 350, 130)
     await fireEvent.keyDown(surface, { key: 'd', ctrlKey: true })
     expect(onduplicate).toHaveBeenCalledWith([second])
   })
 
-  // FR-CANVAS-035, FR-CANVAS-100
-  it('opens the property editor on a right click and applies a style', async () => {
-    const { pointer, menu, onchange, selectedIds, surface } = setup()
+  // FR-CANVAS-035, FR-CANVAS-100, FR-CANVAS-101
+  it('opens the menu on a right click, then the property editor, and applies a style', async () => {
+    const { pointer, menu, properties, onchange, selectedIds, surface } =
+      setup()
     await pointer('pointerdown', 150, 130)
     await pointer('pointerup', 150, 130)
     // Selecting alone opens nothing.
     expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
     await menu(350, 130)
     expect(selectedIds()).toEqual([second])
+    expect(screen.getByRole('menu', { name: 'Object actions' })).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Properties…' }))
+    expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.getByRole('group', { name: 'Object properties' })).toBeTruthy()
     await fireEvent.keyDown(surface, { key: 'Escape' })
     expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
     expect(selectedIds()).toEqual([second])
-    await menu(150, 130)
+    // Empty canvas opens nothing, unless it is inside the selection frame.
+    await menu(20, 400)
+    expect(screen.queryByRole('menu')).toBeNull()
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await menu(250, 130)
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(selectedIds()).toEqual([first, second])
+    await pointer('pointerdown', 20, 400)
+    await pointer('pointerup', 20, 400)
+    await menu(350, 130)
+    // The keyboard reaches the menu without changing the selection.
+    await fireEvent.keyDown(surface, { key: 'ContextMenu' })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(selectedIds()).toEqual([second])
+    await properties(150, 130)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Background #a5d8ff' }),
     )
@@ -265,10 +309,11 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-081, FR-CANVAS-082, FR-CANVAS-083
   it('sets the border, the corners, and the text alignment', async () => {
-    const { menu, onchange, container, rerender } = setup()
-    await menu(150, 130)
+    const { properties, onchange, container, rerender } = setup()
+    await properties(150, 130)
     await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Straight corners' }))
+    await fireEvent.click(screen.getByRole('tab', { name: 'Text' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Align text bottom' }))
     expect(onchange.mock.calls.map(([changes]) => changes[0].values)).toEqual([
@@ -428,7 +473,7 @@ describe('CanvasBlock', () => {
     expect(selectedIds()).toEqual([first])
     expect(container.querySelector('[data-canvas-handle]')).toBeNull()
     await pointer('contextmenu', 150, 130, { button: 2 })
-    expect(screen.queryByRole('group', { name: 'Object properties' })).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
     await fireEvent.keyDown(surface, { key: 'Delete' })
     await fireEvent.keyDown(surface, { key: 'r' })
     await fireEvent(
@@ -521,7 +566,7 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-050, FR-CANVAS-053, FR-CANVAS-054
   it('opens the link form for a property and for a new object from a page', async () => {
-    const { menu, onlink, onunlink } = setup({
+    const { properties, onlink, onunlink } = setup({
       objects: [
         shape(first, { links: { text: { $ref: page, property: 'title' } } }),
       ],
@@ -536,7 +581,7 @@ describe('CanvasBlock', () => {
       expect.stringContaining('data-canvas-add-page'),
       expect.objectContaining({ x: expect.any(Number) }),
     )
-    await menu(150, 130)
+    await properties(150, 130, 'Data')
     expect(screen.getByText('Roadmap · Title')).toBeTruthy()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Link X to a page property' }),
@@ -549,6 +594,46 @@ describe('CanvasBlock', () => {
     )
     await fireEvent.click(screen.getByRole('button', { name: 'Unlink Text' }))
     expect(onunlink).toHaveBeenCalledWith(first, 'text')
+  })
+
+  // FR-CANVAS-110, FR-CANVAS-111
+  it('groups the selection, selects a group as one, and ungroups it', async () => {
+    const third = documentId('0190a000-0000-7000-8000-00000000d00a')
+    const { pointer, menu, surface, onchange, selectedIds, rerender } = setup()
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await fireEvent.keyDown(surface, { key: 'g', ctrlKey: true })
+    const [changes] = onchange.mock.calls.at(-1) ?? []
+    const group = changes[0].values.group
+    expect(typeof group).toBe('string')
+    expect(changes).toEqual([
+      { id: first, values: { group } },
+      { id: second, values: { group } },
+    ])
+    await rerender({
+      objects: [
+        shape(first, { group }),
+        shape(second, { x: 300, y: 100, group }),
+        shape(third, { x: 100, y: 250 }),
+      ],
+    })
+    // A click on one member selects the whole group.
+    await pointer('pointerdown', 20, 400)
+    await pointer('pointerup', 20, 400)
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    expect(selectedIds()).toEqual([first, second])
+    // Shift takes the whole group out, or adds it.
+    await pointer('pointerdown', 150, 280)
+    await pointer('pointerup', 150, 280)
+    await pointer('pointerdown', 350, 130, { shiftKey: true })
+    expect(selectedIds()).toEqual([first, second, third])
+    await menu(150, 130)
+    expect(screen.getByRole('menuitem', { name: /^Group/ })).toBeTruthy()
+    await fireEvent.click(screen.getByRole('menuitem', { name: /Ungroup/ }))
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { group: null } },
+      { id: second, values: { group: null } },
+    ])
   })
 
   // FR-CANVAS-005

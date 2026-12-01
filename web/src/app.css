@@ -7923,6 +7923,14 @@ th {
   align-items: center;
   justify-content: center;
   pointer-events: none;
+}
+
+/* Only what is drawn in a stored colour goes through the filter; the link
+   badge and the selection marks keep the accent colour. */
+.canvas-shape,
+.canvas-line,
+.canvas-object-text,
+.canvas-text-editor {
   filter: var(--canvas-object-filter);
 }
 
@@ -8253,10 +8261,146 @@ th {
   line-height: 1;
 }
 
-.canvas-panel.floating {
+.canvas-panel.floating,
+.canvas-menu {
   z-index: 2;
-  max-height: min(420px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+}
+
+/* FR-CANVAS-101: what can be done with the selection. */
+.canvas-menu {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  padding: 4px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  overflow-y: auto;
+}
+
+.canvas-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.canvas-menu button:hover,
+.canvas-menu button:focus-visible {
+  background: var(--canvas-island-hover);
+  outline: none;
+}
+
+.canvas-menu button.danger {
+  color: var(--bad);
+}
+
+.canvas-menu button span:not(.canvas-menu-glyph) {
+  flex: 1;
+}
+
+.canvas-menu-glyph {
+  width: 14px;
+  text-align: center;
+}
+
+.canvas-menu kbd {
+  border: 0;
+  background: none;
+  color: var(--canvas-muted);
+  font: 11px var(--sans);
+}
+
+.canvas-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--canvas-line);
+}
+
+/* The property editor: a title, tabs, then one labelled row per property. */
+.canvas-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  font-size: 13px;
+}
+
+.canvas-panel .canvas-panel-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--canvas-muted);
+}
+
+.canvas-panel .canvas-panel-close:hover {
+  background: var(--canvas-island-hover);
+  color: var(--canvas-ink);
+}
+
+.canvas-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--canvas-chip);
+}
+
+.canvas-panel .canvas-tabs button {
+  flex: 1;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--canvas-muted);
+  font-size: 12px;
+}
+
+.canvas-panel .canvas-tabs button.active {
+  background: var(--canvas-island);
+  color: var(--canvas-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.canvas-field {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+/* A colour needs the full width: its name sits above it. */
+.canvas-field.wide {
+  grid-template-columns: 1fr;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--canvas-line);
+}
+
+.canvas-field-name {
+  color: var(--canvas-muted);
+  font-size: 12px;
+}
+
+.canvas-panel-note {
+  margin: 0;
+  color: var(--canvas-muted);
+  font-size: 11px;
 }
 
 .canvas-panel .color-picker-swatch,
@@ -8331,19 +8475,15 @@ th {
   --at: calc(100% - 2px);
 }
 
-.canvas-panel fieldset .canvas-swatches + .canvas-swatches {
-  margin-top: 4px;
-}
-
 .canvas-panel {
   top: 56px;
   left: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 180px;
+  gap: 10px;
+  width: 248px;
   max-height: calc(100% - 110px);
-  padding: 8px;
+  padding: 12px;
   overflow-y: auto;
 }
 
@@ -8392,8 +8532,8 @@ th {
 .canvas-width {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 26px;
   padding: 0;
   border-radius: 5px;
   background: var(--canvas-chip) !important;
@@ -8428,7 +8568,7 @@ th {
 }
 
 .canvas-data-name {
-  flex: 0 0 62px;
+  flex: 0 0 76px;
   color: var(--canvas-muted);
   font-size: 11px;
 }
@@ -8549,7 +8689,7 @@ th {
 
 @media (max-width: 860px) {
   .canvas-panel {
-    width: 172px;
+    width: 224px;
   }
 }
 

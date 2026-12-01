@@ -24,6 +24,7 @@ import {
   scaleRectInto,
   stepZoom,
   toCanvasPoint,
+  withGroups,
   zoomAt,
 } from './canvas'
 import { documentId } from './ids'
@@ -478,5 +479,42 @@ describe('arrows', () => {
     ])
     // An end of an arrow is not a value read from another document.
     expect(arrow.links).toEqual({})
+  })
+})
+
+describe('groups', () => {
+  // FR-CANVAS-110
+  it('reads the group of an object and widens a selection to whole groups', () => {
+    const member = resolveCanvasObject(
+      object,
+      { ...own, group: { type: 'string', value: 'g1' } },
+      true,
+      () => undefined,
+    )
+    expect(member.group).toBe('g1')
+    expect(resolveCanvasObject(object, own, true, () => undefined).group).toBeNull()
+    const objects = [
+      { id: 'a', group: 'g1' },
+      { id: 'b', group: null },
+      { id: 'c', group: 'g1' },
+      { id: 'd', group: 'g2' },
+    ]
+    expect(withGroups(objects, ['c'])).toEqual(['a', 'c'])
+    expect(withGroups(objects, ['b'])).toEqual(['b'])
+    expect(withGroups(objects, ['b', 'd', 'a'])).toEqual(['a', 'b', 'c', 'd'])
+    expect(withGroups(objects, [])).toEqual([])
+  })
+
+  it('draws no arrow between two objects on the same spot', () => {
+    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 10, height: 10 }
+    expect(
+      arrowPath(
+        { start: 'a', end: 'b', points: [] },
+        new Map([
+          ['a', box],
+          ['b', { ...box }],
+        ]),
+      ),
+    ).toBeNull()
   })
 })
