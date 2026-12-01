@@ -2,7 +2,7 @@ import { tick } from 'svelte'
 import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
-import { remappedArrowEnds } from '@/lib/models/canvas'
+import { canvasOrders, remappedArrowEnds } from '@/lib/models/canvas'
 import {
   insertPageBlock,
   PAGE_STRUCTURE_ORIGIN,
@@ -79,7 +79,27 @@ class PageSectionsState {
   // Bumped when an undo makes the section list authoritative again, so flow
   // editors drop virtual section nodes the command left behind.
   flowRevision = $state(0)
-  pageSections = $derived(pageDocumentState.snapshot.blocks ?? [])
+  pageSections = $derived.by(() => {
+    const blocks = pageDocumentState.snapshot.blocks ?? []
+    const overlays = pageDocumentState.canvasOverlays
+    // DR-0031: a canvas lists what its block started with, as changed by
+    // the entries of the page document.
+    return blocks.map((block) => {
+      const overlay = block.type === 'canvas' ? overlays[block.id] : undefined
+      if (!overlay) return block
+      return {
+        ...block,
+        canvas: {
+          ...block.canvas,
+          objects: canvasOrders(
+            block.canvas?.objects ?? [],
+            overlay.orders,
+          ).map(({ id }) => ({ $ref: id })),
+          ...(overlay.height !== undefined ? { height: overlay.height } : {}),
+        },
+      }
+    })
+  })
   isTemplatePage = $derived(
     pageDocumentState.snapshot.shape !== null &&
       'checklist' in pageDocumentState.snapshot.shape.sections,

@@ -518,3 +518,40 @@ describe('groups', () => {
     ).toBeNull()
   })
 })
+
+describe('restacking a group', () => {
+  // FR-CANVAS-112
+  it('moves every member one step and keeps the members in order', () => {
+    const order = ['g1', 'g2', 'x', 'y']
+    const group = new Set(['g1', 'g2'])
+    expect(reorderCanvasObjects(order, group, 'forward')).toEqual([
+      'x',
+      'g1',
+      'g2',
+      'y',
+    ])
+    expect(reorderCanvasObjects(order, group, 'front')).toEqual([
+      'x',
+      'y',
+      'g1',
+      'g2',
+    ])
+    const top = ['x', 'y', 'g1', 'g2']
+    expect(reorderCanvasObjects(top, group, 'backward')).toEqual([
+      'x',
+      'g1',
+      'g2',
+      'y',
+    ])
+    expect(reorderCanvasObjects(top, group, 'back')).toEqual([
+      'g1',
+      'g2',
+      'x',
+      'y',
+    ])
+    // Members apart in the list each pass the object above them.
+    expect(
+      reorderCanvasObjects(['g1', 'x', 'g2', 'y'], group, 'forward'),
+    ).toEqual(['x', 'g1', 'y', 'g2'])
+  })
+})

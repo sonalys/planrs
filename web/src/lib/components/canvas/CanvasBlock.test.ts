@@ -619,7 +619,8 @@ describe('CanvasBlock', () => {
   // FR-CANVAS-110, FR-CANVAS-111
   it('groups the selection, selects a group as one, and ungroups it', async () => {
     const third = documentId('0190a000-0000-7000-8000-00000000d00a')
-    const { pointer, menu, surface, onchange, selectedIds, rerender } = setup()
+    const { pointer, menu, surface, onchange, onlayer, selectedIds, rerender } =
+      setup()
     await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
     await fireEvent.keyDown(surface, { key: 'g', ctrlKey: true })
     const [changes] = onchange.mock.calls.at(-1) ?? []
@@ -647,6 +648,17 @@ describe('CanvasBlock', () => {
     await pointer('pointerup', 150, 280)
     await pointer('pointerdown', 350, 130, { shiftKey: true })
     expect(selectedIds()).toEqual([first, second, third])
+    // FR-CANVAS-112: a layer move takes the whole group.
+    await pointer('pointerdown', 20, 400)
+    await pointer('pointerup', 20, 400)
+    await menu(350, 130)
+    await fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Bring forward' }),
+    )
+    expect(onlayer).toHaveBeenLastCalledWith([first, second], 'forward')
+    await pointer('pointerdown', 150, 280)
+    await pointer('pointerup', 150, 280)
+    await pointer('pointerdown', 350, 130, { shiftKey: true })
     await menu(150, 130)
     expect(screen.getByRole('menuitem', { name: /^Group/ })).toBeTruthy()
     await fireEvent.click(screen.getByRole('menuitem', { name: /Ungroup/ }))
