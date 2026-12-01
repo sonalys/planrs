@@ -198,7 +198,7 @@
         passwordSignIn={authState.authMethods.password}
         ssoError={authState.ssoError}
         onsubmit={() => void submitSetup()}
-        onsso={startSso}
+        onsso={() => void startSso()}
       />
     {:else if authState.invitationCode}
       <InvitationScreen
@@ -236,7 +236,7 @@
         ssoError={authState.ssoError}
         endedNotice={endedSignInNotice()}
         onsubmit={() => void login()}
-        onsso={startSso}
+        onsso={() => void startSso()}
       />
     {:else if settingsState.settingsOpen}
       <SettingsPage

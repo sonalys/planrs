@@ -2,6 +2,7 @@ import { syncPendingUpdates } from '@/lib/api/documentSockets'
 import {
   cacheJson,
   forgetDocument,
+  onDeviceDataClear,
   pendingDocumentUpdateCount,
   readPropertyPatches,
 } from '@/lib/api/offline'
@@ -55,6 +56,15 @@ class ConnectionState {
 }
 
 export const connectionState = new ConnectionState()
+
+// A cleared device keeps no workspace cache the timer would write back
+// (FR-SESSION-004).
+onDeviceDataClear(() => {
+  if (connectionState.workspaceCacheTimer) {
+    clearTimeout(connectionState.workspaceCacheTimer)
+    connectionState.workspaceCacheTimer = null
+  }
+})
 
 // Feature code uses this socket; it never branches on connectivity itself.
 export const workspace = new WorkspaceClient({
@@ -128,10 +138,16 @@ export function requireOnline(action: string): boolean {
 /**
  * Count every local operation that still needs to reach the server: CRDT
  * updates, queued page creations and trash changes, queued property patches,
- * and relation mutations (FR-SESSION-003, FR-SESSION-010).
+ * and relation mutations (FR-SESSION-003, FR-SESSION-010). Offline storage
+ * that cannot be read counts no document updates, unless `strict` asks for
+ * the failure instead: deleting the device data needs a count it can trust
+ * (FR-SESSION-021).
  */
-export async function countUnsentChanges(): Promise<number> {
-  const documentUpdates = await pendingDocumentUpdateCount().catch(() => 0)
+export async function countUnsentChanges({
+  strict = false,
+}: { strict?: boolean } = {}): Promise<number> {
+  const counted = pendingDocumentUpdateCount()
+  const documentUpdates = await (strict ? counted : counted.catch(() => 0))
   return (
     documentUpdates +
     workspace.pendingDocuments() +

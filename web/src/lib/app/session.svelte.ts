@@ -1,10 +1,11 @@
 import { api } from '@/lib/api/client'
 import { graphqlMe } from '@/lib/api/graphql'
 import {
-  cacheJson,
   clearDeviceData,
+  jsonStorageKey,
   readJson,
   SIGNED_OUT_KEY,
+  stopDeviceWrites,
 } from '@/lib/api/offline'
 import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { reconnectAccess, setReplayEnabled } from '@/lib/api/socket'
@@ -34,8 +35,15 @@ interface DeviceOwner {
 /** The device owner's unsent changes another account found (FR-SESSION-021). */
 interface OtherAccount {
   ownerUsername: string
-  unsentCount: number
+  /** `null` when the device could not count them. */
+  unsentCount: number | null
 }
+
+/**
+ * What a sign-in may do after the device owner check: go on, wait for the
+ * other-account choice, or nothing while the page reloads (FR-SESSION-022).
+ */
+type AccountCheck = 'proceed' | 'blocked' | 'reloading'
 
 class SessionState {
   /** The member's session ended; the sign-in screen shows (FR-SESSION-010). */
@@ -128,11 +136,22 @@ function deviceOwnerOf(value: unknown): DeviceOwner | null {
   return { user_id, username: typeof username === 'string' ? username : '' }
 }
 
+const DEVICE_OWNER = 'deviceOwner'
+
+/**
+ * Written straight to local storage: the owner of a device cleared on this
+ * page is the one record the reload needs (FR-SESSION-021, FR-SESSION-022),
+ * while every other write has stopped.
+ */
 function writeDeviceOwner(owner: DeviceOwner): void {
-  cacheJson('deviceOwner', {
-    user_id: owner.user_id,
-    username: owner.username,
-  })
+  try {
+    localStorage.setItem(
+      jsonStorageKey(DEVICE_OWNER),
+      JSON.stringify({ user_id: owner.user_id, username: owner.username }),
+    )
+  } catch {
+    // A full quota or private browsing should not break the app.
+  }
 }
 
 /**
@@ -141,7 +160,7 @@ function writeDeviceOwner(owner: DeviceOwner): void {
  * sign-in verifier; a device with neither has no owner.
  */
 export function readDeviceOwner(): DeviceOwner | null {
-  const stored = deviceOwnerOf(readJson<unknown>('deviceOwner', null))
+  const stored = deviceOwnerOf(readJson<unknown>(DEVICE_OWNER, null))
   if (stored) return stored
   const legacy =
     deviceOwnerOf(readJson<WhoAmI | null>('session', null)) ??
@@ -165,31 +184,51 @@ function acceptAccount(account: DeviceOwner): void {
 /**
  * The gate every sign-in passes once the server has named the account and
  * before anything replays or loads (FR-SESSION-020–FR-SESSION-022). The
- * device owner, or a device without one, proceeds. Another account
- * proceeds on a device without unsent changes after its data is deleted;
- * with unsent changes it waits for the person's choice.
+ * device owner, or a device without one, proceeds. On a device without
+ * unsent changes, another account's sign-in deletes the owner's data and
+ * reloads (FR-SESSION-022); with unsent changes, or when they cannot be
+ * counted, it waits for the person's choice (FR-SESSION-021).
  */
 export async function confirmSignedInAccount(
   user: Pick<WhoAmI, 'user_id' | 'username'>,
-): Promise<'proceed' | 'blocked'> {
+): Promise<AccountCheck> {
   const account = { user_id: user.user_id, username: user.username ?? '' }
   const owner = readDeviceOwner()
   if (owner && owner.user_id !== account.user_id) {
-    const unsent = await countUnsentChanges()
-    if (unsent > 0) {
+    let unsent: number | null
+    try {
+      unsent = await countUnsentChanges({ strict: true })
+    } catch {
+      // Deleting what could not be counted might lose the owner's changes.
+      unsent = null
+    }
+    confirmOwner(false)
+    if (unsent === null || unsent > 0) {
       pendingAccount = account
       sessionState.otherAccount = {
         ownerUsername: owner.username,
         unsentCount: unsent,
       }
-      confirmOwner(false)
       return 'blocked'
     }
-    await clearDeviceData()
+    await openAccountOnClearedDevice(account)
+    return 'reloading'
   }
   acceptAccount(account)
   confirmOwner(true)
   return 'proceed'
+}
+
+/**
+ * Delete the device owner's data and reload as `account`. The reload drops
+ * every in-memory copy of the previous account's data, which would otherwise
+ * be written back under the new one; boot then finds `account` as the owner
+ * (FR-SESSION-021, FR-SESSION-022).
+ */
+async function openAccountOnClearedDevice(account: DeviceOwner): Promise<void> {
+  await clearDeviceData()
+  acceptAccount(account)
+  location.reload()
 }
 
 /**
@@ -228,7 +267,7 @@ async function checkAccountAfterReconnect(): Promise<boolean> {
     return false
   }
   const wasConfirmed = ownerConfirmed
-  if ((await confirmSignedInAccount(fresh)) === 'blocked') return false
+  if ((await confirmSignedInAccount(fresh)) !== 'proceed') return false
   // Sockets that subscribed before the check held their pending updates;
   // a fresh transport replays them.
   if (!wasConfirmed) reconnectAccess()
@@ -249,15 +288,12 @@ export function confirmAccountAfterReconnect(): Promise<boolean> {
 
 /**
  * FR-SESSION-021: delete the device owner's data and open the account that
- * signed in. The reload drops every in-memory copy; boot then finds this
- * account as the owner.
+ * signed in.
  */
 export async function discardOtherAccountChanges(): Promise<void> {
   const account = pendingAccount
   if (!account) return
-  await clearDeviceData()
-  acceptAccount(account)
-  location.reload()
+  await openAccountOnClearedDevice(account)
 }
 
 /**
@@ -423,15 +459,43 @@ export async function requestSignOut(): Promise<void> {
   await signOut()
 }
 
+/** The keys another tab writes when an account signs in there. */
+const ACCOUNT_KEYS = new Set([
+  jsonStorageKey(DEVICE_OWNER),
+  jsonStorageKey('session'),
+])
+
+function accountIdIn(value: string | null): string | null {
+  if (value === null) return null
+  try {
+    return deviceOwnerOf(JSON.parse(value))?.user_id ?? null
+  } catch {
+    return null
+  }
+}
+
 /**
  * FR-SESSION-007: a sign-out in another tab reloads this one to the sign-in
- * screen when it still shows a member's workspace.
+ * screen when it still shows a member's workspace. FR-SESSION-020: another
+ * account signing in elsewhere reloads a signed-in tab, whose requests now
+ * carry that account's cookie; boot then checks the device owner. Either
+ * way, the tab writes nothing more to the device on its way out.
  */
 export function watchSignOutInOtherTabs(): () => void {
   const listener = (event: StorageEvent) => {
-    if (event.key !== SIGNED_OUT_KEY || event.newValue === null) return
-    if (!authState.session && !sessionState.ended) return
-    reloadToSignIn()
+    if (event.key === SIGNED_OUT_KEY) {
+      if (event.newValue === null) return
+      if (!authState.session && !sessionState.ended) return
+      stopDeviceWrites()
+      reloadToSignIn()
+      return
+    }
+    if (event.key === null || !ACCOUNT_KEYS.has(event.key)) return
+    const member = authState.session
+    const account = accountIdIn(event.newValue)
+    if (!member || account === null || account === member.user_id) return
+    stopDeviceWrites()
+    location.reload()
   }
   window.addEventListener('storage', listener)
   return () => window.removeEventListener('storage', listener)

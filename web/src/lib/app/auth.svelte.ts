@@ -162,7 +162,7 @@ export function autoRedirectToSso(): boolean {
     return false
   }
   recordAutoRedirect(now)
-  startSso(true)
+  void startSso(true)
   return true
 }
 

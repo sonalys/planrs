@@ -174,6 +174,11 @@ export function startApp() {
       const next = event.newValue
         ? (JSON.parse(event.newValue) as WhoAmI)
         : null
+      // FR-SESSION-020: another account signed in elsewhere. This tab
+      // reloads instead (`watchSignOutInOtherTabs`); only the same member's
+      // updates, such as a profile change, apply in place.
+      const current = authState.session
+      if (next && current && next.user_id !== current.user_id) return
       authState.session = next
       if (next) {
         updateLocalAuthIdentity()
@@ -300,9 +305,11 @@ export function startApp() {
         }
         return
       }
-      if (fresh && (await confirmSignedInAccount(fresh)) === 'blocked') {
-        authState.booting = false
-        return
+      if (fresh) {
+        const check = await confirmSignedInAccount(fresh)
+        // A reload is under way: the splash stays until it lands.
+        if (check === 'blocked') authState.booting = false
+        if (check !== 'proceed') return
       }
       authState.session = fresh ?? cachedSession
       if (fresh) {
@@ -330,8 +337,9 @@ export function startApp() {
         return
       }
       // FR-SESSION-020: another account's sign-in, single sign-on included,
-      // replays nothing of the device owner's.
-      if ((await confirmSignedInAccount(fresh)) === 'blocked') return
+      // replays nothing of the device owner's; a reload may be under way
+      // (FR-SESSION-022).
+      if ((await confirmSignedInAccount(fresh)) !== 'proceed') return
       authState.session = fresh
       connectionState.networkOnline = true
       cacheJson('session', authState.session)

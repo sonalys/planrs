@@ -72,7 +72,20 @@ let database: Promise<IDBDatabase> | null = null
 let keySequence = 0
 const locks = new Map<string, Promise<unknown>>()
 
+/**
+ * Set once the device data is cleared, or is about to be by a reload
+ * (FR-SESSION-004, FR-SESSION-007): nothing is written to the device again,
+ * and the deleted database is not created anew. In memory only, so the next
+ * page load starts writing again.
+ */
+let deviceWritesStopped = false
+
+function writesStoppedError(): Error {
+  return new Error('Offline storage is closed: the device data was cleared')
+}
+
 function openDatabase(): Promise<IDBDatabase> {
+  if (deviceWritesStopped) return Promise.reject(writesStoppedError())
   if (database) return database
   const opened = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -232,6 +245,7 @@ function publishState(id: string, state: Uint8Array): void {
 }
 
 async function flushState(id: string): Promise<void> {
+  if (deviceWritesStopped) return
   try {
     await withLock(id, async () => {
       const state = stateCache.get(id)
@@ -244,6 +258,7 @@ async function flushState(id: string): Promise<void> {
 
 /** Flush every buffered document state, for page hide/unload. */
 async function flushCachedStates(): Promise<void> {
+  if (deviceWritesStopped) return
   await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
 }
 
@@ -345,12 +360,24 @@ export function cacheDocumentUpdate(
   })
 }
 
+/** Local edits on their way into the pending queue (FR-SESSION-015). */
+const pendingWrites = new Set<Promise<unknown>>()
+
+/**
+ * Resolves once every local edit handed to `cacheLocalUpdate` so far is
+ * stored, or failed to be, so a navigation away does not drop it.
+ */
+export function pendingWritesSettled(): Promise<void> {
+  return Promise.allSettled([...pendingWrites]).then(() => undefined)
+}
+
 export function cacheLocalUpdate(
   id: string,
   key: string,
   update: Uint8Array,
 ): Promise<Uint8Array> {
-  return withLock(id, async () => {
+  if (deviceWritesStopped) return Promise.reject(writesStoppedError())
+  const write = withLock(id, async () => {
     const base = await loadState(id)
     const state = await mergedState(base, [update])
     publishState(id, state)
@@ -365,6 +392,12 @@ export function cacheLocalUpdate(
     await putRecord(PENDING, pending)
     return state
   })
+  pendingWrites.add(write)
+  const settle = () => {
+    pendingWrites.delete(write)
+  }
+  write.then(settle, settle)
+  return write
 }
 
 export function readPendingUpdates(id: string): Promise<PendingUpdate[]> {
@@ -401,7 +434,13 @@ export async function snapshotFromState(state: Uint8Array): Promise<Snapshot> {
   return normalizeSnapshot(JSON.parse(document.snapshot()) as Partial<Snapshot>)
 }
 
+/** The local-storage key a JSON cache is stored under. */
+export function jsonStorageKey(key: string): string {
+  return `${JSON_PREFIX}${key}`
+}
+
 export function cacheJson(key: string, value: unknown): void {
+  if (deviceWritesStopped) return
   try {
     localStorage.setItem(`${JSON_PREFIX}${key}`, JSON.stringify(value))
   } catch {
@@ -1052,17 +1091,31 @@ export function onDeviceDataClear(listener: () => void): void {
 }
 
 /**
- * Delete everything the app stores in this browser except the signed-out
- * mark: every `planrs:` local-storage key (caches, queues, the cached session
- * and offline sign-in verifier, the route, preferences) and the offline
- * database (FR-SESSION-004, FR-SESSION-021, FR-SESSION-022).
+ * Stop writing to the device for the rest of this page: the data is being
+ * cleared, or a reload is about to drop this tab's in-memory copy of a
+ * previous account's data (FR-SESSION-004, FR-SESSION-007). The handlers
+ * that flush on the way out then write nothing, and a deleted database is
+ * not created again. Buffered writes are dropped.
  */
-export async function clearDeviceData(): Promise<void> {
-  // Buffered writes must not recreate what is about to be deleted.
+export function stopDeviceWrites(): void {
+  if (deviceWritesStopped) return
+  deviceWritesStopped = true
   for (const listener of deviceDataClearListeners) listener()
   for (const timer of stateWriteTimers.values()) clearTimeout(timer)
   stateWriteTimers.clear()
   stateCache.clear()
+}
+
+/**
+ * Delete everything the app stores in this browser except the signed-out
+ * mark: every `planrs:` local-storage key (caches, queues, the cached session
+ * and offline sign-in verifier, the route, preferences) and the offline
+ * database (FR-SESSION-004, FR-SESSION-021, FR-SESSION-022). Nothing is
+ * written to the device afterwards on this page, which must reload.
+ */
+export async function clearDeviceData(): Promise<void> {
+  // Buffered writes must not recreate what is about to be deleted.
+  stopDeviceWrites()
   resetUnsyncedDocuments()
   if (typeof localStorage !== 'undefined') {
     try {

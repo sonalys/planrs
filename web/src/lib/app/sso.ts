@@ -1,3 +1,4 @@
+import { pendingWritesSettled } from '@/lib/api/offline'
 import type { AuthMethods } from '@/lib/models/types'
 import { flushCollabUpdates } from './pageDocument.svelte'
 
@@ -145,15 +146,28 @@ export function recordAutoRedirect(now: number): void {
   }
 }
 
+/** How long single sign-on waits for the edits to be stored (FR-SESSION-015). */
+const PENDING_WRITES_WAIT_MS = 1_500
+
+function settleOrTimeout(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+  })
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
 /**
  * Starts single sign-on, returning to the current route (FR-OIDC-040). An
  * automatic start replaces the sign-in screen in the history, so Back from
  * the provider does not land on a screen that sends the person there again.
  * The edits typed so far are stored first, so they are among the unsent
- * changes after the return (FR-SESSION-015).
+ * changes after the return (FR-SESSION-015); storage that hangs delays the
+ * start by at most `PENDING_WRITES_WAIT_MS`.
  */
-export function startSso(automatic = false): void {
+export async function startSso(automatic = false): Promise<void> {
   flushCollabUpdates()
+  await settleOrTimeout(pendingWritesSettled(), PENDING_WRITES_WAIT_MS)
   const url = ssoLoginUrl(location.hash)
   if (automatic) location.replace(url)
   else location.assign(url)

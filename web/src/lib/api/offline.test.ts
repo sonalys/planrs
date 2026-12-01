@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { documentId } from '@/lib/models/ids'
 import {
@@ -397,8 +397,60 @@ describe('clearDeviceData', () => {
     expect(databases.map((database) => database.name)).not.toContain(
       'planrs-offline',
     )
-    // The storage opens again, empty, for whoever signs in next.
-    expect(await pendingDocumentUpdateCount()).toBe(0)
-    expect(await listCachedDocumentIds()).toEqual([])
+  })
+
+  // FR-SESSION-004: the page reloads after a clear; on its way out it writes
+  // nothing, and the deleted database is not created again.
+  it('writes nothing to the device afterwards', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000f02')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await clearDeviceData()
+
+    cacheJson('pageTitles', { [id]: 'Leaked' })
+    expect(readJson('pageTitles', null)).toBeNull()
+    await expect(cacheLocalUpdate(id, newUpdateKey(), update)).rejects.toThrow()
+    await expect(pendingDocumentUpdateCount()).rejects.toThrow()
+    window.dispatchEvent(new Event('pagehide'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const databases = await indexedDB.databases()
+    expect(databases.map((database) => database.name)).not.toContain(
+      'planrs-offline',
+    )
+  })
+
+  // FR-SESSION-007: a tab about to reload stops writing as well.
+  it('stops on request without deleting anything', async () => {
+    vi.resetModules()
+    const offline = await import('./offline')
+    localStorage.clear()
+    offline.cacheJson('sidebarWidth', 320)
+    offline.stopDeviceWrites()
+
+    offline.cacheJson('pageTitles', {})
+    expect(offline.readJson('pageTitles', null)).toBeNull()
+    expect(offline.readJson('sidebarWidth', null)).toBe(320)
+    await expect(
+      offline.writeWorkspaceCoreSnapshot(new Uint8Array([1])),
+    ).rejects.toThrow()
+    const databases = await indexedDB.databases()
+    expect(databases.map((database) => database.name)).not.toContain(
+      'planrs-offline',
+    )
+  })
+})
+
+describe('pending writes', () => {
+  // FR-SESSION-015
+  it('settle once the local edits handed over are stored', async () => {
+    vi.resetModules()
+    const offline = await import('./offline')
+    const id = documentId('0190a000-0000-7000-8000-000000000f03')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const before = await offline.pendingDocumentUpdateCount()
+
+    void offline.cacheLocalUpdate(id, offline.newUpdateKey(), update)
+    await offline.pendingWritesSettled()
+
+    expect(await offline.pendingDocumentUpdateCount()).toBe(before + 1)
   })
 })

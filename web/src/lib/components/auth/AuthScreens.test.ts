@@ -148,6 +148,14 @@ describe('OtherAccountScreen', () => {
   })
 
   // FR-SESSION-021
+  it('says the changes may be unsent when the device could not count them', () => {
+    setup({ unsentCount: null })
+    expect(
+      screen.getByText(/This device may have unsent changes from ada\./),
+    ).toBeVisible()
+  })
+
+  // FR-SESSION-021
   it('puts focus on Sign out, the safe action, first', () => {
     setup()
     const buttons = screen.getAllByRole('button')

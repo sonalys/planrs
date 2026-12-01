@@ -4,10 +4,12 @@ import { graphqlMe } from '@/lib/api/graphql'
 import {
   cacheJson,
   clearDeviceData,
+  pendingDocumentUpdateCount,
   queuePropertyPatch,
   readJson,
   readPropertyPatches,
   SIGNED_OUT_KEY,
+  stopDeviceWrites,
 } from '@/lib/api/offline'
 import { reconnectAccess } from '@/lib/api/socket'
 import { documentId, type UserId } from '@/lib/models/ids'
@@ -38,6 +40,8 @@ import {
 vi.mock('@/lib/api/offline', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/offline')>()),
   clearDeviceData: vi.fn(async () => {}),
+  pendingDocumentUpdateCount: vi.fn(async () => 0),
+  stopDeviceWrites: vi.fn(),
 }))
 
 vi.mock('@/lib/api/socket', async (importOriginal) => ({
@@ -93,6 +97,8 @@ beforeEach(async () => {
   vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
   unsent(0)
   vi.mocked(clearDeviceData).mockReset().mockResolvedValue()
+  vi.mocked(pendingDocumentUpdateCount).mockReset().mockResolvedValue(0)
+  vi.mocked(stopDeviceWrites).mockReset()
   vi.mocked(reconnectAccess).mockReset()
   authState.session = null
   authState.publicMode = false
@@ -161,10 +167,31 @@ describe('another account', () => {
   })
 
   // FR-SESSION-022
-  it('deletes the device data first when nothing is unsent', async () => {
-    expect(await confirmSignedInAccount(bob)).toBe('proceed')
+  it('deletes the device data and reloads as the new owner when nothing is unsent', async () => {
+    localStorage.setItem(SIGNED_OUT_KEY, '1')
+    // The reload drops the previous account's in-memory data; nothing goes on.
+    expect(await confirmSignedInAccount(bob)).toBe('reloading')
     expect(clearDeviceData).toHaveBeenCalledOnce()
     expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
+    expect(isSignedOutMarked()).toBe(false)
+    expect(sessionState.otherAccount).toBeNull()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(replayAllowed()).toBe(false)
+  })
+
+  // FR-SESSION-021
+  it('waits for the choice when the unsent changes cannot be counted', async () => {
+    vi.mocked(pendingDocumentUpdateCount).mockRejectedValue(
+      new Error('Offline storage is unavailable'),
+    )
+    expect(await confirmSignedInAccount(bob)).toBe('blocked')
+    expect(sessionState.otherAccount).toEqual({
+      ownerUsername: 'ada',
+      unsentCount: null,
+    })
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+    expect(readDeviceOwner()?.user_id).toBe('u-ada')
   })
 
   // FR-SESSION-020, FR-SESSION-021
@@ -483,12 +510,49 @@ describe('signing out in another tab', () => {
     signOutElsewhere('planrs:offline:session')
     signOutElsewhere(SIGNED_OUT_KEY, null)
     expect(replace).not.toHaveBeenCalled()
+    expect(stopDeviceWrites).not.toHaveBeenCalled()
     signOutElsewhere()
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
+    // Nothing is flushed to the device on the way out.
+    expect(stopDeviceWrites).toHaveBeenCalledOnce()
+    expect(vi.mocked(stopDeviceWrites).mock.invocationCallOrder[0]).toBeLessThan(
+      replace.mock.invocationCallOrder[0],
+    )
 
     stop()
     signOutElsewhere()
     expect(replace).toHaveBeenCalledOnce()
+  })
+
+  // FR-SESSION-020
+  it('reloads a signed-in tab when another account signs in elsewhere', () => {
+    const stop = watchSignOutInOtherTabs()
+    try {
+      const bobJson = JSON.stringify({ user_id: 'u-bob', username: 'bob' })
+      // Nobody signed in here: nothing to reload.
+      signOutElsewhere('planrs:offline:deviceOwner', bobJson)
+      expect(reload).not.toHaveBeenCalled()
+
+      authState.session = ada
+      // The same member, a cleared key, or malformed data change nothing.
+      signOutElsewhere(
+        'planrs:offline:session',
+        JSON.stringify({ ...ada, display_name: 'Ada' }),
+      )
+      signOutElsewhere('planrs:offline:deviceOwner', null)
+      signOutElsewhere('planrs:offline:session', '{')
+      expect(reload).not.toHaveBeenCalled()
+      expect(stopDeviceWrites).not.toHaveBeenCalled()
+
+      signOutElsewhere('planrs:offline:session', bobJson)
+      expect(stopDeviceWrites).toHaveBeenCalledOnce()
+      expect(reload).toHaveBeenCalledOnce()
+
+      signOutElsewhere('planrs:offline:deviceOwner', bobJson)
+      expect(reload).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+    }
   })
 })
 

@@ -6,7 +6,8 @@
    */
   interface Props {
     ownerUsername: string
-    unsentCount: number
+    /** `null` when the device could not count them. */
+    unsentCount: number | null
     /** Why the last sign-out failed (FR-SESSION-005), or empty. */
     signOutError: string
     onSignOut: () => Promise<unknown>
@@ -24,8 +25,12 @@
   let busy = $state(false)
   let actionError = $state('')
 
-  const changes = $derived(
-    unsentCount === 1 ? '1 unsent change' : `${unsentCount} unsent changes`,
+  const holding = $derived(
+    unsentCount === null
+      ? 'may have unsent changes'
+      : unsentCount === 1
+        ? 'has 1 unsent change'
+        : `has ${unsentCount} unsent changes`,
   )
 
   async function run(action: () => Promise<unknown>, failure: string) {
@@ -46,7 +51,7 @@
   <div class="splash-mark">p</div>
   <h1 id="other-account-title">Unsent changes from {ownerUsername}</h1>
   <p class="muted">
-    This device has {changes} from {ownerUsername}. Discard them to continue, or
+    This device {holding} from {ownerUsername}. Discard them to continue, or
     sign out so {ownerUsername} can sign in and sync them.
   </p>
   {#if signOutError || actionError}
