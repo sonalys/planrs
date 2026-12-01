@@ -7,7 +7,7 @@ Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 Scope: the server-side relation GraphQL API used by sharing and the
 authenticated member directory, including authorization and validation.
 
-Implemented by: `src/controller/router.rs`, `src/ports/repository.rs`, and the
+Implemented by: `src/controller/graphql.rs`, `src/controller/workspace.rs`, `src/ports/repository.rs`, and the
 Postgres/In-memory access repositories.
 
 Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDialog.spec.md)
@@ -98,7 +98,7 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
 
 ## Acceptance criteria
 
-- `src/controller/router.rs` tests cover folder-chain authorization, malformed
+- `src/controller/tests.rs` covers folder-chain authorization, malformed
   keys, batched relation changes, owner protection, public link grant
   validation, and GraphQL relation queries.
 - `src/adapters/postgres.rs` implements the single-query folder-chain read.

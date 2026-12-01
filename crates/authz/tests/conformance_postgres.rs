@@ -4,7 +4,13 @@
 //! a PostgreSQL database. It creates a throwaway schema, loads the same
 //! fixtures used by the in-memory and gluesql tests, and drops the schema at
 //! the end.
-
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 #![cfg(feature = "postgres")]
 
 mod common;
@@ -38,7 +44,7 @@ async fn conformance_postgres() {
             move |connection, _metadata| {
                 let schema = schema.clone();
                 Box::pin(async move {
-                    sqlx::query(&format!("SET search_path TO {schema}"))
+                    sqlx::query(sqlx::AssertSqlSafe(format!("SET search_path TO {schema}")))
                         .execute(connection)
                         .await?;
                     Ok(())
@@ -49,7 +55,7 @@ async fn conformance_postgres() {
         .await
         .expect("connect to PostgreSQL");
 
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&pool)
         .await
         .expect("create test schema");
@@ -91,7 +97,7 @@ async fn conformance_postgres() {
         }
     }
 
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&pool)
         .await
         .expect("drop test schema");

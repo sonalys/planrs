@@ -37,6 +37,13 @@
 //!
 //! Lists and page filtering use this same engine offline and online; the server
 //! remains authoritative and reloads the tuples from PostgreSQL.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{
@@ -279,7 +286,7 @@ fn parent_document_relations_inherit_to_child_documents() {
 
     let editor = member(
         vec![relation("editor", "folder", ROOT_FOLDER)],
-        vec![page.clone(), child.clone()],
+        vec![page, child.clone()],
     );
     assert!(editor.can_read_document(&child));
     assert!(editor.can_write_document(&child));
@@ -320,6 +327,39 @@ fn index_and_legacy_checklist_rules_are_preserved() {
     );
     assert_eq!(public.document_access(&index), AccessLevel::None);
     assert_eq!(public.document_access(&legacy_item), AccessLevel::None);
+}
+
+// FR-ACCESS-009
+#[test]
+fn the_index_neither_inherits_access_nor_passes_it_on() {
+    let folder = ROOT_FOLDER;
+    let index_id = DocumentId::new();
+    // An index that carries placement properties still ignores them.
+    let index = document(index_id, "workspace-index", Some(folder), None);
+    let child = document(DocumentId::new(), "page", None, Some(index_id));
+
+    let editor = member(
+        vec![relation("editor", "folder", folder)],
+        vec![index.clone(), child.clone()],
+    );
+    assert_eq!(editor.document_access(&index), AccessLevel::Read);
+
+    // Every member reads the index; that is not a grant a child inherits.
+    let outsider = member(vec![], vec![index.clone(), child.clone()]);
+    assert_eq!(outsider.document_access(&index), AccessLevel::Read);
+    assert_eq!(outsider.document_access(&child), AccessLevel::None);
+
+    let public = AccessControl::new(
+        Role::Public,
+        vec![AccessRelation {
+            subject_id: SubjectId::public(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::from(folder),
+            relation: "viewer".to_string(),
+        }],
+        vec![index.clone()],
+    );
+    assert_eq!(public.document_access(&index), AccessLevel::None);
 }
 
 #[test]
@@ -560,4 +600,45 @@ fn local_offline_credentials_are_salted_and_verifiable() {
         "other-salt",
         &verifier
     ));
+}
+
+/// Access of the last document in a chain of `ancestors` parents whose root
+/// carries a direct grant.
+fn access_below(ancestors: usize) -> AccessLevel {
+    let root = DocumentId::new();
+    let mut documents = vec![document(root, "page", None, None)];
+    let mut parent = root;
+    for _ in 0..ancestors {
+        let id = DocumentId::new();
+        documents.push(document(id, "page", None, Some(parent)));
+        parent = id;
+    }
+    let leaf = documents.last().unwrap().clone();
+    let control = member(
+        vec![relation("viewer", "document", &root.to_string())],
+        documents,
+    );
+    control.document_access(&leaf)
+}
+
+// The server loads `MAX_ANCESTORS` parents per check and the offline client
+// holds them all; both must stop inheriting at the same depth.
+#[test]
+fn inheritance_stops_at_the_documented_depth() {
+    assert_eq!(access_below(1), AccessLevel::Read);
+    assert_eq!(access_below(planrs_auth::MAX_ANCESTORS), AccessLevel::Read);
+    assert_eq!(
+        access_below(planrs_auth::MAX_ANCESTORS + 1),
+        AccessLevel::None
+    );
+}
+
+// Stored session and invitation hashes are compared as text, so the form is
+// part of the contract: lowercase hex of the SHA-256 digest.
+#[test]
+fn bearer_credentials_are_stored_as_lowercase_sha256_hex() {
+    assert_eq!(
+        planrs_auth::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }

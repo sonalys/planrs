@@ -200,11 +200,11 @@ the CRDT updates in either version.
 - `web/src/lib/models/deepClone.ts` — the batch that duplicates a page with
   the documents inside it (`FR-DOC-011`).
 
-- `src/controller/router.rs` — `create_document_with_id_service`,
+- `src/controller/documents.rs` — `create_document_with_id_service`,
   `clone_document_with_id_service`, and their test.
 - `src/ports/repository.rs`, `src/adapters/` — `create_document_with_id`,
   `clone_document_with_id`.
-- `src/controller/router.rs` — `apply_document_batch_service`,
+- `src/controller/documents.rs` — `apply_document_batch_service`,
   `replayed_document_batch`, `validate_document_placement_among`,
   `PendingParent`, `GraphqlMutation::apply_document_batch`, and the
   `document_batch_*` tests.
@@ -217,7 +217,7 @@ the CRDT updates in either version.
   and its tests.
 - `tests/postgres_document_batch.rs` — the PostgreSQL writer against a real
   database; skipped unless `PLANRS_TEST_DATABASE_URL` is set.
-- `src/adapters/repository.rs` — `InMemoryDocumentBatchWriter`.
+- `src/adapters/memory.rs` — `InMemoryDocumentBatchWriter`.
 - `web/src/lib/api/offline.ts` — the creation queue and the unsynced set.
 - `web/src/lib/api/workspaceSocket.ts` — local create and clone, replay.
 - `web/src/lib/api/socket.ts` — local-only sockets for unsynced documents.

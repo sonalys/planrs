@@ -95,6 +95,30 @@ members or public links.
   `editor` grant exists.
 - **FR-AUTH-006** The server shall enforce authorization on every request; the
   client-side gate is an affordance, not the authorization decision.
+- **FR-AUTH-007** A login for a username that has no account shall be refused
+  with the same response as a wrong password, after the same password
+  verification work.
+- **FR-AUTH-008** The server shall refuse a new password that is empty or
+  longer than 71 bytes, the most bcrypt hashes in full, instead of storing a
+  hash of its leading bytes.
+- **FR-AUTH-009** Password hashing and verification shall run off the request
+  executor, with a bound on how many run at once, so that login, setup, and
+  invitation requests cannot stall other requests.
+- **FR-AUTH-010** When setup is already complete, a setup request shall be
+  refused before any password is hashed or any data is written.
+- **FR-AUTH-011** When an account is removed, or its role or password
+  changes, the server shall end that account's open connections. A password
+  change shall also invalidate that account's sessions. When users change
+  their own password, the session they made the change with, and its
+  connections, shall stay valid throughout.
+- **FR-AUTH-012** A logout request shall invalidate the session it was made
+  with, leave the user's other sessions valid, and clear the session cookie;
+  it shall answer the same way whether or not a session was presented.
+- **FR-AUTH-013** Expired sessions shall be deleted from the store at least
+  hourly.
+- **FR-AUTH-014** A session shall be refused once its account's password has
+  changed after the session was made, including a session made by a login
+  whose password check was still running when the password changed.
 
 ## Membership and roles
 
@@ -113,6 +137,9 @@ members or public links.
   reusable, and the user shall disappear from listings and login.
 - **FR-MEMBER-006** A user shall not delete their own account, and the last
   remaining account shall not be deleted.
+- **FR-MEMBER-007** The last user whose role administers the workspace shall
+  not be removed or moved to a role that does not, whatever those roles are
+  named, also when several such changes are made at the same time.
 
 ## Documents and workspace structure
 
@@ -153,6 +180,19 @@ members or public links.
   rows of its tables. The duplicate shall refer to those copies, and to the
   same pages the original links to. The whole duplication shall be stored or
   not at all.
+- **FR-DOC-012** When a property update gives a document a parent, the server
+  shall require write access to that parent, and when an update would leave a
+  placed document with neither a folder nor a parent, the server shall require
+  an administrator, as creating a document there does.
+- **FR-DOC-013** Only an administrator shall change a document's content type
+  to or from `workspace-index` or `access-index`, or copy a document of either
+  type.
+- **FR-DOC-014** A paged listing shall end only when no readable document
+  remains: documents the principal cannot read shall neither end the listing
+  early nor be revealed by it, and no document shall be skipped or repeated
+  across pages.
+- **FR-DOC-015** A property update shall not make a document its own parent
+  or place it under a document inside it.
 
 ## Trash and retention
 
@@ -164,6 +204,9 @@ members or public links.
 - **FR-TRASH-003** The system shall permanently purge trashed documents,
   including descendants and access relations, 30 days after deletion through
   the background maintenance job.
+- **FR-TRASH-004** A purge shall remove only documents that are themselves in
+  the trash: a descendant that was restored, or moved under a trashed document
+  while live, shall survive the purge of its ancestor.
 
 ## Access control
 
@@ -190,6 +233,9 @@ members or public links.
 - **FR-ACCESS-008** A cloned document shall keep the source author as its
   creator and updated-by author at creation, and shall copy the source's direct
   access relations; the cloning user shall not become its owner.
+- **FR-ACCESS-009** The workspace index shall not inherit access from a folder
+  or a parent document, and a document whose parent is the workspace index
+  shall not inherit access from it.
 
 ## Real-time collaboration
 
@@ -238,6 +284,11 @@ members or public links.
   subscription to the same document, shall not become that state, the state
   a later subscriber on the same device starts from, or the copy of the
   document the device keeps for offline use.
+- **FR-COLLAB-017** A subscriber shall receive every update stored after the
+  state its subscription starts from, including one stored while that state
+  was being read, and shall not be sent again an update that state already
+  holds. The same holds after the server resends the state to a subscriber
+  that fell behind.
 
 ## Offline and synchronization
 
@@ -328,6 +379,8 @@ members or public links.
   update, the server shall apply it whether or not the caller can write the
   source or the copy, and the copy's owner and direct grants shall still be
   those of its source.
+- **FR-SYNC-033** The offline workspace shall load for a user whose grants
+  include a relation the client does not recognise.
 
 ## API and deployment
 
@@ -339,17 +392,39 @@ members or public links.
 - **FR-API-004** When no built frontend is present, the server shall serve the
   API routes only.
 - **FR-API-005** Configuration shall be environment-driven: `DATABASE_URL`,
-  `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`, and the standard
-  OpenTelemetry variables.
+  `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`,
+  `PLANRS_DB_MAX_CONNECTIONS`, and the standard OpenTelemetry variables.
+- **FR-API-006** Startup shall wait for a database that is still starting or
+  not yet reachable, and shall stop at once on a failure that waiting cannot
+  fix, such as rejected credentials, an invalid configuration value, or a
+  failed onboarding.
+- **FR-API-007** A database statement issued for a request shall be bounded in
+  time, as shall waiting for a lock or for a pooled connection, so one stuck
+  statement cannot hold a document or the pool indefinitely.
 
 ## Non-functional requirements
 
 - **NFR-RELIABILITY-001** A CRDT update shall be durably persisted before it is
   acknowledged; after restart the server shall rebuild state from the latest
   snapshot plus the retained update tail.
+- **NFR-RELIABILITY-002** The server shall refuse a document update that would
+  leave the document's structure invalid, including a change made inside a
+  nested value, or that depends on changes the server does not hold, and shall
+  store nothing for it.
+- **NFR-RELIABILITY-004** A document's author and creation time shall not
+  change when its update log is compacted, and a clone made afterwards shall
+  still name the source's original author.
+- **NFR-RELIABILITY-005** Reading a document while it is being updated shall
+  never cause a stored update to be skipped by later reads.
+- **NFR-RELIABILITY-006** Reading a document shall succeed whenever its
+  stored state can be read, even when storing a newer snapshot of it fails.
+- **NFR-RELIABILITY-003** The server shall keep live-subscription state only
+  for documents and subjects that currently have a subscriber.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
+- **NFR-OBS-002** Traces and logs shall identify a request by its route
+  template and shall not record the values of path parameters.
 - **NFR-COMPAT-001** The remote and local transports shall expose the same
   operation set, and server schema changes shall keep existing client
   selections working when the specification allows it.
@@ -361,42 +436,36 @@ evidence is concentrated in these suites:
 
 | Area | Evidence |
 | --- | --- |
-| Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests |
-| Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/repository.rs`](../../src/adapters/repository.rs) tests |
+| Setup, auth, membership | [`src/controller/tests.rs`](../../src/controller/tests.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests; password rules (`FR-AUTH-007`–`009`) in [`src/controller/password.rs`](../../src/controller/password.rs) |
+| Storage, retention, sessions (`FR-TRASH-004`, `FR-AUTH-012`–`013`, `FR-API-006`–`007`, `NFR-RELIABILITY-004`–`005`) | [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database |
+| Live-subscription state (`NFR-RELIABILITY-003`) | [`src/controller/hub.rs`](../../src/controller/hub.rs) tests |
+| Documents, trash, properties | [`src/controller/tests.rs`](../../src/controller/tests.rs) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
-| Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
-| Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters |
+| Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
+| Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
-| Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
+| Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 
-## Known drift (2026-11-28)
+## Known drift (2026-12-01)
 
 The following behavior does not yet satisfy the requirement above. Treat the
 requirement as authoritative and fix the code, not the requirement. Add a
 regression test with the requirement ID when fixing.
 
-- `FR-AUTH-002` — a bcrypt failure path can panic while including the plaintext
-  password; hashing also runs synchronously inside async handlers.
 - `FR-WORKSPACE-003` — demo-workspace seeding is best effort. Setup returns
   success even if seeding fails, which can leave the first administrator
   without the admin relations created by the seeder.
-- `NFR-RELIABILITY-001` — repository and controller tests use the in-memory
-  adapter; no CI test exercises `PostgresRepository`: the document batch suite
-  (`tests/postgres_document_batch.rs`) skips without
-  `PLANRS_TEST_DATABASE_URL`, and the Postgres authz conformance suite skips
-  without `DATABASE_URL`.
-- `FR-DOC-006` — pagination filters readability after fetching `4 * limit + 1`
-  rows, so an unreadable prefix can return an empty page even when readable
-  rows exist later.
-
-## Open questions
-
+- `NFR-RELIABILITY-001` — the PostgreSQL suites
+  (`tests/postgres_repository.rs`, `tests/postgres_document_batch.rs`, and the
+  authz conformance suite) skip unless `PLANRS_TEST_DATABASE_URL`
+  (`AUTHZ_POSTGRES_URL` for authz) names a database. The CI job provides one;
+  a local `make check` still skips them without it.
 - Detailed requirement-ID specs for the remaining editor content, block content,
   search, and the WebSocket protocol are still missing; see the gap register in
   [`README.md`](README.md).

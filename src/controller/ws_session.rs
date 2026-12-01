@@ -1,0 +1,1303 @@
+//! One WebSocket connection: its subscriptions, the messages it accepts,
+//! and the events relayed to it.
+
+use super::access::{
+    AccessPrincipal, document_access_by_id, document_access_context, effective_access,
+    effective_relations, effective_relations_for,
+};
+use super::error::{HandlerError, client_message};
+use super::events::{
+    AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
+    publish_awareness, publish_awareness_request, publish_document_access_change, publish_update,
+    subscribe_access_events, subscribe_awareness, subscribe_updates,
+};
+use super::router::AppState;
+use super::session::{AuthenticatedUser, SessionHash};
+use super::ws_protocol::{
+    DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE, WsClientMessage,
+    WsReply, WsServerMessage, WsSubscriptionMode, section_event, send_doc_update, send_error,
+    send_ws_message,
+};
+use crate::{
+    auth::{AccessControl, AccessLevel, DocumentMeta},
+    crdt::{CrdtDocument, PROPERTIES_SECTION},
+    ports::repository::{
+        DocumentId, DocumentSectionChange, DocumentUpdate, RepositoryResult, UserId,
+    },
+};
+use axum::{
+    extract::{
+        Extension, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    response::{IntoResponse, Response},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::broadcast;
+use tracing::Instrument;
+use uuid::Uuid;
+
+const INDEX_TREE_SECTION: &str = "tree";
+
+pub(super) struct Subscription {
+    document_id: DocumentId,
+    mode: WsSubscriptionMode,
+    can_write: bool,
+    deleted: bool,
+    last_access_check: Instant,
+    /// Document plus its ancestor chain, kept so relation changes can be
+    /// re-evaluated in memory without another query per subscription.
+    metas: Vec<DocumentMeta>,
+    task: tokio::task::JoinHandle<()>,
+    /// The newest update the subscriber's state already holds: the first
+    /// state's, raised by every resync. An update relayed after that state
+    /// but no newer than it is skipped. After a resync the relay can still
+    /// hold older updates it queued while it lagged, and in sections mode
+    /// one of them would put an old value after the current one.
+    state_through: i64,
+}
+
+impl Subscription {
+    #[cfg(test)]
+    pub(super) fn for_test(state_through: i64) -> Self {
+        Self {
+            document_id: DocumentId::new(),
+            mode: WsSubscriptionMode::Stream,
+            can_write: false,
+            deleted: false,
+            last_access_check: Instant::now(),
+            metas: Vec::new(),
+            task: tokio::spawn(async {}),
+            state_through,
+        }
+    }
+
+    pub(super) fn already_holds(&self, event_id: i64) -> bool {
+        event_id <= self.state_through
+    }
+
+    pub(super) fn holds_through(&mut self, event_id: i64) {
+        self.state_through = self.state_through.max(event_id);
+    }
+}
+
+#[tracing::instrument(name = "http.websocket_upgrade", skip_all)]
+pub(super) async fn websocket(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    session: Option<Extension<SessionHash>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let principal = AccessPrincipal::from_extension(user.as_ref());
+    let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
+    let session = session.map(|Extension(session)| session);
+    ws.max_message_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
+        .max_frame_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
+        .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id, session))
+        .into_response()
+}
+
+#[tracing::instrument(
+    name = "websocket.session",
+    skip(socket, state, principal, session),
+    fields(actor_id = ?actor_id, session_id = tracing::field::Empty)
+)]
+async fn websocket_session(
+    socket: WebSocket,
+    state: Arc<AppState>,
+    principal: AccessPrincipal,
+    actor_id: Option<UserId>,
+    session: Option<SessionHash>,
+) {
+    let session_id = Uuid::now_v7().to_string();
+    tracing::Span::current().record("session_id", session_id.as_str());
+    let started = Instant::now();
+    tracing::info!(
+        target: "session",
+        event = "session.opened",
+        kind = "websocket",
+        session_id = %session_id,
+        actor_id = ?actor_id,
+        subject_id = %principal.subject_id,
+        "WebSocket session opened"
+    );
+    let result = run_websocket_session(
+        socket,
+        state,
+        principal.clone(),
+        actor_id,
+        session,
+        &session_id,
+    )
+    .await;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match result {
+        Ok(()) => tracing::info!(
+            target: "session",
+            event = "session.closed",
+            kind = "websocket",
+            session_id = %session_id,
+            actor_id = ?actor_id,
+            subject_id = %principal.subject_id,
+            duration_ms,
+            "WebSocket session closed"
+        ),
+        Err(error) => tracing::error!(
+            target: "session",
+            event = "session.closed",
+            kind = "websocket",
+            session_id = %session_id,
+            actor_id = ?actor_id,
+            subject_id = %principal.subject_id,
+            duration_ms,
+            error = &error as &dyn std::error::Error,
+            "WebSocket session closed with error"
+        ),
+    }
+}
+
+async fn run_websocket_session(
+    mut socket: WebSocket,
+    state: Arc<AppState>,
+    principal: AccessPrincipal,
+    actor_id: Option<UserId>,
+    session: Option<SessionHash>,
+    session_id: &str,
+) -> Result<(), HandlerError> {
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
+    let mut subscriptions: HashMap<(DocumentId, WsSubscriptionMode), Subscription> = HashMap::new();
+    let mut assemblers: HashMap<DocumentId, UpdateAssembler> = HashMap::new();
+
+    // Every connection subscribes to its subject's access channel. The
+    // initial snapshot makes the WS the source of truth; later snapshots are
+    // pushed when an admin changes a grant.
+    let mut access_events =
+        subscribe_access_events(&state, access_subject_key(&principal.subject_id));
+    let initial_relations = match effective_relations(&state, &principal).await {
+        Ok(relations) => relations,
+        Err(error) => return Err(error.into()),
+    };
+    send_ws_message(
+        &mut socket,
+        &WsServerMessage::AccessChanged {
+            relations: initial_relations,
+        },
+    )
+    .await?;
+    let access_events_tx = events_tx.clone();
+    let access_state = state.clone();
+    let access_subject = principal.subject_id.clone();
+    let access_role = principal.role;
+    let access_role_name = principal.role_name.clone();
+    let access_task = tokio::spawn(async move {
+        loop {
+            match access_events.recv().await {
+                Ok(AccessEvent::Relations(relations)) => {
+                    if access_events_tx
+                        .send(HubEvent::AccessChanged {
+                            document_id: None,
+                            relations: Some(relations),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(AccessEvent::DocumentChanged) => {}
+                Ok(AccessEvent::Revoked { keep_session })
+                    if keep_session.is_some()
+                        && keep_session.as_deref()
+                            == session.as_ref().map(|SessionHash(hash)| hash.as_str()) => {}
+                Ok(AccessEvent::Revoked { .. }) => {
+                    let _ = access_events_tx.send(HubEvent::Revoked).await;
+                    break;
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // A revocation may have been among the dropped events:
+                    // end the connection unless its session still resolves
+                    // to the same account in the same role.
+                    if let Some(SessionHash(hash)) = &session {
+                        let current = access_state
+                            .dependencies
+                            .session_repository
+                            .get_session_user(hash)
+                            .await;
+                        let unchanged = matches!(
+                            &current,
+                            Ok(Some(user)) if user.role == access_role_name
+                        );
+                        if !unchanged {
+                            let _ = access_events_tx.send(HubEvent::Revoked).await;
+                            break;
+                        }
+                    }
+                    // The relay fell behind and dropped snapshots, so read
+                    // the current relations. When that fails, send nothing:
+                    // an empty list would tell the client it lost all access.
+                    let relations = match effective_relations_for(
+                        &access_state,
+                        &access_subject,
+                        access_role,
+                        &access_role_name,
+                    )
+                    .await
+                    {
+                        Ok(relations) => relations,
+                        Err(error) => {
+                            tracing::error!(
+                                error = &error as &dyn std::error::Error,
+                                subject_id = %access_subject,
+                                "Failed to reload relations after a lagged access relay"
+                            );
+                            continue;
+                        }
+                    };
+                    if access_events_tx
+                        .send(HubEvent::AccessChanged {
+                            document_id: None,
+                            relations: Some(relations),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let result: Result<(), HandlerError> = loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                let Some(incoming) = incoming else { break Ok(()) };
+                match incoming {
+                    Ok(Message::Text(text)) => {
+                        let mut session = WsSession {
+                            session_id,
+                            state: &state,
+                            principal: &principal,
+                            actor_id,
+                            events_tx: &events_tx,
+                            subscriptions: &mut subscriptions,
+                            assemblers: &mut assemblers,
+                        };
+                        let keep_open = session.handle_text(&mut socket, text.as_str()).await;
+                        if !keep_open {
+                            break Ok(());
+                        }
+                    }
+                    Ok(Message::Binary(frame)) => {
+                        let span = ws_message_span(session_id, actor_id, "binary", frame.len());
+                        let mut session = WsSession {
+                            session_id,
+                            state: &state,
+                            principal: &principal,
+                            actor_id,
+                            events_tx: &events_tx,
+                            subscriptions: &mut subscriptions,
+                            assemblers: &mut assemblers,
+                        };
+                        let keep_open = session
+                            .handle_binary(&mut socket, &frame[..])
+                            .instrument(span)
+                            .await;
+                        if !keep_open {
+                            break Ok(());
+                        }
+                    }
+                    Ok(Message::Ping(payload)) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break Ok(());
+                        }
+                    }
+                    Err(_) | Ok(Message::Close(_)) => break Ok(()),
+                    Ok(Message::Pong(_)) => {}
+                }
+            }
+            event = events_rx.recv() => {
+                let Some(event) = event else { break Ok(()) };
+                let span = ws_event_span(session_id, actor_id, &event);
+                let mut session = WsSession {
+                    session_id,
+                    state: &state,
+                    principal: &principal,
+                    actor_id,
+                    events_tx: &events_tx,
+                    subscriptions: &mut subscriptions,
+                    assemblers: &mut assemblers,
+                };
+                let keep_open = match span {
+                    Some(span) => {
+                        session
+                            .handle_event(&mut socket, event)
+                            .instrument(span)
+                            .await
+                    }
+                    None => session.handle_event(&mut socket, event).await,
+                };
+                if !keep_open {
+                    break Ok(());
+                }
+            }
+        }
+    };
+    access_task.abort();
+    for subscription in subscriptions.values() {
+        subscription.task.abort();
+    }
+    result
+}
+
+struct WsSession<'a> {
+    session_id: &'a str,
+    state: &'a AppState,
+    principal: &'a AccessPrincipal,
+    actor_id: Option<UserId>,
+    events_tx: &'a tokio::sync::mpsc::Sender<HubEvent>,
+    subscriptions: &'a mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    assemblers: &'a mut HashMap<DocumentId, UpdateAssembler>,
+}
+
+pub(super) fn ws_message_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    kind: &str,
+    bytes: usize,
+) -> tracing::Span {
+    tracing::info_span!(
+        parent: None,
+        "ws.message",
+        session_id = %session_id,
+        actor_id = ?actor_id,
+        kind = %kind,
+        bytes,
+    )
+}
+
+pub(super) fn text_message_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    message: &WsClientMessage,
+    bytes: usize,
+) -> Option<tracing::Span> {
+    (!message.is_awareness()).then(|| ws_message_span(session_id, actor_id, "text", bytes))
+}
+
+pub(super) fn ws_event_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    event: &HubEvent,
+) -> Option<tracing::Span> {
+    let (kind, document_id) = match event {
+        HubEvent::Update { .. } | HubEvent::Awareness { .. } => return None,
+        HubEvent::Resync { document_id, .. } => ("resync", Some(*document_id)),
+        HubEvent::AccessChanged { document_id, .. } => ("access_changed", *document_id),
+        HubEvent::Revoked => ("revoked", None),
+    };
+    Some(tracing::info_span!(
+        parent: None,
+        "ws.event",
+        session_id = %session_id,
+        actor_id = ?actor_id,
+        kind = %kind,
+        document_id = ?document_id,
+    ))
+}
+
+impl WsSession<'_> {
+    async fn handle_text(&mut self, socket: &mut WebSocket, text: &str) -> bool {
+        let message: WsClientMessage = match serde_json::from_str(text) {
+            Ok(message) => message,
+            Err(error) => {
+                return send_error(socket, None, format!("Invalid message: {error}"))
+                    .await
+                    .is_ok();
+            }
+        };
+        match text_message_span(self.session_id, self.actor_id, &message, text.len()) {
+            Some(span) => self.dispatch_text(socket, message).instrument(span).await,
+            None => self.dispatch_text(socket, message).await,
+        }
+    }
+
+    async fn dispatch_text(&mut self, socket: &mut WebSocket, message: WsClientMessage) -> bool {
+        match message {
+            WsClientMessage::Subscribe { document_id, mode } => {
+                if let Err(error) = activate_subscription(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.events_tx,
+                    self.subscriptions,
+                    document_id,
+                    mode,
+                )
+                .await
+                    && send_error(socket, Some(document_id), error.into_client_message())
+                        .await
+                        .is_err()
+                {
+                    return false;
+                }
+            }
+            WsClientMessage::Unsubscribe { document_id, mode } => {
+                if let Some(subscription) = self.subscriptions.remove(&(document_id, mode)) {
+                    subscription.task.abort();
+                }
+                if !self
+                    .subscriptions
+                    .values()
+                    .any(|subscription| subscription.document_id == document_id)
+                {
+                    self.assemblers.remove(&document_id);
+                }
+            }
+            command => {
+                let command_document_id = command.document_id();
+                if let Err(error) = handle_ws_command(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.subscriptions,
+                    self.actor_id,
+                    command,
+                )
+                .await
+                    && send_error(socket, command_document_id, error.into_client_message())
+                        .await
+                        .is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    async fn handle_binary(&mut self, socket: &mut WebSocket, frame: &[u8]) -> bool {
+        if frame.len() < DOCUMENT_ID_BYTES {
+            return send_error(
+                socket,
+                None,
+                "Missing document id in binary frame".to_string(),
+            )
+            .await
+            .is_ok();
+        }
+        let document_id = match Uuid::from_slice(&frame[..DOCUMENT_ID_BYTES]) {
+            Ok(document_id) => DocumentId::from(document_id),
+            Err(error) => {
+                return send_error(socket, None, format!("Invalid document id: {error}"))
+                    .await
+                    .is_ok();
+            }
+        };
+        let has_writable_mode = self.subscriptions.values().any(|subscription| {
+            subscription.document_id == document_id && subscription.mode.accepts_writes()
+        });
+        if !has_writable_mode {
+            if send_error(socket, Some(document_id), "Forbidden".to_string())
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            self.assemblers.remove(&document_id);
+            return true;
+        }
+        match revalidate_write_access(self.state, self.principal, document_id, self.subscriptions)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                if send_error(socket, Some(document_id), "Forbidden".to_string())
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+                self.assemblers.remove(&document_id);
+                return true;
+            }
+            Err(error) => {
+                if send_error(socket, Some(document_id), client_message(error))
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+                self.assemblers.remove(&document_id);
+                return true;
+            }
+        }
+        let assembler = self.assemblers.entry(document_id).or_default();
+        match assembler.push(&frame[DOCUMENT_ID_BYTES..]) {
+            Ok(Some(update)) => {
+                let Some(actor_id) = self.actor_id else {
+                    if send_error(
+                        socket,
+                        Some(document_id),
+                        "Authentication required".to_string(),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return false;
+                    }
+                    self.assemblers.remove(&document_id);
+                    return true;
+                };
+                match persist_update(self.state, document_id, actor_id, &update).await {
+                    Ok(Some(event)) => {
+                        return send_ws_message(
+                            socket,
+                            &WsServerMessage::UpdateAck {
+                                document_id,
+                                id: event.id,
+                            },
+                        )
+                        .await
+                        .is_ok();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return send_error(socket, Some(document_id), error.into_client_message())
+                            .await
+                            .is_ok();
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(message) => {
+                return send_error(socket, Some(document_id), message).await.is_ok();
+            }
+        }
+        true
+    }
+
+    async fn handle_event(&mut self, socket: &mut WebSocket, event: HubEvent) -> bool {
+        match event {
+            HubEvent::AccessChanged {
+                document_id: Some(document_id),
+                ..
+            } => {
+                if let Err(error) = revalidate_document_access(
+                    self.state,
+                    socket,
+                    self.principal,
+                    self.subscriptions,
+                    document_id,
+                )
+                .await
+                {
+                    tracing::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "Document access revalidation failed"
+                    );
+                    return false;
+                }
+                true
+            }
+            HubEvent::AccessChanged {
+                document_id: None,
+                relations: Some(relations),
+            } => {
+                if let Err(error) =
+                    apply_access_relations(socket, self.principal, self.subscriptions, relations)
+                        .await
+                {
+                    tracing::debug!(%error, "Access relation update failed");
+                    return false;
+                }
+                true
+            }
+            HubEvent::AccessChanged { .. } => true,
+            HubEvent::Revoked => {
+                tracing::info!(
+                    target: "session",
+                    event = "session.closed",
+                    kind = "websocket",
+                    reason = "principal_changed",
+                    "WebSocket session closed"
+                );
+                false
+            }
+            event => {
+                let key = match &event {
+                    HubEvent::Update {
+                        document_id, mode, ..
+                    }
+                    | HubEvent::Resync { document_id, mode } => Some((*document_id, mode.clone())),
+                    _ => None,
+                };
+                if let HubEvent::Update { event: update, .. } = &event
+                    && key
+                        .as_ref()
+                        .and_then(|key| self.subscriptions.get(key))
+                        .is_some_and(|subscription| subscription.already_holds(update.id))
+                {
+                    return true;
+                }
+                match deliver_hub_event(self.state, socket, event).await {
+                    Ok(resynced_through) => {
+                        if let (Some(event_id), Some(subscription)) = (
+                            resynced_through,
+                            key.and_then(|key| self.subscriptions.get_mut(&key)),
+                        ) {
+                            subscription.holds_through(event_id);
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            error = &error as &dyn std::error::Error,
+                            "WebSocket send failed"
+                        );
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn activate_subscription(
+    state: &AppState,
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    events_tx: &tokio::sync::mpsc::Sender<HubEvent>,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    document_id: DocumentId,
+    mode: WsSubscriptionMode,
+) -> Result<(), HandlerError> {
+    if let WsSubscriptionMode::Sections { sections } = &mode {
+        if sections.is_empty() {
+            return Err("At least one section is required".to_string().into());
+        }
+        if sections.iter().any(|section| section.trim().is_empty()) {
+            return Err("Section name must not be empty".to_string().into());
+        }
+    }
+    let key = (document_id, mode.clone());
+    // A logical subscriber may re-subscribe on the same transport before its
+    // previous unsubscribe is processed. Keep the existing subscription task
+    // but still reply with the acknowledgement and current state: the new
+    // subscriber is waiting for its initial frame.
+    let already_active = subscriptions.contains_key(&key);
+    let summary = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    let deleted = summary.deleted_at.is_some();
+    let (control, metas) = document_access_context(state, principal, &summary).await?;
+    let access = effective_access(control.document_access(&metas[0]), deleted);
+    if !access.can_read() {
+        return Err("Document not found".to_string().into());
+    }
+    // Listen before reading the state. An update stored between the two
+    // would otherwise be in neither the state sent below nor the stream that
+    // follows it, and the client could not tell.
+    let receivers = (!already_active).then(|| {
+        (
+            subscribe_updates(state, document_id),
+            subscribe_awareness(state, document_id),
+            subscribe_access_events(state, access_document_key(document_id)),
+        )
+    });
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    if let Some((updates, awareness, access_events)) = receivers {
+        let task = spawn_subscription_task(
+            events_tx.clone(),
+            document_id,
+            mode.clone(),
+            // The state already holds every update up to this one.
+            loaded.last_event_id,
+            updates,
+            awareness,
+            access_events,
+        );
+        subscriptions.insert(
+            key,
+            Subscription {
+                document_id,
+                mode: mode.clone(),
+                can_write: access.can_write(),
+                deleted,
+                last_access_check: Instant::now(),
+                metas,
+                task,
+                state_through: loaded.last_event_id,
+            },
+        );
+    }
+    send_ws_message(
+        socket,
+        &WsServerMessage::Subscribed {
+            document_id,
+            scope: mode.scope().to_string(),
+            last_event_id: loaded.last_event_id,
+            sections: match &mode {
+                WsSubscriptionMode::Sections { sections } => Some(sections.clone()),
+                _ => None,
+            },
+        },
+    )
+    .await?;
+    match &mode {
+        WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
+            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+        }
+        WsSubscriptionMode::Sections { sections } => {
+            for change in initial_section_values(&loaded.document, sections)? {
+                send_ws_message(
+                    socket,
+                    &section_event(document_id, loaded.last_event_id, change),
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn spawn_subscription_task(
+    events: tokio::sync::mpsc::Sender<HubEvent>,
+    document_id: DocumentId,
+    mode: WsSubscriptionMode,
+    after_event_id: i64,
+    mut updates: broadcast::Receiver<DocumentUpdate>,
+    mut awareness: broadcast::Receiver<AwarenessEvent>,
+    mut access: broadcast::Receiver<AccessEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                event = updates.recv() => match event {
+                    // Part of the state the subscriber started from. Sending
+                    // it again would put an older section value after a
+                    // newer one.
+                    Ok(event) if event.id <= after_event_id => {}
+                    Ok(event) => {
+                        if events
+                            .send(HubEvent::Update {
+                                document_id,
+                                mode: mode.clone(),
+                                event,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if events
+                            .send(HubEvent::Resync {
+                                document_id,
+                                mode: mode.clone(),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                // Awareness is presence, not document content. Relay it for
+                // read-only subscriptions too so viewers can see selections
+                // and carets without gaining write access.
+                message = awareness.recv() => match message {
+                    Ok(event) => {
+                        if events
+                            .send(HubEvent::Awareness { document_id, event })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                event = access.recv() => match event {
+                    Ok(AccessEvent::DocumentChanged)
+                    | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if events
+                            .send(HubEvent::AccessChanged {
+                                document_id: Some(document_id),
+                                relations: None,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    // Subject-relation events are delivered by the session's
+                    // own access relay, not the per-document channel.
+                    Ok(AccessEvent::Relations(_) | AccessEvent::Revoked { .. }) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    })
+}
+
+/// Sends an event to the client. For a resync, returns the newest update the
+/// state sent holds.
+async fn deliver_hub_event(
+    state: &AppState,
+    socket: &mut WebSocket,
+    event: HubEvent,
+) -> Result<Option<i64>, HandlerError> {
+    match event {
+        HubEvent::Resync { document_id, mode } => {
+            resync(state, socket, document_id, mode).await.map(Some)
+        }
+        event => relay_hub_event(socket, event).await.map(|()| None),
+    }
+}
+
+/// Sends the current state of a document to a subscription that fell behind,
+/// and returns the newest update it holds.
+async fn resync(
+    state: &AppState,
+    socket: &mut WebSocket,
+    document_id: DocumentId,
+    mode: WsSubscriptionMode,
+) -> Result<i64, HandlerError> {
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    match mode {
+        WsSubscriptionMode::Stream => {
+            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+        }
+        WsSubscriptionMode::Document => {
+            send_ws_message(
+                socket,
+                &WsServerMessage::DocumentEvent {
+                    document_id,
+                    id: loaded.last_event_id,
+                    actor_id: None,
+                    created_at: None,
+                    resync: true,
+                },
+            )
+            .await?;
+            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+        }
+        WsSubscriptionMode::Sections { sections } => {
+            for change in initial_section_values(&loaded.document, &sections)? {
+                send_ws_message(
+                    socket,
+                    &section_event(document_id, loaded.last_event_id, change),
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(loaded.last_event_id)
+}
+
+async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), HandlerError> {
+    match event {
+        HubEvent::Update {
+            document_id,
+            mode,
+            event,
+        } => match mode {
+            WsSubscriptionMode::Stream => {
+                Ok(send_doc_update(socket, document_id, &event.update).await?)
+            }
+            WsSubscriptionMode::Document => {
+                send_ws_message(
+                    socket,
+                    &WsServerMessage::DocumentEvent {
+                        document_id,
+                        id: event.id,
+                        actor_id: Some(event.actor_id.to_string()),
+                        created_at: Some(event.created_at.to_rfc3339()),
+                        resync: false,
+                    },
+                )
+                .await?;
+                Ok(send_doc_update(socket, document_id, &event.update).await?)
+            }
+            WsSubscriptionMode::Sections { sections } => {
+                for change in event
+                    .section_changes
+                    .into_iter()
+                    .filter(|change| sections.contains(&change.section))
+                {
+                    send_ws_message(socket, &section_event(document_id, event.id, change)).await?;
+                }
+                Ok(())
+            }
+        },
+        HubEvent::Awareness { document_id, event } => match event {
+            AwarenessEvent::Update(update) => {
+                send_ws_message(
+                    socket,
+                    &WsServerMessage::Awareness {
+                        document_id,
+                        update,
+                    },
+                )
+                .await?;
+                Ok(())
+            }
+            AwarenessEvent::Request => Ok(send_ws_message(
+                socket,
+                &WsServerMessage::AwarenessRequest { document_id },
+            )
+            .await?),
+        },
+        // Resyncs need the store, and access events the subscription map;
+        // both are handled before this.
+        HubEvent::Resync { .. } | HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
+    }
+}
+
+async fn handle_ws_command(
+    state: &AppState,
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    actor_id: Option<UserId>,
+    message: WsClientMessage,
+) -> Result<(), HandlerError> {
+    let document_id = message
+        .document_id()
+        .ok_or_else(|| "Message is missing document_id".to_string())?;
+    if !subscriptions
+        .values()
+        .any(|subscription| subscription.document_id == document_id)
+    {
+        return Err("Subscribe to the document before sending commands"
+            .to_string()
+            .into());
+    }
+    let is_write = matches!(
+        message,
+        WsClientMessage::DefineShape { .. } | WsClientMessage::SetSection { .. }
+    );
+    if is_write && !revalidate_write_access(state, principal, document_id, subscriptions).await? {
+        return Err("Forbidden".to_string().into());
+    }
+    match process_ws_message(state, document_id, message, actor_id, is_write).await? {
+        WsReply::Direct(message) => Ok(send_ws_message(socket, &message).await?),
+        WsReply::BroadcastUpdate | WsReply::NoChange => Ok(()),
+    }
+}
+
+async fn revalidate_write_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+) -> RepositoryResult<bool> {
+    let window = Duration::from_secs(2);
+    {
+        let writable = subscriptions
+            .values()
+            .filter(|subscription| subscription.document_id == document_id)
+            .collect::<Vec<_>>();
+        if writable.is_empty() {
+            return Ok(false);
+        }
+        if writable
+            .iter()
+            .all(|subscription| subscription.last_access_check.elapsed() < window)
+        {
+            return Ok(writable.iter().any(|subscription| subscription.can_write));
+        }
+    }
+    let can_write = matches!(
+        document_access_by_id(state, principal, document_id).await?,
+        Some(access) if access.can_write()
+    );
+    for subscription in subscriptions
+        .values_mut()
+        .filter(|subscription| subscription.document_id == document_id)
+    {
+        subscription.can_write = can_write;
+        subscription.last_access_check = Instant::now();
+    }
+    Ok(can_write)
+}
+
+/// Applies a fresh relation snapshot to every open subscription on this
+/// connection. The metadata captured at subscribe time makes this an in-memory
+/// decision, so a grant/revoke costs no database queries per socket.
+async fn apply_access_relations(
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    relations: Vec<crate::auth::AccessRelation>,
+) -> Result<(), String> {
+    let mut revoked = Vec::new();
+    for (key, subscription) in subscriptions.iter_mut() {
+        let control = AccessControl::new(
+            principal.role,
+            relations.clone(),
+            subscription.metas.clone(),
+        );
+        let access = subscription
+            .metas
+            .first()
+            .map_or(AccessLevel::None, |meta| {
+                effective_access(control.document_access(meta), subscription.deleted)
+            });
+        if access.can_read() {
+            subscription.can_write = access.can_write();
+            subscription.last_access_check = Instant::now();
+        } else {
+            revoked.push(key.clone());
+        }
+    }
+    for key in revoked {
+        if let Some(subscription) = subscriptions.remove(&key) {
+            subscription.task.abort();
+            send_error(
+                socket,
+                Some(subscription.document_id),
+                "Document not found".to_string(),
+            )
+            .await?;
+        }
+    }
+    send_ws_message(socket, &WsServerMessage::AccessChanged { relations }).await
+}
+
+/// Re-evaluates the subscriptions for one document after its folder, parent,
+/// content type, or trash state changed.
+async fn revalidate_document_access(
+    state: &AppState,
+    socket: &mut WebSocket,
+    principal: &AccessPrincipal,
+    subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    document_id: DocumentId,
+) -> Result<(), HandlerError> {
+    let keys = subscriptions
+        .iter()
+        .filter(|(_, subscription)| subscription.document_id == document_id)
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let Some(summary) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await?
+    else {
+        for key in keys {
+            if let Some(subscription) = subscriptions.remove(&key) {
+                subscription.task.abort();
+            }
+        }
+        send_error(socket, Some(document_id), "Document not found".to_string()).await?;
+        return Ok(());
+    };
+    let deleted = summary.deleted_at.is_some();
+    let (control, metas) = document_access_context(state, principal, &summary).await?;
+    let access = effective_access(control.document_access(&metas[0]), deleted);
+    if !access.can_read() {
+        for key in keys {
+            if let Some(subscription) = subscriptions.remove(&key) {
+                subscription.task.abort();
+            }
+        }
+        send_error(socket, Some(document_id), "Document not found".to_string()).await?;
+        return Ok(());
+    }
+    for key in keys {
+        if let Some(subscription) = subscriptions.get_mut(&key) {
+            subscription.metas.clone_from(&metas);
+            subscription.can_write = access.can_write();
+            subscription.deleted = deleted;
+            subscription.last_access_check = Instant::now();
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn initial_section_values(
+    document: &CrdtDocument,
+    sections: &[String],
+) -> Result<Vec<DocumentSectionChange>, String> {
+    let mut seen = HashSet::new();
+    let mut values = Vec::with_capacity(sections.len());
+    for section in sections {
+        if !seen.insert(section.clone()) {
+            continue;
+        }
+        // Unknown shaped sections are reported as absent. This lets a
+        // subscription include property paths that may live in the
+        // unshaped `properties` map without failing the whole subscription.
+        values.push(DocumentSectionChange {
+            section: section.clone(),
+            value: document
+                .get_section(section)
+                .map_err(|error| error.to_string())?,
+        });
+    }
+    Ok(values)
+}
+
+pub(super) async fn process_ws_message(
+    state: &AppState,
+    document_id: DocumentId,
+    message: WsClientMessage,
+    actor_id: Option<UserId>,
+    can_write: bool,
+) -> Result<WsReply, HandlerError> {
+    if !can_write
+        && matches!(
+            &message,
+            WsClientMessage::DefineShape { .. } | WsClientMessage::SetSection { .. }
+        )
+    {
+        return Err("Forbidden".to_string().into());
+    }
+    if let WsClientMessage::Awareness { update, .. } = &message {
+        publish_awareness(state, document_id, update.clone());
+        return Ok(WsReply::NoChange);
+    }
+    if matches!(&message, WsClientMessage::AwarenessRequest { .. }) {
+        publish_awareness_request(state, document_id);
+        return Ok(WsReply::NoChange);
+    }
+    if matches!(
+        &message,
+        WsClientMessage::Subscribe { .. } | WsClientMessage::Unsubscribe { .. }
+    ) {
+        return Err("Invalid subscription command".to_string().into());
+    }
+
+    let mut loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    let before = loaded.document.state_vector();
+
+    match message {
+        WsClientMessage::DefineShape { name, sections, .. } => {
+            loaded
+                .document
+                .define_shape(name, sections.into_iter().collect())
+                .map_err(|error| error.to_string())?;
+        }
+        WsClientMessage::SetSection { operation, .. } => {
+            loaded
+                .document
+                .set_section(&operation)
+                .map_err(|error| error.to_string())?;
+        }
+        WsClientMessage::GetSection { section, .. } => {
+            if section != PROPERTIES_SECTION {
+                loaded
+                    .document
+                    .section_type(&section)
+                    .map_err(|error| error.to_string())?;
+            }
+            let value = loaded
+                .document
+                .get_section(&section)
+                .map_err(|error| error.to_string())?;
+            return Ok(WsReply::Direct(WsServerMessage::Section {
+                document_id,
+                section,
+                present: value.is_some(),
+                value,
+            }));
+        }
+        WsClientMessage::Subscribe { .. } | WsClientMessage::Unsubscribe { .. } => {
+            return Err("Invalid subscription command".to_string().into());
+        }
+        WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest { .. } => {
+            return Err("Invalid awareness command".to_string().into());
+        }
+    }
+
+    if before == loaded.document.state_vector() {
+        return Ok(WsReply::NoChange);
+    }
+    let update = loaded.document.encode_state_since(&before);
+    persist_update(
+        state,
+        document_id,
+        actor_id.ok_or_else(|| "Authentication required".to_string())?,
+        &update,
+    )
+    .await?;
+    Ok(WsReply::BroadcastUpdate)
+}
+
+#[tracing::instrument(
+    name = "crdt.persist_update",
+    skip_all,
+    fields(document_id = %document_id, actor_id = %actor_id, update_bytes = update.len())
+)]
+pub(super) async fn persist_update(
+    state: &AppState,
+    document_id: DocumentId,
+    actor_id: UserId,
+    update: &[u8],
+) -> Result<Option<DocumentUpdate>, HandlerError> {
+    let event = state
+        .dependencies
+        .document_repository
+        .append_update(document_id, actor_id, update)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    let access_changed = event
+        .section_changes
+        .iter()
+        .any(|change| change.section == PROPERTIES_SECTION);
+    let metadata_sections = event
+        .section_changes
+        .iter()
+        .filter(|change| {
+            change.section == PROPERTIES_SECTION || change.section == INDEX_TREE_SECTION
+        })
+        .map(|change| change.section.as_str())
+        .collect::<Vec<_>>();
+    if !metadata_sections.is_empty() {
+        tracing::info!(
+            target: "audit",
+            event = "document.metadata_changed",
+            actor_id = %actor_id,
+            document_id = %document_id,
+            sections = %metadata_sections.join(","),
+            "Document metadata changed"
+        );
+    }
+    publish_update(state, document_id, event.clone());
+    if access_changed {
+        publish_document_access_change(state, document_id);
+    }
+    Ok(Some(event))
+}

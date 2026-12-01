@@ -16,7 +16,14 @@ use serde_json::Value;
 
 use crate::crdt::CrdtDocument;
 
-const CORE_SNAPSHOT_VERSION: u32 = 1;
+/// Leading bytes of a core snapshot. They sit outside the codec, so bytes in
+/// any other layout are refused before anything is decoded.
+const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
+
+/// Version of the layout that follows the magic bytes. Raise it when
+/// [`CoreSnapshot`] or its codec changes. The snapshot is a cache of server
+/// state, so an older one is discarded, not migrated.
+const CORE_SNAPSHOT_VERSION: u32 = 2;
 
 pub struct WorkspaceCore {
     graphql: LocalGraphql,
@@ -92,12 +99,13 @@ impl WorkspaceCore {
         self.graphql.replace_documents(document_inputs)?;
 
         // The projection answers document and folder queries only. Other
-        // grants (a workspace admin's `system` relation) still feed the access
-        // model below; passing them here made the whole import fail, so an
-        // admin's offline workspace never loaded.
+        // grants (a workspace admin's `system` relation, or a relation kind
+        // this build does not know) still feed the access model below; the
+        // projection refuses them, and passing one here would fail the whole
+        // import and leave the offline workspace unloaded.
         let relation_inputs = relations
             .iter()
-            .filter(|relation| matches!(relation.object_type.as_str(), "document" | "folder"))
+            .filter(|relation| projection_accepts(relation))
             .map(|relation| RelationInput {
                 subject_id: relation.subject_id.to_string(),
                 object_type: relation.object_type.clone(),
@@ -142,8 +150,7 @@ impl WorkspaceCore {
         let now = chrono::Utc::now().to_rfc3339();
         let created_at = existing
             .as_ref()
-            .map(|document| document.created_at.clone())
-            .unwrap_or_else(|| now.clone());
+            .map_or_else(|| now.clone(), |document| document.created_at.clone());
         self.graphql.upsert_document(DocumentInput {
             id: document_id.to_string(),
             created_at,
@@ -162,8 +169,7 @@ impl WorkspaceCore {
     pub fn document_state(&self, document_id: &str) -> Vec<u8> {
         self.documents
             .get(document_id)
-            .map(CrdtDocument::encode_state)
-            .unwrap_or_default()
+            .map_or_default(CrdtDocument::encode_state)
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
@@ -179,20 +185,22 @@ impl WorkspaceCore {
             role: self.role.as_str().to_string(),
             offline_set: self.offline_set.clone(),
         };
-        bincode::serialize(&snapshot).map_err(|error| error.to_string())
+        let payload = postcard::to_allocvec(&snapshot).map_err(|error| error.to_string())?;
+        Ok([CORE_SNAPSHOT_MAGIC, &payload].concat())
     }
 
     pub fn restore(&mut self, snapshot: &[u8]) -> bool {
-        let snapshot: CoreSnapshot = match bincode::deserialize(snapshot) {
-            Ok(snapshot) => snapshot,
-            Err(_) => return false,
+        let Some(payload) = snapshot.strip_prefix(CORE_SNAPSHOT_MAGIC) else {
+            return false;
+        };
+        let Ok(snapshot) = postcard::from_bytes::<CoreSnapshot>(payload) else {
+            return false;
         };
         if snapshot.version != CORE_SNAPSHOT_VERSION {
             return false;
         }
-        let graphql = match LocalGraphql::restore(&snapshot.graphql) {
-            Ok(graphql) => graphql,
-            Err(_) => return false,
+        let Ok(graphql) = LocalGraphql::restore(&snapshot.graphql) else {
+            return false;
         };
         let mut documents = HashMap::new();
         for (id, state) in snapshot.documents {
@@ -235,7 +243,7 @@ impl WorkspaceCore {
         let mut metas = Vec::with_capacity(documents.len());
         for document in documents {
             let properties: Value = serde_json::from_str(&document.properties)
-                .unwrap_or_else(|_| Value::Object(Default::default()));
+                .unwrap_or_else(|_| Value::Object(serde_json::Map::new()));
             let id = DocumentId::parse(&document.id).map_err(|error| error.to_string())?;
             metas.push(DocumentMeta::from_properties(id, &properties));
         }
@@ -257,6 +265,18 @@ impl WorkspaceCore {
 impl Default for WorkspaceCore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Whether the local projection stores this relation: a `viewer`, `editor`,
+/// or `owner` grant on a document or folder, where only documents have owners
+/// and the public subject only reads.
+fn projection_accepts(relation: &ApiAccessRelation) -> bool {
+    let public = relation.subject_id.is_public();
+    match (relation.object_type.as_str(), relation.relation.as_str()) {
+        ("document" | "folder", "viewer") => true,
+        ("document" | "folder", "editor") | ("document", "owner") => !public,
+        _ => false,
     }
 }
 
@@ -348,13 +368,9 @@ mod wasm {
         }
 
         #[wasm_bindgen(js_name = applyUpdate)]
-        pub fn apply_update(
-            &mut self,
-            document_id: &str,
-            update: Vec<u8>,
-        ) -> Result<bool, JsValue> {
+        pub fn apply_update(&mut self, document_id: &str, update: &[u8]) -> Result<bool, JsValue> {
             self.inner
-                .apply_update(document_id, &update)
+                .apply_update(document_id, update)
                 .map_err(js_error)
         }
 
@@ -441,6 +457,13 @@ mod tests {
                 object_id: "planrs".into(),
                 relation: "admin".to_string(),
             },
+            // A relation kind this build does not know.
+            ApiAccessRelation {
+                subject_id: admin.clone(),
+                object_type: "folder".to_string(),
+                object_id: ROOT_FOLDER.into(),
+                relation: "commenter".to_string(),
+            },
             ApiAccessRelation {
                 subject_id: admin,
                 object_type: "document".to_string(),
@@ -512,7 +535,7 @@ mod tests {
         assert!(listed.contains(&doc_b.to_string()), "{listed}");
 
         let mut crdt = CrdtDocument::default();
-        crdt.set_property("title", json!("Updated title")).unwrap();
+        crdt.set_property("title", &json!("Updated title")).unwrap();
         core.apply_update(&doc_a.to_string(), &crdt.encode_state())
             .unwrap();
         let document_query = format!("{{ document(id: \"{doc_a}\") {{ title }} }}");
@@ -524,6 +547,20 @@ mod tests {
         assert!(restored.restore(&snapshot));
         let updated = restored.execute(&document_query, "");
         assert!(updated.contains("Updated title"), "{updated}");
+        assert!(restored.can_read(&doc_a.to_string()));
+        assert!(!restored.can_read(&doc_b.to_string()));
+
+        // Bytes in any other layout are refused and leave the core as it was:
+        // an empty blob, a snapshot of an earlier format (no magic prefix),
+        // and a truncated one.
+        for foreign in [
+            &[][..],
+            &[1, 0, 0, 0, 9, 9][..],
+            &snapshot[..snapshot.len() / 2],
+        ] {
+            assert!(!restored.restore(foreign));
+            assert!(restored.can_read(&doc_a.to_string()));
+        }
 
         let offline = vec![document(doc_a, "page"), document(doc_b, "page")];
         let mut scoped = WorkspaceCore::new();
@@ -553,14 +590,14 @@ mod tests {
             .unwrap();
         let mut crdt_b = CrdtDocument::default();
         crdt_b
-            .set_property("title", json!("Removed later"))
+            .set_property("title", &json!("Removed later"))
             .unwrap();
         pruned
             .apply_update(&doc_b.to_string(), &crdt_b.encode_state())
             .unwrap();
         assert!(pruned.documents.contains_key(&doc_b.to_string()));
         let mut crdt_a = CrdtDocument::default();
-        crdt_a.set_property("title", json!("Kept")).unwrap();
+        crdt_a.set_property("title", &json!("Kept")).unwrap();
         pruned
             .apply_update(&doc_a.to_string(), &crdt_a.encode_state())
             .unwrap();

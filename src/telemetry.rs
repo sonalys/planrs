@@ -132,8 +132,8 @@ pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
     })
 }
 
-/// Turns SQLx's per-query tracing events into short client spans with the real
-/// execution duration. SQLx emits the event after the query finishes, so the
+/// Turns `SQLx`'s per-query tracing events into short client spans with the real
+/// execution duration. `SQLx` emits the event after the query finishes, so the
 /// span start time is derived from the reported elapsed time.
 #[derive(Clone)]
 struct SqlxQuerySpans {
@@ -171,13 +171,13 @@ where
         if visitor.rows_returned > 0 {
             attributes.push(KeyValue::new(
                 "db.response.returned_rows",
-                visitor.rows_returned as i64,
+                i64::try_from(visitor.rows_returned).unwrap_or(i64::MAX),
             ));
         }
         if visitor.rows_affected > 0 {
             attributes.push(KeyValue::new(
                 "db.rows_affected",
-                visitor.rows_affected as i64,
+                i64::try_from(visitor.rows_affected).unwrap_or(i64::MAX),
             ));
         }
 
@@ -246,17 +246,24 @@ impl Visit for SqlxEventVisitor {
     }
 }
 
+/// What a request is recorded as. A matched route is recorded by its
+/// template: path parameters can be credentials (an invitation code is one),
+/// so their values stay out of spans and logs. Unmatched paths are static
+/// assets and client routes, and are recorded as sent.
+fn route_label(request: &Request) -> String {
+    request.extensions().get::<MatchedPath>().map_or_else(
+        || request.uri().path().to_string(),
+        |matched| matched.as_str().to_string(),
+    )
+}
+
 /// Axum middleware that starts the server span, joins an incoming W3C
 /// `traceparent`, and records the HTTP semantic-convention attributes.
 pub async fn trace_http(request: Request, next: Next) -> Response {
     let method = request.method().clone();
-    let path = request.uri().path().to_string();
     let query = request.uri().query().unwrap_or("").to_string();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|matched| matched.as_str().to_string())
-        .unwrap_or_else(|| path.clone());
+    let route = route_label(&request);
+    let path = route.clone();
     let user_agent = request
         .headers()
         .get(USER_AGENT)
@@ -306,7 +313,7 @@ impl Extractor for HeaderExtractor<'_> {
     }
 
     fn keys(&self) -> Vec<&str> {
-        self.0.keys().map(|name| name.as_str()).collect()
+        self.0.keys().map(axum::http::HeaderName::as_str).collect()
     }
 }
 
@@ -357,19 +364,54 @@ mod tests {
     //! - Every HTTP request is a server span, incoming W3C `traceparent`
     //!   headers continue an upstream trace, and onboarding/maintenance jobs run
     //!   in named spans. Console logs carry the active `trace_id`/`span_id`.
-    //! - SQLx queries produce `db.query` client spans with execution duration,
+    //! - `sqlx` queries produce `db.query` client spans with execution duration,
     //!   query summary, statement, and row counts. Logs include `elapsed` and
     //!   `elapsed_secs`, and the default filter enables `sqlx::query=debug`.
     //!   Slow statements are logged at warn level.
     //! - Repository, access-check, GraphQL, handler, onboarding, seeding, and
     //!   maintenance work is nested below the request span. CRDT work emits
-    //!   `crdt.*` spans; ReBAC emits `rebac.*`, `authz.check`,
+    //!   `crdt.*` spans; the access model emits `rebac.*`, `authz.check`,
     //!   `authz.list_objects`, and `authz.list_subjects` spans.
     //! - WebSocket traffic is traced per operation (`ws.message` and `ws.event`
     //!   are roots, awareness frames stay on the session span, and
     //!   `websocket.session` covers the connection lifecycle).
 
     use super::*;
+
+    // NFR-OBS-002
+    #[tokio::test]
+    async fn requests_are_labelled_by_route_template_not_by_path_values() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{Router, body::Body, middleware::from_fn, routing::get};
+        use tower::ServiceExt as _;
+
+        let labels = Arc::new(Mutex::new(Vec::new()));
+        let recorded = labels.clone();
+        // The layout of the real router: routes nested under `/api`, with the
+        // tracing middleware outside the nest.
+        let app = Router::new()
+            .nest(
+                "/api",
+                Router::new().route("/invitations/code/{code}", get(|| async {})),
+            )
+            .layer(from_fn(move |request: Request, next: Next| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(route_label(&request));
+                    next.run(request).await
+                }
+            }));
+
+        for path in ["/api/invitations/code/s3cr3t-c0de", "/assets/app.js"] {
+            let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            app.clone().oneshot(request).await.unwrap();
+        }
+        assert_eq!(
+            *labels.lock().unwrap(),
+            ["/api/invitations/code/{code}", "/assets/app.js"]
+        );
+    }
 
     #[test]
     fn default_filter_enables_sql_query_timing() {

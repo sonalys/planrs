@@ -8,12 +8,25 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    crdt::{CrdtDocument, SectionType, SetSection},
+    crdt::{CrdtDocument, CrdtError, SectionType, SetSection},
     ports::repository::{
-        AccessRepository, DocumentId, DocumentRepository, DocumentSummary, SubjectId, UserId,
-        UserRepository,
+        AccessRepository, DocumentId, DocumentRepository, DocumentSummary, RepositoryError,
+        RepositoryResult, SubjectId, UserId, UserRepository,
     },
 };
+
+/// Why the starter workspace could not be created.
+#[derive(Debug, thiserror::Error)]
+pub enum SeedError {
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+    #[error("Failed to build a seeded document")]
+    Document(#[from] CrdtError),
+    #[error("Failed to encode the workspace index")]
+    Index(#[from] serde_json::Error),
+    #[error("Seeded document {0} disappeared")]
+    Missing(DocumentId),
+}
 
 /// Root folder key. Every folder key is a path of UUID segments, starting with
 /// this fixed workspace root.
@@ -67,6 +80,9 @@ struct CanvasObjectSpec {
     style: &'static [(&'static str, &'static str)],
 }
 
+/// A seeded canvas object that keeps every default look.
+const NO_STYLE: &[(&str, &str)] = &[];
+
 /// One seeded canvas arrow. `points` are the dots its path passes through, in
 /// canvas coordinates; none makes it straight.
 struct CanvasArrowSpec<'a> {
@@ -86,7 +102,7 @@ struct PageSpec<'a> {
 }
 
 /// Idempotently creates the workspace roles before any user references them.
-pub async fn seed_roles(users: &dyn UserRepository) -> Result<(), String> {
+pub async fn seed_roles(users: &dyn UserRepository) -> RepositoryResult<()> {
     for (name, is_admin) in SEEDED_ROLES {
         users.ensure_role(name, *is_admin).await?;
     }
@@ -104,7 +120,7 @@ pub async fn create_starter_workspace(
     access: &dyn AccessRepository,
     actor_id: UserId,
     username: &str,
-) -> Result<SeedResult, String> {
+) -> Result<SeedResult, SeedError> {
     Seeder {
         documents,
         access,
@@ -120,7 +136,7 @@ pub async fn create_starter_workspace(
 }
 
 impl Seeder<'_> {
-    async fn run(&self) -> Result<SeedResult, String> {
+    async fn run(&self) -> Result<SeedResult, SeedError> {
         // Admins are regular relation subjects too. The system tuple carries
         // workspace management capabilities; the folder grant gives them
         // content access without a code-level admin bypass.
@@ -286,7 +302,7 @@ impl Seeder<'_> {
                 sections: vec![
                     text("<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value, or use the link action to relink it.</p>"),
                     heading(2, "Tracked releases"),
-                    table_section(json!({
+                    table_section(&json!({
                         "columns": [
                             { "id": title_column, "name": "Title", "type": "reference" },
                             { "id": status_column, "name": "Status", "type": "string" },
@@ -436,7 +452,7 @@ impl Seeder<'_> {
                 text("<p>This page is the shared source for the gallery's checklist and table views.</p>"),
                 checklist_section(),
                 heading(2, "Shared table"),
-                table_section(feature_table.clone()),
+                table_section(&feature_table),
             ],
         )
         .await?;
@@ -464,7 +480,7 @@ impl Seeder<'_> {
             text(
                 "<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>",
             ),
-            table_section(feature_table.clone()),
+            table_section(&feature_table),
             heading(2, "Local checklist"),
             text(
                 "<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>",
@@ -508,7 +524,6 @@ impl Seeder<'_> {
         // is chosen first and the block is appended once the gallery exists.
         let canvas_id = new_id();
         let mut canvas_objects = Vec::new();
-        const NO_STYLE: &[(&str, &str)] = &[];
         for (shape, x, y, width, height, label, fill, style) in [
             (
                 "rectangle",
@@ -623,7 +638,7 @@ impl Seeder<'_> {
             vec![
             heading(2, "Canvas"),
             text("<p>Every shape on this canvas is its own document, owned by the block as one of its parts. The red box takes its label from the read-only checklist page's title, so renaming that page renames the box.</p>"),
-            canvas_section(&canvas_id, canvas_objects, 420),
+            canvas_section(&canvas_id, &canvas_objects, 420),
         ],
         )
         .await?;
@@ -706,7 +721,7 @@ impl Seeder<'_> {
         })
     }
 
-    async fn create_page(&self, spec: PageSpec<'_>) -> Result<DocumentSummary, String> {
+    async fn create_page(&self, spec: PageSpec<'_>) -> Result<DocumentSummary, SeedError> {
         let page = self
             .documents
             .create_document(&json!({
@@ -731,33 +746,23 @@ impl Seeder<'_> {
         };
 
         let mut document = CrdtDocument::new();
-        document
-            .define_shape(
-                "page".to_string(),
-                BTreeMap::from([
-                    ("checklist".to_string(), SectionType::Array),
-                    ("scratch".to_string(), SectionType::String),
-                ]),
-            )
-            .map_err(|error| error.to_string())?;
-        document
-            .set_property("title", json!(page_name(spec.title, spec.icon)))
-            .map_err(|error| error.to_string())?;
+        document.define_shape(
+            "page".to_string(),
+            BTreeMap::from([
+                ("checklist".to_string(), SectionType::Array),
+                ("scratch".to_string(), SectionType::String),
+            ]),
+        )?;
+        document.set_property("title", &json!(page_name(spec.title, spec.icon)))?;
         for (key, value) in spec.user_properties {
-            document
-                .set_property(&key, value)
-                .map_err(|error| error.to_string())?;
+            document.set_property(&key, &value)?;
         }
-        document
-            .set_page_blocks(Value::Array(spec.sections))
-            .map_err(|error| error.to_string())?;
+        document.set_page_blocks(&Value::Array(spec.sections))?;
         if let Some(checklist) = checklist {
-            document
-                .set_section(&SetSection {
-                    section: "checklist".to_string(),
-                    value: checklist,
-                })
-                .map_err(|error| error.to_string())?;
+            document.set_section(&SetSection {
+                section: "checklist".to_string(),
+                value: checklist,
+            })?;
         }
         self.append(&page.id, document).await?;
         Ok(page)
@@ -768,7 +773,7 @@ impl Seeder<'_> {
         label: &str,
         done: bool,
         parent_id: DocumentId,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SeedError> {
         let item = self
             .documents
             .create_document(&json!({
@@ -779,9 +784,7 @@ impl Seeder<'_> {
         self.record_owner(item.id).await?;
         let mut document = CrdtDocument::new();
         for (key, value) in [("title", json!(label)), ("done", json!(done))] {
-            document
-                .set_property(key, value)
-                .map_err(|error| error.to_string())?;
+            document.set_property(key, &value)?;
         }
         self.append(&item.id, document).await?;
         Ok(json!({
@@ -797,7 +800,7 @@ impl Seeder<'_> {
         parent_id: DocumentId,
         source: &str,
         spec: CanvasObjectSpec,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SeedError> {
         let mut properties = vec![
             ("shape", canvas_string(spec.shape)),
             ("x", canvas_float(spec.x)),
@@ -824,7 +827,7 @@ impl Seeder<'_> {
         parent_id: DocumentId,
         source: &str,
         spec: CanvasArrowSpec<'_>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SeedError> {
         let points = spec
             .points
             .iter()
@@ -856,7 +859,7 @@ impl Seeder<'_> {
         parent_id: DocumentId,
         source: &str,
         properties: Vec<(&'static str, Value)>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SeedError> {
         let object = self
             .documents
             .create_document(&json!({
@@ -870,9 +873,7 @@ impl Seeder<'_> {
             .into_iter()
             .chain(properties)
         {
-            document
-                .set_property(key, value)
-                .map_err(|error| error.to_string())?;
+            document.set_property(key, &value)?;
         }
         self.append(&object.id, document).await?;
         Ok(json!({ "$ref": object.id.to_string() }))
@@ -882,51 +883,45 @@ impl Seeder<'_> {
         &self,
         id: DocumentId,
         user_properties: Map<String, Value>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SeedError> {
         let mut document = CrdtDocument::new();
         for (key, value) in user_properties {
-            document
-                .set_property(&key, value)
-                .map_err(|error| error.to_string())?;
+            document.set_property(&key, &value)?;
         }
         self.append(&id, document).await
     }
 
     /// Replace the page's ordered block summary after the page already exists.
     /// Used when a block needs ids of documents created later in the seed.
-    async fn set_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), String> {
+    async fn set_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), SeedError> {
         let mut document = CrdtDocument::new();
-        document
-            .set_page_blocks(Value::Array(sections))
-            .map_err(|error| error.to_string())?;
+        document.set_page_blocks(&Value::Array(sections))?;
         self.append(&id, document).await
     }
 
     /// Add blocks after the page's existing ones. Editing the stored document
     /// keeps the new blocks last; a fresh document's blocks would merge at an
     /// arbitrary position among the existing ones.
-    async fn append_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), String> {
+    async fn append_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), SeedError> {
         let mut document = self
             .documents
             .load_document(id)
             .await?
-            .ok_or_else(|| format!("Seeded document {id} disappeared"))?
+            .ok_or(SeedError::Missing(id))?
             .document;
         let before = document.state_vector();
         for section in sections {
-            document
-                .insert_page_block(u32::MAX, section)
-                .map_err(|error| error.to_string())?;
+            document.insert_page_block(u32::MAX, &section)?;
         }
-        document.validate().map_err(|error| error.to_string())?;
+        document.validate()?;
         self.documents
             .append_update(id, self.actor_id, &document.encode_state_since(&before))
             .await?
             .map(|_| ())
-            .ok_or_else(|| format!("Seeded document {id} disappeared"))
+            .ok_or(SeedError::Missing(id))
     }
 
-    async fn create_index(&self) -> Result<DocumentSummary, String> {
+    async fn create_index(&self) -> Result<DocumentSummary, SeedError> {
         let index = self
             .documents
             .create_document(&json!({ "content_type": INDEX_CONTENT_TYPE }))
@@ -954,32 +949,23 @@ impl Seeder<'_> {
             }]
         });
         let mut document = CrdtDocument::new();
-        document
-            .define_shape(
-                "workspace-index".to_string(),
-                BTreeMap::from([
-                    ("title".to_string(), SectionType::String),
-                    ("tree".to_string(), SectionType::String),
-                    ("scratch".to_string(), SectionType::String),
-                ]),
-            )
-            .map_err(|error| error.to_string())?;
+        document.define_shape(
+            "workspace-index".to_string(),
+            BTreeMap::from([
+                ("title".to_string(), SectionType::String),
+                ("tree".to_string(), SectionType::String),
+                ("scratch".to_string(), SectionType::String),
+            ]),
+        )?;
         for (section, value) in [
             ("title", Value::String("planrs".to_string())),
-            (
-                "tree",
-                Value::String(
-                    serde_json::to_string_pretty(&tree).map_err(|error| error.to_string())?,
-                ),
-            ),
+            ("tree", Value::String(serde_json::to_string_pretty(&tree)?)),
             ("scratch", Value::String(String::new())),
         ] {
-            document
-                .set_section(&SetSection {
-                    section: section.to_string(),
-                    value,
-                })
-                .map_err(|error| error.to_string())?;
+            document.set_section(&SetSection {
+                section: section.to_string(),
+                value,
+            })?;
         }
         self.append(&index.id, document).await?;
         self.access
@@ -995,7 +981,7 @@ impl Seeder<'_> {
 
     /// Authors own every seeded document, so the bootstrap admin can always
     /// edit the demo even if folder grants are later changed.
-    async fn record_owner(&self, id: DocumentId) -> Result<(), String> {
+    async fn record_owner(&self, id: DocumentId) -> Result<(), SeedError> {
         self.access
             .set_relation(
                 &SubjectId::user(self.actor_id),
@@ -1003,21 +989,25 @@ impl Seeder<'_> {
                 &id.to_string(),
                 "owner",
             )
-            .await
+            .await?;
+        Ok(())
     }
 
-    async fn append(&self, id: &DocumentId, document: CrdtDocument) -> Result<(), String> {
-        document.validate().map_err(|error| error.to_string())?;
+    async fn append(&self, id: &DocumentId, document: CrdtDocument) -> Result<(), SeedError> {
+        document.validate()?;
         self.documents
             .append_update(*id, self.actor_id, &document.encode_state())
             .await?
             .map(|_| ())
-            .ok_or_else(|| format!("Seeded document {id} disappeared"))
+            .ok_or(SeedError::Missing(*id))
     }
 }
 
 fn properties(value: Value) -> Map<String, Value> {
-    value.as_object().cloned().unwrap_or_default()
+    match value {
+        Value::Object(properties) => properties,
+        _ => Map::new(),
+    }
 }
 
 fn page_name(title: &str, icon: &str) -> String {
@@ -1074,12 +1064,12 @@ fn table_view(source: DocumentId) -> Value {
     })
 }
 
-fn table_section(table: Value) -> Value {
+fn table_section(table: &Value) -> Value {
     json!({ "id": new_id(), "type": "table", "table": table })
 }
 
 /// `objects` order is the stacking order; the last object is on top.
-fn canvas_section(id: &str, objects: Vec<Value>, height: u32) -> Value {
+fn canvas_section(id: &str, objects: &[Value], height: u32) -> Value {
     json!({
         "id": id,
         "type": "canvas",
@@ -1118,7 +1108,7 @@ fn mention(user: UserId, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::repository::{InMemoryAccessRepository, InMemoryDocumentRepository};
+    use crate::adapters::memory::{InMemoryAccessRepository, InMemoryDocumentRepository};
     use crate::auth::{AccessControl, DocumentMeta, Role};
     use std::collections::BTreeSet;
 

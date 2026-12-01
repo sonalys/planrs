@@ -142,7 +142,7 @@ Server enforcement lives in `src/controller/relations.spec.md`.
   public editor grant.
 - `workspaceSocket.test.ts` covers the single-request folder-chain read, cached
   fallback, batched saves, and offline queueing.
-- `src/controller/router.rs` tests cover graph-level authorization, batched
+- `src/controller/tests.rs` covers graph-level authorization, batched
   relation changes, and the single-call folder-chain query.
 
 ## Out of scope

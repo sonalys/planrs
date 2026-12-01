@@ -4,6 +4,13 @@
 //! Skipped unless `PLANRS_TEST_DATABASE_URL` points at a PostgreSQL database
 //! the suite may fill. Each test migrates a schema of its own and drops it at
 //! the end, so the suite can be re-run and its tests can run side by side.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 
 use std::{
     collections::BTreeMap,
@@ -18,7 +25,8 @@ use planrs::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchError, DocumentBatchWriter, DocumentId,
-        DocumentRepository, DocumentSummary, DocumentUpdate, SubjectId, UserId,
+        DocumentRepository, DocumentSummary, DocumentUpdate, RepositoryError, SubjectId, User,
+        UserId, UserRepository,
     },
 };
 use serde_json::{Value, json};
@@ -60,7 +68,7 @@ where
         .connect(&url)
         .await
         .expect("connect to PostgreSQL");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&admin)
         .await
         .expect("create the test schema");
@@ -80,7 +88,7 @@ where
         .expect("connect to the test schema");
 
     let outcome = tokio::spawn(test(Database { repository, pool })).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
         .await
         .expect("drop the test schema");
@@ -96,16 +104,20 @@ fn first_update(properties: &[(&str, Value)]) -> Vec<u8> {
         .define_shape("page".into(), BTreeMap::new())
         .unwrap();
     for (name, value) in properties {
-        document.set_property(name, value.clone()).unwrap();
+        document.set_property(name, &value.clone()).unwrap();
     }
     document.encode_state()
 }
 
 /// The update a client sends after setting one property on a copy of `state`.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "call sites pass `json!` literals"
+)]
 fn edit_of(state: &[u8], name: &str, value: Value) -> Vec<u8> {
     let mut document = CrdtDocument::restore(state, &[]).unwrap();
     let before = document.state_vector();
-    document.set_property(name, value).unwrap();
+    document.set_property(name, &value).unwrap();
     document.encode_state_since(&before)
 }
 
@@ -483,11 +495,7 @@ async fn batch_stores_documents_events_activity_and_relations() {
             let last_event_id = events.last().map_or(0, |event| event.id);
             assert_eq!(
                 database.document_row(document.id).await,
-                (
-                    last_event_id,
-                    true,
-                    authors.first().map(|author| author.as_uuid())
-                ),
+                (last_event_id, true, authors.first().map(UserId::as_uuid)),
                 "{}",
                 document.id
             );
@@ -599,7 +607,10 @@ async fn batch_stores_documents_events_activity_and_relations() {
         assert_eq!(database.relations(ids[0]).await, page_relations);
         assert_eq!(database.relations(ids[1]).await, mirrored_relations);
         assert_eq!(database.relations(ids[2]).await, mirrored_relations);
-        assert!(database.relations(ids[3]).await.is_empty());
+        assert_eq!(
+            database.relations(ids[3]).await,
+            [] as [(String, String); 0]
+        );
         assert_eq!(
             database.relations(ids[4]).await,
             vec![user(caller, "owner")]
@@ -627,7 +638,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
 
         let list = DocumentId::new();
         let copy = DocumentId::new();
-        let last = DocumentId::new();
+        let tail = DocumentId::new();
         let missing = DocumentId::new();
         let child = json!({ "content_type": "checklist-item", "parent": list.to_string() });
         let owner = [(caller_subject.clone(), "owner")];
@@ -673,7 +684,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             .repository
             .apply_document_batch(
                 caller,
-                &batch(entry(last, Some(missing), child.clone(), None, &owner)),
+                &batch(entry(tail, Some(missing), child.clone(), None, &owner)),
             )
             .await;
         assert!(
@@ -687,7 +698,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             .apply_document_batch(
                 caller,
                 &batch(entry(
-                    last,
+                    tail,
                     None,
                     child.clone(),
                     Some(vec![0xff, 0xff, 0xff, 0xff, 0xff]),
@@ -711,7 +722,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             .apply_document_batch(
                 caller,
                 &batch(entry(
-                    last,
+                    tail,
                     None,
                     child.clone(),
                     None,
@@ -739,7 +750,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             &owner,
         ));
         second_index.push(entry(
-            last,
+            tail,
             None,
             json!({ "content_type": "workspace-index" }),
             None,
@@ -750,12 +761,12 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
             .apply_document_batch(caller, &second_index)
             .await;
         assert!(
-            matches!(second_index, Err(DocumentBatchError::IdTaken(id)) if id == last),
+            matches!(second_index, Err(DocumentBatchError::IdTaken(id)) if id == tail),
             "{second_index:?}"
         );
         assert_eq!(database.row_counts().await, before);
 
-        for id in [list, copy, last, first_index] {
+        for id in [list, copy, tail, first_index] {
             assert!(
                 database
                     .repository
@@ -772,8 +783,11 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
                     .unwrap()
                     .is_none()
             );
-            assert!(database.activity_rows(id).await.is_empty());
-            assert!(database.relations(id).await.is_empty());
+            assert_eq!(
+                database.activity_rows(id).await,
+                [] as [(Uuid, i64, DateTime<Utc>, i64); 0]
+            );
+            assert_eq!(database.relations(id).await, [] as [(String, String); 0]);
         }
         assert_eq!(database.events(taken).await.len(), 1);
         assert_eq!(
@@ -785,7 +799,7 @@ async fn batch_that_fails_at_storage_time_stores_nothing() {
         // connections the failed attempts used.
         let documents = database
             .repository
-            .apply_document_batch(caller, &batch(entry(last, None, child, None, &owner)))
+            .apply_document_batch(caller, &batch(entry(tail, None, child, None, &owner)))
             .await
             .unwrap();
         assert_eq!(documents.len(), 3);
@@ -964,7 +978,7 @@ async fn batch_of_five_hundred_operations() {
         println!("document batch: {OPERATIONS} operations stored in {elapsed:?}");
 
         assert_eq!(documents.len(), OPERATIONS);
-        let copies = (OPERATIONS - 1) as i64;
+        let copies = i64::try_from(OPERATIONS - 1).expect("the batch size fits i64");
         assert_eq!(
             database.row_counts().await,
             [
@@ -977,15 +991,15 @@ async fn batch_of_five_hundred_operations() {
         for index in [0, 1, OPERATIONS / 2, OPERATIONS - 1] {
             database.assert_stored_as_returned(&documents[index]).await;
         }
-        let last = &documents[OPERATIONS - 1];
+        let tail = &documents[OPERATIONS - 1];
         assert_eq!(
-            Value::Object(database.stored_properties(last.id).await),
+            Value::Object(database.stored_properties(tail.id).await),
             json!({
                 "title": format!("Entry {}", (OPERATIONS - 1) % SOURCES),
                 "done": (OPERATIONS - 1).is_multiple_of(2)
             })
         );
-        let events = database.events(last.id).await;
+        let events = database.events(tail.id).await;
         assert_eq!(
             events
                 .iter()
@@ -993,7 +1007,77 @@ async fn batch_of_five_hundred_operations() {
                 .collect::<Vec<_>>(),
             [author, caller]
         );
-        assert_eq!(database.document_row(last.id).await.0, events[1].id);
+        assert_eq!(database.document_row(tail.id).await.0, events[1].id);
+    })
+    .await;
+}
+
+// The repository names what the caller did wrong and nothing else: a unique
+// violation is a caller error only for the constraint the caller can act on,
+// and no caller error carries text from the database.
+#[tokio::test]
+async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        repository.ensure_role("member", false).await.unwrap();
+        let user = |name: &str| User::new(name.to_string(), "not-a-real-hash".to_string());
+        let ada = user("ada");
+        repository.create_user(&ada).await.unwrap();
+        assert!(matches!(
+            repository.create_user(&user("ada")).await,
+            Err(RepositoryError::UsernameTaken)
+        ));
+        let mut grace = user("grace");
+        repository.create_user(&grace).await.unwrap();
+        grace.username = "ada".to_string();
+        assert!(matches!(
+            repository.update_user(&grace.summary()).await,
+            Err(RepositoryError::UsernameTaken)
+        ));
+        // The same user id again violates the primary key, which is not
+        // something a caller can fix by choosing another username.
+        let mut duplicate = user("hopper");
+        duplicate.id = ada.id;
+        let error = repository.create_user(&duplicate).await.unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::Storage { .. }),
+            "{error:?}"
+        );
+        assert!(!error.is_caller_error());
+        assert_eq!(error.to_string(), "Failed to create user");
+
+        let page = json!({ "content_type": "page", "folder": FOLDER });
+        let id = DocumentId::new();
+        repository.create_document_with_id(id, &page).await.unwrap();
+        assert!(matches!(
+            repository.create_document_with_id(id, &page).await,
+            Err(RepositoryError::DocumentIdTaken(taken)) if taken == id
+        ));
+        let source = database.seed(ada.id, page.clone(), "Source").await;
+        assert!(matches!(
+            repository.clone_document_with_id(source, id, &json!({})).await,
+            Err(RepositoryError::DocumentIdTaken(taken)) if taken == id
+        ));
+        // A second workspace index violates another unique index.
+        let index = json!({ "content_type": "workspace-index" });
+        repository.create_document(&index).await.unwrap();
+        let error = repository.create_document(&index).await.unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::Storage { .. }),
+            "{error:?}"
+        );
+
+        assert!(matches!(
+            repository.append_update(id, ada.id, &[0xff, 0xff]).await,
+            Err(RepositoryError::InvalidUpdate(_))
+        ));
+        assert!(repository.delete_document(id, ada.id).await.unwrap());
+        assert!(matches!(
+            repository
+                .append_update(id, ada.id, &first_update(&[("title", json!("Late"))]))
+                .await,
+            Err(RepositoryError::DocumentTrashed)
+        ));
     })
     .await;
 }

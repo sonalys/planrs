@@ -30,6 +30,10 @@ directory at runtime, and `PLANRS_ADDR` overrides the listen address
 trusted network. When no built frontend is present the process only serves the
 `/api` routes.
 
+`PLANRS_DB_MAX_CONNECTIONS` sets the size of the PostgreSQL connection pool
+(10 by default). Startup waits about half a minute for a database that is not
+reachable yet, and stops at once on rejected credentials or an invalid value.
+
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for
 the pre-release data model, and later files extend it. Recreate the Postgres
@@ -76,7 +80,7 @@ logging but does not try to reach a collector.
   in `crates/authz`.
 - **Unified WASM core** — `src/workspace_core.rs` composes Yrs, the GlueSQL
   portable projection, the ReBAC model, and the local Juniper schema. The
-  browser persists one bincode snapshot (SQL projection + CRDT states + access
+  browser persists one binary snapshot (SQL projection + CRDT states + access
   state) in IndexedDB.
 - **Web client** — `web/` is a Vite + Svelte 5 + TypeScript workspace. It opens
   one multiplexed WebSocket, caches documents in IndexedDB, and keeps editing
@@ -151,9 +155,9 @@ requirement registry and gap register, and
 
 The test suites remain the executable record of current behavior:
 
-- [Rust server tests](src/controller/router.rs) — login, users, GraphQL,
+- [Rust server tests](src/controller/tests.rs) — login, users, GraphQL,
   ReBAC enforcement, trash, document mutations, and the WebSocket protocol.
-- [Repository tests](src/adapters/repository.rs) — update snapshots, property
+- [Repository tests](src/adapters/memory.rs) — update snapshots, property
   projection and filters, trash/purge, and update-log compaction.
 - [CRDT tests](tests/crdt_conflicts.rs) and [unit tests](src/crdt.rs) —
   concurrent merge behavior, section types, references, and structural rules.

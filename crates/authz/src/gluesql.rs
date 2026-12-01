@@ -78,7 +78,7 @@ impl GlueStore {
             gluesql::params![
                 subject.type_name(),
                 subject.id(),
-                subject.relation.clone().unwrap_or_default(),
+                subject.relation.unwrap_or_default(),
                 tuple.relation.clone(),
                 object.type_name,
                 object.id
@@ -181,7 +181,6 @@ fn text(value: &Value) -> Option<String> {
     match value {
         Value::Str(value) => Some(value.clone()),
         Value::I64(value) => Some(value.to_string()),
-        Value::Null => None,
         _ => None,
     }
 }

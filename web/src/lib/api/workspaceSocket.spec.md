@@ -80,7 +80,7 @@ Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
 
 - `workspaceSocket.test.ts` covers remote folder-chain batching, per-folder
   caching, offline cache fallback, batched saves, and offline queueing.
-- `src/controller/router.rs` tests cover the server `folderRelations` and
+- `src/controller/tests.rs` covers the server `folderRelations` and
   `applyRelationChanges` GraphQL fields.
 - `crates/planrs-local-graphql/src/lib.rs` tests cover local
   `folderRelations`.

@@ -61,7 +61,7 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// the folder and edit existing ones. The separate `can_create` relation keeps
 /// the creation capability explicit so the server and the client can gate
 /// creation without implying folder write access for future grant types.
-pub const AUTH_MODEL: &str = r#"model
+pub const AUTH_MODEL: &str = r"model
   schema 1.1
 
 type user
@@ -97,15 +97,28 @@ type document
     define inherited_write: folder_write or parent_write
     define can_read: direct or (inherited_read but not direct)
     define can_write: direct_write or (inherited_write but not direct)
-"#;
+";
+
+/// How many ancestors of a document take part in an access decision. It is
+/// the number of parent hops the engine resolves before it gives up, so a
+/// caller that loads the chain itself (the server, one query per ancestor)
+/// stops where a caller that holds every document (the offline client) does.
+pub const MAX_ANCESTORS: usize = 25;
 
 /// The subject used for every tuple in the per-principal snapshot.
 const PRINCIPAL_TYPE: &str = "user";
 const PRINCIPAL_ID: &str = "current";
 
+/// Content type of the one document that lists the workspace's pages.
+const WORKSPACE_INDEX: &str = "workspace-index";
+
 /// Relation used internally for legacy parentless checklist documents.
 const LEGACY: &str = "legacy";
 
+#[expect(
+    clippy::expect_used,
+    reason = "the model is a compile-time constant covered by tests"
+)]
 fn authz_model() -> &'static Model {
     static MODEL: OnceLock<Model> = OnceLock::new();
     MODEL.get_or_init(|| {
@@ -501,7 +514,8 @@ impl AccessControl {
     fn document_context(&self, document: &DocumentMeta) -> Vec<RelationshipTuple> {
         let mut context = Vec::new();
         let id = document.id.to_string();
-        if let Some(folder) = document.folder.as_deref() {
+        let inherits = !is_workspace_index(document);
+        if inherits && let Some(folder) = document.folder.as_deref() {
             let folder = normalize_folder(folder);
             if !folder.is_empty() {
                 context.push(RelationshipTuple::new(
@@ -512,9 +526,13 @@ impl AccessControl {
                 context.extend(folder_parent_tuples(&folder));
             }
         }
-        if let Some(parent) = document.parent.as_deref()
+        if inherits
+            && let Some(parent) = document.parent.as_deref()
             && let Ok(parent_id) = DocumentId::parse(parent)
-            && self.documents.contains_key(&parent_id)
+            && self
+                .documents
+                .get(&parent_id)
+                .is_some_and(|parent| !is_workspace_index(parent))
         {
             context.push(RelationshipTuple::new(
                 format!("{}:{parent_id}", object::DOCUMENT),
@@ -525,7 +543,7 @@ impl AccessControl {
         if !self.role.is_public() {
             // System pages and legacy checklist items are represented as
             // ordinary grants so the resolver has no special cases.
-            if document.content_type == "workspace-index" {
+            if is_workspace_index(document) {
                 context.push(RelationshipTuple::new(
                     principal().to_string_form(),
                     relation::VIEWER,
@@ -547,6 +565,10 @@ impl AccessControl {
     }
 }
 
+fn is_workspace_index(document: &DocumentMeta) -> bool {
+    document.content_type == WORKSPACE_INDEX
+}
+
 /// Builds the per-principal snapshot consumed by the authorization engine.
 ///
 /// Every effective relation is assigned to the synthetic principal subject.
@@ -564,6 +586,10 @@ impl AccessControl {
             documents = documents.len()
         )
     )
+)]
+#[expect(
+    clippy::expect_used,
+    reason = "the model is a compile-time constant covered by tests"
 )]
 fn build_engine(
     role: Role,
@@ -592,7 +618,7 @@ fn build_engine(
 
     for document in documents.values() {
         let id = document.id.to_string();
-        if !role.is_public() && document.content_type == "workspace-index" {
+        if !role.is_public() && is_workspace_index(document) {
             // Every authenticated user can read the workspace index. Writing
             // it requires an explicit editor/owner relation.
             store.insert(AuthzTuple::new(
@@ -615,7 +641,7 @@ fn build_engine(
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
         }
-        if document.content_type == "workspace-index" {
+        if is_workspace_index(document) {
             // The index does not inherit folder or parent access.
             continue;
         }
@@ -632,9 +658,13 @@ fn build_engine(
             }
         }
 
+        // Every member reads the index through a synthetic grant. That grant
+        // is not one a child may inherit, so the index is never a parent.
         if let Some(parent) = document.parent.as_deref()
             && let Ok(parent_id) = DocumentId::parse(parent)
-            && documents.contains_key(&parent_id)
+            && documents
+                .get(&parent_id)
+                .is_some_and(|parent| !is_workspace_index(parent))
         {
             store.insert(AuthzTuple::new(
                 AuthzSubject::new(object::DOCUMENT, parent_id.to_string()),
@@ -669,7 +699,27 @@ pub fn local_credential_verifier(password: &str, salt: &str) -> String {
     for _ in 0..20_000 {
         digest = Sha256::digest(&digest).to_vec();
     }
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&digest)
+}
+
+/// The SHA-256 digest of `input` as lowercase hex. Bearer credentials (session
+/// tokens, invitation codes) are stored in this form, never as issued, so a
+/// copy of the store cannot be replayed. They are long random strings, which
+/// is why a plain digest is enough for them and would not be for a password.
+pub fn sha256_hex(input: &[u8]) -> String {
+    hex(&Sha256::digest(input))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(
+        String::with_capacity(bytes.len() * 2),
+        |mut output, byte| {
+            // Writing to a `String` cannot fail.
+            let _ = write!(output, "{byte:02x}");
+            output
+        },
+    )
 }
 
 pub fn verify_local_credential(password: &str, salt: &str, verifier: &str) -> bool {
@@ -677,8 +727,12 @@ pub fn verify_local_credential(password: &str, salt: &str, verifier: &str) -> bo
 }
 
 #[cfg(target_arch = "wasm32")]
+#[allow(
+    unreachable_pub,
+    reason = "wasm-bindgen exports must be `pub`, wherever the module sits"
+)]
 mod wasm {
-    use super::*;
+    use super::{AUTH_MODEL, AccessControl, AccessRelation, DocumentId, DocumentMeta, Role};
     use wasm_bindgen::prelude::*;
 
     fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -702,7 +756,7 @@ mod wasm {
             role: &str,
             relations_json: &str,
             documents_json: &str,
-        ) -> Result<WasmAccessControl, JsValue> {
+        ) -> Result<Self, JsValue> {
             let relations: Vec<AccessRelation> =
                 serde_json::from_str(relations_json).map_err(js_error)?;
             let documents: Vec<DocumentMeta> =

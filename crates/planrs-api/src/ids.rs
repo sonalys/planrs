@@ -11,7 +11,7 @@ macro_rules! uuid_id {
         pub struct $name(Uuid);
 
         impl $name {
-            /// Generate a new time-ordered UUIDv7.
+            /// Generate a new time-ordered UUID (version 7).
             pub fn new() -> Self {
                 Self(Uuid::now_v7())
             }
@@ -175,13 +175,13 @@ impl SubjectId {
     }
 }
 
-impl std::fmt::Display for SubjectId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for SubjectId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::str::FromStr for SubjectId {
+impl FromStr for SubjectId {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -248,8 +248,8 @@ impl From<&str> for ObjectId {
     }
 }
 
-impl std::fmt::Display for ObjectId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ObjectId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }

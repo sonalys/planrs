@@ -21,8 +21,11 @@ boundary. A copy must not be a new privilege.
 - A clone is created by the server through `clone_document`, never by a plain
   client-side `createDocument` followed by a state write.
 - The clone's CRDT state is copied as one synthetic event attributed to the
-  source's first author. `created by` and `updated by` therefore both name the
-  source author at creation.
+  source's author. `created by` and `updated by` therefore both name the
+  source author at creation. The source author is the one recorded on the
+  source document (`documents.author_id`), not the actor of its oldest
+  surviving update: compaction removes old updates, and the author must not
+  change with it (DR-0006, `NFR-RELIABILITY-004`).
 - The clone copies the source document's direct access relations, including
   its owner, editors, viewers, and public viewer grant. The cloning user is
   not granted ownership. Folder-derived grants still apply from the clone's
@@ -71,11 +74,11 @@ of read-only documents", and `FR-SYNC-030`–`032`.
 
 ## Code anchors
 
-- `src/controller/router.rs` — `clone_document_service`,
+- `src/controller/documents.rs` — `clone_document_service`,
   `validate_document_placement`, `GraphqlMutation::clone_document`
 - `src/adapters/postgres.rs` — `DocumentRepository::clone_document`
 - `src/ports/repository.rs` — `DocumentRepository::clone_document`
 - `web/src/lib/api/workspaceSocket.ts` — `cloneDocument`
 - `web/src/lib/app/duplicate.ts`, `web/src/lib/app/checklistPaste.ts` — `duplicatePage`, `unlinkChecklistBlock`
-- `src/controller/router.rs` tests —
+- `src/controller/tests.rs` —
   `cloning_preserves_source_author_and_direct_relations`

@@ -8,19 +8,33 @@ pub struct RoleSummary {
 
 #[async_trait::async_trait]
 pub trait UserRepository: Sync + Send {
-    async fn create_user(&self, user: &User) -> Result<(), String>;
+    async fn create_user(&self, user: &User) -> RepositoryResult<()>;
     /// Idempotently make a workspace role available for assignment.
-    async fn ensure_role(&self, name: &str, is_admin: bool) -> Result<(), String>;
-    async fn list_roles(&self) -> Result<Vec<RoleSummary>, String>;
-    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String>;
-    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String>;
-    async fn list_users(&self) -> Result<Vec<UserSummary>, String>;
-    async fn update_user(&self, user: &User) -> Result<(), String>;
+    async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()>;
+    async fn list_roles(&self) -> RepositoryResult<Vec<RoleSummary>>;
+    async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>>;
+    async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>>;
+    async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
+    /// Writes the account's username and role.
+    ///
+    /// Fails with [`RepositoryError::LastAdministrator`], writing nothing, when
+    /// the change would leave no live account whose role administers the
+    /// workspace (`RoleSummary::is_admin`). The check and the write are one
+    /// unit, and changes that can affect administrators are serialized, so two
+    /// administrators demoting each other cannot both succeed.
+    ///
+    /// The password is not part of it: it changes only through
+    /// [`SessionRepository::change_password`], so a write based on an older
+    /// read cannot put back a password changed since, nor revive the
+    /// sessions that change ended.
+    async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()>;
     /// Soft-deletes a user. The row, its relations, and document references are
     /// retained; only lookup, login, and listing treat the account as gone.
-    async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> Result<bool, String>;
+    /// Fails with [`RepositoryError::LastAdministrator`] like `update_user`.
+    async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;
 }
 
+pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;
 pub use planrs_api::{DocumentId, InvitationId, ObjectId, SubjectId, UserId};
 
@@ -30,7 +44,7 @@ pub trait AccessRepository: Sync + Send {
         &self,
         object_type: &str,
         object_id: &str,
-    ) -> Result<Vec<AccessRelation>, String>;
+    ) -> RepositoryResult<Vec<AccessRelation>>;
     /// Relations for several objects of the same type. The default keeps
     /// in-memory/test repositories simple; SQL repositories should override it
     /// with one query so share dialogs do not fan out per ancestor folder.
@@ -38,7 +52,7 @@ pub trait AccessRepository: Sync + Send {
         &self,
         object_type: &str,
         object_ids: &[String],
-    ) -> Result<Vec<AccessRelation>, String> {
+    ) -> RepositoryResult<Vec<AccessRelation>> {
         let mut relations = Vec::new();
         for object_id in object_ids {
             relations.extend(self.list_object_relations(object_type, object_id).await?);
@@ -48,27 +62,27 @@ pub trait AccessRepository: Sync + Send {
     async fn list_subject_relations(
         &self,
         subject_id: &SubjectId,
-    ) -> Result<Vec<AccessRelation>, String>;
+    ) -> RepositoryResult<Vec<AccessRelation>>;
     /// The relation a subject holds directly on one object, if any.
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
-    ) -> Result<Option<String>, String>;
+    ) -> RepositoryResult<Option<String>>;
     /// Subject ids that can access the workspace folder or any folder nested
     /// beneath it. Public subjects are excluded.
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
-    ) -> Result<Vec<UserId>, String>;
+    ) -> RepositoryResult<Vec<UserId>>;
     async fn set_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
         relation: &str,
-    ) -> Result<(), String>;
+    ) -> RepositoryResult<()>;
     /// Makes `subject_id` the only owner of an object. Reassignment is
     /// atomic so a document never loses its owner mid-transfer.
     async fn transfer_owner(
@@ -76,23 +90,23 @@ pub trait AccessRepository: Sync + Send {
         object_type: &str,
         object_id: &str,
         subject_id: &SubjectId,
-    ) -> Result<(), String>;
+    ) -> RepositoryResult<()>;
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
-    ) -> Result<bool, String>;
+    ) -> RepositoryResult<bool>;
 }
 
 #[async_trait::async_trait]
 pub trait OnboardingRepository: Sync + Send {
-    async fn is_onboarding_complete(&self) -> Result<bool, String>;
+    async fn is_onboarding_complete(&self) -> RepositoryResult<bool>;
     /// Creates the first workspace account only while the workspace has never
     /// had a user. Returns `false` when setup already completed, so concurrent
     /// setup requests cannot both become the administrator and a workspace
     /// whose accounts were deleted cannot be claimed anonymously.
-    async fn create_initial_admin(&self, user: &User) -> Result<bool, String>;
+    async fn create_initial_admin(&self, user: &User) -> RepositoryResult<bool>;
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -130,34 +144,68 @@ pub trait InvitationRepository: Sync + Send {
         username_pinned: bool,
         created_by: UserId,
         expires_at: DateTime<Utc>,
-    ) -> Result<Invitation, String>;
-    async fn list_invitations(&self) -> Result<Vec<Invitation>, String>;
-    async fn find_invitation_by_code(&self, code_hash: &str) -> Result<Option<Invitation>, String>;
+    ) -> RepositoryResult<Invitation>;
+    async fn list_invitations(&self) -> RepositoryResult<Vec<Invitation>>;
+    async fn find_invitation_by_code(
+        &self,
+        code_hash: &str,
+    ) -> RepositoryResult<Option<Invitation>>;
     /// Atomically marks an invite as used by the pending user id. Returns
     /// `None` when the invite is already used, cancelled, or expired.
     async fn consume_invitation(
         &self,
         code_hash: &str,
         user_id: UserId,
-    ) -> Result<Option<Invitation>, String>;
+    ) -> RepositoryResult<Option<Invitation>>;
     /// Cancels an active invite. Used or expired invites cannot be revoked.
-    async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String>;
+    async fn revoke_invitation(&self, id: InvitationId) -> RepositoryResult<bool>;
     /// Hides an invitation from the admin list without deleting its history.
-    async fn archive_invitation(&self, id: InvitationId) -> Result<bool, String>;
+    async fn archive_invitation(&self, id: InvitationId) -> RepositoryResult<bool>;
 }
 
 #[async_trait::async_trait]
 pub trait SessionRepository: Sync + Send {
-    async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String>;
-    async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String>;
+    /// Stores a session for `user_id`, bound to `password_hash`: the hash the
+    /// password was verified against, or was just set to. The session is
+    /// valid only while the account still has that hash, so a password change
+    /// ends every session made before it, including one whose login was
+    /// still being verified when the password changed.
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: UserId,
+        password_hash: &str,
+    ) -> RepositoryResult<()>;
+    /// The account a valid session belongs to, in one lookup. `None` when the
+    /// session does not exist or has expired, the account is soft-deleted, or
+    /// the account's password changed after the session was made.
+    async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>>;
+    /// Sets the account's password hash and, in the same step, ends its
+    /// sessions except `keep_session`, which is bound to the new hash. The
+    /// session a user changes their own password with therefore stays valid
+    /// without a moment in which it is not. Returns whether the account
+    /// exists and is live.
+    async fn change_password(
+        &self,
+        user_id: UserId,
+        password_hash: &str,
+        keep_session: Option<&str>,
+    ) -> RepositoryResult<bool>;
+    /// Revokes one session, for example on logout. Returns whether it
+    /// existed, expired or not.
+    async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool>;
     /// Invalidates every session for a user, for example when the account is
     /// soft-deleted.
-    async fn delete_user_sessions(&self, user_id: UserId) -> Result<u64, String>;
+    async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64>;
+    /// Deletes the sessions that can no longer be used, because they expired
+    /// or their account's password changed, and returns how many. This only
+    /// bounds the table; such sessions are already refused.
+    async fn purge_expired_sessions(&self) -> RepositoryResult<u64>;
 }
 
 #[async_trait::async_trait]
 pub trait DocumentRepository: Sync + Send {
-    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
+    async fn create_document(&self, properties: &Value) -> RepositoryResult<DocumentSummary> {
         self.create_document_with_id(DocumentId::new(), properties)
             .await
     }
@@ -168,9 +216,10 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         id: DocumentId,
         properties: &Value,
-    ) -> Result<DocumentSummary, String>;
+    ) -> RepositoryResult<DocumentSummary>;
     /// Copy a document's CRDT state under a new id without changing who
-    /// authored it. The first stored event belongs to the source author, so
+    /// authored it. The clone's first stored event belongs to the source's
+    /// author, who stays the author after the source's log is compacted, so
     /// `created by` and `updated by` stay with the original author instead of
     /// the cloning user. `properties` override placement fields; listing
     /// fields come from the source summary.
@@ -178,7 +227,7 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         source: DocumentId,
         properties: &Value,
-    ) -> Result<Option<DocumentSummary>, String> {
+    ) -> RepositoryResult<Option<DocumentSummary>> {
         self.clone_document_with_id(source, DocumentId::new(), properties)
             .await
     }
@@ -188,62 +237,71 @@ pub trait DocumentRepository: Sync + Send {
         source: DocumentId,
         id: DocumentId,
         properties: &Value,
-    ) -> Result<Option<DocumentSummary>, String>;
+    ) -> RepositoryResult<Option<DocumentSummary>>;
     async fn list_documents(
         &self,
         before: Option<DocumentId>,
         limit: i64,
         properties: &BTreeMap<String, String>,
         trashed: bool,
-    ) -> Result<Vec<DocumentSummary>, String>;
-    async fn load_document(&self, id: DocumentId) -> Result<Option<LoadedDocument>, String>;
-    async fn get_document_summary(&self, id: DocumentId)
-    -> Result<Option<DocumentSummary>, String>;
+    ) -> RepositoryResult<Vec<DocumentSummary>>;
+    async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
+    async fn get_document_summary(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Option<DocumentSummary>>;
     async fn append_update(
         &self,
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> Result<Option<DocumentUpdate>, String>;
+    ) -> RepositoryResult<Option<DocumentUpdate>>;
     async fn list_updates(
         &self,
         id: DocumentId,
         before: Option<i64>,
         limit: i64,
-    ) -> Result<Option<Vec<DocumentUpdate>>, String>;
+    ) -> RepositoryResult<Option<Vec<DocumentUpdate>>>;
+    /// Who created and who last edited a document; `None` when it does not
+    /// exist. The author is whoever wrote its first update, at the time the
+    /// document was created, and does not change when the update log is
+    /// compacted.
     async fn get_document_activity(
         &self,
         id: DocumentId,
-    ) -> Result<Option<DocumentActivity>, String>;
+    ) -> RepositoryResult<Option<DocumentActivity>>;
     async fn list_user_activity(
         &self,
         actor_id: UserId,
         before: Option<i64>,
         limit: i64,
-    ) -> Result<Vec<UserDocumentActivity>, String>;
+    ) -> RepositoryResult<Vec<UserDocumentActivity>>;
     async fn list_documents_created_by(
         &self,
         actor_id: UserId,
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
-    ) -> Result<Vec<DocumentSummary>, String>;
+    ) -> RepositoryResult<Vec<DocumentSummary>>;
     async fn update_document_properties(
         &self,
         id: DocumentId,
         properties: &Value,
-    ) -> Result<Option<DocumentSummary>, String>;
-    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String>;
-    async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String>;
+    ) -> RepositoryResult<Option<DocumentSummary>>;
+    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool>;
+    async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>>;
     /// All documents whose `parent` chain leads to `id`, including trashed
     /// descendants. Used to notify live subscriptions when a subtree moves to
     /// or out of the trash.
-    async fn list_descendant_ids(&self, id: DocumentId) -> Result<Vec<DocumentId>, String>;
+    async fn list_descendant_ids(&self, id: DocumentId) -> RepositoryResult<Vec<DocumentId>>;
     async fn compact_document_updates(
         &self,
         before: DateTime<Utc>,
         keep_per_document: i64,
-    ) -> Result<u64, String>;
-    async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String>;
+    ) -> RepositoryResult<u64>;
+    /// Hard-deletes every document trashed before `before`, together with
+    /// its descendants that are in the trash themselves and their access
+    /// relations. A live descendant is kept.
+    async fn purge_trashed_before(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
 }
 
 /// One document of a batch, already authorized and resolved by the caller.
@@ -263,18 +321,19 @@ pub struct DocumentBatchEntry {
     pub relations: Vec<(SubjectId, String)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum DocumentBatchError {
     /// The update of the entry at `index` does not decode or apply.
-    InvalidUpdate {
-        index: usize,
-        message: String,
-    },
+    #[error("Invalid update for operation {index}: {message}")]
+    InvalidUpdate { index: usize, message: String },
     /// An entry's id already names a document.
+    #[error("Document id {0} is already in use")]
     IdTaken(DocumentId),
     /// A clone source is neither stored nor an earlier entry.
+    #[error("Clone source {0} does not exist")]
     SourceMissing(DocumentId),
-    Storage(String),
+    #[error(transparent)]
+    Storage(#[from] RepositoryError),
 }
 
 /// Unit of work for documents that must exist together or not at all: their
@@ -294,7 +353,9 @@ pub trait DocumentBatchWriter: Sync + Send {
 pub struct DocumentBatchSource<'a> {
     pub state: &'a [u8],
     pub properties: &'a Value,
-    /// Author of the source's first stored event, if it has one.
+    /// Who wrote the source's first event, if it ever had one. Adapters read
+    /// this from the document, not from its update log: compaction deletes
+    /// the oldest events.
     pub first_author: Option<UserId>,
 }
 
@@ -315,7 +376,7 @@ impl PlannedDocument {
         DocumentBatchSource {
             state: &self.state,
             properties: &self.properties,
-            first_author: self.events.first().map(|(actor_id, _)| *actor_id),
+            first_author: self.author_id,
         }
     }
 }
@@ -376,9 +437,8 @@ pub fn plan_batch_document(
     let Some(update) = &entry.update else {
         return Ok(planned);
     };
-    let mut document = CrdtDocument::restore(&planned.state, &[]).map_err(|error| {
-        DocumentBatchError::Storage(format!("Stored document is invalid: {error}"))
-    })?;
+    let mut document = CrdtDocument::restore(&planned.state, &[])
+        .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     let delta = document
         .apply_update_and_encode_delta(update)
         .map_err(|error| DocumentBatchError::InvalidUpdate {
@@ -468,36 +528,31 @@ pub struct UserSummary {
     pub role: String,
 }
 
-#[bon::bon]
 impl User {
-    #[builder]
-    pub fn new(username: String, password: String) -> Self {
-        User {
+    /// A new member account. `password_hash` is the stored form of the
+    /// password; hashing is the caller's job and never happens here.
+    pub fn new(username: String, password_hash: String) -> Self {
+        Self {
             id: UserId::new(),
             username,
-            password_hash: Self::compute_password_hash(&password),
+            password_hash,
             role: "member".to_string(),
         }
     }
 
+    /// The account without its password hash: what `update_user` writes.
+    pub fn summary(&self) -> UserSummary {
+        UserSummary {
+            id: self.id,
+            username: self.username.clone(),
+            role: self.role.clone(),
+        }
+    }
+
+    #[must_use]
     pub fn with_role(mut self, role: &str) -> Self {
         self.role = role.to_string();
         self
-    }
-
-    pub fn hash_password(password: &str) -> String {
-        Self::compute_password_hash(password)
-    }
-
-    // Computes a hash of the password using bcrypt.
-    fn compute_password_hash(password: &str) -> String {
-        bcrypt::hash(password, bcrypt::DEFAULT_COST).unwrap_or_else(|_| {
-            panic!("Failed to hash password: {}", password);
-        })
-    }
-
-    pub fn verify_password(&self, password: &str) -> bool {
-        bcrypt::verify(password, &self.password_hash).unwrap_or(false)
     }
 }
 use chrono::{DateTime, Utc};

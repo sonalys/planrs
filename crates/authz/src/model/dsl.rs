@@ -222,13 +222,12 @@ impl ExpressionParser {
         matches!(self.peek(), Some(Token::Ident(value)) if value == expected)
     }
 
-    fn take_ident(&mut self, expected: &str) -> Result<bool> {
-        if self.peek_ident(expected) {
+    fn take_ident(&mut self, expected: &str) -> bool {
+        let found = self.peek_ident(expected);
+        if found {
             self.position += 1;
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        found
     }
 
     fn expect_ident(&mut self, context: &str) -> Result<String> {
@@ -240,7 +239,7 @@ impl ExpressionParser {
 
     fn parse_or(&mut self) -> Result<Rewrite> {
         let mut children = vec![self.parse_and()?];
-        while self.take_ident("or")? {
+        while self.take_ident("or") {
             children.push(self.parse_and()?);
         }
         Ok(Rewrite::union(children))
@@ -248,7 +247,7 @@ impl ExpressionParser {
 
     fn parse_and(&mut self) -> Result<Rewrite> {
         let mut children = vec![self.parse_unary()?];
-        while self.take_ident("and")? {
+        while self.take_ident("and") {
             children.push(self.parse_unary()?);
         }
         Ok(Rewrite::intersection(children))
@@ -261,7 +260,7 @@ impl ExpressionParser {
                 break;
             }
             self.position += 1;
-            if !self.take_ident("not")? {
+            if !self.take_ident("not") {
                 return Err(parse_error(self.line, "`but` must be followed by `not`"));
             }
             let subtract = self.parse_primary()?;
@@ -307,7 +306,7 @@ impl ExpressionParser {
                         self.direct_types.push(direct_type);
                     }
                     match self.next() {
-                        Some(Token::Comma) => continue,
+                        Some(Token::Comma) => {}
                         Some(Token::RBracket) => break,
                         _ => {
                             return Err(parse_error(
@@ -327,7 +326,7 @@ impl ExpressionParser {
                 }
             }
             Some(Token::Ident(name)) => {
-                if self.take_ident("from")? {
+                if self.take_ident("from") {
                     let computed = name;
                     let tupleset = self.expect_ident("a linking relation after `from`")?;
                     Ok(Rewrite::TupleToUserset { tupleset, computed })
@@ -355,7 +354,7 @@ mod tests {
     #[test]
     fn parses_types_relations_and_expressions() {
         let model = parse(
-            r#"
+            r"
 model
   schema 1.1
 
@@ -379,7 +378,7 @@ type folder
     define b: [user]
     define c: [user]
     define d: [user]
-"#,
+",
         )
         .unwrap();
 
@@ -416,7 +415,7 @@ type folder
     #[test]
     fn precedence_is_or_then_and_then_but_not() {
         let model = parse(
-            r#"
+            r"
 model
   schema 1.1
 type user
@@ -427,7 +426,7 @@ type doc
     define c: [user]
     define d: [user]
     define r: a or b and c but not d
-"#,
+",
         )
         .unwrap();
         let relation = model.relation("doc", "r").unwrap();
@@ -445,7 +444,7 @@ type doc
     #[test]
     fn parses_arrow_tuple_to_userset() {
         let model = parse(
-            r#"
+            r"
 model
   schema 1.1
 type user
@@ -454,7 +453,7 @@ type folder
     define parent: [folder]
     define viewer: [user] or viewer from parent
     define can_read: viewer or (parent->can_read)
-"#,
+",
         )
         .unwrap();
         let relation = model.relation("folder", "can_read").unwrap();
@@ -473,14 +472,14 @@ type folder
     #[test]
     fn rejects_unknown_references() {
         let error = Model::parse(
-            r#"
+            r"
 model
   schema 1.1
 type user
 type doc
   relations
     define viewer: [user] or missing
-"#,
+",
         )
         .unwrap_err();
         assert!(error.to_string().contains("undefined relation"));
@@ -489,7 +488,7 @@ type doc
     #[test]
     fn rejects_computed_cycles() {
         let error = Model::parse(
-            r#"
+            r"
 model
   schema 1.1
 type user
@@ -497,7 +496,7 @@ type doc
   relations
     define a: b
     define b: a
-"#,
+",
         )
         .unwrap_err();
         assert!(error.to_string().contains("cyclic computed relation"));

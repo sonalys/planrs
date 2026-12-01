@@ -1,0 +1,744 @@
+//! The GraphQL schema and its HTTP endpoint.
+
+use super::access::{AccessPrincipal, document_access_by_id};
+use super::documents::{
+    DocumentBatchOperation, apply_document_batch_service, clone_document_with_id_service,
+    create_document_with_id_service, delete_document_service, restore_document_service,
+    update_document_properties_service, validate_document_batch_size,
+};
+use super::error::{ServiceError, client_message};
+use super::router::AppState;
+use super::session::AuthenticatedUser;
+use super::workspace::{
+    ActivityPerson, ServerWorkspaceBackend, page_size, resolve_activity_person,
+};
+use crate::{
+    ports::repository::{DocumentId, DocumentSummary, RepositoryError, SubjectId, UserId},
+    seed::WORKSPACE_FOLDER,
+};
+use axum::{
+    Json,
+    extract::{Extension, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use juniper::{EmptySubscription, FieldResult, GraphQLObject, RootNode, Variables, graphql_object};
+use planrs_api::{
+    AccessRelation as ApiAccessRelation, DeleteRelationInput, DocumentFilter,
+    DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
+    UserPageQuery, WorkspaceBackend, WorkspaceError,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{Arc, LazyLock},
+};
+
+fn graphql_service_error(error: ServiceError) -> juniper::FieldError {
+    juniper::FieldError::new(error.message(), juniper::Value::null())
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlActivityPerson {
+    id: String,
+    username: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentActivity {
+    author: Option<GraphqlActivityPerson>,
+    author_at: Option<String>,
+    last_editor: Option<GraphqlActivityPerson>,
+    last_editor_at: Option<String>,
+    deleted_by: Option<GraphqlActivityPerson>,
+    deleted_at: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentEvent {
+    id: String,
+    actor_id: String,
+    created_at: String,
+    update_base64: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDocumentEventPage {
+    items: Vec<GraphqlDocumentEvent>,
+    next_cursor: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlUserActivityEntry {
+    document: crate::local_graphql::Document,
+    last_activity_at: String,
+    activity_count: i32,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlUserActivityPage {
+    items: Vec<GraphqlUserActivityEntry>,
+    next_cursor: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlUserInfo {
+    id: String,
+    username: String,
+    role: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlDirectoryUser {
+    id: String,
+    username: String,
+    role: String,
+}
+
+pub(super) struct GraphqlContext {
+    state: Arc<AppState>,
+    principal: AccessPrincipal,
+    user: Option<AuthenticatedUser>,
+}
+
+impl juniper::Context for GraphqlContext {}
+
+fn graphql_backend(context: &GraphqlContext) -> ServerWorkspaceBackend<'_> {
+    ServerWorkspaceBackend {
+        state: context.state.as_ref(),
+        principal: &context.principal,
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed to `map_err`, which hands over the error by value"
+)]
+fn graphql_error(error: WorkspaceError) -> juniper::FieldError {
+    juniper::FieldError::new(error.message(), juniper::Value::null())
+}
+
+fn graphql_message(message: impl std::fmt::Display) -> juniper::FieldError {
+    juniper::FieldError::new(message.to_string(), juniper::Value::null())
+}
+
+fn graphql_repository_error(error: RepositoryError) -> juniper::FieldError {
+    graphql_message(client_message(error))
+}
+
+fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Document {
+    crate::local_graphql::Document::from_parts(
+        document.id.to_string(),
+        document.created_at,
+        document.updated_at,
+        document.deleted_at,
+        document.deleted_by.map(|id| id.to_string()),
+        serde_json::to_string(&document.properties).unwrap_or_else(|_| "{}".to_string()),
+    )
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed to `map`, which hands over the summary by value"
+)]
+fn graphql_summary_document(document: DocumentSummary) -> crate::local_graphql::Document {
+    crate::local_graphql::Document::from_parts(
+        document.id.to_string(),
+        document.created_at.to_rfc3339(),
+        document.updated_at.to_rfc3339(),
+        document.deleted_at.map(|value| value.to_rfc3339()),
+        document.deleted_by.map(|id| id.to_string()),
+        serde_json::to_string(&document.properties).unwrap_or_else(|_| "{}".to_string()),
+    )
+}
+
+fn graphql_page(page: ApiPage<ApiDocumentSummary>) -> crate::local_graphql::DocumentPage {
+    crate::local_graphql::DocumentPage {
+        items: page.items.into_iter().map(graphql_document).collect(),
+        next_cursor: page.next_cursor,
+    }
+}
+
+fn graphql_relation(relation: ApiAccessRelation) -> crate::local_graphql::AccessRelation {
+    crate::local_graphql::AccessRelation {
+        subject_id: relation.subject_id.to_string(),
+        object_type: relation.object_type,
+        object_id: relation.object_id.to_string(),
+        relation: relation.relation,
+    }
+}
+
+fn graphql_filter(
+    filter_json: Option<&str>,
+) -> Result<BTreeMap<String, String>, juniper::FieldError> {
+    let Some(filter_json) = filter_json.filter(|value| !value.trim().is_empty()) else {
+        return Ok(BTreeMap::new());
+    };
+    serde_json::from_str(filter_json)
+        .map_err(|error| graphql_message(format!("Invalid document filter: {error}")))
+}
+
+pub(super) struct GraphqlQuery;
+
+#[graphql_object]
+impl GraphqlQuery {
+    fn me(context: &GraphqlContext) -> Option<GraphqlUserInfo> {
+        context.user.as_ref().map(|user| GraphqlUserInfo {
+            id: user.user_id.to_string(),
+            username: user.username.clone(),
+            role: user.role.clone(),
+        })
+    }
+
+    async fn users(context: &GraphqlContext) -> FieldResult<Vec<GraphqlDirectoryUser>> {
+        if context.user.is_none() {
+            return Err(graphql_message("Unauthorized"));
+        }
+        let users = context
+            .state
+            .dependencies
+            .user_repository
+            .list_users()
+            .await
+            .map_err(graphql_repository_error)?;
+        let member_ids = context
+            .state
+            .dependencies
+            .access_repository
+            .list_workspace_member_ids(WORKSPACE_FOLDER)
+            .await
+            .map_err(graphql_repository_error)?
+            .into_iter()
+            .collect::<HashSet<_>>();
+        Ok(users
+            .into_iter()
+            .filter(|user| user.role == "admin" || member_ids.contains(&user.id))
+            .map(|user| GraphqlDirectoryUser {
+                id: user.id.to_string(),
+                username: user.username,
+                role: user.role,
+            })
+            .collect())
+    }
+
+    async fn documents(
+        context: &GraphqlContext,
+        filter_json: Option<String>,
+        before: Option<String>,
+        limit: Option<i32>,
+        trashed: Option<bool>,
+    ) -> FieldResult<crate::local_graphql::DocumentPage> {
+        let filter = graphql_filter(filter_json.as_deref())?;
+        let page = graphql_backend(context)
+            .documents(DocumentsQuery {
+                filter: DocumentFilter(filter),
+                before,
+                limit: Some(graphql_limit(limit.unwrap_or(100))),
+                trashed: trashed.unwrap_or(false),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(graphql_page(page))
+    }
+
+    async fn document(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<Option<crate::local_graphql::Document>> {
+        let id = graphql_document_id(&id)?;
+        graphql_backend(context)
+            .document(id)
+            .await
+            .map(|document| document.map(graphql_document))
+            .map_err(graphql_error)
+    }
+
+    async fn relations(
+        context: &GraphqlContext,
+        subject_id: Option<String>,
+        object_type: Option<String>,
+        object_id: Option<String>,
+    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+        let relations = graphql_backend(context)
+            .relations()
+            .await
+            .map_err(graphql_error)?;
+        Ok(relations
+            .into_iter()
+            .filter(|relation| {
+                subject_id
+                    .as_deref()
+                    .is_none_or(|value| relation.subject_id.as_str() == value)
+                    && object_type
+                        .as_deref()
+                        .is_none_or(|value| relation.object_type == value)
+                    && object_id
+                        .as_deref()
+                        .is_none_or(|value| relation.object_id.as_str() == value)
+            })
+            .map(graphql_relation)
+            .collect())
+    }
+
+    async fn object_relations(
+        context: &GraphqlContext,
+        object_type: String,
+        object_id: String,
+    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+        graphql_backend(context)
+            .object_relations(&object_type, &object_id)
+            .await
+            .map(|relations| relations.into_iter().map(graphql_relation).collect())
+            .map_err(graphql_error)
+    }
+
+    async fn folder_relations(
+        context: &GraphqlContext,
+        keys: Vec<String>,
+    ) -> FieldResult<Vec<crate::local_graphql::AccessRelation>> {
+        graphql_backend(context)
+            .folder_relations(&keys)
+            .await
+            .map(|relations| relations.into_iter().map(graphql_relation).collect())
+            .map_err(graphql_error)
+    }
+
+    async fn user_activity(
+        context: &GraphqlContext,
+        user_id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlUserActivityPage> {
+        let user_id = UserId::parse(&user_id).map_err(|_| graphql_message("Invalid user id"))?;
+        let page = graphql_backend(context)
+            .user_activity(UserPageQuery {
+                user_id,
+                before,
+                limit: Some(graphql_limit(limit.unwrap_or(20))),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(GraphqlUserActivityPage {
+            items: page
+                .items
+                .into_iter()
+                .map(|entry| GraphqlUserActivityEntry {
+                    document: graphql_document(entry.document),
+                    last_activity_at: entry.last_activity_at,
+                    // GraphQL `Int` is 32 bits; a larger count reads as the maximum.
+                    activity_count: i32::try_from(entry.activity_count.max(0)).unwrap_or(i32::MAX),
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    async fn user_documents(
+        context: &GraphqlContext,
+        user_id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<crate::local_graphql::DocumentPage> {
+        let user_id = UserId::parse(&user_id).map_err(|_| graphql_message("Invalid user id"))?;
+        let page = graphql_backend(context)
+            .user_documents(UserPageQuery {
+                user_id,
+                before,
+                limit: Some(graphql_limit(limit.unwrap_or(20))),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(graphql_page(page))
+    }
+
+    async fn document_activity(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<GraphqlDocumentActivity> {
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_read() => {}
+            Ok(Some(_) | None) => return Err(graphql_message("Not found")),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let summary = context
+            .state
+            .dependencies
+            .document_repository
+            .get_document_summary(document_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(|| graphql_message("Not found"))?;
+        let activity = context
+            .state
+            .dependencies
+            .document_repository
+            .get_document_activity(document_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(|| graphql_message("Not found"))?;
+        let person = |person: Option<ActivityPerson>| {
+            person.map(|person| GraphqlActivityPerson {
+                id: person.id,
+                username: person.username,
+            })
+        };
+        Ok(GraphqlDocumentActivity {
+            author: person(resolve_activity_person(&context.state, activity.author_id).await),
+            author_at: activity.author_at.map(|value| value.to_rfc3339()),
+            last_editor: person(
+                resolve_activity_person(&context.state, activity.last_editor_id).await,
+            ),
+            last_editor_at: activity.last_editor_at.map(|value| value.to_rfc3339()),
+            deleted_by: person(resolve_activity_person(&context.state, summary.deleted_by).await),
+            deleted_at: summary.deleted_at.map(|value| value.to_rfc3339()),
+        })
+    }
+
+    async fn document_events(
+        context: &GraphqlContext,
+        id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlDocumentEventPage> {
+        let document_id = graphql_document_id(&id)?;
+        match document_access_by_id(&context.state, &context.principal, document_id).await {
+            Ok(Some(access)) if access.can_read() => {}
+            Ok(Some(_) | None) => return Err(graphql_message("Not found")),
+            Err(error) => return Err(graphql_repository_error(error)),
+        }
+        let before = before
+            .as_deref()
+            .map(str::parse::<i64>)
+            .transpose()
+            .map_err(|_| graphql_message("Invalid event cursor"))?;
+        let limit = page_size(limit.map(graphql_limit));
+        let mut events = context
+            .state
+            .dependencies
+            .document_repository
+            .list_updates(document_id, before, i64::from(limit) + 1)
+            .await
+            .map_err(graphql_repository_error)?
+            .ok_or_else(|| graphql_message("Not found"))?;
+        let has_more = events.len() > limit as usize;
+        events.truncate(limit as usize);
+        let next_cursor = has_more
+            .then(|| events.last().map(|event| event.id.to_string()))
+            .flatten();
+        Ok(GraphqlDocumentEventPage {
+            items: events
+                .into_iter()
+                .map(|event| GraphqlDocumentEvent {
+                    id: event.id.to_string(),
+                    actor_id: event.actor_id.to_string(),
+                    created_at: event.created_at.to_rfc3339(),
+                    update_base64: BASE64.encode(event.update),
+                })
+                .collect(),
+            next_cursor,
+        })
+    }
+}
+
+fn graphql_json_object(json: &str) -> FieldResult<Value> {
+    let value: Value = serde_json::from_str(json)
+        .map_err(|error| graphql_message(format!("Invalid properties JSON: {error}")))?;
+    if !value.is_object() {
+        return Err(graphql_message("Properties must be a JSON object"));
+    }
+    Ok(value)
+}
+
+fn graphql_document_id(id: &str) -> FieldResult<DocumentId> {
+    DocumentId::parse(id).map_err(|_| graphql_message("Invalid document id"))
+}
+
+pub(super) struct GraphqlMutation;
+
+#[derive(juniper::GraphQLInputObject)]
+struct RelationChangeInput {
+    subject_id: String,
+    object_type: String,
+    object_id: String,
+    /// Omitted or empty removes the grant.
+    relation: Option<String>,
+}
+
+/// One document to create or clone in `applyDocumentBatch`.
+#[derive(juniper::GraphQLInputObject)]
+#[graphql(name = "DocumentBatchOperation")]
+struct DocumentBatchOperationInput {
+    /// Client-chosen `UUIDv7` of the new document.
+    id: String,
+    /// Clone this document; omitted creates an empty one.
+    source_id: Option<String>,
+    properties_json: String,
+    /// CRDT update applied to the new document as the caller, standard base64.
+    update_base64: Option<String>,
+}
+
+#[graphql_object]
+impl GraphqlMutation {
+    async fn create_document(
+        context: &GraphqlContext,
+        properties_json: String,
+        id: Option<String>,
+    ) -> FieldResult<crate::local_graphql::Document> {
+        let properties = graphql_json_object(&properties_json)?;
+        let requested = id.as_deref().map(graphql_document_id).transpose()?;
+        create_document_with_id_service(&context.state, &context.principal, properties, requested)
+            .await
+            .map(graphql_summary_document)
+            .map_err(graphql_service_error)
+    }
+
+    async fn clone_document(
+        context: &GraphqlContext,
+        source_id: String,
+        properties_json: String,
+        id: Option<String>,
+    ) -> FieldResult<crate::local_graphql::Document> {
+        let source = graphql_document_id(&source_id)?;
+        let properties = graphql_json_object(&properties_json)?;
+        let requested = id.as_deref().map(graphql_document_id).transpose()?;
+        clone_document_with_id_service(
+            &context.state,
+            &context.principal,
+            source,
+            properties,
+            requested,
+        )
+        .await
+        .map(graphql_summary_document)
+        .map_err(graphql_service_error)
+    }
+
+    /// Creates and clones documents as one all-or-nothing unit, in order.
+    async fn apply_document_batch(
+        context: &GraphqlContext,
+        operations: Vec<DocumentBatchOperationInput>,
+    ) -> FieldResult<Vec<crate::local_graphql::Document>> {
+        // Refuse an oversized batch before parsing every operation in it.
+        validate_document_batch_size(operations.len()).map_err(graphql_service_error)?;
+        let operations = operations
+            .into_iter()
+            .map(|operation| {
+                Ok(DocumentBatchOperation {
+                    id: graphql_document_id(&operation.id)?,
+                    source_id: operation
+                        .source_id
+                        .as_deref()
+                        .map(graphql_document_id)
+                        .transpose()?,
+                    properties: graphql_json_object(&operation.properties_json)?,
+                    update: operation
+                        .update_base64
+                        .as_deref()
+                        .map(|update| BASE64.decode(update))
+                        .transpose()
+                        .map_err(|_| graphql_message("Invalid update: not valid base64"))?,
+                })
+            })
+            .collect::<FieldResult<Vec<_>>>()?;
+        apply_document_batch_service(&context.state, &context.principal, operations)
+            .await
+            .map(|documents| {
+                documents
+                    .into_iter()
+                    .map(graphql_summary_document)
+                    .collect()
+            })
+            .map_err(graphql_service_error)
+    }
+
+    async fn update_document_properties(
+        context: &GraphqlContext,
+        id: String,
+        properties_json: String,
+    ) -> FieldResult<crate::local_graphql::Document> {
+        let document_id = graphql_document_id(&id)?;
+        let properties = graphql_json_object(&properties_json)?;
+        update_document_properties_service(
+            &context.state,
+            &context.principal,
+            document_id,
+            properties,
+        )
+        .await
+        .map(graphql_summary_document)
+        .map_err(graphql_service_error)
+    }
+
+    async fn delete_document(context: &GraphqlContext, id: String) -> FieldResult<bool> {
+        let document_id = graphql_document_id(&id)?;
+        delete_document_service(&context.state, &context.principal, document_id)
+            .await
+            .map_err(graphql_service_error)
+    }
+
+    async fn restore_document(
+        context: &GraphqlContext,
+        id: String,
+    ) -> FieldResult<crate::local_graphql::Document> {
+        let document_id = graphql_document_id(&id)?;
+        restore_document_service(&context.state, &context.principal, document_id)
+            .await
+            .map(graphql_summary_document)
+            .map_err(graphql_service_error)
+    }
+
+    async fn set_relation(
+        context: &GraphqlContext,
+        subject_id: String,
+        object_type: String,
+        object_id: String,
+        relation: String,
+    ) -> FieldResult<bool> {
+        let subject_id =
+            SubjectId::parse(&subject_id).map_err(|_| graphql_message("Invalid user id"))?;
+        graphql_backend(context)
+            .set_relation(SetRelationInput {
+                subject_id,
+                object_type,
+                object_id: object_id.into(),
+                relation,
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(true)
+    }
+
+    async fn delete_relation(
+        context: &GraphqlContext,
+        subject_id: String,
+        object_type: String,
+        object_id: String,
+    ) -> FieldResult<bool> {
+        let subject_id =
+            SubjectId::parse(&subject_id).map_err(|_| graphql_message("Invalid user id"))?;
+        graphql_backend(context)
+            .delete_relation(DeleteRelationInput {
+                subject_id,
+                object_type,
+                object_id: object_id.into(),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(true)
+    }
+
+    async fn apply_relation_changes(
+        context: &GraphqlContext,
+        changes: Vec<RelationChangeInput>,
+    ) -> FieldResult<bool> {
+        let backend = graphql_backend(context);
+        for change in changes {
+            let subject_id = SubjectId::parse(&change.subject_id)
+                .map_err(|_| graphql_message("Invalid user id"))?;
+            match change.relation.as_deref().filter(|value| !value.is_empty()) {
+                Some(relation) => {
+                    backend
+                        .set_relation(SetRelationInput {
+                            subject_id,
+                            object_type: change.object_type,
+                            object_id: change.object_id.into(),
+                            relation: relation.to_string(),
+                        })
+                        .await
+                        .map_err(graphql_error)?;
+                }
+                None => {
+                    backend
+                        .delete_relation(DeleteRelationInput {
+                            subject_id,
+                            object_type: change.object_type,
+                            object_id: change.object_id.into(),
+                        })
+                        .await
+                        .map_err(graphql_error)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+type GraphqlSchema = RootNode<GraphqlQuery, GraphqlMutation, EmptySubscription<GraphqlContext>>;
+
+/// The schema holds no state, so one instance serves every request.
+fn graphql_schema() -> &'static GraphqlSchema {
+    static SCHEMA: LazyLock<GraphqlSchema> = LazyLock::new(|| {
+        GraphqlSchema::new(GraphqlQuery, GraphqlMutation, EmptySubscription::new())
+    });
+    &SCHEMA
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphqlRequest {
+    pub(super) query: String,
+    pub(super) variables: Option<Value>,
+    #[serde(alias = "operation_name")]
+    pub(super) operation_name: Option<String>,
+}
+
+#[tracing::instrument(name = "graphql.request", skip_all)]
+pub(super) async fn execute_graphql(
+    State(state): State<Arc<AppState>>,
+    user: Option<Extension<AuthenticatedUser>>,
+    Json(request): Json<GraphqlRequest>,
+) -> Response {
+    let principal = AccessPrincipal::from_extension(user.as_ref());
+    let user = user.map(|Extension(user)| user);
+    let context = GraphqlContext {
+        state,
+        principal,
+        user,
+    };
+    let variables: Variables = match request.variables {
+        Some(value) => match serde_json::from_value(value) {
+            Ok(variables) => variables,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("Invalid variables: {error}"),
+                )
+                    .into_response();
+            }
+        },
+        None => Variables::new(),
+    };
+    match juniper::execute(
+        &request.query,
+        request.operation_name.as_deref(),
+        graphql_schema(),
+        &variables,
+        &context,
+    )
+    .await
+    {
+        Ok((data, errors)) => Json(serde_json::json!({
+            "data": data,
+            "errors": errors
+                .iter()
+                .map(|error| serde_json::json!({ "message": error.error().message() }))
+                .collect::<Vec<_>>()
+        }))
+        .into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "data": null,
+                "errors": [{ "message": error.to_string() }]
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// A GraphQL `limit` argument as a row count: at least 1, at most 1000.
+fn graphql_limit(requested: i32) -> u32 {
+    u32::try_from(requested.clamp(1, 1000)).unwrap_or(1)
+}

@@ -45,14 +45,16 @@ ps: ## Show the compose stack status
 spec-check: ## Validate requirement ids, spec index coverage, and doc links
 	bash scripts/check-specs.sh
 
-test: ## Run the Rust test suite
-	cargo test --workspace --all-targets
+test: ## Run the Rust test suite (set PLANRS_TEST_DATABASE_URL for the PostgreSQL suites)
+	cargo test --workspace --all-targets --all-features
 
 fmt-check: ## Check Rust formatting
 	cargo fmt --all --check
 
-clippy: ## Lint Rust with warnings as errors
-	cargo clippy --workspace --all-targets -- -D warnings
+clippy: ## Lint Rust (native and WASM, every feature) with warnings as errors
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
+	cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy -p authz --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
 
 machete: ## Check for unused Rust dependencies
 	@command -v cargo-machete >/dev/null 2>&1 || { \

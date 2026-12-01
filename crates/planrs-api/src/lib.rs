@@ -103,7 +103,7 @@ impl WorkspaceError {
 }
 
 /// Adapter contract. Implemented by `PostgresBackend` (server) and by the
-/// browser's local backend (WASM + IndexedDB). Both must preserve authorization
+/// browser's local backend (WASM + `IndexedDB`). Both must preserve authorization
 /// semantics; the server remains the enforcement point for mutations.
 #[async_trait::async_trait]
 pub trait WorkspaceBackend: Send + Sync {

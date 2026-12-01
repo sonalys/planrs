@@ -5,15 +5,15 @@
 //!
 //! * [`juniper`] executes the schema synchronously (no async runtime, no HTTP).
 //! * [`gluesql`] runs SQL in Rust over an in-memory [`MemoryStorage`].
-//! * `MemoryStorage` is bincode-serializable, so the host persists one snapshot
-//!   (for example in IndexedDB) and restores it on the next boot.
+//! * `MemoryStorage` is serializable, so the host persists one snapshot
+//!   (for example in `IndexedDB`) and restores it on the next boot.
 //!
 //! The browser owns persistence; this module owns query execution and schema
 //! validation. The same operations can therefore run locally, offline, and
 //! against the server's Postgres adapter.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use gluesql::prelude::{Glue, MemoryStorage, Payload, Value};
 use juniper::{
@@ -23,7 +23,10 @@ use juniper::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
-const SNAPSHOT_VERSION: u32 = 2;
+/// Version of the snapshot layout: the codec and the `GlueSQL` storage types it
+/// serializes. Raise it when either changes; an older snapshot is refused and
+/// the host rebuilds the cache from the server.
+const SNAPSHOT_VERSION: u32 = 3;
 
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS documents (\
@@ -69,7 +72,7 @@ impl Document {
         deleted_by: Option<String>,
         properties: String,
     ) -> Self {
-        let parsed: JsonValue = serde_json::from_str(&properties).unwrap_or(json!({}));
+        let parsed: JsonValue = serde_json::from_str(&properties).unwrap_or_else(|_| json!({}));
         let read = |key: &str| {
             parsed
                 .get(key)
@@ -104,7 +107,8 @@ impl Document {
     }
 
     fn matches(&self, filter: &BTreeMap<String, String>) -> bool {
-        let parsed: JsonValue = serde_json::from_str(&self.properties).unwrap_or(json!({}));
+        let parsed: JsonValue =
+            serde_json::from_str(&self.properties).unwrap_or_else(|_| json!({}));
         filter.iter().all(|(key, expected)| {
             parsed
                 .get(key)
@@ -165,7 +169,7 @@ impl LocalDatabase {
 
     fn from_snapshot(snapshot: &[u8]) -> Result<Self, String> {
         let (version, storage): (u32, MemoryStorage) =
-            bincode::deserialize(snapshot).map_err(|error| error.to_string())?;
+            postcard::from_bytes(snapshot).map_err(|error| error.to_string())?;
         if version != SNAPSHOT_VERSION {
             return Err(format!(
                 "local graphql snapshot version {version} is not supported"
@@ -177,7 +181,7 @@ impl LocalDatabase {
     }
 
     fn snapshot(&self) -> Result<Vec<u8>, String> {
-        bincode::serialize(&(SNAPSHOT_VERSION, &self.glue.storage))
+        postcard::to_allocvec(&(SNAPSHOT_VERSION, &self.glue.storage))
             .map_err(|error| error.to_string())
     }
 
@@ -238,12 +242,12 @@ impl LocalDatabase {
         object_type: Option<&str>,
         object_id: Option<&str>,
     ) -> Result<Vec<AccessRelation>, String> {
-        let mut rows = self.select_rows(
+        let rows = self.select_rows(
             "SELECT subject_id, object_type, object_id, relation \
              FROM relations ORDER BY subject_id, object_type, object_id",
         )?;
         Ok(rows
-            .drain(..)
+            .into_iter()
             .filter_map(|row| {
                 Some(AccessRelation {
                     subject_id: text(row.first()?)?,
@@ -416,7 +420,6 @@ fn text(value: &Value) -> Option<String> {
     match value {
         Value::Str(value) => Some(value.clone()),
         Value::I64(value) => Some(value.to_string()),
-        Value::Null => None,
         _ => None,
     }
 }
@@ -486,11 +489,6 @@ impl Default for LocalGraphql {
     }
 }
 
-fn global_database() -> &'static Arc<Mutex<LocalDatabase>> {
-    static DATABASE: OnceLock<Arc<Mutex<LocalDatabase>>> = OnceLock::new();
-    DATABASE.get_or_init(|| Arc::new(Mutex::new(LocalDatabase::new())))
-}
-
 pub struct Context {
     database: Arc<Mutex<LocalDatabase>>,
 }
@@ -499,6 +497,10 @@ impl juniper::Context for Context {}
 
 pub struct Query;
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "juniper hands resolver arguments over by value"
+)]
 #[graphql_object]
 impl Query {
     fn documents(
@@ -509,7 +511,7 @@ impl Query {
         trashed: Option<bool>,
     ) -> FieldResult<DocumentPage> {
         let filter = parse_filter(filter_json.as_deref())?;
-        let limit = limit.unwrap_or(100).clamp(0, 1000) as usize;
+        let limit = usize::try_from(limit.unwrap_or(100).clamp(0, 1000)).unwrap_or_default();
         let mut database = lock_database(context)?;
         database
             .documents(&filter, before.as_deref(), limit, trashed.unwrap_or(false))
@@ -560,6 +562,10 @@ impl Query {
 
 pub struct Mutation;
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "juniper hands resolver arguments over by value"
+)]
 #[graphql_object]
 impl Mutation {
     fn upsert_document(context: &Context, document: DocumentInput) -> FieldResult<bool> {
@@ -621,8 +627,11 @@ impl Mutation {
 
 type Schema = RootNode<Query, Mutation, EmptySubscription<Context>>;
 
-fn schema() -> Schema {
-    Schema::new(Query, Mutation, EmptySubscription::new())
+/// The schema holds no state, so one instance serves every query.
+fn schema() -> &'static Schema {
+    static SCHEMA: LazyLock<Schema> =
+        LazyLock::new(|| Schema::new(Query, Mutation, EmptySubscription::new()));
+    &SCHEMA
 }
 
 fn lock_database(context: &Context) -> FieldResult<std::sync::MutexGuard<'_, LocalDatabase>> {
@@ -647,17 +656,6 @@ fn parse_filter(filter_json: Option<&str>) -> FieldResult<BTreeMap<String, Strin
     })
 }
 
-/// Execute a GraphQL document against the local database. The returned string
-/// is a standard `{data, errors}` JSON envelope.
-pub fn execute(query: &str, variables_json: &str, operation_name: Option<&str>) -> String {
-    execute_with_database(
-        global_database().clone(),
-        query,
-        variables_json,
-        operation_name,
-    )
-}
-
 fn execute_with_database(
     database: Arc<Mutex<LocalDatabase>>,
     query: &str,
@@ -679,7 +677,7 @@ fn execute_with_database(
             }
         }
     };
-    match juniper::execute_sync(query, operation_name, &schema(), &variables, &context) {
+    match juniper::execute_sync(query, operation_name, schema(), &variables, &context) {
         Ok((data, errors)) => json!({
             "data": data,
             "errors": errors
@@ -693,35 +691,6 @@ fn execute_with_database(
             "errors": [{ "message": error.to_string() }]
         })
         .to_string(),
-    }
-}
-
-/// Serialize the entire database. Persist this byte array in IndexedDB.
-pub fn snapshot() -> Vec<u8> {
-    let database = global_database();
-    let guard = match database.lock() {
-        Ok(guard) => guard,
-        Err(_) => return Vec::new(),
-    };
-    guard.snapshot().unwrap_or_else(|error| {
-        eprintln!("local graphql snapshot failed: {error}");
-        Vec::new()
-    })
-}
-
-/// Replace the database from a snapshot produced by [`snapshot`].
-pub fn restore(snapshot: &[u8]) -> bool {
-    let database = global_database();
-    let mut guard = match database.lock() {
-        Ok(guard) => guard,
-        Err(_) => return false,
-    };
-    match LocalDatabase::from_snapshot(snapshot) {
-        Ok(restored) => {
-            *guard = restored;
-            true
-        }
-        Err(_) => false,
     }
 }
 
@@ -752,6 +721,10 @@ mod tests {
 
     #[test]
     fn graphql_round_trips_documents_relations_and_pagination() {
+        let local = LocalGraphql::new();
+        let execute = |query: &str, variables: &str, operation: Option<&str>| {
+            local.execute(query, variables, operation)
+        };
         let reset = execute("mutation { reset }", "", None);
         assert!(reset.contains("\"reset\":true"), "{reset}");
 
@@ -916,10 +889,10 @@ mod tests {
             "{remove_owner}"
         );
 
-        let snapshot = snapshot();
-        assert!(!snapshot.is_empty());
-        assert!(restore(&snapshot));
-        let pages = execute(
+        let snapshot = local.snapshot().unwrap();
+        assert_ne!(snapshot, [] as [u8; 0]);
+        let restored = LocalGraphql::restore(&snapshot).unwrap();
+        let pages = restored.execute(
             "{ documents(filterJson: \"{\\\"content_type\\\":\\\"page\\\"}\") { items { id } } }",
             "",
             None,
@@ -930,6 +903,10 @@ mod tests {
     // FR-GRAPHQL-006
     #[test]
     fn public_link_grants_are_read_only() {
+        let local = LocalGraphql::new();
+        let execute = |query: &str, variables: &str, operation: Option<&str>| {
+            local.execute(query, variables, operation)
+        };
         let reset = execute("mutation { reset }", "", None);
         assert!(reset.contains("\"reset\":true"), "{reset}");
 
