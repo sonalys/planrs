@@ -18,7 +18,8 @@ Implemented by: `CanvasBlock.svelte` (drawing surface and controls),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
 `PageSections.svelte` and `web/src/lib/editor/virtualSections.ts` (the block
 in the page), `web/src/lib/collab/awareness.ts` and
-`web/src/lib/app/pageDocument.svelte.ts` (pointers), `deepClone.ts` and
+`web/src/lib/app/pageDocument.svelte.ts` (pointers and selections),
+`PresenceAvatars.svelte` (avatars in full screen), `deepClone.ts` and
 `pageClipboard.ts` (copies), and the `.canvas-*` rules in `web/src/app.css`.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
@@ -374,6 +375,15 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-061** While another person's pointer is inside a canvas, the
   system shall draw a pointer with that person's name and colour at that
   position, one per person, and never the viewer's own.
+- **FR-CANVAS-062** While a viewer has objects of a canvas selected, the
+  system shall publish their ids, with the canvas block's id, through the
+  page's awareness channel, and shall clear them when the selection is emptied
+  or the canvas leaves the page.
+- **FR-CANVAS-063** While another person has objects of a canvas selected, the
+  system shall draw an outline in that person's colour around each of those
+  objects, with the person's name beside the first, one selection per person
+  and never the viewer's own; when several people select the same object,
+  each of their outlines shall stay visible.
 
 ### Full screen
 
@@ -386,6 +396,9 @@ style panel for the selection, and zoom controls in a corner.
   growing from its place in the page to the window, and when it returns, back
   into that place; with reduced motion requested the change shall be
   immediate.
+- **FR-CANVAS-075** While a canvas fills the window, the system shall show the
+  avatars of the other people viewing the page in its top right corner, as the
+  page's top bar shows them.
 
 ## Non-functional requirements
 
@@ -402,7 +415,6 @@ style panel for the selection, and zoom controls in a corner.
 - Pinch zoom, and moving a whole canvas block by touch-and-hold on the canvas
   (the block's grip still drags it).
 - Rich text inside an object; an object's text is plain.
-- Showing who has selected which object.
 - A canvas as the source of a view block.
 - Restricting which documents the link form offers; it lists what the table
   cell link form lists.
@@ -483,6 +495,14 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-060`, `FR-CANVAS-061` — `awareness.test.ts` groups pointers by
   canvas, one per person; `CanvasBlock.test.ts` reports and draws them;
   running app: a second tab's pointer appears in the first.
+- `FR-CANVAS-062`, `FR-CANVAS-063` — `awareness.test.ts` groups selections by
+  canvas, one per person, and drops the viewer's own and malformed ids;
+  `CanvasBlock.test.ts` reports the selection, clears it, and outlines another
+  person's selected objects in their colour with their name; running app: a
+  second tab's selection appears outlined in the first.
+- `FR-CANVAS-075` — `CanvasBlock.test.ts` shows the avatars only while the
+  canvas is expanded; running app: the expanded canvas shows a second tab's
+  avatar.
 - `FR-CANVAS-021`, `FR-CANVAS-074` — `canvas.test.ts` (`recenter`, `zoomAt`);
   `CanvasBlock.test.ts` zooms with the wheel and the buttons and resizes the
   view; running app: expanding and returning keep the centre object centred.

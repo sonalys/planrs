@@ -136,6 +136,7 @@ function setup(props: Record<string, unknown> = {}) {
     onlink: vi.fn(),
     onunlink: vi.fn(),
     onpointer: vi.fn(),
+    onselection: vi.fn(),
     onexit: vi.fn(),
     onvalue: vi.fn(),
   }
@@ -1080,6 +1081,88 @@ describe('CanvasBlock', () => {
     expect(remote?.style.left).toBe('240px')
     expect(remote?.style.top).toBe('90px')
     expect(remote?.textContent?.trim()).toBe('Bea')
+  })
+
+  // FR-CANVAS-062
+  it('reports the selection as it changes and clears it when the canvas goes', async () => {
+    const { pointer, onselection, unmount } = setup()
+    expect(onselection).not.toHaveBeenCalled()
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    expect(onselection).toHaveBeenLastCalledWith([first])
+    await pointer('pointerdown', 350, 130, { shiftKey: true })
+    await pointer('pointerup', 350, 130, { shiftKey: true })
+    expect(onselection).toHaveBeenLastCalledWith([first, second])
+    await pointer('pointerdown', 600, 380)
+    await pointer('pointerup', 600, 380)
+    expect(onselection).toHaveBeenLastCalledWith([])
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const calls = onselection.mock.calls.length
+    unmount()
+    expect(onselection).toHaveBeenCalledTimes(calls + 1)
+    expect(onselection).toHaveBeenLastCalledWith([])
+  })
+
+  // FR-CANVAS-063
+  it('outlines what other people have selected in their colours', async () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const { container } = setup({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+      selections: [
+        { clientId: 7, name: 'Bea', color: '#e03131', ids: [first, arrow] },
+        { clientId: 8, name: 'Cal', color: '#1971c2', ids: [first] },
+      ],
+    })
+    const frames = [
+      ...container.querySelectorAll<HTMLElement>('[data-canvas-remote-selection]'),
+    ]
+    expect(frames.map((frame) => frame.dataset.canvasRemoteSelection)).toEqual([
+      `7:${first}`,
+      `7:${arrow}`,
+      `8:${first}`,
+    ])
+    const [box, line, outer] = frames
+    expect(box?.style.getPropertyValue('--person')).toBe('#e03131')
+    expect([box?.style.left, box?.style.top, box?.style.width]).toEqual([
+      '100px',
+      '100px',
+      '100px',
+    ])
+    // The arrow is outlined along its line; a second person's outline of the
+    // same box is a ring outside the first.
+    expect([line?.style.left, line?.style.top, line?.style.width]).toEqual([
+      '200px',
+      '130px',
+      '100px',
+    ])
+    expect(box?.style.getPropertyValue('--ring')).toBe('0')
+    expect(outer?.style.getPropertyValue('--ring')).toBe('1')
+    expect(outer?.style.getPropertyValue('--person')).toBe('#1971c2')
+    // Each person's name is shown once, beside their first object.
+    expect(box?.textContent?.trim()).toBe('Bea')
+    expect(line?.textContent?.trim()).toBe('')
+    expect(outer?.textContent?.trim()).toBe('Cal')
+  })
+
+  // FR-CANVAS-075
+  it('shows the people on the page while it fills the window', async () => {
+    setup({
+      people: [{ clientId: 7, name: 'Bea', color: '#e03131' }],
+    })
+    const avatar = () =>
+      screen.queryByRole('button', { name: /Bea is viewing this page/ })
+    expect(avatar()).toBeNull()
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Expand canvas to full screen' }),
+    )
+    expect(avatar()).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }))
+    expect(avatar()).toBeNull()
   })
 
   // FR-CANVAS-050, FR-CANVAS-053, FR-CANVAS-054

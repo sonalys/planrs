@@ -4,6 +4,7 @@ import {
   MAX_SELECTION_CONTEXT,
   MAX_SELECTION_PARTS,
   MAX_SELECTION_TEXT,
+  CANVAS_SELECTION_FIELD,
   POINTER_FIELD,
   SELECTION_FIELD,
   awarenessFocusKey,
@@ -184,6 +185,42 @@ describe('collectAwarenessPresence', () => {
     expect(result.users.map((user) => user.name)).toEqual(['Alice'])
     expect(result.selections['section-1']).toBeUndefined()
     expect(result.selections['section-2']).toHaveLength(1)
+  })
+
+  // FR-CANVAS-062, FR-CANVAS-063
+  it('groups canvas selections by block, one per person, and skips the local client', () => {
+    const a = documentId('0190a000-0000-7000-8000-0000000004a1')
+    const b = documentId('0190a000-0000-7000-8000-0000000004a2')
+    const pick = (block: unknown, ids: unknown) => ({
+      [CANVAS_SELECTION_FIELD]: { block, ids },
+    })
+    const result = collectAwarenessPresence(
+      [
+        [1, state('Alice', alice, pick('canvas-1', [a]))],
+        [2, state('Alice', alice, pick('canvas-2', [a, b, a]))],
+        [3, state('Bob', bob, pick('canvas-2', ['not an id', b]))],
+        [4, state('Cara', bob, pick('', [a]))],
+        [5, state('Dan', bob, pick('canvas-1', 'everything'))],
+        [6, state('Eve', bob, pick('canvas-1', ['nope']))],
+        [99, state('Me', alice, pick('canvas-1', [a]))],
+      ],
+      99,
+      (clientId) => clientId,
+    )
+    // Alice's newest client is the one in the second canvas; repeated and
+    // malformed ids are dropped, and a selection left with none is no
+    // selection.
+    expect(result.canvasSelections['canvas-1']).toBeUndefined()
+    expect(
+      result.canvasSelections['canvas-2']?.map(({ name, color, ids }) => ({
+        name,
+        color,
+        ids,
+      })),
+    ).toEqual([
+      { name: 'Alice', color: '#123456', ids: [a, b] },
+      { name: 'Bob', color: '#123456', ids: [b] },
+    ])
   })
 
   // FR-CANVAS-060, FR-CANVAS-061
