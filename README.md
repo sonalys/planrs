@@ -155,7 +155,7 @@ requirement registry and gap register, and
 
 The test suites remain the executable record of current behavior:
 
-- [Rust server tests](src/controller/router.rs) — login, users, GraphQL,
+- [Rust server tests](src/controller/tests.rs) — login, users, GraphQL,
   ReBAC enforcement, trash, document mutations, and the WebSocket protocol.
 - [Repository tests](src/adapters/memory.rs) — update snapshots, property
   projection and filters, trash/purge, and update-log compaction.

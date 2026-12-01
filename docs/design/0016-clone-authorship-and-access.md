@@ -74,11 +74,11 @@ of read-only documents", and `FR-SYNC-030`–`032`.
 
 ## Code anchors
 
-- `src/controller/router.rs` — `clone_document_service`,
+- `src/controller/documents.rs` — `clone_document_service`,
   `validate_document_placement`, `GraphqlMutation::clone_document`
 - `src/adapters/postgres.rs` — `DocumentRepository::clone_document`
 - `src/ports/repository.rs` — `DocumentRepository::clone_document`
 - `web/src/lib/api/workspaceSocket.ts` — `cloneDocument`
 - `web/src/lib/app/duplicate.ts`, `web/src/lib/app/checklistPaste.ts` — `duplicatePage`, `unlinkChecklistBlock`
-- `src/controller/router.rs` tests —
+- `src/controller/tests.rs` —
   `cloning_preserves_source_author_and_direct_relations`

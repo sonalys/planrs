@@ -1,0 +1,343 @@
+//! Who may do what: the principal of a request and the access checks
+//! built on the relation model.
+
+use super::error::HandlerError;
+use super::events::publish_subject_relations;
+use super::router::AppState;
+use super::session::AuthenticatedUser;
+use crate::{
+    auth::{AccessControl, AccessLevel, DocumentMeta, Role},
+    ports::repository::{DocumentId, DocumentSummary, RepositoryResult, SubjectId},
+};
+use axum::{
+    extract::Extension,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use std::collections::HashSet;
+
+#[derive(Clone)]
+pub(super) struct AccessPrincipal {
+    pub(super) subject_id: SubjectId,
+    pub(super) role: Role,
+    pub(super) role_name: String,
+}
+
+impl AccessPrincipal {
+    pub(super) fn from_extension(user: Option<&Extension<AuthenticatedUser>>) -> Self {
+        match user {
+            Some(Extension(user)) => Self::from_user(user),
+            None => Self {
+                subject_id: SubjectId::public(),
+                role: Role::Public,
+                role_name: Role::Public.as_str().to_string(),
+            },
+        }
+    }
+
+    pub(super) fn from_user(user: &AuthenticatedUser) -> Self {
+        Self {
+            subject_id: SubjectId::user(user.user_id),
+            role: Role::parse(&user.role),
+            role_name: user.role.clone(),
+        }
+    }
+}
+
+pub(super) fn valid_object_type(object_type: &str) -> bool {
+    matches!(object_type, "document" | "folder")
+}
+
+/// Folder keys are stable paths of UUID segments. The fixed workspace root is
+/// the first segment; descendants append UUID segments.
+pub(super) fn valid_folder_key(key: &str) -> bool {
+    let trimmed = key.trim_matches('/');
+    !trimmed.is_empty()
+        && trimmed
+            .split('/')
+            .all(|segment| DocumentId::parse(segment).is_ok())
+}
+
+pub(super) fn folder_access(
+    principal: &AccessPrincipal,
+    relations: &[crate::auth::AccessRelation],
+    key: &str,
+) -> AccessLevel {
+    AccessControl::new(principal.role, relations.to_vec(), []).folder_access(key)
+}
+
+/// Folder `editor` is the create permission: it allows adding documents to the
+/// folder and is inherited by descendant folder keys.
+pub(super) fn can_create_in_folder(
+    principal: &AccessPrincipal,
+    relations: &[crate::auth::AccessRelation],
+    key: &str,
+) -> bool {
+    AccessControl::new(principal.role, relations.to_vec(), []).can_create_folder(key)
+}
+
+/// Builds the principal's relation snapshot without document metadata. Used
+/// for workspace-wide capabilities so checks go through the same `ReBAC` engine
+/// as document access.
+async fn principal_control(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> RepositoryResult<AccessControl> {
+    let relations = effective_relations(state, principal).await?;
+    Ok(AccessControl::new(principal.role, relations, []))
+}
+
+pub(super) async fn can_manage_workspace(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> RepositoryResult<bool> {
+    Ok(principal_control(state, principal)
+        .await?
+        .can_manage_folders())
+}
+
+pub(super) async fn workspace_admin_capability(
+    state: &AppState,
+    user: &AuthenticatedUser,
+) -> Result<bool, Box<Response>> {
+    let principal = AccessPrincipal::from_user(user);
+    can_manage_workspace(state, &principal)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to evaluate workspace capability"
+            );
+            Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        })
+}
+
+/// Every role that administers the workspace, as relation subjects.
+pub(super) async fn admin_role_subjects(state: &AppState) -> RepositoryResult<Vec<SubjectId>> {
+    let mut subjects = vec![SubjectId::role("admin")];
+    for role in state
+        .dependencies
+        .user_repository
+        .list_roles()
+        .await?
+        .into_iter()
+        .filter(|role| role.is_admin && role.name != "admin")
+    {
+        subjects.push(SubjectId::role(&role.name));
+    }
+    Ok(subjects)
+}
+
+/// Grants every admin role editor access to a newly created system document.
+pub(super) async fn grant_admin_editor(
+    state: &AppState,
+    object_type: &str,
+    object_id: &str,
+) -> Result<(), HandlerError> {
+    for subject in admin_role_subjects(state).await? {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&subject, object_type, object_id, "editor")
+            .await?;
+        publish_subject_relations(state, &subject).await?;
+    }
+    Ok(())
+}
+
+/// Admins can manage any grant. Document owners can manage grants on their own
+/// documents; folder sharing stays admin-only.
+pub(super) async fn can_manage_relations(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    object_type: &str,
+    object_id: &str,
+) -> RepositoryResult<bool> {
+    if principal.role.is_public() {
+        return Ok(false);
+    }
+    let workspace_admin = can_manage_workspace(state, principal).await?;
+    if object_type != "document" {
+        return Ok(workspace_admin);
+    }
+    let relation = state
+        .dependencies
+        .access_repository
+        .get_relation(&principal.subject_id, object_type, object_id)
+        .await?;
+    Ok(workspace_admin || relation.as_deref() == Some("owner"))
+}
+
+/// User-specific grants plus grants addressed to the user's workspace role.
+pub(super) async fn effective_relations_for(
+    state: &AppState,
+    subject_id: &SubjectId,
+    role: Role,
+    role_name: &str,
+) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
+    let mut relations = state
+        .dependencies
+        .access_repository
+        .list_subject_relations(subject_id)
+        .await?;
+    if !role.is_public() && !role_name.is_empty() {
+        relations.extend(
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::role(role_name))
+                .await?,
+        );
+    }
+    Ok(relations)
+}
+
+pub(super) async fn effective_relations(
+    state: &AppState,
+    principal: &AccessPrincipal,
+) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
+    effective_relations_for(
+        state,
+        &principal.subject_id,
+        principal.role,
+        &principal.role_name,
+    )
+    .await
+}
+
+/// Builds an [`AccessControl`] plus the exact document/ancestor metadata it was
+/// evaluated with. WebSocket subscriptions keep that metadata so relation
+/// changes can be re-evaluated in memory without new queries.
+#[tracing::instrument(
+    name = "access.document_context",
+    skip_all,
+    fields(document_id = %document.id)
+)]
+pub(super) async fn document_access_context(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document: &DocumentSummary,
+) -> RepositoryResult<(AccessControl, Vec<DocumentMeta>)> {
+    let document_meta = DocumentMeta::from_properties(document.id, &document.properties);
+    let relations = effective_relations(state, principal).await?;
+    let mut documents = vec![document_meta];
+    let mut visited = HashSet::new();
+    visited.insert(document.id);
+    let mut parent = documents[0].parent.clone();
+    let mut depth = 0;
+    while let Some(parent_id) = parent.take() {
+        // The same bound the access model resolves to, so the server and the
+        // offline client agree on where inheritance stops.
+        if depth >= crate::auth::MAX_ANCESTORS {
+            break;
+        }
+        let Ok(parent_uuid) = DocumentId::parse(&parent_id) else {
+            break;
+        };
+        if !visited.insert(parent_uuid) {
+            break;
+        }
+        let Some(parent_document) = state
+            .dependencies
+            .document_repository
+            .get_document_summary(parent_uuid)
+            .await?
+        else {
+            break;
+        };
+        let meta = DocumentMeta::from_properties(parent_document.id, &parent_document.properties);
+        parent.clone_from(&meta.parent);
+        documents.push(meta);
+        depth += 1;
+    }
+    let control = AccessControl::new(principal.role, relations, documents.clone());
+    Ok((control, documents))
+}
+
+#[tracing::instrument(name = "access.document_control", skip_all)]
+pub(super) async fn document_access_control(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document: &DocumentSummary,
+) -> RepositoryResult<AccessControl> {
+    Ok(document_access_context(state, principal, document).await?.0)
+}
+
+#[tracing::instrument(name = "access.document", skip_all)]
+pub(super) async fn document_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document: &DocumentSummary,
+) -> RepositoryResult<AccessLevel> {
+    let control = document_access_control(state, principal, document).await?;
+    let access = control.document_access(&DocumentMeta::from_properties(
+        document.id,
+        &document.properties,
+    ));
+    // Soft-deleted pages stay readable for restore/history, but never writable.
+    if document.deleted_at.is_some() {
+        return Ok(if access.can_read() {
+            AccessLevel::Read
+        } else {
+            AccessLevel::None
+        });
+    }
+    Ok(access)
+}
+
+/// Soft-deleted pages stay readable for restore/history, but never writable.
+pub(super) fn effective_access(access: AccessLevel, deleted: bool) -> AccessLevel {
+    if deleted && access.can_read() {
+        AccessLevel::Read
+    } else if deleted {
+        AccessLevel::None
+    } else {
+        access
+    }
+}
+
+#[tracing::instrument(
+    name = "access.document_by_id",
+    skip_all,
+    fields(document_id = %document_id)
+)]
+pub(super) async fn document_access_by_id(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+) -> RepositoryResult<Option<AccessLevel>> {
+    let Some(document) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(document_access(state, principal, &document).await?))
+}
+
+/// Filters documents the principal is allowed to read using the same relation
+/// grants as every other access check.
+#[tracing::instrument(name = "access.filter_documents", skip_all)]
+pub(super) async fn filter_readable_documents(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    mut documents: Vec<DocumentSummary>,
+) -> RepositoryResult<Vec<DocumentSummary>> {
+    let relations = effective_relations(state, principal).await?;
+    let control = AccessControl::new(
+        principal.role,
+        relations,
+        documents
+            .iter()
+            .map(|document| DocumentMeta::from_properties(document.id, &document.properties)),
+    );
+    documents.retain(|document| {
+        control.can_read_document(&DocumentMeta::from_properties(
+            document.id,
+            &document.properties,
+        ))
+    });
+    Ok(documents)
+}

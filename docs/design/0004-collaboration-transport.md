@@ -53,7 +53,8 @@ when relations change, then revokes subscriptions that lost read access.
 
 ## Code anchors
 
-- `src/controller/router.rs` — socket upgrade, subscription modes, write
+- `src/controller/ws_session.rs`, `ws_protocol.rs`, `events.rs`, `hub.rs` —
+  socket upgrade, subscription modes, write
   revalidation, chunk assembly, access broadcasts.
 - `web/src/lib/api/socket.ts` — hub, groups, grace timers, replay, cross-tab
   broadcast.

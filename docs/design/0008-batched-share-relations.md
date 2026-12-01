@@ -49,7 +49,7 @@ The behavior requirements are in `FR-SHARE-010`–`FR-SHARE-061`,
 
 ## Code anchors
 
-- `src/controller/router.rs` — `folder_relations`, `apply_relation_changes`,
+- `src/controller/graphql.rs`, `src/controller/workspace.rs` — `folder_relations`, `apply_relation_changes`,
   GraphQL resolvers.
 - `src/ports/repository.rs`, `src/adapters/postgres.rs` — batched folder read.
 - `web/src/lib/api/workspaceSocket.ts`, `workspaceCore.ts` — remote/local

@@ -68,7 +68,8 @@ unavailable actions and to work offline.
   1.1 model, list/expand operations.
 - `crates/planrs-auth/src/lib.rs` — planrs roles, folder-chain tuples,
   workspace-index rules, WASM `AccessControl`.
-- `src/controller/router.rs` — server enforcement and access-change broadcasts.
+- `src/controller/access.rs`, `src/controller/events.rs` — server enforcement
+  and access-change broadcasts.
 - `migrations/202612010001_baseline.sql` — relation vocabulary and the
   single-owner index.
 - `crates/planrs-auth/tests/rebac.rs`,

@@ -1,0 +1,6138 @@
+//! Server behavior requirements.
+//!
+//! These tests are the specification for the HTTP, GraphQL, REST, and
+//! WebSocket surfaces. Among other things they pin:
+//!
+//! - REST `/api/setup`, `/api/login`, `/api/users`, and `/api/invitations`.
+//!   A fresh workspace requires the first visitor to create the
+//!   administrator from the setup screen; that account seeds the workspace.
+//!   Invitations are single-use, expire, carry an administrator-chosen
+//!   role, and can be cancelled before use. Login sets the session cookie
+//!   only after password verification. Passwords are bcrypt-hashed and
+//!   never returned; user ids are `UUIDv7`. User deletion is soft: the row,
+//!   grants, document ownership, and activity are retained, sessions are
+//!   invalidated, and the user disappears from listings and login. A
+//!   deleted username may be reused. A user cannot remove itself and the
+//!   last remaining user cannot be removed.
+//! - GraphQL `POST /api/graphql` covers documents, property filters,
+//!   cursor-paginated events and member activity, access relations, `me`,
+//!   and the workspace user directory. Login and user administration stay
+//!   REST.
+//! - Documents carry a JSONB `properties` object. `content_type`, `folder`,
+//!   and `parent` are structural metadata outside the CRDT and change only
+//!   through `updateDocumentProperties`. Deletes are soft, trashed
+//!   documents are read-only but still visitable, and unreadable documents
+//!   look missing (`404`) instead of revealing their existence.
+//! - The WebSocket at `/api/ws` carries CRDT updates, awareness, document
+//!   events, and access snapshots; it does not carry general API queries or
+//!   mutations. Subscriptions support `stream`, `document`, and `sections`
+//!   modes and are refcounted per document and mode. Writes require a
+//!   subscription and a current write grant, rechecked at most every two
+//!   seconds and revalidated when relations change. Persisted updates are
+//!   acknowledged with `update_ack`; invalid messages produce a scoped
+//!   `error`.
+//!
+//! Audit events are emitted on the `audit` target for domain mutations:
+//! `user.created`, `user.updated`, `user.deleted`, `document.created`,
+//! `document.updated`, `document.metadata_changed`, `document.deleted`,
+//! `document.restored`, `access.relation_set`,
+//! `access.relation_deleted`, `auth.login_succeeded`, and
+//! `auth.login_failed`. Session lifecycle events are emitted on the
+//! `session` target when an auth session opens or closes and when a
+//! WebSocket connection opens or closes.
+
+use axum::{
+    Json,
+    extract::{Extension, Path, State},
+    http::{
+        StatusCode,
+        header::{COOKIE, SET_COOKIE},
+    },
+};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use serde_json::Value;
+
+use super::access::{AccessPrincipal, document_access, document_access_by_id};
+use super::documents::{
+    DocumentBatchOperation, MAX_DOCUMENT_BATCH_OPERATIONS, apply_document_batch_service,
+    clone_document_service, clone_document_with_id_service, create_document_service,
+    create_document_with_id_service, delete_document_service, restore_document_service,
+    update_document_properties_service,
+};
+use super::error::ServiceError;
+use super::events::{
+    AwarenessEvent, HubEvent, access_document_key, publish_subject_relations, publish_update,
+    subscribe_access_events, subscribe_awareness, subscribe_updates,
+};
+use super::graphql::{GraphqlRequest, execute_graphql};
+use super::invitations::{
+    AcceptInvitationRequest, CreateInvitationRequest, accept_invitation, archive_invitation,
+    create_invitation, get_invitation, hash_invitation_code, list_invitations, revoke_invitation,
+};
+use super::password;
+use super::router::{AppState, Dependencies, app_with_state, with_web_dir};
+use super::session::{AuthenticatedUser, LoginRequest, hash_session_token, login, logout};
+use super::setup::{SetupRequest, create_initial_admin, setup_status};
+use super::users::{
+    CreateUserRequest, UpdateUserRequest, create_user, delete_user, list_users, update_user,
+};
+use super::workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend};
+use super::ws_protocol::{
+    DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_MAGIC, WS_CHUNK_SIZE, WsClientMessage, WsReply,
+    WsServerMessage, WsSubscriptionMode,
+};
+use super::ws_session::{
+    initial_section_values, persist_update, process_ws_message, spawn_subscription_task,
+    text_message_span, ws_event_span, ws_message_span,
+};
+use crate::{
+    auth::{AccessLevel, Role},
+    crdt::{CrdtDocument, SectionType, SetSection},
+    ports::repository::{
+        DocumentId, DocumentSummary, DocumentUpdate, InvitationId, SubjectId, UserId,
+    },
+    seed::WORKSPACE_FOLDER,
+};
+use planrs_api::{
+    DeleteRelationInput, DocumentFilter, DocumentsQuery, SetRelationInput, WorkspaceBackend,
+    WorkspaceError,
+};
+use uuid::Uuid;
+
+/// A member account whose password is `password`.
+fn test_user(username: String, password: &str) -> User {
+    User::new(username, password::hash_blocking(password).unwrap())
+}
+
+const PROJECTS_FOLDER: &str = crate::seed::PROJECTS_FOLDER;
+const RESOURCES_FOLDER: &str = crate::seed::RESOURCES_FOLDER;
+const PROJECTS_ARCHIVE_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000002",
+    "/0190a000-0000-7000-8000-000000000011"
+);
+const PRIVATE_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000004"
+);
+const OTHER_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000005"
+);
+const PUBLIC_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000006"
+);
+const SECRET_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000007"
+);
+const READABLE_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000008"
+);
+const HIDDEN_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-000000000009"
+);
+const TEAM_FOLDER: &str = concat!(
+    "0190a000-0000-7000-8000-000000000001",
+    "/0190a000-0000-7000-8000-00000000000a"
+);
+
+use crate::{
+    adapters::memory::{
+        InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
+        InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
+        InMemoryUserRepository,
+    },
+    ports::repository::{
+        AccessRepository, DocumentRepository, SessionRepository, User, UserRepository,
+    },
+};
+use axum::body::to_bytes;
+use futures_util::{SinkExt, StreamExt};
+use planrs_api::ObjectId;
+use serde_json::json;
+use tokio::{net::TcpListener, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message as ClientMessage, client::IntoClientRequest},
+};
+
+type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[test]
+fn websocket_message_spans_are_explicit_roots() {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::{
+        Layer, layer::Context as LayerContext, layer::SubscriberExt, registry::LookupSpan,
+    };
+
+    #[derive(Clone, Default)]
+    struct RecordedSpans(Arc<Mutex<Vec<(String, bool, bool)>>>);
+
+    impl<S> Layer<S> for RecordedSpans
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::Id,
+            _ctx: LayerContext<'_, S>,
+        ) {
+            self.0.lock().unwrap().push((
+                attrs.metadata().name().to_string(),
+                attrs.is_contextual(),
+                attrs.parent().is_some(),
+            ));
+        }
+    }
+
+    let recorded = RecordedSpans::default();
+    let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    with_default(subscriber, || {
+        let session = tracing::info_span!("websocket.session");
+        session.in_scope(|| {
+            let _ = ws_message_span("session-id", None, "text", 4);
+            let _ = ws_event_span(
+                "session-id",
+                None,
+                &HubEvent::AccessChanged {
+                    document_id: None,
+                    relations: None,
+                },
+            );
+        });
+    });
+
+    let spans = recorded.0.lock().unwrap();
+    for name in ["ws.message", "ws.event"] {
+        let (_, contextual, has_parent) = spans
+            .iter()
+            .find(|(span, _, _)| span == name)
+            .unwrap_or_else(|| panic!("{name} span was not recorded"));
+        assert!(!contextual, "{name} must not be contextual");
+        assert!(!has_parent, "{name} must not have a parent id");
+    }
+}
+
+// FR-COLLAB-017
+#[tokio::test]
+async fn a_subscription_relays_only_updates_after_its_first_state() {
+    let state = test_state();
+    let document_id = DocumentId::new();
+    let (events_tx, mut events) = tokio::sync::mpsc::channel(8);
+    // The subscriber listens first, then reads a state that holds every
+    // update up to 5.
+    let task = spawn_subscription_task(
+        events_tx,
+        document_id,
+        WsSubscriptionMode::Stream,
+        5,
+        subscribe_updates(&state, document_id),
+        subscribe_awareness(&state, document_id),
+        subscribe_access_events(&state, access_document_key(document_id)),
+    );
+    for id in [4, 5, 6] {
+        publish_update(
+            &state,
+            document_id,
+            DocumentUpdate {
+                id,
+                actor_id: UserId::new(),
+                created_at: chrono::Utc::now(),
+                update: Vec::new(),
+                section_changes: Vec::new(),
+            },
+        );
+    }
+    let Some(HubEvent::Update { event, .. }) = events.recv().await else {
+        panic!("an update is relayed");
+    };
+    assert_eq!(event.id, 6);
+    task.abort();
+}
+
+#[test]
+fn websocket_event_spans_skip_cheap_relay_events() {
+    let document_id = DocumentId::new();
+    let update = HubEvent::Update {
+        document_id,
+        mode: WsSubscriptionMode::Stream,
+        event: DocumentUpdate {
+            id: 1,
+            actor_id: UserId::new(),
+            created_at: chrono::Utc::now(),
+            update: Vec::new(),
+            section_changes: Vec::new(),
+        },
+    };
+    assert!(ws_event_span("session-id", None, &update).is_none());
+    assert!(
+        ws_event_span(
+            "session-id",
+            None,
+            &HubEvent::Awareness {
+                document_id,
+                event: AwarenessEvent::Request,
+            },
+        )
+        .is_none()
+    );
+    assert!(
+        ws_event_span(
+            "session-id",
+            None,
+            &HubEvent::Resync {
+                document_id,
+                mode: WsSubscriptionMode::Stream,
+            },
+        )
+        .is_some()
+    );
+    assert!(
+        ws_event_span(
+            "session-id",
+            None,
+            &HubEvent::AccessChanged {
+                document_id: Some(document_id),
+                relations: None,
+            },
+        )
+        .is_some()
+    );
+    assert!(WsClientMessage::AwarenessRequest { document_id: None }.is_awareness());
+    assert!(
+        !WsClientMessage::GetSection {
+            document_id: None,
+            section: "tree".to_string(),
+        }
+        .is_awareness()
+    );
+    assert!(
+        text_message_span(
+            "session-id",
+            None,
+            &WsClientMessage::AwarenessRequest { document_id: None },
+            2
+        )
+        .is_none()
+    );
+    assert!(
+        text_message_span(
+            "session-id",
+            None,
+            &WsClientMessage::GetSection {
+                document_id: None,
+                section: "tree".to_string(),
+            },
+            2
+        )
+        .is_some()
+    );
+}
+
+async fn connect_client(url: &str, session_token: &str) -> ClientSocket {
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert(COOKIE, format!("session={session_token}").parse().unwrap());
+    let (socket, _) = connect_async(request).await.unwrap();
+    socket
+}
+
+async fn send_json(socket: &mut ClientSocket, message: Value) {
+    socket
+        .send(ClientMessage::Text(message.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn next_message(socket: &mut ClientSocket) -> ClientMessage {
+    timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("websocket message timed out")
+        .expect("websocket closed")
+        .expect("websocket error")
+}
+
+async fn receive_binary(socket: &mut ClientSocket) -> Vec<u8> {
+    loop {
+        match next_message(socket).await {
+            ClientMessage::Binary(bytes) => return bytes.to_vec(),
+            ClientMessage::Text(text) => {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(message["type"], json!("error"), "{message}");
+            }
+            ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+            ClientMessage::Close(_) => panic!("websocket closed before binary update"),
+        }
+    }
+}
+
+async fn subscribe_stream(socket: &mut ClientSocket, document_id: DocumentId) -> Vec<u8> {
+    send_json(
+        socket,
+        json!({
+            "type": "subscribe",
+            "document_id": document_id,
+            "mode": { "kind": "stream" }
+        }),
+    )
+    .await;
+    loop {
+        match next_message(socket).await {
+            ClientMessage::Text(text) => {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(message["type"], json!("error"), "{message}");
+                if message["type"] == json!("subscribed") {
+                    break;
+                }
+            }
+            ClientMessage::Binary(_)
+            | ClientMessage::Ping(_)
+            | ClientMessage::Pong(_)
+            | ClientMessage::Frame(_) => {}
+            ClientMessage::Close(_) => panic!("websocket closed before subscription"),
+        }
+    }
+    receive_binary(socket).await
+}
+
+async fn document_snapshot(
+    documents: &InMemoryDocumentRepository,
+    document_id: DocumentId,
+) -> crate::crdt::CrdtSnapshot {
+    documents
+        .load_document(document_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document
+        .snapshot()
+        .unwrap()
+}
+
+/// Builds the incremental update an offline client would queue locally:
+/// it is based on the last state the client saw, before any authorization
+/// change, and only touches the page title.
+async fn queued_title_update(state: &AppState, document_id: DocumentId, value: &str) -> Vec<u8> {
+    let mut document = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document;
+    let before = document.state_vector();
+    document
+        .set_section(&SetSection {
+            section: "title".into(),
+            value: json!(value),
+        })
+        .unwrap();
+    document.encode_state_since(&before)
+}
+
+fn text_with_reference(section_id: &str, target_id: &str, label: &str) -> Value {
+    json!({
+        "id": section_id,
+        "type": "text",
+        "value": format!(
+            "<p>See <span data-doc-ref=\"{target_id}\" data-doc-property=\"title\" class=\"document-reference\">{label}</span></p>"
+        )
+    })
+}
+
+/// For servers whose test never writes a document batch.
+fn detached_batch_writer() -> Arc<InMemoryDocumentBatchWriter> {
+    Arc::new(InMemoryDocumentBatchWriter::new(
+        Arc::new(InMemoryDocumentRepository::default()),
+        Arc::new(InMemoryAccessRepository::default()),
+    ))
+}
+
+fn test_state() -> Arc<AppState> {
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let access = Arc::new(InMemoryAccessRepository::default());
+    Arc::new(AppState::new(Dependencies {
+        user_repository: users.clone(),
+        document_repository: documents.clone(),
+        session_repository: Arc::new(InMemorySessionRepository::with_users(users.clone())),
+        access_repository: access.clone(),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+    }))
+}
+
+/// Grants the same relation capabilities a real admin role receives at
+/// seed time, so tests do not rely on a code-level admin bypass.
+async fn grant_admin_relations(state: &AppState) {
+    for (object_type, object_id, relation) in [
+        ("system", crate::auth::WORKSPACE_SYSTEM, "admin"),
+        ("folder", WORKSPACE_FOLDER, "editor"),
+    ] {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::role("admin"), object_type, object_id, relation)
+            .await
+            .unwrap();
+    }
+}
+
+/// Live server backed by the in-memory repositories. Keeping the state
+/// handle lets tests publish access events and inspect persisted CRDT
+/// state exactly as the running server would.
+struct TestServer {
+    state: Arc<AppState>,
+    access: Arc<InMemoryAccessRepository>,
+    url: String,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl TestServer {
+    async fn start() -> Self {
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let access = Arc::new(InMemoryAccessRepository::default());
+        let users = Arc::new(InMemoryUserRepository::new());
+        let state = Arc::new(AppState::new(Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: Arc::new(InMemorySessionRepository::with_users(users.clone())),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                documents.clone(),
+                access.clone(),
+            )),
+        }));
+        let app = app_with_state(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            state,
+            access,
+            url: format!("ws://{address}/api/ws"),
+            server,
+        }
+    }
+
+    async fn session(&self, username: &str, role: &str) -> (UserId, String) {
+        let user = test_user(username.to_string(), &format!("{username}-password")).with_role(role);
+        self.state
+            .dependencies
+            .user_repository
+            .create_user(&user)
+            .await
+            .unwrap();
+        let token = format!("{username}-{}", Uuid::now_v7());
+        self.state
+            .dependencies
+            .session_repository
+            .create_session(&hash_session_token(&token), user.id)
+            .await
+            .unwrap();
+        if role == "admin" {
+            grant_admin_relations(&self.state).await;
+        }
+        (user.id, token)
+    }
+
+    async fn document(&self, properties: Value) -> DocumentSummary {
+        self.state
+            .dependencies
+            .document_repository
+            .create_document(&properties)
+            .await
+            .unwrap()
+    }
+
+    async fn grant(&self, subject: &SubjectId, object_type: &str, object_id: &str, relation: &str) {
+        self.access
+            .set_relation(subject, object_type, object_id, relation)
+            .await
+            .unwrap();
+        // Mirrors the admin API: live sessions receive a new relation
+        // snapshot instead of waiting for their next authorization check.
+        publish_subject_relations(&self.state, subject)
+            .await
+            .unwrap();
+    }
+
+    async fn connect(&self, token: &str) -> ClientSocket {
+        connect_client(&self.url, token).await
+    }
+
+    async fn connect_anonymous(&self) -> ClientSocket {
+        let (socket, _) = connect_async(self.url.as_str()).await.unwrap();
+        socket
+    }
+
+    async fn snapshot_section(&self, id: DocumentId, section: &str) -> Option<Value> {
+        self.state
+            .dependencies
+            .document_repository
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .get_section(section)
+            .unwrap()
+    }
+}
+
+fn member_principal(user_id: UserId) -> AccessPrincipal {
+    AccessPrincipal {
+        subject_id: SubjectId::user(user_id),
+        role: Role::Member,
+        role_name: Role::Member.as_str().to_string(),
+    }
+}
+
+fn admin_principal(user_id: UserId) -> AccessPrincipal {
+    AccessPrincipal {
+        subject_id: SubjectId::user(user_id),
+        role: Role::Admin,
+        role_name: Role::Admin.as_str().to_string(),
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "handlers take the session user as an `Option` extension"
+)]
+fn authenticated(
+    user_id: UserId,
+    username: &str,
+    role: &str,
+) -> Option<Extension<AuthenticatedUser>> {
+    Some(Extension(AuthenticatedUser {
+        user_id,
+        username: username.to_string(),
+        role: role.to_string(),
+    }))
+}
+
+async fn next_text_message(socket: &mut ClientSocket) -> Value {
+    loop {
+        match next_message(socket).await {
+            ClientMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
+            ClientMessage::Binary(_)
+            | ClientMessage::Ping(_)
+            | ClientMessage::Pong(_)
+            | ClientMessage::Frame(_) => {}
+            ClientMessage::Close(_) => panic!("websocket closed before text message"),
+        }
+    }
+}
+
+async fn next_text_of_type(socket: &mut ClientSocket, kind: &str) -> Value {
+    loop {
+        let message = next_text_message(socket).await;
+        if message["type"] == json!(kind) {
+            return message;
+        }
+    }
+}
+
+async fn consume_initial_access(socket: &mut ClientSocket) -> Value {
+    let message = next_text_of_type(socket, "access_changed").await;
+    assert!(message["relations"].is_array(), "{message}");
+    message
+}
+
+async fn subscribe_outcome(
+    socket: &mut ClientSocket,
+    document_id: DocumentId,
+    mode: Value,
+) -> Value {
+    send_json(
+        socket,
+        json!({ "type": "subscribe", "document_id": document_id, "mode": mode }),
+    )
+    .await;
+    loop {
+        let message = next_text_message(socket).await;
+        if message["type"] == json!("subscribed") || message["type"] == json!("error") {
+            return message;
+        }
+    }
+}
+
+async fn expect_error(socket: &mut ClientSocket) -> Value {
+    next_text_of_type(socket, "error").await
+}
+
+async fn send_binary_frame(socket: &mut ClientSocket, document_id: DocumentId, payload: &[u8]) {
+    let mut frame = document_id.as_uuid().as_bytes().to_vec();
+    frame.extend_from_slice(payload);
+    socket
+        .send(ClientMessage::Binary(frame.into()))
+        .await
+        .unwrap();
+}
+
+async fn graphql_call(
+    state: &Arc<AppState>,
+    user: Option<Extension<AuthenticatedUser>>,
+    query: String,
+) -> Value {
+    let response = execute_graphql(
+        State(state.clone()),
+        user,
+        Json(GraphqlRequest {
+            query,
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
+async fn seed_page_shape(state: &AppState, document_id: DocumentId, title: &str) {
+    let actor = UserId::new();
+    for request in [
+        json!({
+            "type": "define_shape",
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+        json!({
+            "type": "set_section",
+            "operation": { "section": "title", "value": title }
+        }),
+    ]
+    .into_iter()
+    .map(|request| serde_json::from_value(request).unwrap())
+    {
+        process_ws_message(state, document_id, request, Some(actor), true)
+            .await
+            .unwrap();
+    }
+}
+
+// Requirement: log in with `POST /api/login` and JSON `{username,
+// password}`. The returned session cookie is required for GraphQL and
+// WebSocket routes, and the GraphQL `me` query returns `{id, username,
+// role}`. The cookie is only persisted after the password verifies.
+#[tokio::test]
+async fn login_sets_persisted_session_only_after_password_verification() {
+    let user_repository = Arc::new(InMemoryUserRepository::new());
+    let session_repository = Arc::new(InMemorySessionRepository::with_users(
+        user_repository.clone(),
+    ));
+    let user = test_user("alice".to_string(), "correct-password");
+    let user_id = user.id;
+    user_repository.create_user(&user).await.unwrap();
+
+    let state = Arc::new(AppState::new(Dependencies {
+        user_repository,
+        document_repository: Arc::new(InMemoryDocumentRepository::default()),
+        session_repository: session_repository.clone(),
+        access_repository: Arc::new(InMemoryAccessRepository::default()),
+        onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+        invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+        document_batch_writer: detached_batch_writer(),
+    }));
+    let response = login(
+        State(state.clone()),
+        Json(LoginRequest {
+            username: "alice".to_string(),
+            password: "correct-password".to_string(),
+        }),
+    )
+    .await
+    .unwrap();
+
+    let cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(cookie.starts_with("session="));
+    assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("SameSite=Lax"));
+    assert!(cookie.contains("Path=/"));
+    assert!(cookie.contains("Max-Age=2592000"));
+    assert!(cookie.contains("Secure"));
+    let session_id = cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .strip_prefix("session=")
+        .unwrap();
+    assert_eq!(
+        session_repository
+            .get_user_id(&hash_session_token(session_id))
+            .await
+            .unwrap(),
+        Some(user_id)
+    );
+
+    let Err((status, _)) = login(
+        State(state.clone()),
+        Json(LoginRequest {
+            username: "alice".to_string(),
+            password: "wrong-password".to_string(),
+        }),
+    )
+    .await
+    else {
+        panic!("invalid password should fail");
+    };
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+// Requirement: a fresh workspace requires setup. The first visitor creates
+// the administrator account from the setup screen; that request logs them
+// in, seeds the demo workspace once, and rejects any later attempt.
+#[tokio::test]
+async fn first_visitor_creates_the_admin_account_and_workspace() {
+    let state = test_state();
+    let response = setup_status(State(state.clone())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let status: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status["required"], true);
+
+    let response = create_initial_admin(
+        State(state.clone()),
+        Json(SetupRequest {
+            username: "admin".to_string(),
+            password: "secret".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(cookie.starts_with("session="));
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let admin: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(admin["username"], "admin");
+    assert_eq!(admin["role"], "admin");
+
+    let users = state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await
+        .unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].role, "admin");
+    let index = state
+        .dependencies
+        .document_repository
+        .list_documents(
+            None,
+            10,
+            &BTreeMap::from([("content_type".to_string(), "workspace-index".to_string())]),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(index.len(), 1);
+    let relations = state
+        .dependencies
+        .access_repository
+        .list_subject_relations(&SubjectId::user(users[0].id))
+        .await
+        .unwrap();
+    assert!(relations.iter().any(|relation| {
+        relation.object_type == "folder" && relation.object_id.as_str() == WORKSPACE_FOLDER
+    }));
+
+    let response = setup_status(State(state.clone())).await;
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let status: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status["required"], false);
+
+    let response = create_initial_admin(
+        State(state.clone()),
+        Json(SetupRequest {
+            username: "intruder".to_string(),
+            password: "secret".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+// Requirement: concurrent first-visitor requests cannot both become the
+// administrator.
+#[tokio::test]
+async fn concurrent_setup_creates_exactly_one_admin() {
+    let state = test_state();
+    let first = create_initial_admin(
+        State(state.clone()),
+        Json(SetupRequest {
+            username: "first".to_string(),
+            password: "first-password".to_string(),
+        }),
+    );
+    let second = create_initial_admin(
+        State(state.clone()),
+        Json(SetupRequest {
+            username: "second".to_string(),
+            password: "second-password".to_string(),
+        }),
+    );
+    let (first, second) = tokio::join!(first, second);
+    let mut statuses = [first.status().as_u16(), second.status().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [201, 409]);
+    let users = state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await
+        .unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].role, "admin");
+}
+
+// Requirement: administrators create single-use invitation links with a
+// chosen role. The link carries a URL-encoded code; the visitor redeems it
+// to create their own account. Expired, cancelled, and already-used links
+// are rejected. Any administrator can cancel an outstanding invitation.
+#[tokio::test]
+async fn invitations_create_members_and_can_be_cancelled() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = test_user("admin".to_string(), "secret").with_role("admin");
+    let admin_id = admin.id;
+    state
+        .dependencies
+        .user_repository
+        .create_user(&admin)
+        .await
+        .unwrap();
+    let caller = authenticated(admin_id, "admin", "admin");
+
+    let response = create_invitation(
+        State(state.clone()),
+        caller.clone(),
+        Json(CreateInvitationRequest {
+            role: "member".to_string(),
+            username: None,
+            pin_username: false,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let code = created["code"].as_str().unwrap().to_string();
+    let invitation_id = InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(created["invitation"]["role"], "member");
+    assert!(created["invitation"]["expires_at"].is_string());
+
+    let response = get_invitation(State(state.clone()), Path(code.clone())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let details: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(details["role"], "member");
+
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(code.clone()),
+        Json(AcceptInvitationRequest {
+            username: "bob".to_string(),
+            password: "bob-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(cookie.starts_with("session="));
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let bob: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(bob["role"], "member");
+
+    // The same link cannot be redeemed twice.
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(code.clone()),
+        Json(AcceptInvitationRequest {
+            username: "carol".to_string(),
+            password: "carol-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A second invitation can be cancelled before it is used.
+    let response = create_invitation(
+        State(state.clone()),
+        caller.clone(),
+        Json(CreateInvitationRequest {
+            role: "admin".to_string(),
+            username: None,
+            pin_username: false,
+        }),
+    )
+    .await;
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let cancelled_id = InvitationId::parse(created["invitation"]["id"].as_str().unwrap()).unwrap();
+    let cancelled_code = created["code"].as_str().unwrap().to_string();
+    let response =
+        revoke_invitation(State(state.clone()), caller.clone(), Path(cancelled_id)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(cancelled_code),
+        Json(AcceptInvitationRequest {
+            username: "carol".to_string(),
+            password: "carol-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Expired invitations are rejected by both validation and redemption.
+    let expired_code = "expired-invitation-code";
+    state
+        .dependencies
+        .invitation_repository
+        .create_invitation(
+            InvitationId::new(),
+            &hash_invitation_code(expired_code),
+            "member",
+            None,
+            false,
+            admin_id,
+            chrono::Utc::now() - chrono::Duration::days(1),
+        )
+        .await
+        .unwrap();
+    let response = get_invitation(State(state.clone()), Path(expired_code.to_string())).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(expired_code.to_string()),
+        Json(AcceptInvitationRequest {
+            username: "dave".to_string(),
+            password: "dave-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A duplicate username does not burn the invitation; the visitor can
+    // retry with a different username while the link is still active.
+    let response = create_invitation(
+        State(state.clone()),
+        caller.clone(),
+        Json(CreateInvitationRequest {
+            role: "member".to_string(),
+            username: None,
+            pin_username: false,
+        }),
+    )
+    .await;
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let retry_code = created["code"].as_str().unwrap().to_string();
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(retry_code.clone()),
+        Json(AcceptInvitationRequest {
+            username: "bob".to_string(),
+            password: "other-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(retry_code),
+        Json(AcceptInvitationRequest {
+            username: "erin".to_string(),
+            password: "erin-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // A pinned username is carried by the invitation and wins over any
+    // username submitted by the visitor.
+    let response = create_invitation(
+        State(state.clone()),
+        caller.clone(),
+        Json(CreateInvitationRequest {
+            role: "member".to_string(),
+            username: Some("pinned_user".to_string()),
+            pin_username: true,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(created["invitation"]["username"], "pinned_user");
+    assert_eq!(created["invitation"]["username_pinned"], true);
+    let pinned_code = created["code"].as_str().unwrap().to_string();
+    let response = get_invitation(State(state.clone()), Path(pinned_code.clone())).await;
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let details: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(details["username"], "pinned_user");
+    assert_eq!(details["username_pinned"], true);
+    let response = accept_invitation(
+        State(state.clone()),
+        Path(pinned_code),
+        Json(AcceptInvitationRequest {
+            username: "ignored_name".to_string(),
+            password: "pinned-password".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created_user: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(created_user["username"], "pinned_user");
+
+    let response =
+        archive_invitation(State(state.clone()), caller.clone(), Path(invitation_id)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = list_invitations(State(state.clone()), caller).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let invitations: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(invitations.as_array().unwrap().len(), 4);
+    assert!(
+        !invitations
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|invitation| { invitation["id"] == json!(invitation_id.to_string()) })
+    );
+
+    // Members cannot create invitations.
+    let member = test_user("member".to_string(), "secret");
+    let member_id = member.id;
+    state
+        .dependencies
+        .user_repository
+        .create_user(&member)
+        .await
+        .unwrap();
+    let response = create_invitation(
+        State(state.clone()),
+        authenticated(member_id, "member", "member"),
+        Json(CreateInvitationRequest {
+            role: "admin".to_string(),
+            username: None,
+            pin_username: false,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+// Requirement: any signed-in user can list, create, rename, reset, or
+// remove workspace users through `GET/POST/PATCH/DELETE /api/users`.
+// Passwords are bcrypt-hashed and never returned; ids are UUIDv7. New
+// user-management endpoints require admin, while a user may still update
+// their own username/password from Settings.
+#[tokio::test]
+async fn users_can_be_managed() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let alice = test_user("alice".to_string(), "secret").with_role("admin");
+    let alice_id = alice.id;
+    assert_eq!(alice_id.as_uuid().get_version_num(), 7);
+    state
+        .dependencies
+        .user_repository
+        .create_user(&alice)
+        .await
+        .unwrap();
+    let caller = Some(Extension(AuthenticatedUser {
+        user_id: alice_id,
+        username: "alice".to_string(),
+        role: "admin".to_string(),
+    }));
+
+    let response = create_user(
+        State(state.clone()),
+        caller.clone(),
+        Json(CreateUserRequest {
+            username: "bob".to_string(),
+            password: "password".to_string(),
+            role: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    let bob_id = UserId::parse(created["id"].as_str().unwrap()).unwrap();
+    assert_eq!(bob_id.as_uuid().get_version_num(), 7);
+    assert_eq!(created["username"], "bob");
+
+    let response = list_users(State(state.clone()), caller.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let users: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(users.as_array().unwrap().len(), 2);
+
+    let response = update_user(
+        State(state.clone()),
+        caller.clone(),
+        Path(bob_id),
+        Json(UpdateUserRequest {
+            username: Some("robert".to_string()),
+            password: Some("new-password".to_string()),
+            role: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = delete_user(State(state.clone()), caller.clone(), Path(bob_id)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = delete_user(State(state.clone()), caller, Path(alice_id)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+// Requirement: removing a user is a soft delete. The row, access
+// relations, document ownership, and activity history are retained so the
+// account can be restored later, but the user disappears from listings,
+// lookups, and login. Existing sessions are invalidated immediately. A
+// deleted username may be reused by a new account. A user cannot remove
+// itself, and the last remaining user cannot be removed.
+/// Pages through `rows` the way the listings do, reading only even ones.
+fn scan_page(rows: &[u32], limit: u32, before: Option<u32>) -> (Vec<u32>, Option<u32>, usize) {
+    let mut scan = PageScan::new(limit, before);
+    let mut fetches = 0;
+    loop {
+        fetches += 1;
+        let batch: Vec<u32> = rows
+            .iter()
+            .copied()
+            .filter(|row| scan.before().is_none_or(|before| *row > before))
+            .take(usize::try_from(scan.batch()).unwrap())
+            .collect();
+        let readable = batch.iter().copied().filter(|row| row % 2 == 0).collect();
+        if scan.absorb(batch.len(), batch.last().copied(), readable, |row| *row) {
+            break;
+        }
+    }
+    let (page, next) = scan.finish();
+    (page, next, fetches)
+}
+
+// FR-DOC-014
+#[test]
+fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
+    // A long unreadable prefix, then readable rows: the first page used
+    // to come back empty, without a cursor.
+    let rows: Vec<u32> = (0..40)
+        .map(|row| row * 2 + 1)
+        .chain([100, 102, 104])
+        .collect();
+    let (page, next, fetches) = scan_page(&rows, 2, None);
+    assert_eq!(page, [100, 102]);
+    assert_eq!(next, Some(102));
+    assert!(fetches > 1);
+    assert_eq!(scan_page(&rows, 2, next), (vec![104], None, 1));
+
+    // An exactly full last page has no cursor, and nothing is skipped or
+    // repeated across pages.
+    let rows: Vec<u32> = (1..=20).collect();
+    let mut seen = Vec::new();
+    let mut before = None;
+    loop {
+        let (page, next, _) = scan_page(&rows, 5, before);
+        seen.extend(page);
+        before = next;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, (1..=10).map(|row| row * 2).collect::<Vec<_>>());
+
+    // A listing with nothing readable ends, with a cursor to resume from
+    // once the scan budget is spent.
+    let unreadable: Vec<u32> = (0..10_000).map(|row| row * 2 + 1).collect();
+    let (page, next, fetches) = scan_page(&unreadable, 1, None);
+    assert!(page.is_empty());
+    assert_eq!(fetches, MAX_PAGE_SCANS);
+    assert!(next.is_some());
+}
+
+// FR-AUTH-012
+#[tokio::test]
+async fn logout_ends_the_session_and_clears_the_cookie() {
+    let state = test_state();
+    let user = test_user("alice".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    let sessions = &state.dependencies.session_repository;
+    for token in ["this-device", "another-device"] {
+        sessions
+            .create_session(&hash_session_token(token), user.id)
+            .await
+            .unwrap();
+    }
+    let signed_in = async |token: &str| {
+        sessions
+            .get_session_user(&hash_session_token(token))
+            .await
+            .unwrap()
+            .is_some()
+    };
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(COOKIE, "theme=dark; session=this-device".parse().unwrap());
+    let response = logout(State(state.clone()), headers).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("session=;"), "{cookie}");
+    assert!(cookie.contains("Max-Age=0"), "{cookie}");
+    assert!(cookie.contains("HttpOnly"), "{cookie}");
+
+    assert!(!signed_in("this-device").await);
+    assert!(
+        signed_in("another-device").await,
+        "other devices stay signed in"
+    );
+
+    // Without a session there is nothing to end, and nothing to reveal.
+    let response = logout(State(state.clone()), axum::http::HeaderMap::new()).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+// FR-MEMBER-007
+#[tokio::test]
+async fn the_last_administrator_keeps_the_role_and_the_account() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let users = &state.dependencies.user_repository;
+    crate::seed::seed_roles(users.as_ref()).await.unwrap();
+    // A second administering role, known only by its flag.
+    users.ensure_role("steward", true).await.unwrap();
+
+    let alice = test_user("alice".to_string(), "secret").with_role("steward");
+    let bob = test_user("bob".to_string(), "secret").with_role("admin");
+    let carol = test_user("carol".to_string(), "secret");
+    for user in [&alice, &bob, &carol] {
+        users.create_user(user).await.unwrap();
+    }
+    // Carol manages the workspace through a grant of her own, so she can
+    // act on administrators without holding an administering role.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::user(carol.id), "system", "workspace", "admin")
+        .await
+        .unwrap();
+    let carol_session = || {
+        Some(Extension(AuthenticatedUser {
+            user_id: carol.id,
+            username: carol.username.clone(),
+            role: carol.role.clone(),
+        }))
+    };
+    let set_role = async |target: UserId, role: &str| {
+        update_user(
+            State(state.clone()),
+            carol_session(),
+            Path(target),
+            Json(UpdateUserRequest {
+                username: None,
+                password: None,
+                role: Some(role.to_string()),
+            }),
+        )
+        .await
+        .status()
+    };
+    let role_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().role;
+
+    // While another administrator remains, one may step down.
+    assert_eq!(set_role(bob.id, "member").await, StatusCode::OK);
+
+    // Alice is the last one, in a role that is not named "admin".
+    assert_eq!(set_role(alice.id, "member").await, StatusCode::BAD_REQUEST);
+    assert_eq!(role_of(alice.id).await, "steward");
+    let response = delete_user(State(state.clone()), carol_session(), Path(alice.id)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // Moving her to another administering role keeps an administrator.
+    assert_eq!(set_role(alice.id, "admin").await, StatusCode::OK);
+    assert_eq!(role_of(alice.id).await, "admin");
+}
+
+/// Whether the server ends the connection within a few seconds.
+async fn closes(socket: &mut ClientSocket) -> bool {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                None | Some(Err(_) | Ok(ClientMessage::Close(_))) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
+// FR-AUTH-011
+#[tokio::test]
+async fn open_connections_end_when_the_account_behind_them_changes() {
+    let server = TestServer::start().await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let admin = || {
+        Some(Extension(AuthenticatedUser {
+            user_id: admin_id,
+            username: "admin".to_string(),
+            role: "admin".to_string(),
+        }))
+    };
+
+    // A role change: the connection was opened as a member.
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let mut bob = server.connect(&bob_token).await;
+    consume_initial_access(&mut bob).await;
+    let response = update_user(
+        State(server.state.clone()),
+        admin(),
+        Path(bob_id),
+        Json(UpdateUserRequest {
+            username: None,
+            password: None,
+            role: Some("admin".to_string()),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(closes(&mut bob).await, "a role change ends the connection");
+
+    // A removed account, and one whose password was replaced.
+    let (carol_id, carol_token) = server.session("carol", "member").await;
+    let mut carol = server.connect(&carol_token).await;
+    consume_initial_access(&mut carol).await;
+    let mut bystander = server.connect(&bob_token).await;
+    consume_initial_access(&mut bystander).await;
+    let response = update_user(
+        State(server.state.clone()),
+        admin(),
+        Path(carol_id),
+        Json(UpdateUserRequest {
+            username: None,
+            password: Some("a-new-password".to_string()),
+            role: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        closes(&mut carol).await,
+        "a new password ends the connection"
+    );
+    assert!(
+        server
+            .state
+            .dependencies
+            .session_repository
+            .get_user_id(&hash_session_token(&carol_token))
+            .await
+            .unwrap()
+            .is_none(),
+        "a new password ends the stored sessions too"
+    );
+
+    let response = delete_user(State(server.state.clone()), admin(), Path(bob_id)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        closes(&mut bystander).await,
+        "a removed account is disconnected"
+    );
+}
+
+#[tokio::test]
+async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let alice = test_user("alice".to_string(), "secret").with_role("admin");
+    let alice_id = alice.id;
+    let bob = test_user("bob".to_string(), "secret");
+    let bob_id = bob.id;
+    for user in [&alice, &bob] {
+        state
+            .dependencies
+            .user_repository
+            .create_user(user)
+            .await
+            .unwrap();
+    }
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(bob_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .session_repository
+        .create_session("bob-session-hash", bob_id)
+        .await
+        .unwrap();
+    let document = create_document_service(
+        &state,
+        &member_principal(bob_id),
+        json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Bob's page"
+        }),
+    )
+    .await
+    .unwrap();
+    let caller = Some(Extension(AuthenticatedUser {
+        user_id: alice_id,
+        username: "alice".to_string(),
+        role: "admin".to_string(),
+    }));
+
+    let response = delete_user(State(state.clone()), caller, Path(bob_id)).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    // The account row and its data remain, but it is invisible to lookups,
+    // listings, and new logins.
+    assert!(
+        state
+            .dependencies
+            .user_repository
+            .get_user_by_id(bob_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        state
+            .dependencies
+            .user_repository
+            .get_user_by_username("bob")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        state
+            .dependencies
+            .user_repository
+            .list_users()
+            .await
+            .unwrap()
+            .iter()
+            .all(|user| user.id != bob_id)
+    );
+    // Existing sessions are invalidated immediately.
+    assert!(
+        state
+            .dependencies
+            .session_repository
+            .get_user_id("bob-session-hash")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Ownership and grants are retained for a future restore.
+    let owners = state
+        .dependencies
+        .access_repository
+        .list_object_relations("document", &document.id.to_string())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|relation| relation.relation == "owner")
+        .map(|relation| relation.subject_id)
+        .collect::<Vec<_>>();
+    assert_eq!(owners, vec![SubjectId::user(bob_id)]);
+    assert!(
+        state
+            .dependencies
+            .access_repository
+            .list_subject_relations(&SubjectId::user(bob_id))
+            .await
+            .unwrap()
+            .iter()
+            .any(|relation| relation.object_type == "folder")
+    );
+
+    // A deleted username can be reused; the old row stays as history.
+    let replacement = test_user("bob".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&replacement)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .dependencies
+            .user_repository
+            .get_user_by_username("bob")
+            .await
+            .unwrap()
+            .is_some_and(|user| user.id == replacement.id)
+    );
+}
+
+#[tokio::test]
+async fn set_relation_rejects_missing_documents() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let admin = admin_principal(admin_id);
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let member_id = UserId::new();
+
+    assert!(matches!(
+        backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(DocumentId::new()),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert!(matches!(
+        backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::folder("not-a-document"),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+}
+
+// Requirement: the public workspace API is `POST /api/graphql` (Juniper).
+// Queries cover documents with property filters and pagination, trash,
+// document activity and history, access relations, member activity and
+// created pages, `me`, and the workspace user directory. `userActivity`
+// and `userDocuments` are independent cursor-paginated fields. Activity is
+// maintained per member/document, ordered by the newest event, filtered by
+// the caller's access, and limited to workspace-indexed pages
+// (`content_type: "page"` with a `folder` property).
+#[tokio::test]
+async fn graphql_serves_documents_and_relations() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let document = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Contract page"
+        }))
+        .await
+        .unwrap();
+    let user_id = UserId::new();
+    let user = Some(Extension(AuthenticatedUser {
+        user_id,
+        username: "alice".to_string(),
+        role: "admin".to_string(),
+    }));
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: "{ documents(filterJson: \"{\\\"content_type\\\":\\\"page\\\"}\", limit: 10) { items { id } } }".to_string(),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        body["data"]["documents"]["items"][0]["id"],
+        document.id.to_string()
+    );
+
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: format!(
+                    "mutation {{ setRelation(subjectId: \"{user_id}\", objectType: \"document\", objectId: \"{}\", relation: \"viewer\") }}",
+                    document.id
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = execute_graphql(
+        State(state.clone()),
+        user.clone(),
+        Json(GraphqlRequest {
+            query: "{ relations { subjectId objectType objectId relation } }".to_string(),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let relations = body["data"]["relations"].as_array().unwrap();
+    assert!(relations.iter().any(|relation| {
+        relation["subjectId"] == user_id.to_string() && relation["relation"] == "viewer"
+    }));
+
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: format!(
+                    "mutation {{ deleteRelation(subjectId: \"{user_id}\", objectType: \"document\", objectId: \"{}\") }}",
+                    document.id
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = execute_graphql(
+        State(state.clone()),
+        user,
+        Json(GraphqlRequest {
+            query: "{ relations { subjectId } }".to_string(),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let relations = body["data"]["relations"].as_array().unwrap();
+    assert!(
+        relations
+            .iter()
+            .all(|relation| relation["subjectId"] != user_id.to_string())
+    );
+}
+
+// FR-GRAPHQL-060
+#[test]
+fn graphql_request_accepts_both_operation_name_styles() {
+    for value in [
+        serde_json::json!({
+            "query": "{ status }",
+            "operationName": "Status"
+        }),
+        serde_json::json!({
+            "query": "{ status }",
+            "operation_name": "Status"
+        }),
+    ] {
+        let request: GraphqlRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(request.operation_name.as_deref(), Some("Status"));
+    }
+}
+
+// FR-GRAPHQL-050
+#[tokio::test]
+async fn graphql_applies_relation_change_batches() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let document = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Batch shared page"
+        }))
+        .await
+        .unwrap();
+    let user_id = UserId::new();
+    let user = Some(Extension(AuthenticatedUser {
+        user_id: UserId::new(),
+        username: "alice".to_string(),
+        role: "admin".to_string(),
+    }));
+    let response = execute_graphql(
+            State(state.clone()),
+            user,
+            Json(GraphqlRequest {
+                query: format!(
+                    "mutation {{ applyRelationChanges(changes: [{{subjectId: \"{user_id}\", objectType: \"document\", objectId: \"{}\", relation: \"viewer\"}}]) }}",
+                    document.id
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["data"]["applyRelationChanges"], true);
+    assert!(
+        state
+            .dependencies
+            .access_repository
+            .get_relation(
+                &SubjectId::user(user_id),
+                "document",
+                &document.id.to_string()
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+// Requirement: create a document with properties (or no body for empty
+// properties), and change structural metadata through
+// `updateDocumentProperties`. Listing/reading is filtered to readable
+// documents. Delete is a soft delete; trashed documents disappear from
+// ordinary lists but remain in trash, and restore revives them.
+#[tokio::test]
+async fn graphql_documents_can_be_created_updated_trashed_and_restored() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let user = Some(Extension(AuthenticatedUser {
+        user_id: UserId::new(),
+        username: "alice".to_string(),
+        role: "admin".to_string(),
+    }));
+
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: r#"mutation { createDocument(propertiesJson: "{\"content_type\":\"page\",\"folder\":\"0190a000-0000-7000-8000-000000000001\",\"title\":\"Lifecycle\"}") { id title properties } }"#.to_string(),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let document_id = body["data"]["createDocument"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(body["data"]["createDocument"]["title"], "Lifecycle");
+
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: format!(
+                    "mutation {{ updateDocumentProperties(id: \"{document_id}\", propertiesJson: \"{{\\\"title\\\":\\\"Updated\\\"}}\") {{ id title }} }}"
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["data"]["updateDocumentProperties"]["title"], "Updated");
+
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: format!(
+                    "{{ documentActivity(id: \"{document_id}\") {{ author {{ id }} lastEditor {{ id }} deletedAt }} documentEvents(id: \"{document_id}\") {{ items {{ id }} nextCursor }} }}"
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(body["data"]["documentActivity"]["deletedAt"].is_null());
+    assert_eq!(
+        body["data"]["documentEvents"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let response = execute_graphql(
+        State(state.clone()),
+        user.clone(),
+        Json(GraphqlRequest {
+            query: format!("mutation {{ deleteDocument(id: \"{document_id}\") }}"),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["data"]["deleteDocument"], true);
+
+    let response = execute_graphql(
+            State(state.clone()),
+            user.clone(),
+            Json(GraphqlRequest {
+                query: format!(
+                    "{{ document(id: \"{document_id}\") {{ id title deletedAt }} documents(filterJson: \"{{\\\"content_type\\\":\\\"page\\\"}}\", trashed: true) {{ items {{ id deletedAt }} }} }}"
+                ),
+                variables: None,
+                operation_name: None,
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(body["data"]["document"]["deletedAt"].is_string());
+    assert_eq!(body["data"]["documents"]["items"][0]["id"], document_id);
+
+    let response = execute_graphql(
+        State(state.clone()),
+        user,
+        Json(GraphqlRequest {
+            query: format!(
+                "mutation {{ restoreDocument(id: \"{document_id}\") {{ id deletedAt }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(body["data"]["restoreDocument"]["deletedAt"].is_null());
+}
+
+#[tokio::test]
+async fn rebac_relations_are_inherited_and_combined() {
+    let state = test_state();
+    let page = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER
+        }))
+        .await
+        .unwrap();
+    let member = AccessPrincipal {
+        subject_id: SubjectId::user(UserId::new()),
+        role: Role::Member,
+        role_name: Role::Member.as_str().to_string(),
+    };
+    let admin = AccessPrincipal {
+        subject_id: SubjectId::user(UserId::new()),
+        role: Role::Admin,
+        role_name: Role::Admin.as_str().to_string(),
+    };
+    grant_admin_relations(&state).await;
+
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::None
+    );
+    assert_eq!(
+        document_access(&state, &admin, &page).await.unwrap(),
+        AccessLevel::Write
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&member.subject_id, "folder", WORKSPACE_FOLDER, "viewer")
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::Read
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&member.subject_id, "folder", PROJECTS_FOLDER, "editor")
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::Write
+    );
+}
+
+#[tokio::test]
+async fn created_documents_inherit_folder_authorizations() {
+    let state = test_state();
+    let author_id = UserId::new();
+    let viewer_id = UserId::new();
+    let author = member_principal(author_id);
+    let viewer = member_principal(viewer_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(viewer_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let document = create_document_service(
+        &state,
+        &author,
+        json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER,
+            "title": "New project page"
+        }),
+    )
+    .await
+    .unwrap();
+
+    // The new document inherits the parent folder grant immediately.
+    assert_eq!(
+        document_access(&state, &viewer, &document).await.unwrap(),
+        AccessLevel::Read
+    );
+
+    // Changing a grant higher in the folder tree applies recursively.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(viewer_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &viewer, &document).await.unwrap(),
+        AccessLevel::Write
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .delete_relation(&SubjectId::user(viewer_id), "folder", WORKSPACE_FOLDER)
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &viewer, &document).await.unwrap(),
+        AccessLevel::None
+    );
+}
+
+// Requirement: FR-ACCESS — a clone keeps the source author as its creator
+// and copies the source's direct grants, so a reader cannot mint a copy
+// they own.
+// FR-SYNC-009
+#[tokio::test]
+async fn documents_can_be_created_and_cloned_under_client_chosen_ids() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let author_id = UserId::new();
+    let other_id = UserId::new();
+    let author = member_principal(author_id);
+    let other = member_principal(other_id);
+    for user in [author_id, other_id] {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(user), "folder", PROJECTS_FOLDER, "editor")
+            .await
+            .unwrap();
+    }
+    let properties = json!({ "content_type": "page", "folder": PROJECTS_FOLDER });
+
+    let chosen = DocumentId::new();
+    let created =
+        create_document_with_id_service(&state, &author, properties.clone(), Some(chosen))
+            .await
+            .unwrap();
+    assert_eq!(created.id, chosen);
+
+    // Replaying the queued creation returns the same document.
+    let replayed =
+        create_document_with_id_service(&state, &author, properties.clone(), Some(chosen))
+            .await
+            .unwrap();
+    assert_eq!(replayed.id, chosen);
+    assert_eq!(replayed.created_at, created.created_at);
+
+    // Another user cannot take over an id that is in use.
+    assert!(matches!(
+        create_document_with_id_service(&state, &other, properties.clone(), Some(chosen)).await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // Only time-ordered ids are accepted.
+    let random = DocumentId::parse("3f2b1c9e-7a44-4d0e-9c1b-5a6d7e8f9a0b").unwrap();
+    assert!(matches!(
+        create_document_with_id_service(&state, &author, properties.clone(), Some(random)).await,
+        Err(ServiceError::BadRequest(_))
+    ));
+
+    let clone_id = DocumentId::new();
+    let child = json!({ "content_type": "page", "parent": chosen.to_string() });
+    let clone =
+        clone_document_with_id_service(&state, &author, chosen, child.clone(), Some(clone_id))
+            .await
+            .unwrap();
+    assert_eq!(clone.id, clone_id);
+    let again = clone_document_with_id_service(&state, &author, chosen, child, Some(clone_id))
+        .await
+        .unwrap();
+    assert_eq!(again.id, clone_id);
+    assert_eq!(again.created_at, clone.created_at);
+}
+
+fn batch_create(id: DocumentId, properties: Value) -> DocumentBatchOperation {
+    DocumentBatchOperation {
+        id,
+        source_id: None,
+        properties,
+        update: None,
+    }
+}
+
+fn batch_clone(id: DocumentId, source_id: DocumentId, properties: Value) -> DocumentBatchOperation {
+    DocumentBatchOperation {
+        id,
+        source_id: Some(source_id),
+        properties,
+        update: None,
+    }
+}
+
+/// The update a client sends for a new document whose title it has set.
+fn titled_update(title: &str) -> Vec<u8> {
+    let mut document = CrdtDocument::new();
+    document
+        .define_shape("page".into(), BTreeMap::new())
+        .unwrap();
+    document.set_property("title", &json!(title)).unwrap();
+    document.encode_state()
+}
+
+async fn stored_document_count(state: &AppState) -> usize {
+    state
+        .dependencies
+        .document_repository
+        .list_documents(None, 10_000, &BTreeMap::new(), false)
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn document_relations(state: &AppState, id: DocumentId) -> Vec<crate::auth::AccessRelation> {
+    state
+        .dependencies
+        .access_repository
+        .list_object_relations("document", &id.to_string())
+        .await
+        .unwrap()
+}
+
+async fn stored_title(state: &AppState, id: DocumentId) -> Option<Value> {
+    state
+        .dependencies
+        .document_repository
+        .load_document(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document
+        .get_properties()
+        .unwrap()
+        .get("title")
+        .cloned()
+}
+
+/// A page owned by `author` that `caller` can edit, and two entry
+/// documents by `author` that `caller` can only read.
+async fn batch_fixture(
+    state: &AppState,
+    author_id: UserId,
+    caller_id: UserId,
+) -> (DocumentSummary, [DocumentSummary; 2]) {
+    grant_admin_relations(state).await;
+    let author = member_principal(author_id);
+    let access = &state.dependencies.access_repository;
+    access
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let page = create_document_service(
+        state,
+        &author,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Page" }),
+    )
+    .await
+    .unwrap();
+    access
+        .set_relation(
+            &SubjectId::user(caller_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    let library = create_document_service(
+        state,
+        &author,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Library" }),
+    )
+    .await
+    .unwrap();
+    let mut entries = Vec::new();
+    for title in ["Milk", "Bread"] {
+        let entry = create_document_service(
+            state,
+            &author,
+            json!({ "content_type": "checklist-item", "parent": library.id.to_string() }),
+        )
+        .await
+        .unwrap();
+        state
+            .dependencies
+            .document_repository
+            .append_update(entry.id, author_id, &titled_update(title))
+            .await
+            .unwrap()
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(caller_id),
+                "document",
+                &entry.id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+        entries.push(entry);
+    }
+    (page, entries.try_into().unwrap())
+}
+
+// FR-SYNC-014, FR-SYNC-016
+#[tokio::test]
+async fn document_batch_creates_a_list_and_clones_entries_into_it() {
+    let state = test_state();
+    let author_id = UserId::new();
+    let caller_id = UserId::new();
+    let caller = member_principal(caller_id);
+    let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
+
+    let list_id = DocumentId::new();
+    let clone_ids = [DocumentId::new(), DocumentId::new()];
+    let mut list = batch_create(
+        list_id,
+        json!({ "content_type": "checklist", "parent": page.id.to_string() }),
+    );
+    list.update = Some(titled_update("Groceries"));
+    let documents = apply_document_batch_service(
+        &state,
+        &caller,
+        vec![
+            list,
+            batch_clone(
+                clone_ids[0],
+                entries[0].id,
+                json!({ "parent": list_id.to_string() }),
+            ),
+            batch_clone(
+                clone_ids[1],
+                entries[1].id,
+                json!({ "parent": list_id.to_string() }),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        documents
+            .iter()
+            .map(|document| document.id)
+            .collect::<Vec<_>>(),
+        vec![list_id, clone_ids[0], clone_ids[1]]
+    );
+    let repository = &state.dependencies.document_repository;
+    for document in &documents {
+        let stored = repository
+            .get_document_summary(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.properties, document.properties);
+    }
+
+    // The update is stored as the caller's edit and projected to the
+    // summary, with the structural keys left as requested.
+    assert_eq!(
+        stored_title(&state, list_id).await,
+        Some(json!("Groceries"))
+    );
+    assert_eq!(documents[0].properties["title"], json!("Groceries"));
+    assert_eq!(documents[0].properties["content_type"], json!("checklist"));
+    assert_eq!(
+        documents[0].properties["parent"],
+        json!(page.id.to_string())
+    );
+    assert!(documents[0].updated_at >= documents[0].created_at);
+    let events = repository
+        .list_updates(list_id, None, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].actor_id, caller_id);
+    let activity = repository
+        .get_document_activity(list_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity.author_id, Some(caller_id));
+
+    let list_relations = document_relations(&state, list_id).await;
+    assert_eq!(list_relations.len(), 1);
+    assert_eq!(list_relations[0].subject_id, SubjectId::user(caller_id));
+    assert_eq!(list_relations[0].relation, "owner");
+
+    for ((clone_id, source), title) in clone_ids.iter().zip(&entries).zip(["Milk", "Bread"]) {
+        let clone = repository
+            .get_document_summary(*clone_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(clone.properties["parent"], json!(list_id.to_string()));
+        assert_eq!(clone.properties["content_type"], json!("checklist-item"));
+        assert_eq!(clone.properties["title"], json!(title));
+        assert_eq!(stored_title(&state, *clone_id).await, Some(json!(title)));
+        let activity = repository
+            .get_document_activity(*clone_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(author_id));
+        assert_eq!(activity.last_editor_id, Some(author_id));
+
+        // The clone carries its source's direct grants and nothing else.
+        let mut mirrored = document_relations(&state, *clone_id)
+            .await
+            .into_iter()
+            .map(|relation| (relation.subject_id.to_string(), relation.relation))
+            .collect::<Vec<_>>();
+        let mut expected = document_relations(&state, source.id)
+            .await
+            .into_iter()
+            .map(|relation| (relation.subject_id.to_string(), relation.relation))
+            .collect::<Vec<_>>();
+        mirrored.sort();
+        expected.sort();
+        assert_eq!(mirrored, expected);
+        assert!(mirrored.contains(&(author_id.to_string(), "owner".to_string())));
+        assert!(mirrored.contains(&(caller_id.to_string(), "viewer".to_string())));
+    }
+}
+
+// FR-SYNC-014
+#[tokio::test]
+async fn document_batch_clones_an_earlier_operation() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let caller_id = UserId::new();
+    let caller = member_principal(caller_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(caller_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let template_id = DocumentId::new();
+    let copy_id = DocumentId::new();
+    let child_id = DocumentId::new();
+    let mut template = batch_create(
+        template_id,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+    );
+    template.update = Some(titled_update("Template"));
+    let documents = apply_document_batch_service(
+        &state,
+        &caller,
+        vec![
+            template,
+            batch_clone(
+                copy_id,
+                template_id,
+                json!({ "parent": template_id.to_string() }),
+            ),
+            // A clone of a document the caller can write is a valid
+            // parent for a later operation.
+            batch_create(
+                child_id,
+                json!({ "content_type": "checklist-item", "parent": copy_id.to_string() }),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // The copy starts from the template as the batch left it, update
+    // included, and is placed where it was asked to be.
+    assert_eq!(documents[1].id, copy_id);
+    assert_eq!(documents[1].properties["title"], json!("Template"));
+    assert_eq!(documents[1].properties["content_type"], json!("page"));
+    assert_eq!(
+        documents[1].properties["parent"],
+        json!(template_id.to_string())
+    );
+    assert!(documents[1].properties.get("folder").is_none());
+    assert_eq!(stored_title(&state, copy_id).await, Some(json!("Template")));
+    let activity = state
+        .dependencies
+        .document_repository
+        .get_document_activity(copy_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity.author_id, Some(caller_id));
+
+    // It mirrors the relations the earlier operation produced.
+    let relations = document_relations(&state, copy_id).await;
+    assert_eq!(relations.len(), 1);
+    assert_eq!(relations[0].subject_id, SubjectId::user(caller_id));
+    assert_eq!(relations[0].relation, "owner");
+    assert_eq!(documents[2].id, child_id);
+}
+
+// FR-SYNC-015
+#[tokio::test]
+async fn document_batch_stores_nothing_when_an_operation_is_refused() {
+    let state = test_state();
+    let author_id = UserId::new();
+    let caller_id = UserId::new();
+    let caller = member_principal(caller_id);
+    let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
+    // A document the caller cannot read at all.
+    let hidden = create_document_service(
+        &state,
+        &member_principal(author_id),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Hidden" }),
+    )
+    .await
+    .unwrap();
+
+    let documents_before = stored_document_count(&state).await;
+    let relations_before = state
+        .dependencies
+        .access_repository
+        .list_subject_relations(&SubjectId::user(caller_id))
+        .await
+        .unwrap()
+        .len();
+
+    let list_id = DocumentId::new();
+    let clone_id = DocumentId::new();
+    let tail_id = DocumentId::new();
+    let refused = [
+        // The clone source is unreadable.
+        (
+            batch_clone(tail_id, hidden.id, json!({ "parent": list_id.to_string() })),
+            "Not found",
+        ),
+        // The parent is a clone of a read-only source, so it is not
+        // writable by the caller.
+        (
+            batch_create(
+                tail_id,
+                json!({ "content_type": "checklist-item", "parent": clone_id.to_string() }),
+            ),
+            "Forbidden",
+        ),
+        // The caller cannot create in the folder.
+        (
+            batch_create(
+                tail_id,
+                json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+            ),
+            "Forbidden",
+        ),
+        // The last update does not decode.
+        (
+            DocumentBatchOperation {
+                id: tail_id,
+                source_id: None,
+                properties: json!({
+                    "content_type": "checklist-item",
+                    "parent": list_id.to_string()
+                }),
+                update: Some(vec![0xff, 0xff, 0xff, 0xff, 0xff]),
+            },
+            "Invalid update for operation 2",
+        ),
+    ];
+    for (last, expected) in refused {
+        let mut list = batch_create(
+            list_id,
+            json!({ "content_type": "checklist", "parent": page.id.to_string() }),
+        );
+        list.update = Some(titled_update("Groceries"));
+        let message = apply_document_batch_service(
+            &state,
+            &caller,
+            vec![
+                list,
+                batch_clone(
+                    clone_id,
+                    entries[0].id,
+                    json!({ "parent": list_id.to_string() }),
+                ),
+                last,
+            ],
+        )
+        .await
+        .unwrap_err()
+        .message();
+        assert!(
+            message.starts_with(expected),
+            "expected {expected}, got {message}"
+        );
+
+        for id in [list_id, clone_id, tail_id] {
+            assert!(
+                state
+                    .dependencies
+                    .document_repository
+                    .get_document_summary(id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "document {id} was stored by a refused batch"
+            );
+            assert!(document_relations(&state, id).await.is_empty());
+        }
+        assert_eq!(stored_document_count(&state).await, documents_before);
+        assert_eq!(
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::user(caller_id))
+                .await
+                .unwrap()
+                .len(),
+            relations_before
+        );
+    }
+}
+
+/// The update a client sends after setting one property on a copy of
+/// the stored document `id`.
+async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value) -> Vec<u8> {
+    let mut document = state
+        .dependencies
+        .document_repository
+        .load_document(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document;
+    let before = document.state_vector();
+    document.set_property(name, &value).unwrap();
+    document.encode_state_since(&before)
+}
+
+/// A page by `author` and the documents that are part of it: a checklist
+/// with two entries, and a table row.
+struct PageWithParts {
+    page: DocumentId,
+    list: DocumentId,
+    entries: [DocumentId; 2],
+    row: DocumentId,
+}
+
+impl PageWithParts {
+    fn ids(&self) -> [DocumentId; 5] {
+        [
+            self.page,
+            self.list,
+            self.entries[0],
+            self.entries[1],
+            self.row,
+        ]
+    }
+}
+
+/// `reader` can read the page and each of its parts, write none of them,
+/// and create documents in the resources folder.
+async fn read_only_page_fixture(
+    state: &AppState,
+    author_id: UserId,
+    reader_id: UserId,
+) -> PageWithParts {
+    grant_admin_relations(state).await;
+    let author = member_principal(author_id);
+    let access = &state.dependencies.access_repository;
+    access
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    access
+        .set_relation(
+            &SubjectId::user(reader_id),
+            "folder",
+            RESOURCES_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (content_type, parent, title) in [
+        ("page", None, "Page"),
+        ("checklist", Some(0), "Groceries"),
+        ("checklist-item", Some(1), "Milk"),
+        ("checklist-item", Some(1), "Bread"),
+        ("table-row", Some(0), "Row"),
+    ] {
+        let placement: (&str, String) = match parent {
+            Some(parent) => ("parent", DocumentId::to_string(&ids[parent])),
+            None => ("folder", PROJECTS_FOLDER.to_string()),
+        };
+        let document = create_document_service(
+            state,
+            &author,
+            json!({ "content_type": content_type, placement.0: placement.1 }),
+        )
+        .await
+        .unwrap();
+        state
+            .dependencies
+            .document_repository
+            .append_update(document.id, author_id, &titled_update(title))
+            .await
+            .unwrap()
+            .unwrap();
+        access
+            .set_relation(
+                &SubjectId::user(reader_id),
+                "document",
+                &document.id.to_string(),
+                "viewer",
+            )
+            .await
+            .unwrap();
+        ids.push(document.id);
+    }
+    let reader = member_principal(reader_id);
+    for id in &ids {
+        let access = document_access_by_id(state, &reader, *id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(access.can_read() && !access.can_write());
+    }
+    PageWithParts {
+        page: ids[0],
+        list: ids[1],
+        entries: [ids[2], ids[3]],
+        row: ids[4],
+    }
+}
+
+// FR-SYNC-030, FR-SYNC-032
+#[tokio::test]
+async fn document_batch_deep_copies_a_read_only_page() {
+    let state = test_state();
+    let author_id = UserId::new();
+    let reader_id = UserId::new();
+    let reader = member_principal(reader_id);
+    let source = read_only_page_fixture(&state, author_id, reader_id).await;
+    let copy = PageWithParts {
+        page: DocumentId::new(),
+        list: DocumentId::new(),
+        entries: [DocumentId::new(), DocumentId::new()],
+        row: DocumentId::new(),
+    };
+
+    // The copies refer to each other, not to the parts of the original:
+    // the page and the list are rewritten by the reader as they are made.
+    let page_parts = json!([copy.list.to_string(), copy.row.to_string()]);
+    let list_entries = json!([copy.entries[0].to_string(), copy.entries[1].to_string()]);
+    let mut page = batch_clone(
+        copy.page,
+        source.page,
+        json!({ "folder": RESOURCES_FOLDER }),
+    );
+    page.update = Some(edit_update(&state, source.page, "parts", page_parts.clone()).await);
+    let mut list = batch_clone(
+        copy.list,
+        source.list,
+        json!({ "parent": copy.page.to_string() }),
+    );
+    list.update = Some(edit_update(&state, source.list, "entries", list_entries.clone()).await);
+    let documents = apply_document_batch_service(
+        &state,
+        &reader,
+        vec![
+            page,
+            list,
+            batch_clone(
+                copy.entries[0],
+                source.entries[0],
+                json!({ "parent": copy.list.to_string() }),
+            ),
+            batch_clone(
+                copy.entries[1],
+                source.entries[1],
+                json!({ "parent": copy.list.to_string() }),
+            ),
+            batch_clone(
+                copy.row,
+                source.row,
+                json!({ "parent": copy.page.to_string() }),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        documents
+            .iter()
+            .map(|document| document.id)
+            .collect::<Vec<_>>(),
+        copy.ids()
+    );
+    assert_eq!(documents[0].properties["folder"], json!(RESOURCES_FOLDER));
+    assert!(documents[0].properties.get("parent").is_none());
+    for (document, parent) in documents[1..]
+        .iter()
+        .zip([copy.page, copy.list, copy.list, copy.page])
+    {
+        assert_eq!(document.properties["parent"], json!(parent.to_string()));
+    }
+
+    let repository = &state.dependencies.document_repository;
+    for (copy_id, source_id) in copy.ids().into_iter().zip(source.ids()) {
+        // Every copy mirrors its own source's direct grants, so the
+        // reader owns none of them and can write none of them.
+        let pairs = |relations: Vec<crate::auth::AccessRelation>| {
+            let mut pairs = relations
+                .into_iter()
+                .map(|relation| (relation.subject_id.to_string(), relation.relation))
+                .collect::<Vec<_>>();
+            pairs.sort();
+            pairs
+        };
+        let mirrored = pairs(document_relations(&state, copy_id).await);
+        assert_eq!(mirrored, pairs(document_relations(&state, source_id).await));
+        let mut expected = vec![
+            (author_id.to_string(), "owner".to_string()),
+            (reader_id.to_string(), "viewer".to_string()),
+        ];
+        expected.sort();
+        assert_eq!(mirrored, expected);
+        let access = document_access_by_id(&state, &reader, copy_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(access.can_read() && !access.can_write(), "{copy_id}");
+
+        // Created by the source's author, as any clone is.
+        let activity = repository
+            .get_document_activity(copy_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(author_id));
+    }
+
+    // The updates are stored although the reader cannot write the
+    // copies, as the reader's edits on top of the author's content.
+    for (copy_id, title, name, value) in [
+        (copy.page, "Page", "parts", &page_parts),
+        (copy.list, "Groceries", "entries", &list_entries),
+    ] {
+        let stored = repository
+            .load_document(copy_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .get_properties()
+            .unwrap();
+        assert_eq!(stored.get("title"), Some(&json!(title)));
+        assert_eq!(stored.get(name), Some(value));
+        let events = repository
+            .list_updates(copy_id, None, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .rev()
+                .map(|event| event.actor_id)
+                .collect::<Vec<_>>(),
+            vec![author_id, reader_id]
+        );
+    }
+    assert_eq!(documents[0].properties["parts"], page_parts);
+    assert_eq!(
+        stored_title(&state, copy.entries[1]).await,
+        Some(json!("Bread"))
+    );
+
+    // The original is as it was.
+    let original = repository
+        .load_document(source.page)
+        .await
+        .unwrap()
+        .unwrap()
+        .document
+        .get_properties()
+        .unwrap();
+    assert_eq!(original.get("title"), Some(&json!("Page")));
+    assert!(original.get("parts").is_none());
+    assert_eq!(
+        repository
+            .list_updates(source.page, None, 10)
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+// FR-SYNC-015, FR-SYNC-031
+#[tokio::test]
+async fn document_batch_refuses_a_creation_under_a_read_only_copy() {
+    let state = test_state();
+    let author_id = UserId::new();
+    let reader_id = UserId::new();
+    let reader = member_principal(reader_id);
+    let source = read_only_page_fixture(&state, author_id, reader_id).await;
+    // A document the reader cannot read at all.
+    let hidden = create_document_service(
+        &state,
+        &member_principal(author_id),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Hidden" }),
+    )
+    .await
+    .unwrap();
+    let documents_before = stored_document_count(&state).await;
+    let relations_before = state
+        .dependencies
+        .access_repository
+        .list_subject_relations(&SubjectId::user(reader_id))
+        .await
+        .unwrap()
+        .len();
+
+    let page_copy = DocumentId::new();
+    let list_copy = DocumentId::new();
+    let last = DocumentId::new();
+    let item = |parent: DocumentId| json!({ "content_type": "checklist-item", "parent": parent.to_string() });
+    let refused = [
+        // A new document would be the reader's own, inside a page the
+        // reader cannot write.
+        (batch_create(last, item(page_copy)), "Forbidden"),
+        (batch_create(last, item(list_copy)), "Forbidden"),
+        // Only what the reader can read is copied.
+        (
+            batch_clone(last, hidden.id, json!({ "parent": page_copy.to_string() })),
+            "Not found",
+        ),
+        // The stored original is still not a place for the reader's
+        // copies.
+        (
+            batch_clone(
+                last,
+                source.entries[0],
+                json!({ "parent": source.list.to_string() }),
+            ),
+            "Forbidden",
+        ),
+    ];
+    for (last_operation, expected) in refused {
+        let error = apply_document_batch_service(
+            &state,
+            &reader,
+            vec![
+                batch_clone(
+                    page_copy,
+                    source.page,
+                    json!({ "folder": RESOURCES_FOLDER }),
+                ),
+                batch_clone(
+                    list_copy,
+                    source.list,
+                    json!({ "parent": page_copy.to_string() }),
+                ),
+                last_operation,
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.message(), expected);
+
+        for id in [page_copy, list_copy, last] {
+            assert!(
+                state
+                    .dependencies
+                    .document_repository
+                    .get_document_summary(id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "document {id} was stored by a refused batch"
+            );
+            assert!(document_relations(&state, id).await.is_empty());
+        }
+        assert_eq!(stored_document_count(&state).await, documents_before);
+        assert_eq!(
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::user(reader_id))
+                .await
+                .unwrap()
+                .len(),
+            relations_before
+        );
+    }
+}
+
+// FR-SYNC-017
+#[tokio::test]
+async fn replaying_a_document_batch_returns_the_stored_documents() {
+    async fn stored_event_count(state: &AppState, id: DocumentId) -> usize {
+        state
+            .dependencies
+            .document_repository
+            .list_updates(id, None, 100)
+            .await
+            .unwrap()
+            .unwrap()
+            .len()
+    }
+    async fn relation_count(state: &AppState, user_id: UserId) -> usize {
+        state
+            .dependencies
+            .access_repository
+            .list_subject_relations(&SubjectId::user(user_id))
+            .await
+            .unwrap()
+            .len()
+    }
+    let state = test_state();
+    let author_id = UserId::new();
+    let caller_id = UserId::new();
+    let caller = member_principal(caller_id);
+    let (page, entries) = batch_fixture(&state, author_id, caller_id).await;
+
+    let list_id = DocumentId::new();
+    let clone_id = DocumentId::new();
+    let batch = || {
+        let mut list = batch_create(
+            list_id,
+            json!({ "content_type": "checklist", "parent": page.id.to_string() }),
+        );
+        list.update = Some(titled_update("Groceries"));
+        vec![
+            list,
+            batch_clone(
+                clone_id,
+                entries[0].id,
+                json!({ "parent": list_id.to_string() }),
+            ),
+        ]
+    };
+    let first = apply_document_batch_service(&state, &caller, batch())
+        .await
+        .unwrap();
+
+    let documents_before = stored_document_count(&state).await;
+    let events_before = [
+        stored_event_count(&state, list_id).await,
+        stored_event_count(&state, clone_id).await,
+    ];
+    let relations_before = [
+        relation_count(&state, caller_id).await,
+        relation_count(&state, author_id).await,
+    ];
+
+    let replayed = apply_document_batch_service(&state, &caller, batch())
+        .await
+        .unwrap();
+    assert_eq!(replayed.len(), first.len());
+    for (again, original) in replayed.iter().zip(&first) {
+        assert_eq!(again.id, original.id);
+        assert_eq!(again.created_at, original.created_at);
+        assert_eq!(again.updated_at, original.updated_at);
+        assert_eq!(again.properties, original.properties);
+    }
+    assert_eq!(stored_document_count(&state).await, documents_before);
+    assert_eq!(
+        [
+            stored_event_count(&state, list_id).await,
+            stored_event_count(&state, clone_id).await,
+        ],
+        events_before
+    );
+    assert_eq!(
+        [
+            relation_count(&state, caller_id).await,
+            relation_count(&state, author_id).await,
+        ],
+        relations_before
+    );
+
+    // Someone else cannot take the batch over, even with access to the
+    // page it was created under.
+    let other_id = UserId::new();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(other_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_document_batch_service(&state, &member_principal(other_id), batch()).await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // A stored first document with a missing later one is not a replay
+    // of this batch.
+    let mut longer = batch();
+    longer.push(batch_create(
+        DocumentId::new(),
+        json!({ "content_type": "checklist-item", "parent": list_id.to_string() }),
+    ));
+    assert!(matches!(
+        apply_document_batch_service(&state, &caller, longer).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert_eq!(stored_document_count(&state).await, documents_before);
+}
+
+// FR-SYNC-014, FR-SYNC-016, FR-SYNC-018
+#[tokio::test]
+async fn document_batch_rejects_malformed_requests() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let caller_id = UserId::new();
+    let caller = member_principal(caller_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(caller_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let properties = json!({ "content_type": "page", "folder": PROJECTS_FOLDER });
+
+    assert!(
+        apply_document_batch_service(&state, &caller, Vec::new())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let public = AccessPrincipal::from_extension(None);
+    assert!(matches!(
+        apply_document_batch_service(
+            &state,
+            &public,
+            vec![batch_create(DocumentId::new(), properties.clone())],
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    let duplicate = DocumentId::new();
+    let random = DocumentId::parse("3f2b1c9e-7a44-4d0e-9c1b-5a6d7e8f9a0b").unwrap();
+    let mut undecodable = batch_create(DocumentId::new(), properties.clone());
+    undecodable.update = Some(vec![0xff, 0xff, 0xff, 0xff, 0xff]);
+    let malformed = [
+        vec![
+            batch_create(duplicate, properties.clone()),
+            batch_create(duplicate, properties.clone()),
+        ],
+        vec![
+            batch_create(DocumentId::new(), properties.clone()),
+            batch_create(random, properties.clone()),
+        ],
+        vec![
+            batch_create(DocumentId::new(), properties.clone()),
+            undecodable,
+        ],
+        (0..=MAX_DOCUMENT_BATCH_OPERATIONS)
+            .map(|_| batch_create(DocumentId::new(), properties.clone()))
+            .collect(),
+    ];
+    for operations in malformed {
+        let result = apply_document_batch_service(&state, &caller, operations).await;
+        assert!(
+            matches!(result, Err(ServiceError::BadRequest(_))),
+            "expected a bad request, got {result:?}"
+        );
+    }
+    assert_eq!(stored_document_count(&state).await, 0);
+
+    // The limit itself is accepted.
+    let documents = apply_document_batch_service(
+        &state,
+        &caller,
+        (0..MAX_DOCUMENT_BATCH_OPERATIONS)
+            .map(|_| batch_create(DocumentId::new(), properties.clone()))
+            .collect(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(documents.len(), MAX_DOCUMENT_BATCH_OPERATIONS);
+}
+
+// FR-SYNC-014, FR-SYNC-016
+#[tokio::test]
+async fn graphql_applies_a_document_batch() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let user = Some(Extension(AuthenticatedUser {
+        user_id: UserId::new(),
+        username: "alice".to_string(),
+        role: "admin".to_string(),
+    }));
+    let page_id = DocumentId::new();
+    let copy_id = DocumentId::new();
+    let query = "mutation Batch($operations: [DocumentBatchOperation!]!) { \
+                     applyDocumentBatch(operations: $operations) { id title properties } }";
+    let request = |update: &str| GraphqlRequest {
+        query: query.to_string(),
+        variables: Some(json!({
+            "operations": [
+                {
+                    "id": page_id.to_string(),
+                    "propertiesJson": json!({
+                        "content_type": "page",
+                        "folder": PROJECTS_FOLDER
+                    })
+                    .to_string(),
+                    "updateBase64": update
+                },
+                {
+                    "id": copy_id.to_string(),
+                    "sourceId": page_id.to_string(),
+                    "propertiesJson": json!({ "parent": page_id.to_string() }).to_string()
+                }
+            ]
+        })),
+        operation_name: None,
+    };
+
+    let response = execute_graphql(
+        State(state.clone()),
+        user.clone(),
+        Json(request("not base64!")),
+    )
+    .await;
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        body["errors"][0]["message"],
+        "Invalid update: not valid base64"
+    );
+    assert_eq!(stored_document_count(&state).await, 0);
+
+    let response = execute_graphql(
+        State(state.clone()),
+        user.clone(),
+        Json(request(&BASE64.encode(titled_update("Batch page")))),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["errors"], json!([]), "{body}");
+    let documents = body["data"]["applyDocumentBatch"].as_array().unwrap();
+    assert_eq!(documents.len(), 2);
+    assert_eq!(documents[0]["id"], page_id.to_string());
+    assert_eq!(documents[0]["title"], "Batch page");
+    assert_eq!(documents[1]["id"], copy_id.to_string());
+    assert_eq!(documents[1]["title"], "Batch page");
+    assert_eq!(stored_document_count(&state).await, 2);
+}
+
+#[tokio::test]
+async fn cloning_preserves_source_author_and_direct_relations() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let author_id = UserId::new();
+    let reader_id = UserId::new();
+    let author = member_principal(author_id);
+    let reader = member_principal(reader_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let source = create_document_service(
+        &state,
+        &author,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Source" }),
+    )
+    .await
+    .unwrap();
+    for request in [
+        json!({
+            "type": "define_shape",
+            "name": "page",
+            "sections": { "scratch": "string" }
+        }),
+        json!({
+            "type": "set_section",
+            "operation": { "section": "scratch", "value": "copied" }
+        }),
+    ] {
+        let message = serde_json::from_value(request).unwrap();
+        process_ws_message(&state, source.id, message, Some(author_id), true)
+            .await
+            .unwrap();
+    }
+
+    // The reader may place a child under a container they can edit, but
+    // cannot read the source yet.
+    let container = create_document_service(
+        &state,
+        &author,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER, "title": "Container" }),
+    )
+    .await
+    .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(reader_id),
+            "document",
+            &container.id.to_string(),
+            "editor",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        clone_document_service(
+            &state,
+            &reader,
+            source.id,
+            json!({ "content_type": "page", "parent": container.id.to_string() }),
+        )
+        .await,
+        Err(ServiceError::NotFound)
+    ));
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(reader_id),
+            "document",
+            &source.id.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let clone = clone_document_service(
+        &state,
+        &reader,
+        source.id,
+        json!({ "content_type": "page", "parent": container.id.to_string() }),
+    )
+    .await
+    .unwrap();
+
+    let activity = state
+        .dependencies
+        .document_repository
+        .get_document_activity(clone.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity.author_id, Some(author_id));
+    assert_eq!(activity.last_editor_id, Some(author_id));
+
+    let relations = state
+        .dependencies
+        .access_repository
+        .list_object_relations("document", &clone.id.to_string())
+        .await
+        .unwrap();
+    assert!(relations.iter().any(|relation| {
+        relation.subject_id == SubjectId::user(author_id) && relation.relation == "owner"
+    }));
+    assert!(relations.iter().any(|relation| {
+        relation.subject_id == SubjectId::user(reader_id) && relation.relation == "viewer"
+    }));
+    assert!(!relations.iter().any(|relation| {
+        relation.subject_id == SubjectId::user(reader_id) && relation.relation == "owner"
+    }));
+
+    let copied = state
+        .dependencies
+        .document_repository
+        .load_document(clone.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        copied.document.get_section("scratch").unwrap(),
+        Some(json!("copied"))
+    );
+}
+
+#[tokio::test]
+async fn dynamic_role_relations_apply() {
+    let state = test_state();
+    let page = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": PROJECTS_FOLDER
+        }))
+        .await
+        .unwrap();
+    let member = AccessPrincipal {
+        subject_id: SubjectId::user(UserId::new()),
+        role: Role::Member,
+        role_name: "auditor".to_string(),
+    };
+
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::None
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::role("auditor"),
+            "folder",
+            WORKSPACE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::Read
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::role("auditor"),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::Write
+    );
+
+    // User and role grants are combined; the higher grant wins.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&member.subject_id, "folder", PROJECTS_FOLDER, "viewer")
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &member, &page).await.unwrap(),
+        AccessLevel::Write
+    );
+}
+
+#[tokio::test]
+async fn public_relations_apply_to_anonymous_principals() {
+    let state = test_state();
+    let page = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER
+        }))
+        .await
+        .unwrap();
+    let anonymous = AccessPrincipal::from_extension(None);
+
+    assert_eq!(
+        document_access(&state, &anonymous, &page).await.unwrap(),
+        AccessLevel::None
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::public(), "folder", WORKSPACE_FOLDER, "viewer")
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &anonymous, &page).await.unwrap(),
+        AccessLevel::Read
+    );
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
+        .await
+        .unwrap();
+    // FR-AUTH-005: a public editor grant is capped at read, including
+    // every write path that uses the shared access model.
+    assert_eq!(
+        document_access(&state, &anonymous, &page).await.unwrap(),
+        AccessLevel::Read
+    );
+    assert!(matches!(
+        update_document_properties_service(
+            &state,
+            &anonymous,
+            page.id,
+            json!({ "title": "Hacked" })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        restore_document_service(&state, &anonymous, page.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &anonymous,
+            json!({ "content_type": "page", "folder": PUBLIC_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // FR-GRAPHQL-006: public links cannot be granted write access.
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    assert!(matches!(
+        backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::public(),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PUBLIC_FOLDER),
+                relation: "editor".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert!(
+        backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::public(),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PUBLIC_FOLDER),
+                relation: "viewer".to_string(),
+            })
+            .await
+            .is_ok()
+    );
+
+    // A legacy public owner tuple cannot let an anonymous principal
+    // manage sharing.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::public(),
+            "document",
+            &page.id.to_string(),
+            "owner",
+        )
+        .await
+        .unwrap();
+    let anonymous_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &anonymous,
+    };
+    assert!(matches!(
+        anonymous_backend
+            .delete_relation(DeleteRelationInput {
+                subject_id: SubjectId::user(UserId::new()),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(page.id),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+}
+
+// Requirement: trashed documents can still be fetched and read, so a stale
+// link can show what was deleted, but every access check caps them at
+// read-only until restored. Deleting a page also trashes table-row and
+// checklist documents that declare it as `parent`; restoring the page
+// revives descendants trashed in the same operation.
+#[tokio::test]
+async fn trashed_documents_are_read_only_but_visitable() {
+    let state = test_state();
+    let page = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER
+        }))
+        .await
+        .unwrap();
+    let admin = AccessPrincipal {
+        subject_id: SubjectId::user(UserId::new()),
+        role: Role::Admin,
+        role_name: Role::Admin.as_str().to_string(),
+    };
+    grant_admin_relations(&state).await;
+    assert_eq!(
+        document_access(&state, &admin, &page).await.unwrap(),
+        AccessLevel::Write
+    );
+
+    let message = serde_json::from_value(serde_json::json!({
+        "type": "define_shape",
+        "name": "page",
+        "sections": { "title": "string" }
+    }))
+    .unwrap();
+    let author = UserId::new();
+    process_ws_message(&state, page.id, message, Some(author), true)
+        .await
+        .unwrap();
+    let message = serde_json::from_value(serde_json::json!({
+        "type": "set_section",
+        "operation": { "section": "title", "value": "hello" }
+    }))
+    .unwrap();
+    let editor = UserId::new();
+    process_ws_message(&state, page.id, message, Some(editor), true)
+        .await
+        .unwrap();
+
+    state
+        .dependencies
+        .document_repository
+        .delete_document(page.id, UserId::new())
+        .await
+        .unwrap();
+    let trashed = state
+        .dependencies
+        .document_repository
+        .get_document_summary(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(trashed.deleted_at.is_some());
+    assert_eq!(
+        document_access(&state, &admin, &trashed).await.unwrap(),
+        AccessLevel::Read
+    );
+
+    assert_eq!(
+        document_access_by_id(&state, &admin, page.id)
+            .await
+            .unwrap()
+            .unwrap(),
+        AccessLevel::Read
+    );
+    let activity = state
+        .dependencies
+        .document_repository
+        .get_document_activity(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(activity.author_id, Some(author));
+    assert_eq!(activity.last_editor_id, Some(editor));
+    assert!(trashed.deleted_by.is_some());
+    assert!(trashed.deleted_at.is_some());
+
+    restore_document_service(&state, &admin, page.id)
+        .await
+        .unwrap();
+    let restored = state
+        .dependencies
+        .document_repository
+        .get_document_summary(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(restored.deleted_at.is_none());
+    assert_eq!(
+        document_access(&state, &admin, &restored).await.unwrap(),
+        AccessLevel::Write
+    );
+}
+
+// Requirement: asking for a document the caller cannot read returns the
+// same `404` as a missing document, so API responses do not reveal whether
+// an unreadable page exists.
+#[tokio::test]
+async fn inaccessible_documents_look_missing() {
+    let state = test_state();
+    let page = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER
+        }))
+        .await
+        .unwrap();
+    let member = Some(Extension(AuthenticatedUser {
+        user_id: UserId::new(),
+        username: "bob".to_string(),
+        role: "member".to_string(),
+    }));
+
+    let principal = AccessPrincipal::from_extension(member.as_ref());
+    assert!(matches!(
+        document_access_by_id(&state, &principal, page.id)
+            .await
+            .unwrap(),
+        Some(AccessLevel::None)
+    ));
+    assert!(
+        document_access_by_id(&state, &principal, DocumentId::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+// Requirement: after a binary update is persisted, the sending socket
+// receives `{"type":"update_ack","document_id":...,"id":<event-id>}` so
+// clients can clear queued offline updates. Invalid messages are returned
+// as `{"type":"error","document_id":...,"message":"..."}`.
+#[tokio::test]
+async fn websocket_commands_are_persisted_as_incremental_updates() {
+    let state = test_state();
+    let document = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({"content_type": "page"}))
+        .await
+        .unwrap();
+
+    let request = serde_json::json!({
+        "type": "define_shape",
+        "name": "note",
+        "sections": { "title": "string" }
+    });
+    {
+        let message = serde_json::from_value(request).unwrap();
+        assert!(matches!(
+            process_ws_message(&state, document.id, message, Some(UserId::new()), true).await,
+            Ok(WsReply::BroadcastUpdate)
+        ));
+    }
+
+    let message = serde_json::from_value(serde_json::json!({
+        "type": "set_section",
+        "operation": {
+            "section": "title",
+            "value": "hello"
+        }
+    }))
+    .unwrap();
+    assert!(matches!(
+        process_ws_message(&state, document.id, message, Some(UserId::new()), true).await,
+        Ok(WsReply::BroadcastUpdate)
+    ));
+
+    let message = serde_json::from_value(serde_json::json!({
+        "type": "get_section",
+        "section": "title"
+    }))
+    .unwrap();
+    let Ok(WsReply::Direct(WsServerMessage::Section { value, .. })) =
+        process_ws_message(&state, document.id, message, Some(UserId::new()), true).await
+    else {
+        panic!("expected a section response");
+    };
+    assert_eq!(value, Some(serde_json::json!("hello")));
+    assert_eq!(
+        state
+            .dependencies
+            .document_repository
+            .list_updates(document.id, None, 10)
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn websocket_awareness_updates_are_relayed() {
+    let state = test_state();
+    let document = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({"content_type": "page"}))
+        .await
+        .unwrap();
+    let mut receiver = subscribe_awareness(&state, document.id);
+
+    let message = serde_json::from_value(serde_json::json!({
+        "type": "awareness",
+        "update": "AQIDBA=="
+    }))
+    .unwrap();
+    process_ws_message(&state, document.id, message, Some(UserId::new()), true)
+        .await
+        .unwrap();
+    let event = receiver.recv().await.unwrap();
+    let AwarenessEvent::Update(update) = event else {
+        panic!("expected an awareness update");
+    };
+    assert_eq!(update, "AQIDBA==");
+
+    let request = serde_json::from_value(serde_json::json!({"type": "awareness_request"})).unwrap();
+    process_ws_message(&state, document.id, request, Some(UserId::new()), true)
+        .await
+        .unwrap();
+    let event = receiver.recv().await.unwrap();
+    assert!(matches!(event, AwarenessEvent::Request));
+}
+
+#[tokio::test]
+async fn read_only_subscribers_share_awareness_without_write_access() {
+    let server = TestServer::start().await;
+    let (viewer_id, viewer_token) = server.session("viewer", "member").await;
+    let (editor_id, editor_token) = server.session("editor", "member").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(viewer_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+    server
+        .grant(
+            &SubjectId::user(editor_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut viewer = server.connect(&viewer_token).await;
+    consume_initial_access(&mut viewer).await;
+    let subscribed = subscribe_outcome(
+        &mut viewer,
+        page.id,
+        json!({"kind": "sections", "sections": ["title"]}),
+    )
+    .await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+
+    let mut editor = server.connect(&editor_token).await;
+    consume_initial_access(&mut editor).await;
+    let _initial_update = subscribe_stream(&mut editor, page.id).await;
+
+    // The editor's selection reaches the read-only viewer even though the
+    // viewer only has a section subscription.
+    send_json(
+        &mut editor,
+        json!({
+            "type": "awareness",
+            "document_id": page.id,
+            "update": "AQIDBA=="
+        }),
+    )
+    .await;
+    let awareness = next_text_of_type(&mut viewer, "awareness").await;
+    assert_eq!(awareness["document_id"], json!(page.id));
+    assert_eq!(awareness["update"], json!("AQIDBA=="));
+
+    // A read-only viewer can ask for and publish its own awareness.
+    send_json(
+        &mut viewer,
+        json!({"type": "awareness_request", "document_id": page.id}),
+    )
+    .await;
+    let request = next_text_of_type(&mut editor, "awareness_request").await;
+    assert_eq!(request["document_id"], json!(page.id));
+
+    send_json(
+        &mut viewer,
+        json!({
+            "type": "awareness",
+            "document_id": page.id,
+            "update": "BQYHCA=="
+        }),
+    )
+    .await;
+    let awareness = next_text_of_type(&mut editor, "awareness").await;
+    assert_eq!(awareness["document_id"], json!(page.id));
+    assert_eq!(awareness["update"], json!("BQYHCA=="));
+
+    // Sharing presence must not accidentally grant content writes.
+    send_json(
+        &mut viewer,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut viewer).await["message"],
+        json!("Forbidden")
+    );
+
+    send_binary_frame(&mut viewer, page.id, &[1, 2, 3]).await;
+    assert_eq!(
+        expect_error(&mut viewer).await["message"],
+        json!("Forbidden")
+    );
+}
+
+// Requirement: FR-COLLAB-011 — re-subscribing to the same document and
+// mode on one transport still acknowledges the subscription and replays
+// the current state. A logical socket may re-subscribe after closing a
+// previous one before the server processes its unsubscribe.
+#[tokio::test]
+async fn websocket_duplicate_stream_subscribe_replays_initial_state() {
+    let server = TestServer::start().await;
+    let (_editor_id, token) = server.session("editor", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Repeated subscription"
+        }))
+        .await;
+    let mut socket = server.connect(&token).await;
+    consume_initial_access(&mut socket).await;
+
+    let first = subscribe_stream(&mut socket, page.id).await;
+    assert!(!first.is_empty(), "first subscription state");
+
+    let second = subscribe_stream(&mut socket, page.id).await;
+    assert_eq!(
+        second, first,
+        "a duplicate subscription must replay the full current state"
+    );
+}
+
+// Requirement: FR-COLLAB-007 — a `document` subscription event carries the
+// actor and server timestamp of the persisted update it announces.
+#[tokio::test]
+async fn websocket_document_events_carry_actor_and_timestamp() {
+    let server = TestServer::start().await;
+    let (editor_id, editor_token) = server.session("editor", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Activity"
+        }))
+        .await;
+    let mut socket = server.connect(&editor_token).await;
+    consume_initial_access(&mut socket).await;
+    let subscribed = subscribe_outcome(&mut socket, page.id, json!({"kind": "document"})).await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let _initial = receive_binary(&mut socket).await;
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "define_shape",
+            "document_id": page.id,
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+    )
+    .await;
+    let _shape_event = next_text_of_type(&mut socket, "document_event").await;
+    let _shape_update = receive_binary(&mut socket).await;
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Changed" }
+        }),
+    )
+    .await;
+
+    let event = next_text_of_type(&mut socket, "document_event").await;
+    assert_eq!(event["document_id"], json!(page.id));
+    assert_eq!(event["actor_id"], json!(editor_id.to_string()));
+    assert_eq!(event["resync"], json!(false));
+    let created_at = event["created_at"].as_str().expect("event timestamp");
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(created_at).is_ok(),
+        "{created_at}"
+    );
+    assert!(!receive_binary(&mut socket).await.is_empty());
+}
+
+// Requirement: open one authenticated WebSocket at `/api/ws` and subscribe
+// with `mode`:
+//   {"kind":"stream"}                       binary Yrs updates
+//   {"kind":"document"}                     document_event before each delta
+//   {"kind":"sections","sections":[...]}    section_event for those sections
+// The server replies `{"type":"subscribed",...}` and then the initial state
+// (full Yrs state, or the selected section values). Repeated subscriptions
+// to the same document and mode are refcounted by the client hub.
+#[tokio::test]
+async fn websocket_subscriptions_emit_document_and_selected_section_events() {
+    let state = test_state();
+    let document = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({"content_type": "page"}))
+        .await
+        .unwrap();
+    for request in [
+        serde_json::json!({
+            "type": "define_shape",
+            "name": "profile",
+            "sections": { "displayName": "string" }
+        }),
+        serde_json::json!({
+            "type": "set_section",
+            "operation": {
+                "section": "displayName",
+                "value": "Alice"
+            }
+        }),
+    ] {
+        let message = serde_json::from_value(request).unwrap();
+        process_ws_message(&state, document.id, message, Some(UserId::new()), true)
+            .await
+            .unwrap();
+    }
+
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.last_event_id, 2);
+    let initial_values =
+        initial_section_values(&loaded.document, &["displayName".to_string()]).unwrap();
+    assert_eq!(initial_values.len(), 1);
+    assert_eq!(initial_values[0].value, Some(serde_json::json!("Alice")));
+
+    let mut loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = loaded.document.state_vector();
+    loaded
+        .document
+        .set_section(&SetSection {
+            section: "displayName".into(),
+            value: serde_json::json!("Bob"),
+        })
+        .unwrap();
+    let update = loaded.document.encode_state_since(&before);
+    let event = persist_update(&state, document.id, UserId::new(), &update)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.section_changes.len(), 1);
+    assert_eq!(event.section_changes[0].section, "displayName");
+    assert_eq!(
+        event.section_changes[0].value,
+        Some(serde_json::json!("Bob"))
+    );
+}
+
+#[tokio::test]
+async fn two_websocket_sessions_share_inline_reference_updates() {
+    let users = Arc::new(InMemoryUserRepository::new());
+    let documents = Arc::new(InMemoryDocumentRepository::default());
+    let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+    let access = Arc::new(InMemoryAccessRepository::default());
+
+    let alice = test_user("alice".to_string(), "alice-password");
+    let bob = test_user("bob".to_string(), "bob-password");
+    for user in [&alice, &bob] {
+        users.create_user(user).await.unwrap();
+    }
+    let alice_token = "alice-session-token";
+    let bob_token = "bob-session-token";
+    for (token, user) in [(alice_token, &alice), (bob_token, &bob)] {
+        sessions
+            .create_session(&hash_session_token(token), user.id)
+            .await
+            .unwrap();
+    }
+
+    let document = documents
+        .create_document(&serde_json::json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await
+        .unwrap();
+    for user in [&alice, &bob] {
+        access
+            .set_relation(
+                &SubjectId::user(user.id),
+                "document",
+                &document.id.to_string(),
+                "editor",
+            )
+            .await
+            .unwrap();
+    }
+
+    let section_id = planrs_api::PageSectionId::new().to_string();
+    let reference_target = DocumentId::new().to_string();
+    let mut initial = CrdtDocument::new();
+    initial
+        .define_shape(
+            "page".into(),
+            BTreeMap::from([
+                ("checklist".into(), SectionType::Array),
+                ("scratch".into(), SectionType::String),
+            ]),
+        )
+        .unwrap();
+    initial
+        .set_page_blocks(&json!([text_with_reference(
+            &section_id,
+            &reference_target,
+            "Cached title"
+        )]))
+        .unwrap();
+    let initial_state = initial.encode_state();
+    let initial_state_vector = initial.state_vector();
+    documents
+        .append_update(document.id, alice.id, &initial_state)
+        .await
+        .unwrap();
+
+    let app = with_web_dir(
+        Dependencies {
+            user_repository: users,
+            document_repository: documents.clone(),
+            session_repository: sessions,
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                documents.clone(),
+                access,
+            )),
+        },
+        std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("ws://{address}/api/ws");
+
+    let mut alice_socket = connect_client(&url, alice_token).await;
+    let mut bob_socket = connect_client(&url, bob_token).await;
+    let alice_initial_update = subscribe_stream(&mut alice_socket, document.id).await;
+    let bob_initial_update = subscribe_stream(&mut bob_socket, document.id).await;
+    for bytes in [&alice_initial_update, &bob_initial_update] {
+        let mut replica = CrdtDocument::new();
+        replica.apply_update(&bytes[DOCUMENT_ID_BYTES..]).unwrap();
+        assert_eq!(
+            replica.snapshot().unwrap().blocks[0]["value"],
+            text_with_reference(&section_id, &reference_target, "Cached title")["value"]
+        );
+    }
+
+    let mut alice_document = CrdtDocument::new();
+    alice_document.apply_update(&initial_state).unwrap();
+    alice_document
+        .set_page_block(
+            0,
+            &text_with_reference(&section_id, &reference_target, "Resolved title"),
+        )
+        .unwrap();
+    let update = alice_document.encode_state_since(&initial_state_vector);
+    let mut frame = document.id.as_uuid().as_bytes().to_vec();
+    frame.extend_from_slice(&update);
+    alice_socket
+        .send(ClientMessage::Binary(frame.into()))
+        .await
+        .unwrap();
+
+    let alice_update = receive_binary(&mut alice_socket).await;
+    let bob_update = receive_binary(&mut bob_socket).await;
+    assert_eq!(alice_update, bob_update);
+    assert_eq!(
+        &alice_update[..DOCUMENT_ID_BYTES],
+        document.id.as_uuid().as_bytes()
+    );
+    for update in [&alice_update, &bob_update] {
+        let mut replica = CrdtDocument::new();
+        replica.apply_update(&initial_state).unwrap();
+        replica.apply_update(&update[DOCUMENT_ID_BYTES..]).unwrap();
+        let snapshot = replica.snapshot().unwrap();
+        assert_eq!(
+            snapshot.blocks[0]["value"],
+            text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
+        );
+    }
+
+    let upstream = document_snapshot(&documents, document.id).await;
+    assert_eq!(
+        upstream.blocks[0]["value"],
+        text_with_reference(&section_id, &reference_target, "Resolved title")["value"]
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_persists_and_recovers_binary_yrs_updates() {
+    let state = test_state();
+    let document = state
+        .dependencies
+        .document_repository
+        .create_document(&serde_json::json!({"content_type": "page"}))
+        .await
+        .unwrap();
+    let mut client = CrdtDocument::default();
+    client
+        .define_shape(
+            "note".into(),
+            [("title".into(), SectionType::String)].into(),
+        )
+        .unwrap();
+
+    persist_update(&state, document.id, UserId::new(), &client.encode_state())
+        .await
+        .unwrap();
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loaded.document.snapshot().unwrap().shape.unwrap().name,
+        "note"
+    );
+}
+
+// Requirement: every binary frame starts with the 16-byte document UUID.
+// The rest is a raw Yrs update or a `YRSCHNK1` chunk: 8-byte magic,
+// 16-byte transfer UUID, zero-based chunk index (u32 big-endian), chunk
+// count (u32), total update length (u64), then up to 256 KiB of payload.
+// Transfers are limited to 256 MiB; the hub routes by document id and
+// reassembles chunks per document.
+#[test]
+fn chunk_assembler_reassembles_large_yrs_updates() {
+    let transfer_id = Uuid::now_v7();
+    let update = vec![7; WS_CHUNK_SIZE + 12];
+    let chunk_count = 2_u32;
+    let mut assembler = UpdateAssembler::default();
+    let mut result = None;
+    for (index, chunk) in update.chunks(WS_CHUNK_SIZE).enumerate() {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(WS_CHUNK_MAGIC);
+        frame.extend_from_slice(transfer_id.as_bytes());
+        frame.extend_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+        frame.extend_from_slice(&chunk_count.to_be_bytes());
+        frame.extend_from_slice(&(update.len() as u64).to_be_bytes());
+        frame.extend_from_slice(chunk);
+        result = assembler.push(&frame).unwrap().or(result);
+    }
+    assert_eq!(result, Some(update));
+}
+
+#[test]
+fn chunk_assembler_rejects_out_of_order_chunks() {
+    let id = Uuid::now_v7();
+    let mut assembler = UpdateAssembler::default();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(WS_CHUNK_MAGIC);
+    frame.extend_from_slice(id.as_bytes());
+    frame.extend_from_slice(&1_u32.to_be_bytes());
+    frame.extend_from_slice(&2_u32.to_be_bytes());
+    frame.extend_from_slice(&((WS_CHUNK_SIZE + 1) as u64).to_be_bytes());
+    frame.push(1);
+    assert!(assembler.push(&frame).is_err());
+}
+
+#[tokio::test]
+async fn serves_built_frontend_beside_the_api() {
+    let dir = std::env::temp_dir().join(format!("planrs-web-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><title>planrs</title>",
+    )
+    .unwrap();
+    std::fs::write(dir.join("assets/app.js"), "console.log('planrs')").unwrap();
+
+    let app = with_web_dir(
+        Dependencies {
+            user_repository: Arc::new(InMemoryUserRepository::new()),
+            document_repository: Arc::new(InMemoryDocumentRepository::default()),
+            session_repository: Arc::new(InMemorySessionRepository::default()),
+            access_repository: Arc::new(InMemoryAccessRepository::default()),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: detached_batch_writer(),
+        },
+        &dir,
+    );
+
+    let request = |uri: &str| {
+        axum::http::Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+
+    let response = tower::ServiceExt::oneshot(app.clone(), request("/"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("<title>planrs</title>"));
+
+    let response = tower::ServiceExt::oneshot(app.clone(), request("/assets/app.js"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .is_some_and(|value| value.to_str().unwrap().contains("javascript"))
+    );
+
+    // Unknown API paths stay 404 instead of returning the SPA shell.
+    let response = tower::ServiceExt::oneshot(app, request("/api/missing"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Private page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+
+    let mut socket = server.connect(&bob_token).await;
+    let initial = consume_initial_access(&mut socket).await;
+    assert_eq!(initial["relations"], json!([]));
+
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["type"], json!("error"));
+    // Unreadable documents must look missing, not forbidden.
+    assert_eq!(denied["message"], json!("Document not found"));
+    let denied = subscribe_outcome(
+        &mut socket,
+        page.id,
+        json!({"kind": "sections", "sections": ["title"]}),
+    )
+    .await;
+    assert_eq!(denied["message"], json!("Document not found"));
+
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+    let granted = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(granted["relations"][0]["relation"], json!("viewer"));
+
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    // Reads over the subscription are allowed.
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let section = next_text_of_type(&mut socket, "section").await;
+    assert_eq!(section["value"], json!("Original"));
+
+    // Text and binary writes are rejected for a read-only grant.
+    send_json(
+        &mut socket,
+        json!({
+            "type": "define_shape",
+            "document_id": page.id,
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_binary_frame(&mut socket, page.id, &[1, 2, 3]).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+
+    // Upgrading the relation immediately unlocks writes on the same socket.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let updated = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(updated["relations"][0]["relation"], json!("editor"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Edited" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Edited"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_revokes_subscription_when_access_is_removed() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .delete_relation(DeleteRelationInput {
+        subject_id: SubjectId::user(bob_id),
+        object_type: "document".to_string(),
+        object_id: ObjectId::document(page.id),
+    })
+    .await
+    .unwrap();
+
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["document_id"], json!(page.id));
+    assert_eq!(error["message"], json!("Document not found"));
+
+    let access_changed = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(access_changed["relations"], json!([]));
+
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["type"], json!("error"));
+
+    send_binary_frame(&mut socket, page.id, &[4, 5, 6]).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Subscribe to the document before sending commands")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    // Bob edits while authorized, but disconnects before the edit reaches
+    // the server. The queued update below is exactly what the local-first
+    // client would replay on reconnect.
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
+    socket.close(None).await.unwrap();
+
+    // The admin downgrades Bob while his socket is gone, so no
+    // access_changed event can correct his stale local authorization.
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .set_relation(SetRelationInput {
+        subject_id: SubjectId::user(bob_id),
+        object_type: "document".to_string(),
+        object_id: ObjectId::document(page.id),
+        relation: "viewer".to_string(),
+    })
+    .await
+    .unwrap();
+
+    // On reconnect the client still sends its queued write before applying
+    // the fresh read-only snapshot. The server must validate against the
+    // current relations and reject it.
+    let mut socket = server.connect(&bob_token).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    send_binary_frame(&mut socket, page.id, &offline_update).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original")),
+        "a stale offline write must not be persisted"
+    );
+
+    // The same socket still allows reads and reports the authoritative
+    // value, so the client can roll its optimistic state back.
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let section = next_text_of_type(&mut socket, "section").await;
+    assert_eq!(section["value"], json!("Original"));
+
+    // Regranting editor lets a later reconnect apply the same pending
+    // update; the rejection only reflects the authorization at write time.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    send_binary_frame(&mut socket, page.id, &offline_update).await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Offline edit"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_rejects_queued_offline_update_after_access_revocation() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
+    socket.close(None).await.unwrap();
+
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .delete_relation(DeleteRelationInput {
+        subject_id: SubjectId::user(bob_id),
+        object_type: "document".to_string(),
+        object_id: ObjectId::document(page.id),
+    })
+    .await
+    .unwrap();
+
+    // Without read access the subscription itself is denied, so a queued
+    // update can never be applied.
+    let mut socket = server.connect(&bob_token).await;
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["type"], json!("error"));
+    assert_eq!(denied["message"], json!("Document not found"));
+
+    send_binary_frame(&mut socket, page.id, &offline_update).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_revalidates_writes_when_relations_change() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    let admin = admin_principal(admin_id);
+    let backend = || ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    };
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "One" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("One"))
+    );
+
+    // Downgrade to viewer: cached subscription state must follow.
+    backend()
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    let downgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(downgraded["relations"][0]["relation"], json!("viewer"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Two" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_binary_frame(&mut socket, page.id, &[7, 8, 9]).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("One"))
+    );
+
+    // Re-granting editor restores write access without reconnecting.
+    backend()
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "editor".to_string(),
+        })
+        .await
+        .unwrap();
+    let upgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Three" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Three"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_revalidates_inherited_folder_access_when_relations_change() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": TEAM_FOLDER,
+            "title": "Team page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(&SubjectId::user(bob_id), "folder", TEAM_FOLDER, "editor")
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    let admin = admin_principal(admin_id);
+    let backend = || ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    };
+
+    // Downgrading the inherited folder grant keeps read access but
+    // removes write access on the live subscription.
+    backend()
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(TEAM_FOLDER),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    let downgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(downgraded["relations"][0]["relation"], json!("viewer"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let section = next_text_of_type(&mut socket, "section").await;
+    assert_eq!(section["value"], json!("Original"));
+
+    // Removing the folder grant revokes the inherited subscription.
+    backend()
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(TEAM_FOLDER),
+        })
+        .await
+        .unwrap();
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["message"], json!("Document not found"));
+    let _access_changed = next_text_of_type(&mut socket, "access_changed").await;
+
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["message"], json!("Document not found"));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_access_follows_document_folder_changes() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    server
+        .grant(&SubjectId::user(bob_id), "folder", PUBLIC_FOLDER, "editor")
+        .await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": SECRET_FOLDER,
+            "title": "Moving page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["message"], json!("Document not found"));
+
+    let admin = admin_principal(admin_id);
+
+    // Moving the page into a writable folder makes it subscribable.
+    update_document_properties_service(
+        &server.state,
+        &admin,
+        page.id,
+        json!({ "folder": PUBLIC_FOLDER }),
+    )
+    .await
+    .unwrap();
+    let subscribed = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let _initial_update = receive_binary(&mut socket).await;
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Moved" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Moved"))
+    );
+
+    // Moving it back out of reach revokes the live subscription.
+    update_document_properties_service(
+        &server.state,
+        &admin,
+        page.id,
+        json!({ "folder": SECRET_FOLDER }),
+    )
+    .await
+    .unwrap();
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["message"], json!("Document not found"));
+
+    send_binary_frame(&mut socket, page.id, &[1, 2]).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Moved"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_public_grants_never_allow_unauthenticated_writes() {
+    let server = TestServer::start().await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Public page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
+        .await;
+
+    let mut socket = server.connect_anonymous().await;
+    let initial = consume_initial_access(&mut socket).await;
+    assert_eq!(initial["relations"][0]["relation"], json!("viewer"));
+
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    // FR-AUTH-005: even an editor grant is capped at read for a public
+    // principal, so the write is rejected as forbidden.
+    server
+        .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
+        .await;
+    let upgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
+
+    send_binary_frame(&mut socket, page.id, &[3, 4]).await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn document_mutations_require_write_access_on_target_and_folder() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let member_id = UserId::new();
+    let admin_id = UserId::new();
+    let member = member_principal(member_id);
+    let admin = admin_principal(admin_id);
+    let page = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Secret"
+        }))
+        .await
+        .unwrap();
+
+    // Without any grant mutations must look like a missing document.
+    assert!(matches!(
+        update_document_properties_service(&state, &member, page.id, json!({ "title": "Hacked" }))
+            .await,
+        Err(ServiceError::NotFound)
+    ));
+    assert!(matches!(
+        delete_document_service(&state, &member, page.id).await,
+        Err(ServiceError::NotFound)
+    ));
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "page", "parent": page.id.to_string() })
+        )
+        .await,
+        Err(ServiceError::NotFound)
+    ));
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "page", "folder": PRIVATE_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        create_document_service(&state, &member, json!({ "content_type": "page" })).await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // A viewer can read but never mutate or create inside the folder.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            PRIVATE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        update_document_properties_service(&state, &member, page.id, json!({ "title": "Hacked" }))
+            .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        delete_document_service(&state, &member, page.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "page", "folder": PRIVATE_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "page", "parent": page.id.to_string() })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // Trashed pages stay readable for history but are read-only.
+    state
+        .dependencies
+        .document_repository
+        .delete_document(page.id, admin_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        update_document_properties_service(&state, &member, page.id, json!({ "title": "Hacked" }))
+            .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        delete_document_service(&state, &member, page.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        restore_document_service(&state, &member, page.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // Editors can restore, update, and create children.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            PRIVATE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    assert!(
+        restore_document_service(&state, &member, page.id)
+            .await
+            .is_ok()
+    );
+    assert!(
+        update_document_properties_service(&state, &member, page.id, json!({ "title": "Updated" }))
+            .await
+            .is_ok()
+    );
+    assert!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "page", "folder": PRIVATE_FOLDER })
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "page", "parent": page.id.to_string() })
+        )
+        .await
+        .is_ok()
+    );
+
+    // Moving a writable document into an unwritable folder is rejected.
+    assert!(matches!(
+        update_document_properties_service(
+            &state,
+            &member,
+            page.id,
+            json!({ "folder": OTHER_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // Index documents stay admin-only even with folder write access.
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &member,
+            json!({ "content_type": "workspace-index", "folder": PRIVATE_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(
+        create_document_service(
+            &state,
+            &admin,
+            json!({ "content_type": "workspace-index", "folder": PRIVATE_FOLDER })
+        )
+        .await
+        .is_ok()
+    );
+}
+
+// FR-DOC-012, FR-DOC-013
+#[tokio::test]
+async fn a_property_update_cannot_widen_access_through_structure() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let editor_id = UserId::new();
+    let editor = member_principal(editor_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(editor_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let page = create_document_service(
+        &state,
+        &editor,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+    )
+    .await
+    .unwrap()
+    .id;
+    // A page the editor can neither read nor write.
+    let private = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }),
+    )
+    .await
+    .unwrap()
+    .id;
+
+    let update = async |principal: &AccessPrincipal, properties: Value| {
+        update_document_properties_service(&state, principal, page, properties).await
+    };
+
+    // Every member reads the index, so becoming one publishes the page.
+    assert!(matches!(
+        update(&editor, json!({ "content_type": "workspace-index" })).await,
+        Err(ServiceError::Forbidden)
+    ));
+    // A root document, and a parentless checklist every member writes.
+    assert!(matches!(
+        update(&editor, json!({ "folder": null })).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        update(
+            &editor,
+            json!({ "folder": null, "content_type": "checklist" })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    // A parent the editor cannot write, or that is not a document.
+    assert!(matches!(
+        update(&editor, json!({ "parent": private.to_string() })).await,
+        Err(ServiceError::NotFound)
+    ));
+    assert!(matches!(
+        update(&editor, json!({ "parent": page.to_string() })).await,
+        Err(ServiceError::BadRequest(_))
+    ));
+    assert!(matches!(
+        update(&editor, json!({ "parent": "not-a-document" })).await,
+        Err(ServiceError::BadRequest(_))
+    ));
+
+    // What the editor could have created stays allowed.
+    let sibling = create_document_service(
+        &state,
+        &editor,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+    )
+    .await
+    .unwrap()
+    .id;
+    assert!(
+        update(&editor, json!({ "content_type": "note" }))
+            .await
+            .is_ok()
+    );
+    assert!(
+        update(&editor, json!({ "folder": PROJECTS_ARCHIVE_FOLDER }))
+            .await
+            .is_ok()
+    );
+    assert!(
+        update(
+            &editor,
+            json!({ "folder": null, "parent": sibling.to_string() })
+        )
+        .await
+        .is_ok()
+    );
+    // An administrator may do the rest.
+    assert!(
+        update(&admin, json!({ "parent": null })).await.is_ok(),
+        "an administrator makes a root document"
+    );
+}
+
+#[tokio::test]
+async fn folder_editors_can_create_pages_in_root_and_subfolders() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let root_editor_id = UserId::new();
+    let nested_editor_id = UserId::new();
+    let viewer_id = UserId::new();
+    let root_editor = member_principal(root_editor_id);
+    let nested_editor = member_principal(nested_editor_id);
+    let viewer = member_principal(viewer_id);
+
+    // `editor` on the workspace root is the create permission for the root
+    // folder and every descendant folder.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(root_editor_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    for properties in [
+        json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+        json!({ "content_type": "page", "folder": PROJECTS_ARCHIVE_FOLDER }),
+    ] {
+        assert!(
+            create_document_service(&state, &root_editor, properties)
+                .await
+                .is_ok()
+        );
+    }
+
+    // An editor on one folder can create there and below it, but not in
+    // the root or a sibling folder.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(nested_editor_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    assert!(
+        create_document_service(
+            &state,
+            &nested_editor,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER })
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        create_document_service(
+            &state,
+            &nested_editor,
+            json!({ "content_type": "page", "folder": PROJECTS_ARCHIVE_FOLDER })
+        )
+        .await
+        .is_ok()
+    );
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &nested_editor,
+            json!({ "content_type": "page", "folder": WORKSPACE_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &nested_editor,
+            json!({ "content_type": "page", "folder": RESOURCES_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // Read access alone never allows creation.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(viewer_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        create_document_service(
+            &state,
+            &viewer,
+            json!({ "content_type": "page", "folder": WORKSPACE_FOLDER })
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+}
+
+#[tokio::test]
+async fn folder_keys_must_be_uuid_paths() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin_id = UserId::new();
+    let admin = admin_principal(admin_id);
+
+    for folder in [
+        "workspace".to_string(),
+        "workspace/projects".to_string(),
+        format!("{WORKSPACE_FOLDER}/not-a-uuid"),
+    ] {
+        assert!(matches!(
+            create_document_service(
+                &state,
+                &admin,
+                json!({ "content_type": "page", "folder": folder })
+            )
+            .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+    }
+    let document = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        update_document_properties_service(
+            &state,
+            &admin,
+            document.id,
+            json!({ "folder": "workspace" })
+        )
+        .await,
+        Err(ServiceError::BadRequest(_))
+    ));
+
+    // Relation grants are validated at the same boundary so an old
+    // name-based key cannot become a new folder permission.
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let member_id = UserId::new();
+    for folder in [
+        "workspace".to_string(),
+        "workspace/projects".to_string(),
+        format!("{WORKSPACE_FOLDER}/not-a-uuid"),
+    ] {
+        assert!(matches!(
+            backend
+                .set_relation(SetRelationInput {
+                    subject_id: SubjectId::user(member_id),
+                    object_type: "folder".to_string(),
+                    object_id: ObjectId::folder(&folder),
+                    relation: "viewer".to_string(),
+                })
+                .await,
+            Err(WorkspaceError::Invalid { .. })
+        ));
+    }
+    assert!(
+        backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(PROJECTS_FOLDER),
+                relation: "viewer".to_string(),
+            })
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn document_owners_can_manage_sharing_without_admin() {
+    let state = test_state();
+    let author_id = UserId::new();
+    let other_id = UserId::new();
+    let author = member_principal(author_id);
+    let other = member_principal(other_id);
+
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+
+    let document = create_document_service(
+        &state,
+        &author,
+        json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Owned notes"
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        document_access(&state, &author, &document).await.unwrap(),
+        AccessLevel::Write
+    );
+    assert_eq!(
+        document_access(&state, &other, &document).await.unwrap(),
+        AccessLevel::None
+    );
+
+    let author_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &author,
+    };
+    let other_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &other,
+    };
+
+    // The owner can inspect and change sharing even though they are not an
+    // admin. Everyone else still needs an admin.
+    assert!(
+        author_backend
+            .object_relations("document", &document.id.to_string())
+            .await
+            .unwrap()
+            .iter()
+            .any(|relation| relation.relation == "owner")
+    );
+    assert!(matches!(
+        other_backend
+            .object_relations("document", &document.id.to_string())
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    author_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(other_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(document.id),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &other, &document).await.unwrap(),
+        AccessLevel::Read
+    );
+    assert!(matches!(
+        other_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(other_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(document.id),
+                relation: "editor".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    author_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(other_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(document.id),
+            relation: "editor".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        document_access(&state, &other, &document).await.unwrap(),
+        AccessLevel::Write
+    );
+}
+
+#[tokio::test]
+async fn document_ownership_can_be_transferred_but_not_removed() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let author_id = UserId::new();
+    let author = member_principal(author_id);
+    let admin = admin_principal(UserId::new());
+    let user = test_user("new-owner".to_string(), "new-owner-password");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    // The repository generated its own id; use the stored one.
+    let target_id = user.id;
+    let target = member_principal(target_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(author_id),
+            "folder",
+            WORKSPACE_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let document = create_document_service(
+        &state,
+        &author,
+        json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Owned page"
+        }),
+    )
+    .await
+    .unwrap();
+    let admin_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let author_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &author,
+    };
+
+    // An admin cannot demote the author's owner grant to viewer/editor.
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(author_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(document.id),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    // Or remove it altogether.
+    assert!(matches!(
+        admin_backend
+            .delete_relation(DeleteRelationInput {
+                subject_id: SubjectId::user(author_id),
+                object_type: "document".to_string(),
+                object_id: ObjectId::document(document.id),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    // The author can hand ownership to another existing user.
+    author_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(target_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(document.id),
+            relation: "owner".to_string(),
+        })
+        .await
+        .unwrap();
+    let owners = state
+        .dependencies
+        .access_repository
+        .list_object_relations("document", &document.id.to_string())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|relation| relation.relation == "owner")
+        .map(|relation| relation.subject_id)
+        .collect::<Vec<_>>();
+    assert_eq!(owners, vec![SubjectId::user(target_id)]);
+    assert_eq!(
+        document_access(&state, &target, &document).await.unwrap(),
+        AccessLevel::Write
+    );
+}
+
+#[tokio::test]
+async fn workspace_backend_filters_reads_and_requires_admin_for_relations() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let member_id = UserId::new();
+    let admin_id = UserId::new();
+    let member = member_principal(member_id);
+    let admin = admin_principal(admin_id);
+    let readable = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": READABLE_FOLDER,
+            "title": "Readable"
+        }))
+        .await
+        .unwrap();
+    let hidden = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": HIDDEN_FOLDER,
+            "title": "Hidden"
+        }))
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            READABLE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let member_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    let admin_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let query = || DocumentsQuery {
+        filter: DocumentFilter(BTreeMap::new()),
+        before: None,
+        limit: Some(50),
+        trashed: false,
+    };
+
+    let visible = member_backend.documents(query()).await.unwrap();
+    let visible_ids = visible
+        .items
+        .iter()
+        .map(|document| document.id)
+        .collect::<Vec<_>>();
+    assert!(visible_ids.contains(&readable.id));
+    assert!(!visible_ids.contains(&hidden.id));
+    assert!(member_backend.document(hidden.id).await.unwrap().is_none());
+    assert!(
+        member_backend
+            .document(readable.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let all = admin_backend.documents(query()).await.unwrap();
+    assert!(all.items.iter().any(|document| document.id == hidden.id));
+
+    assert!(matches!(
+        member_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(HIDDEN_FOLDER),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert_eq!(
+        state
+            .dependencies
+            .access_repository
+            .list_subject_relations(&SubjectId::user(member_id))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(matches!(
+        member_backend
+            .delete_relation(DeleteRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(READABLE_FOLDER),
+            })
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        member_backend
+            .object_relations("document", &readable.id.to_string())
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+
+    admin_backend
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(member_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(readable.id),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    let relations = admin_backend
+        .object_relations("document", &readable.id.to_string())
+        .await
+        .unwrap();
+    assert!(
+        relations
+            .iter()
+            .any(|relation| relation.subject_id == SubjectId::user(member_id))
+    );
+
+    // Malformed relation requests are rejected before touching storage.
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "user".to_string(),
+                object_id: ObjectId::folder(HIDDEN_FOLDER),
+                relation: "viewer".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert!(matches!(
+        admin_backend
+            .set_relation(SetRelationInput {
+                subject_id: SubjectId::user(member_id),
+                object_type: "folder".to_string(),
+                object_id: ObjectId::folder(HIDDEN_FOLDER),
+                relation: "owner".to_string(),
+            })
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+}
+
+// FR-GRAPHQL-020
+#[tokio::test]
+async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let member_id = UserId::new();
+    let member = member_principal(member_id);
+    let admin = admin_principal(UserId::new());
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    let admin_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let relations = admin_backend
+        .folder_relations(&[WORKSPACE_FOLDER.to_string(), PROJECTS_FOLDER.to_string()])
+        .await
+        .unwrap();
+    assert!(relations.iter().any(|relation| {
+        relation.subject_id == SubjectId::user(member_id)
+            && relation.object_id.as_str() == PROJECTS_FOLDER
+            && relation.relation == "viewer"
+    }));
+    assert!(relations.iter().any(|relation| {
+        relation.subject_id == SubjectId::role("admin")
+            && relation.object_id.as_str() == WORKSPACE_FOLDER
+    }));
+
+    let member_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    assert!(matches!(
+        member_backend
+            .folder_relations(&[WORKSPACE_FOLDER.to_string()])
+            .await,
+        Err(WorkspaceError::Unauthorized)
+    ));
+    assert!(matches!(
+        admin_backend
+            .folder_relations(&["workspace/projects".to_string()])
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+}
+
+#[tokio::test]
+async fn user_and_relation_endpoints_require_admin_privileges() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = test_user("admin".to_string(), "admin-password").with_role("admin");
+    let member = test_user("bob".to_string(), "bob-password").with_role("member");
+    for user in [&admin, &member] {
+        state
+            .dependencies
+            .user_repository
+            .create_user(user)
+            .await
+            .unwrap();
+    }
+    let admin_caller = authenticated(admin.id, "admin", "admin");
+    let member_caller = authenticated(member.id, "bob", "member");
+
+    assert_eq!(
+        list_users(State(state.clone()), None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        create_user(
+            State(state.clone()),
+            None,
+            Json(CreateUserRequest {
+                username: "eve".to_string(),
+                password: "password".to_string(),
+                role: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        delete_user(State(state.clone()), None, Path(member.id))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    assert_eq!(
+        list_users(State(state.clone()), member_caller.clone())
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        create_user(
+            State(state.clone()),
+            member_caller.clone(),
+            Json(CreateUserRequest {
+                username: "eve".to_string(),
+                password: "password".to_string(),
+                role: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        delete_user(State(state.clone()), member_caller.clone(), Path(member.id))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        update_user(
+            State(state.clone()),
+            member_caller.clone(),
+            Path(admin.id),
+            Json(UpdateUserRequest {
+                username: Some("root".to_string()),
+                password: None,
+                role: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Members may change their own password, but not their own role.
+    assert_eq!(
+        update_user(
+            State(state.clone()),
+            member_caller.clone(),
+            Path(member.id),
+            Json(UpdateUserRequest {
+                username: None,
+                password: Some("new-password".to_string()),
+                role: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        update_user(
+            State(state.clone()),
+            member_caller.clone(),
+            Path(member.id),
+            Json(UpdateUserRequest {
+                username: None,
+                password: None,
+                role: Some("admin".to_string()),
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    assert_eq!(
+        list_users(State(state.clone()), admin_caller.clone())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        create_user(
+            State(state.clone()),
+            admin_caller.clone(),
+            Json(CreateUserRequest {
+                username: "eve".to_string(),
+                password: "password".to_string(),
+                role: None,
+            }),
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+
+    // GraphQL relation mutations follow the same admin-only rule.
+    let denied = graphql_call(
+            &state,
+            member_caller.clone(),
+            format!(
+                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"{}\", relation: \"viewer\") }}",
+                member.id, HIDDEN_FOLDER
+            ),
+        )
+        .await;
+    assert!(denied["data"]["setRelation"].is_null());
+    assert_eq!(
+        denied["errors"][0]["message"],
+        json!("You do not have access to this data.")
+    );
+
+    let denied = graphql_call(
+            &state,
+            member_caller.clone(),
+            format!(
+                "{{ objectRelations(objectType: \"folder\", objectId: \"{WORKSPACE_FOLDER}\") {{ relation }} }}"
+            ),
+        )
+        .await;
+    assert_eq!(
+        denied["errors"][0]["message"],
+        json!("You do not have access to this data.")
+    );
+
+    let allowed = graphql_call(
+            &state,
+            admin_caller.clone(),
+            format!(
+                "mutation {{ setRelation(subjectId: \"{}\", objectType: \"folder\", objectId: \"{}\", relation: \"viewer\") }}",
+                member.id, HIDDEN_FOLDER
+            ),
+        )
+        .await;
+    assert_eq!(allowed["data"]["setRelation"], json!(true));
+    assert!(allowed["errors"].as_array().unwrap().is_empty());
+
+    let allowed = graphql_call(
+            &state,
+            admin_caller,
+            format!(
+                "{{ objectRelations(objectType: \"folder\", objectId: \"{HIDDEN_FOLDER}\") {{ relation }} }}"
+            ),
+        )
+        .await;
+    assert!(allowed["errors"].as_array().unwrap().is_empty());
+    assert_eq!(
+        allowed["data"]["objectRelations"][0]["relation"],
+        json!("viewer")
+    );
+}
