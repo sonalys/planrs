@@ -1,5 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import * as Y from 'yjs'
+import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
+import { canvasOrders } from './canvas'
 import { planDeepClone } from './deepClone'
 import { documentId, newColumnId, newSectionId, type DocumentId } from './ids'
 import type { PageSectionEntry } from './types'
@@ -278,20 +281,22 @@ describe('planDeepClone', () => {
       value: { $ref: borrowed },
     })
     expect(plan.operations[1]?.properties).toEqual({ parent: plan.rootId })
-    const copied = applied(root.encodeState(), plan.operations[0]?.update)
-    expect(copied.blocks?.[0]).toMatchObject({
-      id: canvasBlock,
-      type: 'canvas',
-      canvas: {
-        objects: [
-          { $ref: plan.operations[1]?.id },
-          { $ref: borrowed },
-          { $ref: elsewhere },
-          { $ref: plan.operations[2]?.id },
-        ],
-        height: 300,
-      },
-    })
+    // DR-0031: the copy lists the copy in the original's place.
+    const copy = new Y.Doc()
+    Y.applyUpdate(copy, root.encodeState())
+    const update = plan.operations[0]?.update
+    if (update) Y.applyUpdate(copy, update)
+    expect(
+      canvasOrders(
+        blocks[0]?.canvas?.objects ?? [],
+        readCanvasOverlays(copy)[canvasBlock]?.orders,
+      ).map(({ id }) => id),
+    ).toEqual([
+      plan.operations[1]?.id,
+      borrowed,
+      elsewhere,
+      plan.operations[2]?.id,
+    ])
   })
 
   // FR-DOC-011

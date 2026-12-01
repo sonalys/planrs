@@ -852,3 +852,67 @@ export function reorderCanvasObjects<T>(
 export function roundCanvas(value: number): number {
   return Math.round(value * 100) / 100
 }
+
+// The list of a canvas (DR-0031)
+
+/**
+ * The place of every object a canvas lists, bottom to top. The list stored
+ * in the block gives each of its objects the place it has there; an entry
+ * of the page document moves an object, adds one, or (null) takes one off.
+ */
+export function canvasOrders<T extends string>(
+  base: ReadonlyArray<{ $ref: T }>,
+  entries: Readonly<Record<string, number | null>> = {},
+): Array<{ id: T; order: number }> {
+  const orders = new Map<string, number>()
+  base.forEach((object, index) => {
+    if (!orders.has(object.$ref)) orders.set(object.$ref, index + 1)
+  })
+  for (const [id, order] of Object.entries(entries)) {
+    if (order === null) orders.delete(id)
+    else orders.set(id, order)
+  }
+  return [...orders]
+    .map(([id, order]) => ({ id: id as T, order }))
+    .sort(
+      (left, right) =>
+        left.order - right.order || (left.id < right.id ? -1 : 1),
+    )
+}
+
+/**
+ * The places to give the objects that were moved so that the canvas lists
+ * `list`. Only the moved objects are written: each run of them is spread
+ * between the places of the objects it now sits between.
+ */
+export function ordersForMove(
+  list: readonly string[],
+  moved: ReadonlySet<string>,
+  orders: ReadonlyMap<string, number>,
+): Record<string, number> {
+  const next: Record<string, number> = {}
+  let index = 0
+  while (index < list.length) {
+    if (!moved.has(list[index] as string)) {
+      index += 1
+      continue
+    }
+    let end = index
+    while (end < list.length && moved.has(list[end] as string)) end += 1
+    const below = index > 0 ? orders.get(list[index - 1] as string) : undefined
+    const above = end < list.length ? orders.get(list[end] as string) : undefined
+    const count = end - index
+    for (let step = 0; step < count; step += 1) {
+      next[list[index + step] as string] =
+        below !== undefined && above !== undefined
+          ? below + ((above - below) * (step + 1)) / (count + 1)
+          : below !== undefined
+            ? below + step + 1
+            : above !== undefined
+              ? above - (count - step)
+              : step + 1
+    }
+    index = end
+  }
+  return next
+}

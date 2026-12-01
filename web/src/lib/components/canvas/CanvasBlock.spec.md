@@ -28,8 +28,10 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 presence, and [`seed.spec.md`](../../../../../src/seed.spec.md) (`FR-SEED-008`)
 for the demo canvas. Design:
 [DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md),
-and [DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)
-for arrows and looks; they build on
+[DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)
+for arrows and looks, and
+[DR-0031](../../../../../docs/design/0031-canvas-list-entries.md) for how the
+list of a canvas is merged; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
 [DR-0023](../../../../../docs/design/0023-part-ownership.md).
 
@@ -56,8 +58,9 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Definitions
 
-- **Canvas** — a page block of type `canvas`. It stores the ordered list of
-  its objects, bottom to top, and its height.
+- **Canvas** — a page block of type `canvas`. The objects it lists, their
+  stacking order, and its height are kept in the page document, one entry per
+  object (DR-0031).
 - **Object** — one document listed by a canvas, drawn as a rectangle, a
   diamond, an ellipse, a text, or an arrow.
 - **Canvas property** — one of `shape`, `x`, `y`, `width`, `height`, `text`,
@@ -175,6 +178,8 @@ style panel for the selection, and zoom controls in a corner.
   member shall then select every member, so the group is moved, resized,
   restyled, duplicated, and deleted as one. The copies of a duplicated group
   shall form a group of their own.
+- **FR-CANVAS-112** When a writer uses a layer move on a group, the system
+  shall move every member of the group, keeping the members in their order.
 - **FR-CANVAS-111** When a writer chooses Ungroup, or presses Ctrl+Shift+G,
   the system shall take every selected object out of its group.
 
@@ -247,6 +252,19 @@ style panel for the selection, and zoom controls in a corner.
   canvas's height is not a history step.
 - **FR-CANVAS-038** When the viewer presses Ctrl+A while a canvas has the
   focus, the system shall select every object of that canvas.
+
+### Working at the same time
+
+- **FR-CANVAS-120** When two people change the same canvas at the same time,
+  or while one of them is offline, the system shall keep both changes: objects
+  each of them added, objects each of them removed, the new places of objects
+  each of them restacked, and a new height; a change to one object shall never
+  undo a change to another, and both shall end with the same canvas. When both
+  change the same property of the same object, or restack the same object, one
+  of the two values shall be kept for both.
+- **FR-CANVAS-121** While a canvas property is linked, or an arrow joins two
+  objects, the system shall redraw the canvas when the referenced document
+  changes, whoever changed it and from wherever, without reloading the page.
 
 ### Copies
 
@@ -363,6 +381,12 @@ style panel for the selection, and zoom controls in a corner.
   shape removes its arrows and undo brings them back; duplicating two joined
   shapes copies the arrow; trashing a linked page turns the link into its last
   value.
+- `FR-CANVAS-120` — `canvasObjects.test.ts` lets two replicas add, remove,
+  restack, and resize apart and asserts they converge with every change;
+  running app: two tabs.
+- `FR-CANVAS-121` — running app: renaming a linked page in another tab
+  renames the object.
+- `FR-CANVAS-112` — `canvas.test.ts`, `CanvasBlock.test.ts`.
 - `FR-CANVAS-100`, `FR-CANVAS-101`, `FR-CANVAS-110`, `FR-CANVAS-111` —
   `CanvasBlock.test.ts` opens the menu and the editor and groups and ungroups;
   `canvas.test.ts` widens a selection to whole groups; running app: a group

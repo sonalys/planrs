@@ -1,7 +1,11 @@
 import * as Y from 'yjs'
 import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
-import { remappedArrowEnds } from './canvas'
+import {
+  readCanvasOverlays,
+  writeCanvasOverlay,
+} from '@/lib/collab/canvasObjects'
+import { canvasOrders, remappedArrowEnds } from './canvas'
 import { isDocumentId, type DocumentId } from './ids'
 import { partSource } from './properties'
 import { remapTableRows } from './tableClone'
@@ -67,6 +71,10 @@ export async function planDeepClone(
   const root = new WasmCrdtDocument()
   root.loadSnapshot(rootState)
   const snapshot = parseSnapshot(root)
+  // The same state as a Yjs replica, to read and write what the WASM
+  // document does not expose.
+  const replica = new Y.Doc()
+  Y.applyUpdate(replica, rootState)
   const copies = new Map<string, DocumentId>()
   const rootCopy = input.newId()
   copies.set(input.rootId, rootCopy)
@@ -200,27 +208,26 @@ export async function planDeepClone(
         ),
       )
     }
-    if (block.type === 'canvas' && block.canvas) {
+    if (block.type === 'canvas') {
       // FR-CANVAS-040: the objects made for a canvas are parts of it, as
-      // rows are of a table; anything else it lists stays a link.
-      const canvas = block.canvas
-      const read = await cloneRows(
-        canvas.objects.map((object) => object.$ref),
-        block.id,
-      )
+      // rows are of a table; anything else it lists stays a link. What it
+      // lists is its block as changed by the page document (DR-0031).
+      const listed = canvasOrders(
+        block.canvas?.objects ?? [],
+        readCanvasOverlays(replica)[block.id]?.orders,
+      ).map(({ id }) => id)
+      const read = await cloneRows(listed, block.id)
       if (!read) return null
-      if (!canvas.objects.some((object) => copies.has(object.$ref))) continue
+      if (!listed.some((id) => copies.has(id))) continue
       // FR-CANVAS-095: a copied arrow joins the copies of its objects.
-      for (const object of canvas.objects) {
-        const operation = children.find(
-          (child) => child.sourceId === object.$ref,
-        )
-        const state = operation ? await input.state(object.$ref) : null
+      for (const id of listed) {
+        const operation = children.find((child) => child.sourceId === id)
+        const state = operation ? await input.state(id) : null
         if (!operation || !state) continue
         const part = new WasmCrdtDocument()
         part.loadSnapshot(state)
-        const ends = remappedArrowEnds(parseSnapshot(part).properties, (id) =>
-          copies.get(id),
+        const ends = remappedArrowEnds(parseSnapshot(part).properties, (end) =>
+          copies.get(end),
         )
         const update = merged(
           Object.entries(ends).map(([name, value]) =>
@@ -229,20 +236,16 @@ export async function planDeepClone(
         )
         if (update) operation.update = update
       }
-      updates.push(
-        root.setPageBlock(
-          index,
-          JSON.stringify({
-            ...block,
-            canvas: {
-              ...canvas,
-              objects: canvas.objects.map((object) => ({
-                $ref: copyOf(object.$ref) as DocumentId,
-              })),
-            },
-          }),
-        ),
-      )
+      // The copy lists the copies in the places of their originals, which
+      // it no longer lists.
+      const before = Y.encodeStateVector(replica)
+      const places: Record<string, number | null> = {}
+      listed.forEach((id, position) => {
+        if (copies.has(id)) places[id] = null
+        places[copyOf(id)] = position + 1
+      })
+      writeCanvasOverlay(replica, block.id, places)
+      updates.push(Y.encodeStateAsUpdate(replica, before))
     }
   }
 

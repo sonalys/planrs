@@ -19,6 +19,11 @@ import {
   collectAwarenessPresence,
   POINTER_FIELD,
 } from '@/lib/collab/awareness'
+import {
+  type CanvasOverlay,
+  observeCanvasOverlays,
+  readCanvasOverlays,
+} from '@/lib/collab/canvasObjects'
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
 import {
   PAGE_STRUCTURE_ORIGIN,
@@ -89,6 +94,8 @@ class PageDocumentState {
   focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
   remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
   remotePointers = $state.raw<Record<string, AwarenessPointer[]>>({})
+  /** DR-0031: the objects each canvas of the page lists, by block id. */
+  canvasOverlays = $state.raw<Record<string, CanvasOverlay>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
   crdt: WasmCrdtDocument | null = null
   socket: DocumentSocket | null = null
@@ -295,7 +302,12 @@ function queueCollabUpdate(
   batcher.push(update)
 }
 
+let stopCanvasOverlays: (() => void) | null = null
+
 export function destroyCollaboration(): void {
+  stopCanvasOverlays?.()
+  stopCanvasOverlays = null
+  pageDocumentState.canvasOverlays = {}
   for (const batcher of collabUpdateBatchers.values()) {
     batcher.flush()
     batcher.dispose()
@@ -358,6 +370,14 @@ function createCollaboration(
   collabUser = user
   pageDocumentState.collabDoc = doc
   pageDocumentState.collabAwareness = awareness
+  const showCanvasOverlays = () => {
+    if (pageDocumentState.collabDoc !== doc) return
+    const next = readCanvasOverlays(doc)
+    if (!sameValue(pageDocumentState.canvasOverlays, next))
+      pageDocumentState.canvasOverlays = next
+  }
+  showCanvasOverlays()
+  stopCanvasOverlays = observeCanvasOverlays(doc, showCanvasOverlays)
   refreshAwarenessUsers(awareness)
   refreshCollabSelection()
 

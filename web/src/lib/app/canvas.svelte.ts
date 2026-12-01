@@ -1,4 +1,6 @@
 import * as Y from 'yjs'
+import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
+import { PAGE_STRUCTURE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { ApiError } from '@/lib/api/client'
 import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
@@ -15,8 +17,10 @@ import {
   type CanvasProperty,
   canvasLink,
   canvasLinkValue,
+  canvasOrders,
   canvasStoredValue,
   linkedStoredValue,
+  ordersForMove,
   objectRefStoredValue,
   pointsStoredValue,
   readCanvasValue,
@@ -31,6 +35,7 @@ import {
   accessState,
   canReadReference,
   canWriteReference,
+  requireLocalWrite,
   requirePageWrite,
 } from './access.svelte'
 import { workspace } from './connection.svelte'
@@ -40,13 +45,14 @@ import {
   isDocumentTrashed,
   PAGE_CONTENT_TYPE,
   pageTitle,
+  touchSelectedDocument,
 } from './documents.svelte'
 import { noticesState } from './notices.svelte'
+import { flushCollabUpdates, pageDocumentState } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {
   findPageSection,
   pageSectionsState,
-  savePageSection,
 } from './pageSections.svelte'
 import { loadReferenceTarget } from './references.svelte'
 import { routingState } from './routing.svelte'
@@ -106,13 +112,47 @@ function canvasConfig(sectionId: string): CanvasSectionConfig | null {
   return section.canvas ?? { objects: [] }
 }
 
-function saveCanvasConfig(
+/** Every object the canvas lists with its place, bottom to top. */
+function listedOrders(sectionId: string): Map<DocumentId, number> {
+  const raw = (pageDocumentState.snapshot.blocks ?? []).find(
+    (block) => block.id === sectionId && block.type === 'canvas',
+  )
+  return new Map(
+    canvasOrders(
+      raw?.canvas?.objects ?? [],
+      pageDocumentState.canvasOverlays[sectionId]?.orders,
+    ).map(({ id, order }) => [id, order]),
+  )
+}
+
+/**
+ * DR-0031: change which objects a canvas lists, where, or its height. Each
+ * object has an entry of its own in the page document, so what two people
+ * change at once is merged instead of one replacing the other.
+ */
+function saveCanvasList(
   sectionId: string,
-  canvas: CanvasSectionConfig,
-): Promise<boolean> {
-  const section = findPageSection(sectionId)
-  if (section?.type !== 'canvas') return Promise.resolve(false)
-  return savePageSection({ ...section, canvas })
+  orders: Readonly<Record<string, number | null>>,
+  height?: number,
+): boolean {
+  if (!requireLocalWrite()) return false
+  const doc = pageDocumentState.collabDoc
+  if (!doc || !pageDocumentState.socket || !canvasConfig(sectionId)) {
+    noticesState.editorError = 'Connect to a page before editing'
+    return false
+  }
+  try {
+    doc.transact(
+      () => writeCanvasOverlay(doc, sectionId, orders, height),
+      PAGE_STRUCTURE_ORIGIN,
+    )
+    flushCollabUpdates()
+    touchSelectedDocument()
+    return true
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+    return false
+  }
 }
 
 /**
@@ -392,7 +432,7 @@ async function documentParent(id: DocumentId): Promise<string | null> {
 /** List objects in a canvas again, restoring the ones that were deleted. */
 async function attachObjects(
   sectionId: string,
-  entries: ReadonlyArray<{ id: DocumentId; index: number; trashed?: boolean }>,
+  entries: ReadonlyArray<{ id: DocumentId; order: number; trashed?: boolean }>,
 ): Promise<void> {
   if (!canvasConfig(sectionId)) return
   // Only a document this canvas trashed comes back with its object.
@@ -401,14 +441,11 @@ async function attachObjects(
       .filter((entry) => entry.trashed)
       .map(({ id }) => workspace.restoreDocument(id).catch(() => undefined)),
   )
-  const config = canvasConfig(sectionId)
-  if (!config) return
-  const objects = [...config.objects]
-  for (const { id, index } of entries.toSorted((a, b) => a.index - b.index)) {
-    if (objects.some((object) => object.$ref === id)) continue
-    objects.splice(Math.min(index, objects.length), 0, { $ref: id })
-  }
-  await saveCanvasConfig(sectionId, { ...config, objects })
+  if (!canvasConfig(sectionId)) return
+  saveCanvasList(
+    sectionId,
+    Object.fromEntries(entries.map(({ id, order }) => [id, order])),
+  )
 }
 
 /**
@@ -418,13 +455,13 @@ async function attachObjects(
 async function detachObjects(
   sectionId: string,
   ids: readonly DocumentId[],
-): Promise<Array<{ id: DocumentId; index: number; trashed: boolean }>> {
+): Promise<Array<{ id: DocumentId; order: number; trashed: boolean }>> {
   const config = canvasConfig(sectionId)
   const pageId = routingState.selectedId
   if (!config || !pageId) return []
   const gone = new Set(ids)
-  const entries = config.objects.flatMap((object, index) =>
-    gone.has(object.$ref) ? [{ id: object.$ref, index, trashed: false }] : [],
+  const entries = [...listedOrders(sectionId)].flatMap(([id, order]) =>
+    gone.has(id) ? [{ id, order, trashed: false }] : [],
   )
   if (entries.length === 0) return []
   const parts = entries.filter(
@@ -432,10 +469,10 @@ async function detachObjects(
       (partSource(tableDataState.tableDocValues[id]) ??
         partSource(documentSummary(id)?.properties)) === sectionId,
   )
-  const saved = await saveCanvasConfig(sectionId, {
-    ...config,
-    objects: config.objects.filter((object) => !gone.has(object.$ref)),
-  })
+  const saved = saveCanvasList(
+    sectionId,
+    Object.fromEntries(entries.map(({ id }) => [id, null])),
+  )
   if (!saved) return []
   if (canvasState.linkEditor?.objectId && gone.has(canvasState.linkEditor.objectId))
     canvasState.linkEditor = null
@@ -515,11 +552,14 @@ async function createObjects(
     ...tableDataState.tableDocValues,
     ...Object.fromEntries(planned.map(({ id, properties }) => [id, properties])),
   }
-  const first = config.objects.length
-  const saved = await saveCanvasConfig(sectionId, {
-    ...config,
-    objects: [...config.objects, ...planned.map(({ id }) => ({ $ref: id }))],
-  })
+  // On top of everything the canvas lists now.
+  const first = Math.max(0, ...listedOrders(sectionId).values())
+  const saved = saveCanvasList(
+    sectionId,
+    Object.fromEntries(
+      planned.map(({ id }, offset) => [id, first + offset + 1]),
+    ),
+  )
   if (!saved) {
     // Nothing lists the new documents: they are not kept.
     const values = { ...tableDataState.tableDocValues }
@@ -532,7 +572,7 @@ async function createObjects(
   }
   const entries = planned.map(({ id }, offset) => ({
     id,
-    index: first + offset,
+    order: first + offset + 1,
     trashed: true,
   }))
   const ids = planned.map(({ id }) => id)
@@ -675,31 +715,31 @@ export async function moveCanvasLayer(
   if (!requirePageWrite()) return
   const config = canvasConfig(sectionId)
   if (!config) return
-  const before = config.objects.map((object) => object.$ref)
-  const after = reorderCanvasObjects(before, new Set(ids), move)
+  const orders = listedOrders(sectionId)
+  const before = [...orders.keys()]
+  const moved = new Set<string>(ids)
+  const after = reorderCanvasObjects(before, moved, move)
   if (sameValue(before, after)) return
-  const order = async (refs: readonly DocumentId[]): Promise<boolean> => {
-    const current = canvasConfig(sectionId)
-    if (!current) return false
-    const listed = new Set(current.objects.map((object) => object.$ref))
-    const known = new Set(refs)
-    return saveCanvasConfig(sectionId, {
-      ...current,
-      objects: [
-        ...refs.filter((ref) => listed.has(ref)),
-        ...current.objects
-          .map((object) => object.$ref)
-          .filter((ref) => !known.has(ref)),
-      ].map((ref) => ({ $ref: ref })),
-    })
-  }
-  if (!(await order(after))) return
+  // Only the moved objects are written, so someone restacking other
+  // objects at the same time is not undone.
+  const next = ordersForMove(after, moved, orders)
+  const previous = Object.fromEntries(
+    Object.keys(next).map((id) => [id, orders.get(id as DocumentId) ?? null]),
+  )
+  if (!saveCanvasList(sectionId, next)) return
+  const still = (places: Record<string, number | null>) =>
+    // An object taken off meanwhile is not listed again by a restack.
+    Object.fromEntries(
+      Object.entries(places).filter(([id]) =>
+        listedOrders(sectionId).has(id as DocumentId),
+      ),
+    )
   recordHistory({
-    undo: async () => {
-      await order(before)
+    undo: () => {
+      saveCanvasList(sectionId, still(previous))
     },
-    redo: async () => {
-      await order(after)
+    redo: () => {
+      saveCanvasList(sectionId, still(next))
     },
   })
 }
@@ -710,14 +750,13 @@ export async function setCanvasHeight(
   height: number,
 ): Promise<void> {
   if (!requirePageWrite()) return
-  const config = canvasConfig(sectionId)
-  if (!config) return
-  await saveCanvasConfig(sectionId, {
-    ...config,
-    height: Math.round(
+  saveCanvasList(
+    sectionId,
+    {},
+    Math.round(
       Math.min(CANVAS_MAX_HEIGHT, Math.max(CANVAS_MIN_HEIGHT, height)),
     ),
-  })
+  )
 }
 
 // Linking a canvas property to a property of another document.

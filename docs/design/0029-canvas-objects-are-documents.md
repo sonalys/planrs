@@ -1,6 +1,7 @@
 # DR-0029: A canvas object is a document; a canvas property may be a reference
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); the list kept in the block is superseded by
+DR-0031
 
 ## Context
 
