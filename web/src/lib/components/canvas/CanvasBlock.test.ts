@@ -177,7 +177,9 @@ describe('CanvasBlock', () => {
     await pointer('pointerdown', 150, 130)
     await pointer('pointerup', 150, 130)
     expect(selectedIds()).toEqual([first])
-    expect(container.querySelectorAll('[data-canvas-handle]')).toHaveLength(8)
+    expect(
+      container.querySelectorAll('[data-canvas-handle]:not([data-canvas-connector])'),
+    ).toHaveLength(8)
     await pointer('pointerdown', 350, 130, { shiftKey: true })
     expect(selectedIds()).toEqual([first, second])
     // A press on empty canvas clears the selection.
@@ -391,6 +393,24 @@ describe('CanvasBlock', () => {
     expect(lines[0]?.style.left).toBe('204px')
     expect(lines[0]?.style.width).toBe('92px')
     expect(screen.getByRole('img', { name: 'Arrow' })).toBeTruthy()
+  })
+
+  // FR-CANVAS-096
+  it('pulls an arrow out of a dot beside the selected shape', async () => {
+    const { pointer, oncreate, container } = setup()
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const dots = container.querySelectorAll('[data-canvas-connector]')
+    expect(dots).toHaveLength(8)
+    await fireEvent(
+      dots[3] as Element,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 130 }),
+    )
+    await pointer('pointermove', 300, 130)
+    await pointer('pointerup', 350, 130)
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.objectContaining({ shape: 'arrow', start: first, end: second }),
+    )
   })
 
   // FR-CANVAS-092

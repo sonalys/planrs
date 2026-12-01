@@ -8072,6 +8072,20 @@ th {
   pointer-events: auto;
 }
 
+/* FR-CANVAS-096: dots outside the frame that an arrow is pulled from. */
+.canvas-handle.canvas-connector {
+  --handle: calc(9px * var(--canvas-inverse, 1));
+  --offset: calc(-20px * var(--canvas-inverse, 1) - var(--handle) / 2);
+  border-radius: 50%;
+  background: var(--canvas-accent);
+  opacity: 0.45;
+  cursor: crosshair !important;
+}
+
+.canvas-handle.canvas-connector:hover {
+  opacity: 1;
+}
+
 /* A larger target than the square that is drawn. */
 .canvas-handle::after {
   content: "";

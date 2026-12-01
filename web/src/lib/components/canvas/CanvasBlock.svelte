@@ -517,6 +517,17 @@
       capture()
       return
     }
+    if (
+      target?.closest('[data-canvas-connector]') &&
+      canWrite &&
+      single &&
+      single.shape !== 'arrow'
+    ) {
+      // FR-CANVAS-096: pull an arrow out of a side or corner of the shape.
+      gesture = { kind: 'arrow', from: single.id, current: point }
+      capture()
+      return
+    }
     const handle = target?.closest<HTMLElement>('[data-canvas-handle]')
     if (handle && canWrite && selectionBounds) {
       gesture = {
@@ -1467,6 +1478,17 @@
                   aria-hidden="true"
                 ></span>
               {/each}
+              {#if single && single.shape !== 'arrow'}
+                {#each CANVAS_HANDLES as side (side)}
+                  <span
+                    class="canvas-handle canvas-connector"
+                    data-canvas-handle={side}
+                    data-canvas-connector={side}
+                    title="Drag to another object to draw an arrow"
+                    aria-hidden="true"
+                  ></span>
+                {/each}
+              {/if}
             {/if}
           </div>
         {/if}

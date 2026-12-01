@@ -210,6 +210,9 @@ style panel for the selection, and zoom controls in a corner.
   another, the system shall create an arrow between them and return to the
   selection tool; a drag that does not start and end on two different objects
   shall create nothing.
+- **FR-CANVAS-096** While one shape is selected by a writer, the system shall
+  show a dot outside each side and corner of its frame; dragging from a dot to
+  another object shall create an arrow from the shape to that object.
 - **FR-CANVAS-092** While one arrow is selected by a writer, the system shall
   show its dots and a faint dot in the middle of each stretch; dragging a dot
   shall move it, dragging a faint dot shall add a dot there, and
@@ -353,7 +356,7 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-072`, `FR-CANVAS-073`, `FR-CANVAS-071` — running app: the sheet
   is dark with light strokes in the dark scheme, the grid follows a pan and a
   zoom, and expanding animates from and back to the block.
-- `FR-CANVAS-090`–`FR-CANVAS-092` — `canvas.test.ts` covers the path, the
+- `FR-CANVAS-090`–`FR-CANVAS-092`, `FR-CANVAS-096` — `canvas.test.ts` covers the path, the
   outline points, hit testing, and stored dots; `CanvasBlock.test.ts` draws an
   arrow with the tool and adds and removes a dot.
 - `FR-CANVAS-093`, `FR-CANVAS-094`, `FR-CANVAS-056` — running app: deleting a
