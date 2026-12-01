@@ -380,6 +380,30 @@ describe('PageSections whole-page undo and redo', () => {
     await becomes(container, before)
   })
 
+  // FR-SECTION-066
+  it('undoes and redoes when the browser itself asks to', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+    await userEvent.keyboard('{Backspace}')
+    await becomes(container, emptyPage)
+
+    // What the browser's Edit menu sends: no key is pressed.
+    const ask = (inputType: string): InputEvent => {
+      const event = new InputEvent('beforeinput', {
+        inputType,
+        bubbles: true,
+        cancelable: true,
+      })
+      flowEditor(container).querySelector('p')?.dispatchEvent(event)
+      return event
+    }
+    expect(ask('historyUndo').defaultPrevented).toBe(true)
+    await becomes(container, before)
+    expect(ask('historyRedo').defaultPrevented).toBe(true)
+    await becomes(container, emptyPage)
+  })
+
   // FR-SECTION-058, FR-SECTION-060, FR-SECTION-065
   it('walks a cut and a paste back and forward, one step each', async () => {
     const container = setup()
