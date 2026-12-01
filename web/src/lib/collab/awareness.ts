@@ -160,6 +160,22 @@ export interface AwarenessPresenceResult {
   canvasViews: Record<string, AwarenessCanvasView[]>
 }
 
+/**
+ * FR-PRESENCE-017: what one awareness change means for this client: whether
+ * the page's view of the others is rebuilt, and whose states are sent on. A
+ * remote update, or another client's state timing out here, changes what the
+ * page shows; a change made here is sent.
+ */
+export function awarenessChangePlan(
+  changes: { added: number[]; updated: number[]; removed: number[] },
+  origin: unknown,
+  selfClientId: number,
+): { refresh: boolean; send: number[] } {
+  if (origin === 'remote') return { refresh: true, send: [] }
+  const send = [...changes.added, ...changes.updated, ...changes.removed]
+  return { refresh: send.some((id) => id !== selfClientId), send }
+}
+
 /** Read the target key out of a `focus`/`cellFocus` awareness payload. */
 export function awarenessFocusKey(value: unknown): string {
   if (typeof value === 'string') return value.trim()

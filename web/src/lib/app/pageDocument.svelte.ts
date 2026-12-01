@@ -17,6 +17,7 @@ import {
   type AwarenessCanvasView,
   type AwarenessPointer,
   type AwarenessPresence,
+  awarenessChangePlan,
   CANVAS_SELECTION_FIELD,
   CANVAS_VIEW_FIELD,
   CELL_FOCUS_FIELD,
@@ -186,8 +187,15 @@ function makeHandlers(token: number) {
       if (token !== connectToken) return
       // The server has now registered the subscription, so document-scoped
       // commands and awareness are safe to send.
-      if (pageDocumentState.collabAwareness) {
-        sendLocalAwareness(token)
+      const awareness = pageDocumentState.collabAwareness
+      if (awareness) {
+        // DR-0036: the server removed this client's state when the previous
+        // connection ended, and the others ignore a state that comes back
+        // with the clock they removed. Publishing it again moves the clock on
+        // and sends it through the awareness update handler.
+        const local = awareness.getLocalState()
+        if (local) awareness.setLocalState(local)
+        else sendLocalAwareness(token)
         pageDocumentState.socket?.requestAwareness()
       }
     },
@@ -495,16 +503,14 @@ function createCollaboration(
         pageDocumentState.collabAwareness !== awareness
       )
         return
-      // Only remote updates can change the visible presence and remote
-      // selections. Rebuilding them on every local caret move made the page
-      // re-render during a drag and disturbed the native selection.
-      if (origin === 'remote') {
-        refreshAwarenessUsers(awareness)
-        return
-      }
-      const clients = [...changes.added, ...changes.updated, ...changes.removed]
-      if (clients.length === 0) return
-      pageSocket.sendAwareness(encodeAwarenessUpdate(awareness, clients))
+      // Only remote updates, and others' states timing out, change the
+      // visible presence and remote selections. Rebuilding them on every
+      // local caret move made the page re-render during a drag and disturbed
+      // the native selection.
+      const plan = awarenessChangePlan(changes, origin, awareness.clientID)
+      if (plan.refresh) refreshAwarenessUsers(awareness)
+      if (plan.send.length === 0) return
+      pageSocket.sendAwareness(encodeAwarenessUpdate(awareness, plan.send))
     },
   )
 

@@ -160,7 +160,42 @@ pub(super) fn subscribe_awareness(
     state.awareness.subscribe(document_id)
 }
 
-pub(super) fn publish_awareness(state: &AppState, document_id: DocumentId, update: String) {
+/// Relays an awareness update from the connection `session_id`, which owns
+/// the clients it publishes from then on (DR-0036).
+pub(super) fn publish_awareness(
+    state: &AppState,
+    session_id: &str,
+    document_id: DocumentId,
+    update: String,
+) {
+    state
+        .awareness_owners
+        .publish(document_id, session_id, update, |update| {
+            relay_awareness(state, document_id, update);
+        });
+}
+
+/// FR-PRESENCE-016: removes, for every other subscriber, the awareness
+/// clients the connection `session_id` still owns on a document it left.
+pub(super) fn release_awareness(state: &AppState, session_id: &str, document_id: DocumentId) {
+    state
+        .awareness_owners
+        .release(document_id, session_id, |update| {
+            relay_awareness(state, document_id, update);
+        });
+}
+
+/// FR-PRESENCE-016: [`release_awareness`] for every document, when the
+/// connection `session_id` ends.
+pub(super) fn release_all_awareness(state: &AppState, session_id: &str) {
+    state
+        .awareness_owners
+        .release_all(session_id, |document_id, update| {
+            relay_awareness(state, document_id, update);
+        });
+}
+
+fn relay_awareness(state: &AppState, document_id: DocumentId, update: String) {
     state
         .awareness
         .publish(&document_id, AwarenessEvent::Update(update));
