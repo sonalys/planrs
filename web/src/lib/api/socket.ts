@@ -271,6 +271,11 @@ interface HubGroup {
   mode: SubscriptionMode
   sockets: Set<DocumentSocket>
   serverSubscribed: boolean
+  /**
+   * The server acknowledged this subscription and the document's state is
+   * the next frame. Any other frame is an update.
+   */
+  stateDue: boolean
 }
 
 interface AckEntry {
@@ -434,6 +439,7 @@ class DocumentHub {
         mode,
         sockets: new Set(),
         serverSubscribed: false,
+        stateDue: false,
       }
       this.groups.set(key, group)
     }
@@ -860,8 +866,7 @@ class DocumentHub {
       }
       const doc = this.replica.get(group.documentId)
       if (!doc) return
-      const state = Y.encodeStateAsUpdate(doc)
-      socket.hubBinary(group.documentId, state)
+      socket.hubState(Y.encodeStateAsUpdate(doc))
     })
   }
 
@@ -917,7 +922,16 @@ class DocumentHub {
     for (const group of this.groups.values()) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind === 'sections') continue
-      for (const socket of group.sockets) socket.hubBinary(documentId, update)
+      // FR-COLLAB-016: only the frame that follows the acknowledgement is
+      // the document's state. A frame before it is the tail of an earlier
+      // subscription to the same document: an update, which that state
+      // already holds.
+      const state = group.stateDue
+      group.stateDue = false
+      for (const socket of group.sockets) {
+        if (state) socket.hubState(update)
+        else socket.hubBinary(documentId, update)
+      }
     }
   }
 
@@ -939,6 +953,15 @@ class DocumentHub {
     this.forEachSocket((socket) => socket.hubLog('in', serverSummary(message)))
     switch (message.type) {
       case 'subscribed': {
+        for (const group of this.groups.values()) {
+          if (
+            group.documentId === message.document_id &&
+            group.mode.kind === message.scope &&
+            group.mode.kind !== 'sections'
+          ) {
+            group.stateDue = true
+          }
+        }
         for (const socket of this.socketsForDocument(message.document_id)) {
           socket.hubSubscribed(message)
         }
@@ -1312,6 +1335,30 @@ export class DocumentSocket {
     if (this.initialBytes) this.awaitingResync = true
   }
 
+  /**
+   * The document's whole state: what the server sends right after it
+   * acknowledges a subscription, or the hub's replica for a subscriber that
+   * joins one already running.
+   */
+  hubState(state: Uint8Array): void {
+    if (this.closedByUser) return
+    if (this.mode.kind === 'sections') return
+    // A subscriber that has a state takes another as an update on top of it.
+    if (this.installingInitial || this.hasInitialState()) {
+      this.hubBinary(this.documentId, state)
+      return
+    }
+    this.awaitingResync = false
+    this.installingInitial = true
+    void this.handleServerInitial(state).finally(() => {
+      this.installingInitial = false
+      for (const frame of this.framesDuringInitial.splice(0)) {
+        this.hubBinary(this.documentId, frame)
+      }
+    })
+  }
+
+  /** An update to the document, on top of the state this subscriber has. */
   hubBinary(_documentId: string, update: Uint8Array): void {
     if (this.closedByUser) return
     if (this.mode.kind === 'sections') return
@@ -1323,17 +1370,10 @@ export class DocumentSocket {
       this.framesDuringInitial.push(update)
       return
     }
-    if (!this.initialBytes || this.awaitingResync) {
-      this.awaitingResync = false
-      this.installingInitial = true
-      void this.handleServerInitial(update).finally(() => {
-        this.installingInitial = false
-        for (const frame of this.framesDuringInitial.splice(0)) {
-          this.hubBinary(this.documentId, frame)
-        }
-      })
-      return
-    }
+    // FR-COLLAB-016: an update is not a state. Until this subscriber has
+    // one there is nothing to apply it to, and the state it is waiting for
+    // holds it already.
+    if (!this.hasInitialState()) return
     const event = this.pendingEvents.shift() ?? null
     this.handlers.onUpdate?.(update, event)
     void cacheDocumentUpdate(this.documentId, update).catch((error) => {

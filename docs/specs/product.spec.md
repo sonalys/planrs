@@ -1,6 +1,6 @@
 # planrs Product Specification
 
-Status: accepted (2026-11-30)
+Status: accepted (2026-12-01)
 
 Scope: product-wide actors, workspace lifecycle, access model, collaboration,
 offline guarantees, and deployment contract. Detailed feature behavior lives in
@@ -230,6 +230,11 @@ members or public links.
 - **FR-COLLAB-015** When a document update arrives after the first state of an
   opening page but before the page has installed it, the client shall apply the
   update once the page is installed.
+- **FR-COLLAB-016** The client shall take as the first state of a `stream` or
+  `document` subscription only the document frame that follows the server's
+  acknowledgement of that subscription. A document frame that arrives before
+  the acknowledgement, such as an update still being relayed to an earlier
+  subscription to the same document, shall not become that state.
 
 ## Offline and synchronization
 

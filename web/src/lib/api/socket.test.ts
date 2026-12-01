@@ -406,6 +406,65 @@ describe('document sockets', () => {
     expect(updates[0]).toEqual(rename.renamed)
   })
 
+  it('takes its first state from the frame after the acknowledgement', async () => {
+    // FR-COLLAB-016
+    const target = documentId('0190a000-0000-7000-8000-00000000020b')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    // The open page: it keeps the transport up between the two subscribers.
+    open(
+      new DocumentSocket(
+        documentId('0190a000-0000-7000-8000-00000000020c'),
+        { kind: 'document' },
+        {},
+      ),
+    )
+    const first = open(new DocumentSocket(target, { kind: 'stream' }, {}))
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    const acknowledged = {
+      type: 'subscribed',
+      document_id: target,
+      scope: 'stream',
+      last_event_id: 0,
+    }
+    transport.receiveJSON(acknowledged)
+    transport.receiveBinary(binaryFrame(target, rename.initial))
+    await first.waitForInitial()
+    first.close()
+
+    // The next subscriber is waiting when the server still relays an update
+    // to the subscription that just ended.
+    const updates: Uint8Array[] = []
+    const second = open(
+      new DocumentSocket(target, { kind: 'stream' }, {
+        onUpdate(update) {
+          updates.push(update)
+        },
+      }),
+    )
+    const state = second.waitForInitial()
+    await vi.waitFor(() =>
+      expect(
+        transport
+          .jsonMessages()
+          .filter(
+            (message) =>
+              message.type === 'subscribe' && message.document_id === target,
+          ),
+      ).toHaveLength(2),
+    )
+    transport.receiveBinary(binaryFrame(target, rename.update))
+    transport.receiveJSON(acknowledged)
+    transport.receiveBinary(binaryFrame(target, rename.renamed))
+
+    // The update alone is not a document: it has no shape and no title.
+    const snapshot = await snapshotFromState(await state)
+    expect(snapshot.shape?.name).toBe('workspace-index')
+    expect(snapshot.sections.title).toBe('planrs')
+    expect(folderName(snapshot)).toBe('Programs')
+    expect(updates).toEqual([])
+  })
+
   it('sends folder rename updates as binary index document updates', async () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000206')
     const rename = await indexStateWithFolder('Projects', 'Programs')
