@@ -370,7 +370,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
 })
 
 /**
- * Opaque page section: checklist, table, or view.
+ * Opaque page section: checklist, table, view, or canvas.
  *
  * The node stores only the page section identity and kind. Its NodeView mounts
  * the page-owned block, which keeps its own content, CRDT documents, controls,

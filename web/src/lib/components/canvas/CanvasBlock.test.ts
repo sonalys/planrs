@@ -396,4 +396,23 @@ describe('CanvasBlock', () => {
     await fireEvent.keyDown(surface, { key: 'ArrowDown' })
     expect(onexit).toHaveBeenLastCalledWith(1)
   })
+
+  // FR-CANVAS-038
+  it('selects everything with Ctrl+A', async () => {
+    const { surface, selectedIds } = setup()
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    expect(selectedIds()).toEqual([first, second])
+  })
+
+  // NFR-CANVAS-001
+  it('stores a pending arrow-key move before another gesture starts', async () => {
+    const { pointer, surface, onchange } = setup()
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    await pointer('pointerdown', 20, 300)
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { x: 101, y: 100 } },
+    ])
+  })
 })

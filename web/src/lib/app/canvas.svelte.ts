@@ -178,6 +178,26 @@ type PropertyWrites = Map<DocumentId, Record<string, unknown>>
 // document then holds with the later, unfinished writes still on top.
 const unfinished = new Map<DocumentId, Array<Record<string, unknown>>>()
 
+// Writes to one document are sent one after another: two sockets writing
+// the same property at once would be concurrent edits, and the older value
+// could be the one that is kept.
+const writing = new Map<DocumentId, Promise<void>>()
+
+/**
+ * A step of the page's history that only runs on the page it was recorded
+ * on: the history outlives a navigation, and a canvas step names documents,
+ * not the page that was open.
+ */
+function recordHistory(entry: {
+  undo: () => Promise<void> | void
+  redo: () => Promise<void> | void
+}): void {
+  const pageId = routingState.selectedId
+  const here = (step: () => Promise<void> | void) => () =>
+    routingState.selectedId === pageId ? step() : undefined
+  pushPageHistory({ undo: here(entry.undo), redo: here(entry.redo) })
+}
+
 async function writeProperties(
   id: DocumentId,
   values: Record<string, unknown>,
@@ -212,6 +232,13 @@ async function writeProperties(
   unfinished.set(id, [...(unfinished.get(id) ?? []), values])
   show(before)
   let saved: Record<string, unknown> | null = null
+  const earlier = writing.get(id)
+  let finished: () => void = () => undefined
+  const turn = new Promise<void>((resolve) => {
+    finished = resolve
+  })
+  writing.set(id, turn)
+  if (earlier) await earlier
   try {
     await withDocumentSocket(
       id,
@@ -241,6 +268,8 @@ async function writeProperties(
     else unfinished.delete(id)
     // A failed save shows the values from before it again.
     show(saved ?? before)
+    if (writing.get(id) === turn) writing.delete(id)
+    finished()
   }
 }
 
@@ -292,7 +321,7 @@ export async function applyCanvasChanges(
     }
   }
   if (writes.size === 0) return
-  pushPageHistory({
+  recordHistory({
     undo: () => writeAll(previous),
     redo: () => writeAll(writes),
   })
@@ -335,16 +364,15 @@ async function documentParent(id: DocumentId): Promise<string | null> {
 /** List objects in a canvas again, restoring the ones that were deleted. */
 async function attachObjects(
   sectionId: string,
-  entries: ReadonlyArray<{ id: DocumentId; index: number }>,
-  restore: boolean,
+  entries: ReadonlyArray<{ id: DocumentId; index: number; trashed?: boolean }>,
 ): Promise<void> {
-  if (restore) {
-    await Promise.all(
-      entries.map(({ id }) =>
-        workspace.restoreDocument(id).catch(() => undefined),
-      ),
-    )
-  }
+  if (!canvasConfig(sectionId)) return
+  // Only a document this canvas trashed comes back with its object.
+  await Promise.all(
+    entries
+      .filter((entry) => entry.trashed)
+      .map(({ id }) => workspace.restoreDocument(id).catch(() => undefined)),
+  )
   const config = canvasConfig(sectionId)
   if (!config) return
   const objects = [...config.objects]
@@ -362,13 +390,13 @@ async function attachObjects(
 async function detachObjects(
   sectionId: string,
   ids: readonly DocumentId[],
-): Promise<Array<{ id: DocumentId; index: number }>> {
+): Promise<Array<{ id: DocumentId; index: number; trashed: boolean }>> {
   const config = canvasConfig(sectionId)
   const pageId = routingState.selectedId
   if (!config || !pageId) return []
   const gone = new Set(ids)
   const entries = config.objects.flatMap((object, index) =>
-    gone.has(object.$ref) ? [{ id: object.$ref, index }] : [],
+    gone.has(object.$ref) ? [{ id: object.$ref, index, trashed: false }] : [],
   )
   if (entries.length === 0) return []
   const parts = entries.filter(
@@ -383,10 +411,12 @@ async function detachObjects(
   if (!saved) return []
   if (canvasState.linkEditor?.objectId && gone.has(canvasState.linkEditor.objectId))
     canvasState.linkEditor = null
-  for (const { id } of parts) {
+  for (const part of parts) {
+    const id = part.id
     try {
       if ((await documentParent(id)) !== pageId) continue
       await workspace.deleteDocument(id)
+      part.trashed = true
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) {
         noticesState.editorError = errorText(error)
@@ -461,14 +491,27 @@ async function createObjects(
     ...config,
     objects: [...config.objects, ...planned.map(({ id }) => ({ $ref: id }))],
   })
-  if (!saved) return []
-  const entries = planned.map(({ id }, offset) => ({ id, index: first + offset }))
+  if (!saved) {
+    // Nothing lists the new documents: they are not kept.
+    const values = { ...tableDataState.tableDocValues }
+    for (const { id } of planned) {
+      delete values[id]
+      void workspace.deleteDocument(id).catch(() => undefined)
+    }
+    tableDataState.tableDocValues = values
+    return []
+  }
+  const entries = planned.map(({ id }, offset) => ({
+    id,
+    index: first + offset,
+    trashed: true,
+  }))
   const ids = planned.map(({ id }) => id)
-  pushPageHistory({
+  recordHistory({
     undo: async () => {
       await detachObjects(sectionId, ids)
     },
-    redo: () => attachObjects(sectionId, entries, true),
+    redo: () => attachObjects(sectionId, entries),
   })
   return ids
 }
@@ -489,8 +532,8 @@ export async function removeCanvasObjects(
   if (!requirePageWrite()) return
   const entries = await detachObjects(sectionId, ids)
   if (entries.length === 0) return
-  pushPageHistory({
-    undo: () => attachObjects(sectionId, entries, true),
+  recordHistory({
+    undo: () => attachObjects(sectionId, entries),
     redo: async () => {
       await detachObjects(sectionId, ids)
     },
@@ -541,12 +584,12 @@ export async function moveCanvasLayer(
   const before = config.objects.map((object) => object.$ref)
   const after = reorderCanvasObjects(before, new Set(ids), move)
   if (sameValue(before, after)) return
-  const order = async (refs: readonly DocumentId[]) => {
+  const order = async (refs: readonly DocumentId[]): Promise<boolean> => {
     const current = canvasConfig(sectionId)
-    if (!current) return
+    if (!current) return false
     const listed = new Set(current.objects.map((object) => object.$ref))
     const known = new Set(refs)
-    await saveCanvasConfig(sectionId, {
+    return saveCanvasConfig(sectionId, {
       ...current,
       objects: [
         ...refs.filter((ref) => listed.has(ref)),
@@ -556,8 +599,15 @@ export async function moveCanvasLayer(
       ].map((ref) => ({ $ref: ref })),
     })
   }
-  await order(after)
-  pushPageHistory({ undo: () => order(before), redo: () => order(after) })
+  if (!(await order(after))) return
+  recordHistory({
+    undo: async () => {
+      await order(before)
+    },
+    redo: async () => {
+      await order(after)
+    },
+  })
 }
 
 /** FR-CANVAS-003: remember the height a writer gave the canvas. */
@@ -733,7 +783,7 @@ export async function saveCanvasLink(): Promise<DocumentId | null> {
   canvasState.linkEditor = null
   if (sameValue(previous, stored)) return objectId
   const property = editor.property
-  pushPageHistory({
+  recordHistory({
     undo: () => writeProperties(objectId, { [property]: previous }),
     redo: () => writeProperties(objectId, { [property]: stored }),
   })
@@ -763,7 +813,7 @@ export async function unlinkCanvasProperty(
   )
   if (canvasState.linkEditor?.objectId === objectId)
     canvasState.linkEditor = null
-  pushPageHistory({
+  recordHistory({
     undo: () => writeProperties(objectId, { [property]: previous }),
     redo: () => writeProperties(objectId, { [property]: stored }),
   })

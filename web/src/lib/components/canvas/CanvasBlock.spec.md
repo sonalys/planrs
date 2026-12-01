@@ -158,15 +158,19 @@ style panel for the selection, and zoom controls in a corner.
   move its document to the trash only if that document is a part of that
   canvas.
 - **FR-CANVAS-033** When a writer presses Ctrl+D, or uses the duplicate
-  button, the system shall add a copy of each selected object, offset from the
-  original, as a new part with the same property values and links, and select
-  the copies.
+  button, the system shall add a copy of each selected object as a new part
+  with the same property values and links, offset from the original unless its
+  position is linked, and select the copies.
 - **FR-CANVAS-034** When a writer uses a layer button, the system shall move
   the selected objects to the back, one step back, one step forward, or to the
   front of the canvas's list, keeping their order among themselves.
 - **FR-CANVAS-037** When a writer undoes or redoes on the page, the system
   shall undo or redo canvas changes as steps of the page's history: property
-  changes, added and removed objects, layer moves, and links.
+  changes, added and removed objects, layer moves, and links. A step recorded
+  on one page shall do nothing while another page is open. A change of the
+  canvas's height is not a history step.
+- **FR-CANVAS-038** When the viewer presses Ctrl+A while a canvas has the
+  focus, the system shall select every object of that canvas.
 
 ### Copies
 
@@ -180,8 +184,9 @@ style panel for the selection, and zoom controls in a corner.
 
 ### Values from other documents
 
-- **FR-CANVAS-050** When a writer uses the link control of a canvas property
-  of the selected object, the system shall open a form to choose a readable
+- **FR-CANVAS-050** When a writer uses the link control of the text, position,
+  size, background, or stroke of the single selected object, the system shall
+  open a form to choose a readable
   page and one of its properties.
 - **FR-CANVAS-051** When the writer confirms that form, the system shall store
   a reference to the chosen property as the value of that canvas property in
@@ -245,7 +250,7 @@ style panel for the selection, and zoom controls in a corner.
   focus; dragging the bottom edge changes the stored height.
 - `FR-CANVAS-004` — `CanvasBlock.test.ts` renders a reader's canvas and asserts
   that no gesture or key calls a write handler.
-- `FR-CANVAS-005` — `CanvasBlock.test.ts`.
+- `FR-CANVAS-005`, `FR-CANVAS-038` — `CanvasBlock.test.ts`.
 - `FR-CANVAS-010`, `FR-CANVAS-011` — `canvas.test.ts` resolves and stores
   values; `CanvasBlock.test.ts` asserts order and placement.
 - `FR-CANVAS-012` — running app: the gallery canvas draws nothing for an

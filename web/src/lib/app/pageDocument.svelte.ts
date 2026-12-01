@@ -222,11 +222,18 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     awareness.clientID,
     (clientId) => meta.get(clientId)?.lastUpdated ?? 0,
   )
-  pageDocumentState.awarenessUsers = presence.users
-  pageDocumentState.focusedSections = presence.focused
-  pageDocumentState.remoteCellFocus = presence.cells
-  pageDocumentState.remotePointers = presence.pointers
-  pageDocumentState.remoteSelections = presence.selections
+  // A pointer inside a canvas updates awareness many times a second; what
+  // did not change keeps its identity, so nothing that reads it runs again.
+  if (!sameValue(pageDocumentState.awarenessUsers, presence.users))
+    pageDocumentState.awarenessUsers = presence.users
+  if (!sameValue(pageDocumentState.focusedSections, presence.focused))
+    pageDocumentState.focusedSections = presence.focused
+  if (!sameValue(pageDocumentState.remoteCellFocus, presence.cells))
+    pageDocumentState.remoteCellFocus = presence.cells
+  if (!sameValue(pageDocumentState.remotePointers, presence.pointers))
+    pageDocumentState.remotePointers = presence.pointers
+  if (!sameValue(pageDocumentState.remoteSelections, presence.selections))
+    pageDocumentState.remoteSelections = presence.selections
 }
 
 /**

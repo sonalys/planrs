@@ -70,7 +70,7 @@
     onunlink: (objectId: DocumentId, property: CanvasProperty) => void
     onpointer?: (point: Point | null) => void
     /** Leave the canvas for the block above (-1) or below (1). */
-    onexit?: (direction: -1 | 1) => void
+    onexit?: (direction: -1 | 1) => boolean | void
     linkForm?: Snippet
   }
 
@@ -163,6 +163,7 @@
   let ghostKey = 0
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   let pointerSentAt = 0
+  let pointerTimer: ReturnType<typeof setTimeout> | null = null
 
   $effect.pre(() => {
     viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 }
@@ -211,7 +212,8 @@
   const shownHeight = $derived(heightDraft ?? height)
 
   onDestroy(() => {
-    if (nudgeTimer) clearTimeout(nudgeTimer)
+    flushNudge()
+    if (pointerTimer) clearTimeout(pointerTimer)
     onpointer?.(null)
   })
 
@@ -323,6 +325,7 @@
   function handlePointerDown(event: PointerEvent): void {
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
+    flushNudge()
     if (editing) commitEditing()
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
@@ -398,11 +401,23 @@
 
   function reportPointer(event: PointerEvent): void {
     if (!onpointer) return
-    const now = Date.now()
-    if (now - pointerSentAt < 50) return
-    pointerSentAt = now
     const point = canvasPoint(event)
-    onpointer({ x: Math.round(point.x), y: Math.round(point.y) })
+    const send = () => {
+      pointerTimer = null
+      pointerSentAt = Date.now()
+      onpointer?.({ x: Math.round(point.x), y: Math.round(point.y) })
+    }
+    if (pointerTimer) clearTimeout(pointerTimer)
+    const wait = 50 - (Date.now() - pointerSentAt)
+    // The last position of a burst is sent too, a moment later.
+    if (wait <= 0) send()
+    else pointerTimer = setTimeout(send, wait)
+  }
+
+  function leavePointer(): void {
+    if (pointerTimer) clearTimeout(pointerTimer)
+    pointerTimer = null
+    onpointer?.(null)
   }
 
   function handlePointerMove(event: PointerEvent): void {
@@ -571,10 +586,15 @@
     }
     drafts = next
     if (nudgeTimer) clearTimeout(nudgeTimer)
-    nudgeTimer = setTimeout(() => {
-      nudgeTimer = null
-      if (!gesture) commitDrafts()
-    }, 350)
+    nudgeTimer = setTimeout(flushNudge, 350)
+  }
+
+  /** Store positions moved by the arrow keys that are still waiting. */
+  function flushNudge(): void {
+    if (!nudgeTimer) return
+    clearTimeout(nudgeTimer)
+    nudgeTimer = null
+    commitDrafts()
   }
 
   function removeSelected(): void {
@@ -608,9 +628,11 @@
       return
     }
     if (event.key === 'Escape') {
+      flushNudge()
       if (gesture) {
         gesture = null
         drafts = {}
+        heightDraft = null
       } else if (tool !== 'select') tool = 'select'
       else if (selection.length > 0) selection = []
       else if (expanded) expanded = false
@@ -621,9 +643,9 @@
     if (event.key.startsWith('Arrow')) {
       if (selected.length === 0 || !canWrite) {
         if (expanded) return
-        if (event.key === 'ArrowUp') onexit?.(-1)
-        else if (event.key === 'ArrowDown') onexit?.(1)
-        else return
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+        // At the edge of the page the key is left to the page.
+        if (onexit?.(event.key === 'ArrowUp' ? -1 : 1) === false) return
         handled()
         return
       }
@@ -694,6 +716,12 @@
     }
     node.addEventListener('wheel', listener, { passive: false })
     return { destroy: () => node.removeEventListener('wheel', listener) }
+  }
+
+  // The shortcuts belong to the surface, so a control hands the focus back.
+  function refocus(event: MouseEvent): void {
+    if ((event.target as HTMLElement | null)?.closest('summary')) return
+    surface?.focus({ preventScroll: true })
   }
 
   function zoomBy(direction: 1 | -1): void {
@@ -831,7 +859,7 @@
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
     onpointercancel={handlePointerCancel}
-    onpointerleave={() => onpointer?.(null)}
+    onpointerleave={leavePointer}
     ondblclick={handleDoubleClick}
     onkeydown={handleKeydown}
     onkeyup={handleKeyup}
@@ -1031,7 +1059,13 @@
   </button>
 
   {#if canWrite && (selected.length > 0 || shapeTool)}
-    <div class="canvas-panel" role="group" aria-label="Object style">
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+    <div
+      class="canvas-panel"
+      role="group"
+      aria-label="Object style"
+      onclick={refocus}
+    >
       <fieldset>
         <legend>Stroke</legend>
         <div class="canvas-swatches">
@@ -1172,7 +1206,8 @@
     </div>
   {/if}
 
-  <div class="canvas-zoom" role="group" aria-label="Zoom">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div class="canvas-zoom" role="group" aria-label="Zoom" onclick={refocus}>
     <button
       type="button"
       aria-label="Zoom out"
