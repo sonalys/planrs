@@ -8,6 +8,15 @@
     type ChecklistClipboardEntry,
     PAGE_CUT_EVENT,
   } from '@/lib/editor/checklistClipboard'
+  import {
+    PAGE_CLIPBOARD_MIME,
+    PAGE_COPY_EVENT,
+    pageClipboardHasStructure,
+    pageClipboardText,
+    serializePageClipboard,
+    type PageClipboardBlock,
+    type PageCopyDetail,
+  } from '@/lib/editor/pageClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
@@ -16,6 +25,14 @@
   import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
+  import {
+    lineSelectionPoint,
+    resolveSelectionPoint,
+    selectionPointNear,
+    selectionStops,
+    stepSelectionPoint,
+    type SelectionPoint,
+  } from '@/lib/navigation/selectionStops'
   import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
   import type {
     PageSectionEntry,
@@ -30,6 +47,16 @@
   import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
+
+  const KEYBOARD_SELECTION_STEPS: Record<
+    string,
+    { direction: 'backward' | 'forward'; granularity: 'character' | 'line' }
+  > = {
+    ArrowLeft: { direction: 'backward', granularity: 'character' },
+    ArrowRight: { direction: 'forward', granularity: 'character' },
+    ArrowUp: { direction: 'backward', granularity: 'line' },
+    ArrowDown: { direction: 'forward', granularity: 'line' },
+  }
   type HeadingLevel = 1 | 2 | 3
   const HEADING_LEVELS: HeadingLevel[] = [1, 2, 3]
 
@@ -82,6 +109,15 @@
     checklistPasteSection: (
       sectionId: PageSectionKey,
       entries: ChecklistClipboardEntry[],
+    ) => void
+    /**
+     * A paste carried a run of page blocks: add them after `sectionId`, in
+     * place of it when `replaceEmpty` says that block holds nothing.
+     */
+    pastePageBlocks?: (
+      sectionId: PageSectionKey,
+      blocks: PageClipboardBlock[],
+      replaceEmpty: boolean,
     ) => void
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
@@ -156,6 +192,7 @@
      */
     removeCoveredSections: (
       sections: SerializedFlowSection[],
+      options?: { placeholder?: string },
     ) => (() => void) | undefined
     dragOverChecklistSlot: (
       event: DragEvent,
@@ -216,7 +253,6 @@
     /** Add one part of the cut in progress to the next undo. */
     registerPageCutUndo: (undo: () => void) => void
     onRemoveBlockEnd: (id: PageSectionKey) => void
-    onUnlinkChecklist: (id: PageSectionKey) => void
     saveChecklistLabel: (
       item: ChecklistItemState,
       value: string,
@@ -272,6 +308,7 @@
     checklistPasteEntries,
     checklistIndent,
     checklistPasteSection,
+    pastePageBlocks,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -348,7 +385,6 @@
     cutChecklistSelection,
     registerPageCutUndo,
     onRemoveBlockEnd,
-    onUnlinkChecklist,
     saveChecklistLabel,
     saveHeadingSection,
     saveSection,
@@ -389,6 +425,8 @@
   let bridgeBlank: Range | null = null
   /** The current gesture has crossed an opaque widget and the bridge owns it. */
   let bridgeCrossedWidget = false
+  /** The column a run of Shift+ArrowUp/Down steps keeps. */
+  let keyboardSelectionColumn: number | null = null
   /**
    * The browser can clamp a cross-editor range once the editable ancestor
    * appears: the anchor snaps to the widget boundary and the visible selection
@@ -714,6 +752,299 @@
     document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
   }
 
+  /**
+   * FR-CHECK-051: Shift+Arrow grows a selection out of a checklist entry.
+   *
+   * A label is its own editing host, so the browser stops a keyboard
+   * selection at the label's edge. Move the selection's focus by one
+   * character or line over the page's text blocks and labels instead, and
+   * open the editable ancestor a pointer drag uses once it leaves its editor.
+   */
+  function extendSelectionWithKeyboard(event: KeyboardEvent): void {
+    const step = event.shiftKey
+      ? KEYBOARD_SELECTION_STEPS[event.key]
+      : undefined
+    if (!step || event.ctrlKey || event.metaKey || event.altKey) {
+      // Any other key ends a run of vertical steps.
+      if (event.key !== 'Shift') keyboardSelectionColumn = null
+      collapseCrossEditorSelection(event)
+      return
+    }
+    if (!usePageRoot) return
+    const selection = window.getSelection()
+    const bridge = selectionBridgeElement
+    if (!selection || selection.rangeCount === 0 || !bridge) return
+    const { anchorNode, focusNode } = selection
+    if (!anchorNode || !focusNode) return
+    if (!bridge.contains(anchorNode) || !bridge.contains(focusNode)) return
+    // Once a selection has left its editor, focus rests on the page, so the
+    // key arrives with no editor as its target. A key typed into a field
+    // elsewhere is not about this selection.
+    const keyTarget = event.target
+    if (
+      keyTarget instanceof Element &&
+      keyTarget !== document.body &&
+      !bridge.contains(keyTarget)
+    ) {
+      return
+    }
+    const editorOf = (node: Node): Element | null =>
+      (node instanceof Element ? node : node.parentElement)?.closest(
+        '.rich-text-content',
+      ) ?? null
+    const anchorEditor = editorOf(anchorNode)
+    const focusEditor = editorOf(focusNode)
+    const inLabel = (editor: Element | null): boolean =>
+      editor?.closest('[data-section-widget-frame] .check-row') != null
+    const crossed = anchorEditor !== focusEditor
+    // Page text and table cells keep their own key handling. Inside a label
+    // every step is taken here, so the step at the label's edge and the ones
+    // before it follow the same rule.
+    if (!crossed && !inLabel(focusEditor)) return
+    if (crossed && !inLabel(anchorEditor) && !inLabel(focusEditor)) return
+    const { anchorOffset, focusOffset } = selection
+    const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
+    if (!anchorEditor || !pageEditor) return
+    // The key is spent either way: the nested editors must not also move.
+    event.preventDefault()
+    event.stopPropagation()
+    const stops = selectionStops(pageEditor)
+    // A caret handed back by the browser can rest on a row instead of in its
+    // label.
+    const focus = resolveSelectionPoint(stops, {
+      node: focusNode,
+      offset: focusOffset,
+    })
+    if (!focus) return
+    let target: SelectionPoint | null
+    if (step.granularity === 'line') {
+      // Keep one column while the selection walks up or down several lines.
+      keyboardSelectionColumn ??= caretRangeRect(focus)?.left ?? null
+      target = lineSelectionPoint(
+        stops,
+        focus,
+        step.direction,
+        keyboardSelectionColumn ?? undefined,
+      )
+    } else {
+      keyboardSelectionColumn = null
+      target = stepSelectionPoint(stops, focus, step.direction)
+    }
+    if (!target) return
+    if (editorOf(target.node) === anchorEditor) {
+      // The whole selection is in one editor (again): that editor owns it, so
+      // the next key is its own. The editable ancestor must be gone first, or
+      // the browser treats the page as one field.
+      deactivatePageSelectionBridge(true)
+      if (
+        anchorEditor instanceof HTMLElement &&
+        document.activeElement !== anchorEditor
+      ) {
+        anchorEditor.focus({ preventScroll: true })
+      }
+      try {
+        selection.setBaseAndExtent(
+          anchorNode,
+          anchorOffset,
+          target.node,
+          target.offset,
+        )
+      } catch {
+        // The nodes were replaced under the key; the editor keeps its caret.
+      }
+      return
+    }
+    bridgeStart = { node: anchorNode, offset: anchorOffset, editor: anchorEditor }
+    openPageSelectionBridge(target.node)
+    try {
+      selection.setBaseAndExtent(
+        anchorNode,
+        anchorOffset,
+        target.node,
+        target.offset,
+      )
+    } catch {
+      deactivatePageSelectionBridge(true)
+      return
+    }
+    bridgeFocus = target
+    document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    // Like a finished drag: the range stays for copy and cut.
+    deactivatePageSelectionBridge()
+  }
+
+  /**
+   * FR-CHECK-052: a plain arrow key ends a selection that spans editors, as
+   * it ends any selection: the caret goes to the start of the selection for
+   * Left and Up and to its end for Right and Down, in the editor that holds
+   * that position. While such a selection stands, focus rests on the page and
+   * no editor would hear the key.
+   */
+  function collapseCrossEditorSelection(event: KeyboardEvent): void {
+    if (!usePageRoot || !selectionBridgeActive) return
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+    const step = KEYBOARD_SELECTION_STEPS[event.key]
+    const selection = window.getSelection()
+    const bridge = selectionBridgeElement
+    if (!step || !selection || selection.rangeCount === 0 || !bridge) return
+    if (selection.isCollapsed) return
+    const keyTarget = event.target
+    if (
+      keyTarget instanceof Element &&
+      keyTarget !== document.body &&
+      !bridge.contains(keyTarget)
+    ) {
+      return
+    }
+    const range = selection.getRangeAt(0)
+    if (
+      !bridge.contains(range.startContainer) ||
+      !bridge.contains(range.endContainer)
+    ) {
+      return
+    }
+    const editorOf = (node: Node): HTMLElement | null =>
+      (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(
+        '.rich-text-content',
+      ) ?? null
+    if (editorOf(range.startContainer) === editorOf(range.endContainer)) {
+      return
+    }
+    const forward = step.direction === 'forward'
+    const node = forward ? range.endContainer : range.startContainer
+    const offset = forward ? range.endOffset : range.startOffset
+    event.preventDefault()
+    event.stopPropagation()
+    deactivatePageSelectionBridge(true)
+    const editor = editorOf(node)
+    if (editor?.isContentEditable) editor.focus({ preventScroll: true })
+    try {
+      selection.collapse(node, offset)
+    } catch {
+      // The node was replaced under the key; the editor keeps its own caret.
+    }
+  }
+
+  function caretRangeRect(point: SelectionPoint): DOMRect | null {
+    const range = document.createRange()
+    try {
+      range.setStart(point.node, point.offset)
+      range.collapse(true)
+    } catch {
+      return null
+    }
+    return range.getClientRects()[0] ?? null
+  }
+
+  /**
+   * FR-SECTION-061: keep a drag selection following the pointer while it is
+   * outside the page content.
+   *
+   * The page editor resolves a pointer position only inside its own box and a
+   * checklist label only inside the label, so in the page margin nothing
+   * moved the selection: it froze, then jumped when the pointer came back
+   * over the text. Here the selection goes to the line at the pointer's
+   * height instead, also while the page scrolls under a pointer held still.
+   * "Outside" is decided by what the pointer is over, so the top bar and
+   * panels that cover the content count too.
+   */
+  function extendSelectionBesideContent(event: PointerEvent): void {
+    if (!usePageRoot || isTouchPointer(event)) return
+    if ((event.buttons & 1) === 0) {
+      dragBesideContent = null
+      return
+    }
+    const bridge = selectionBridgeElement
+    const over = event.target
+    if (!bridge || (over instanceof Node && bridge.contains(over))) {
+      // Over the content: the editors and the bridge resolve it themselves.
+      dragBesideContent = null
+      return
+    }
+    dragBesideContent = { x: event.clientX, y: event.clientY }
+    selectBesideContent()
+  }
+
+  /** The pointer of a drag that is outside the content, for scroll updates. */
+  let dragBesideContent: { x: number; y: number } | null = null
+
+  /**
+   * A press anywhere starts a new gesture. One that lands outside the content
+   * (the title, a dialog, the sidebar) is not a selection of the page, and a
+   * drag start left over from an earlier, cancelled gesture must not take it.
+   */
+  function beginPointerGesture(event: PointerEvent): void {
+    keyboardSelectionColumn = null
+    dragBesideContent = null
+    const target = event.target
+    if (
+      !selectionBridgeActive &&
+      !(target instanceof Node && selectionBridgeElement?.contains(target))
+    ) {
+      bridgeStart = null
+    }
+  }
+
+  /** The gesture is over, however it ended. */
+  function endPointerGesture(event: PointerEvent): void {
+    dragBesideContent = null
+    if (event.type === 'pointercancel' && !selectionBridgeActive) {
+      // A cancelled press (the browser took it for a drag or a scroll) gets
+      // no pointerup, which is where a press normally lets go of its start.
+      bridgeStart = null
+    }
+  }
+
+  function selectBesideContent(): void {
+    const point = dragBesideContent
+    const start = bridgeStart
+    const bridge = selectionBridgeElement
+    if (!point || !start || !bridge || bridgeBlank) return
+    const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
+    const selection = window.getSelection()
+    if (!pageEditor || !selection) return
+    const target = selectionPointNear(
+      selectionStops(pageEditor),
+      point.x,
+      point.y,
+    )
+    if (!target) return
+    if (
+      selection.anchorNode === start.node &&
+      selection.anchorOffset === start.offset &&
+      selection.focusNode === target.node &&
+      selection.focusOffset === target.offset
+    ) {
+      return
+    }
+    const targetElement =
+      target.node instanceof Element ? target.node : target.node.parentElement
+    const crosses =
+      targetElement?.closest('.rich-text-content') !== start.editor
+    // A range inside one editor is that editor's own; one that leaves it
+    // needs the editable ancestor, as when the pointer crosses over content.
+    if (crosses || selectionBridgeActive) {
+      openPageSelectionBridge(target.node)
+    }
+    try {
+      selection.setBaseAndExtent(
+        start.node,
+        start.offset,
+        target.node,
+        target.offset,
+      )
+    } catch {
+      return
+    }
+    if (selectionBridgeActive) {
+      // The bridge puts its remembered end back on every selection change;
+      // left stale, it would undo each step the selection takes out here.
+      bridgeFocus = target
+      bridgePoint = null
+      document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    }
+  }
+
   function releasePageSelectionBridge(event: PointerEvent): void {
     const showBubble = (): void => {
       const selection = window.getSelection()
@@ -782,7 +1113,27 @@
     if (usePageRoot && selection && opaqueSelectionBoundary(selection)) {
       const data = event.clipboardData
       if (data) {
-        data.setData('text/plain', selection.toString())
+        // FR-SECTION-057: keep the block boundaries of the selection, so a
+        // paste rebuilds the same blocks. Read them before a cut removes them.
+        const copied = pageSelectionBlocks(selection.getRangeAt(0))
+        const plain = selection.toString()
+        data.setData(
+          'text/plain',
+          plain.trim() === ''
+            ? pageClipboardText(copied.blocks, copied.rendered)
+            : plain,
+        )
+        if (pageClipboardHasStructure(copied.blocks)) {
+          try {
+            data.setData(
+              PAGE_CLIPBOARD_MIME,
+              serializePageClipboard(copied.blocks),
+            )
+          } catch {
+            // A browser that refuses custom clipboard types still gets the
+            // text flavours.
+          }
+        }
         if (event.type === 'copy') {
           // The page document can't serialize the contents of its widget atoms.
           // Use the rendered selection, leaving out editor controls and node IDs.
@@ -829,13 +1180,144 @@
     }, 0)
   }
 
+  function widgetFrame(id: string): HTMLElement | null {
+    return (
+      selectionBridgeElement?.querySelector<HTMLElement>(
+        `[data-section-widget-frame="${CSS.escape(id)}"]`,
+      ) ?? null
+    )
+  }
+
+  function widgetFrameId(node: Node): string | null {
+    const element = node instanceof Element ? node : node.parentElement
+    return (
+      element?.closest<HTMLElement>('[data-section-widget-frame]')?.dataset
+        .sectionWidgetFrame ?? null
+    )
+  }
+
+  /** The entries of a checklist block that lie inside `range`. */
+  function checklistEntriesInRange(
+    frame: HTMLElement | null,
+    range: Range,
+  ): ChecklistClipboardEntry[] {
+    const checklist = frame?.querySelector('.checklist')
+    if (!checklist) return []
+    const detail: PageCopyDetail = { range, entries: [] }
+    checklist.dispatchEvent(new CustomEvent(PAGE_COPY_EVENT, { detail }))
+    return detail.entries
+  }
+
+  /**
+   * The blocks a selection that crosses opaque blocks covers, in page order.
+   * Page text comes from the page editor. A checklist gives the entries inside
+   * the selection, whether the selection covers it or only reaches into it; a
+   * table or a view is copied only when the selection covers it wholly.
+   */
+  function pageSelectionBlocks(range: Range): {
+    blocks: PageClipboardBlock[]
+    rendered: (index: number) => string
+  } {
+    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    const handle = [...flowSelectionHandles.values()].find(
+      (entry) => entry.dom === pageEditor,
+    )
+    const parts: Array<{ id: string; html: string; widget: boolean; whole: boolean }> =
+      (handle?.copyPageRange?.(range) ?? []).map((part) => ({
+        id: part.id,
+        html: part.html,
+        widget: part.widget !== undefined,
+        whole: true,
+      }))
+    // An end of the selection inside a block is not part of the page text;
+    // that block is only partly selected.
+    const startId = widgetFrameId(range.startContainer)
+    const endId = widgetFrameId(range.endContainer)
+    if (startId) {
+      parts.unshift({ id: startId, html: '', widget: true, whole: false })
+    }
+    if (endId && endId !== startId) {
+      parts.push({ id: endId, html: '', widget: true, whole: false })
+    }
+    const blocks: PageClipboardBlock[] = []
+    const frames: Array<HTMLElement | null> = []
+    for (const part of parts) {
+      if (!part.widget) {
+        blocks.push({ type: 'text', html: part.html })
+        frames.push(null)
+        continue
+      }
+      const section = pageSections.find((entry) => entry.id === part.id)
+      if (!section || section.draft) continue
+      const frame = widgetFrame(part.id)
+      if (section.type === 'table') {
+        if (!part.whole || !section.table) continue
+        blocks.push({ type: 'table', table: section.table })
+        frames.push(frame)
+        continue
+      }
+      if (section.type !== 'checklist' && section.type !== 'view') continue
+      const view = section.type === 'view' ? section.view : undefined
+      const mirrors = view !== undefined && ownsChecklistView?.(section) !== true
+      if (view && mirrors && (part.whole || view.section === 'table')) {
+        // A view is a link: copying the whole block copies the link.
+        if (!part.whole) continue
+        blocks.push({ type: 'view', view })
+        frames.push(frame)
+        continue
+      }
+      const entries = checklistEntriesInRange(frame, range)
+      if (entries.length === 0) continue
+      blocks.push({ type: 'checklist', entries })
+      frames.push(frame)
+    }
+    return {
+      blocks,
+      rendered: (index) => renderedBlockText(frames[index] ?? null),
+    }
+  }
+
+  /** The visible text of a table or view block, one line per row. */
+  function renderedBlockText(frame: HTMLElement | null): string {
+    if (!frame) return ''
+    const rows = [...frame.querySelectorAll('tr, .check-row')]
+    if (rows.length === 0) return (frame.textContent ?? '').trim()
+    return rows
+      .map((row) => {
+        const cells = [...row.querySelectorAll('th, td')]
+        const parts = cells.length > 0 ? cells : [row]
+        return parts
+          .map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim())
+          .join('\t')
+      })
+      .join('\n')
+  }
+
   /**
    * Remove a cut selection that crosses opaque blocks. Page text belongs to
-   * the page editor and checklist entries to their checklist; tables and
-   * views have no partial cut and stay as they are.
+   * the page editor and checklist entries to their checklist. A table or a
+   * view has no partial cut: it goes only when the selection covers it wholly.
    */
   function cutBridgedSelection(selection: Selection): void {
     const range = selection.getRangeAt(0).cloneRange()
+    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    const handle = [...flowSelectionHandles.values()].find(
+      (entry) => entry.dom === pageEditor,
+    )
+    // A block the selection wholly covers goes as one block, with everything
+    // in it (FR-SECTION-058). Its entries are not also cut one by one: that
+    // would be a second step to undo, taken from a block that is gone.
+    const wholeBlocks = new Set(
+      handle?.cutPageRange
+        ? (handle.copyPageRange?.(range) ?? [])
+            .filter((part) => part.widget !== undefined)
+            .map((part) => part.id)
+        : [],
+    )
     for (const checklist of selectionBridgeElement?.querySelectorAll(
       '.checklist',
     ) ?? []) {
@@ -845,18 +1327,18 @@
       const sectionId = checklist.closest<HTMLElement>(
         '[data-section-widget-frame]',
       )?.dataset.sectionWidgetFrame
+      if (sectionId && wholeBlocks.has(sectionId)) continue
       const owner = pageSections.find((section) => section.id === sectionId)
-      if (owner?.type !== 'checklist') continue
+      if (
+        owner?.type !== 'checklist' &&
+        !(owner && ownsChecklistView?.(owner) === true)
+      ) {
+        continue
+      }
       checklist.dispatchEvent(
         new CustomEvent(PAGE_CUT_EVENT, { detail: { range } }),
       )
     }
-    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
-      '[data-flow-editor]',
-    )
-    const handle = [...flowSelectionHandles.values()].find(
-      (entry) => entry.dom === pageEditor,
-    )
     const undo = handle?.cutPageRange?.(range)
     if (undo) registerPageCutUndo(undo)
     // Leave one caret where the cut started, as a cut inside one editor does.
@@ -1203,15 +1685,36 @@
   {/if}
 {/snippet}
 
+{#snippet viewSourceControl(section: PageSectionEntry)}
+  <!-- FR-SECTION-054: a writer of the page re-binds the view to another
+       source from the page gutter; the view's own content is read-only. -->
+  {#if pageCanWrite}
+    <button
+      type="button"
+      class="view-source-link"
+      title="Change this view's source"
+      aria-label="Change view source"
+      onclick={() => openViewSourceEditor(section.id)}
+    >
+      <Icon name="clip" size={14} />
+    </button>
+  {/if}
+{/snippet}
+
 {#snippet sectionBlock(section: PageSectionEntry, index: number)}
   {#if section.type === 'checklist' ||
     (section.type === 'view' &&
       !section.draft &&
       section.view?.section !== 'table')}
+    <!-- FR-CHECK-046: a view of another page's checklist is read-only for
+         everyone. A pasted or unlinked checklist is stored as a view of a
+         list this page owns and stays editable (FR-CHECK-041). -->
+    {@const readOnlyView = section.type === 'view' &&
+      ownsChecklistView?.(section) !== true}
     <section
       class="block checklist-block page-block"
-      class:view-block={section.type === 'view' &&
-        !ownsChecklistView?.(section)}
+      class:view-block={readOnlyView}
+      data-view-link={readOnlyView ? section.id : undefined}
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
@@ -1246,8 +1749,9 @@
           reorderable={section.type !== 'view' ||
             ownsChecklistView?.(section) === true}
           canWriteSource={() =>
-            pageCanWrite && checklistSourceCanWrite()}
-          itemCanWrite={checklistItemCanWrite}
+            !readOnlyView && pageCanWrite && checklistSourceCanWrite()}
+          itemCanWrite={(item) =>
+            !readOnlyView && checklistItemCanWrite(item)}
           onPasteEntries={(item, entries) =>
             checklistPasteEntries(item, entries, section.id)}
           onIndent={(item, direction) =>
@@ -1303,16 +1807,8 @@
           editorPanel={checklistEntryEditorPanel}
         />
       </div>
-      {#if pageCanWrite && section.type === 'view' && section.view?.section === 'checklist' && !ownsChecklistView?.(section)}
-        <button
-          type="button"
-          class="checklist-unlink"
-          title="Unlink this checklist and clone its entries"
-          aria-label="Unlink this checklist"
-          onclick={() => onUnlinkChecklist(section.id)}
-        >
-          <Icon name="clip" size={14} />
-        </button>
+      {#if readOnlyView}
+        {@render viewSourceControl(section)}
       {/if}
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
@@ -1380,6 +1876,9 @@
           </button>
         {/if}
       </div>
+      {#if link?.section === 'table'}
+        {@render viewSourceControl(section)}
+      {/if}
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
@@ -1551,6 +2050,10 @@
               sectionId ?? inputs[0]?.id ?? '',
               entries,
             )}
+          onpastepage={pastePageBlocks
+            ? (blocks, target) =>
+                pastePageBlocks(target.sectionId, blocks, target.empty)
+            : undefined}
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}
         />
@@ -1561,10 +2064,16 @@
 {/snippet}
 
 <svelte:window
+  onpointerdowncapture={beginPointerGesture}
+  onpointerupcapture={endPointerGesture}
+  onpointercancelcapture={endPointerGesture}
   onpointerup={releasePageSelectionBridge}
   onpointercancel={deactivatePageSelectionBridge}
   oncopycapture={finishPageSelectionClipboard}
   oncutcapture={finishPageSelectionClipboard}
+  onkeydowncapture={extendSelectionWithKeyboard}
+  onpointermovecapture={extendSelectionBesideContent}
+  onscrollcapture={selectBesideContent}
 />
 
 <div

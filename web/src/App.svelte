@@ -110,6 +110,11 @@
   import type { SerializedFlowSection } from './lib/editor/virtualSections'
   import { pageUndoTimeline } from './lib/editor/undoTimeline'
   import { planDeepClone } from './lib/models/deepClone'
+  import { planTableClone } from './lib/models/tableClone'
+  import {
+    pageSectionsFromClipboard,
+    type PageClipboardBlock,
+  } from './lib/editor/pageClipboard'
   import { handleFolderDocumentKeydown } from './lib/navigation/folderNavigation'
   import {
     SECTION_COMMANDS,
@@ -137,6 +142,7 @@
     newLocalRowId,
     newSectionId,
     tryDocumentId,
+    trySectionId,
     tryFolderKey,
     tryTableRowKey,
     tryUserId,
@@ -897,9 +903,11 @@
   // multi-part operation can record them as one step.
   let pageHistoryGroup: PageHistoryEntry[] | null = null
   const pageHistoryOwner = {}
-  function pushPageHistory(entry: PageHistoryEntry): void {
+  function pushPageHistory(entry: PageHistoryEntry, own = false): void {
     if (replayingPageHistory) return
-    if (pageHistoryGroup) {
+    // `own`: a step that is not part of the operation being gathered, even
+    // when it is recorded while that operation is still under way.
+    if (pageHistoryGroup && !own) {
       pageHistoryGroup.push(entry)
       return
     }
@@ -1401,6 +1409,16 @@
    * checklist document. Direct checklist blocks keep using the page-level
    * source above.
    */
+  // DR-0023: a list belongs to the document it is placed under. The parent of
+  // a list is kept here when it was learned without a document summary: at
+  // the paste or unlink that made the list, or by asking for it.
+  let checklistListParents = $state<Record<string, string | null>>({})
+
+  function noteChecklistListParent(id: DocumentId, parent: string | null): void {
+    if (checklistListParents[id] === parent) return
+    checklistListParents = { ...checklistListParents, [id]: parent }
+  }
+
   interface BlockChecklistState {
     sourceId: DocumentId
     section: string
@@ -1691,6 +1709,14 @@
       const document = new WasmCrdtDocument()
       document.loadSnapshot(initial)
       const source = parseSnapshot(document)
+      if (!documentSummary(sourceId) && !(sourceId in checklistListParents)) {
+        // Not in the document list (it is cut down to the offline set, and a
+        // list another session pasted moments ago is not in it yet): ask whose
+        // list this is, so the page's own checklist is not shown as a view.
+        void documentParent(sourceId)
+          .then((parent) => noteChecklistListParent(sourceId, parent))
+          .catch(() => {})
+      }
       const raw = source.sections[section]
       const annotations = Array.isArray(raw)
         ? raw.filter(isReferenceAnnotation)
@@ -3453,8 +3479,27 @@
   function ownsChecklistView(section: PageSectionEntry): boolean {
     if (section.type !== 'view' || section.draft) return false
     if (section.view?.section !== 'checklist') return false
-    const parent = documentSummary(section.view.$ref)?.properties.parent
+    // The document list does not hold every list, so the parent may be known
+    // only from the paste that made the list or from asking for it. Without
+    // that the page's own checklist would be shown as a view, and a view is
+    // read-only (FR-CHECK-046).
+    const summary = documentSummary(section.view.$ref)
+    const parent = summary
+      ? summary.properties.parent
+      : checklistListParents[section.view.$ref]
     return selectedId !== null && parent === selectedId
+  }
+
+  /**
+   * FR-CHECK-046: a view presents another page's content and is read-only for
+   * everyone, whatever their access to the source. A pasted or unlinked
+   * checklist is stored the same way but belongs to this page (FR-CHECK-041)
+   * and stays editable.
+   */
+  function isReadOnlyView(sectionId: string | null | undefined): boolean {
+    if (!sectionId) return false
+    const section = findPageSection(sectionId)
+    return section?.type === 'view' && !ownsChecklistView(section)
   }
 
   function findPageSection(id: string): PageSectionEntry | null {
@@ -5595,6 +5640,7 @@
       created = await workspace.applyDocumentBatch(planned.operations)
     }
     adoptBatchDocuments(created, [[listId, title], ...planned.titles])
+    noteChecklistListParent(listId, parentId ?? null)
     return { id: listId, annotations: planned.annotations }
   }
 
@@ -5718,6 +5764,7 @@
         ...documents.filter((document) => !createdIds.has(document.id)),
       ]
       const clone = { id: listId }
+      noteChecklistListParent(listId, selectedId)
       const newView = { $ref: clone.id, section: oldView.section }
       const clonedItems = await buildBlockChecklistItems(
         sectionId,
@@ -5759,6 +5806,7 @@
       | { afterSection: PageSectionKey },
   ): void {
     if (!requirePageWrite()) return
+    if ('afterItem' in target && isReadOnlyView(target.sectionId)) return
     if (!checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -5907,6 +5955,7 @@
     indent = 0,
   ): void {
     if (!requirePageWrite()) return
+    if (isReadOnlyView(sectionId)) return
     const block = blockChecklistForSection(sectionId)
     if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
       showWarning('You have read-only access to this checklist.')
@@ -5942,6 +5991,7 @@
     plain: string,
     indent: number,
   ): Promise<void> {
+    if (isReadOnlyView(draft.sectionId)) return
     const block = blockChecklistForSection(draft.sectionId)
     const reference = await createChecklistDocument(
       plain,
@@ -6235,7 +6285,7 @@
     item: ChecklistItemState,
     sectionId?: string,
   ): Promise<void> {
-    if (item.mapping.done === '') return
+    if (item.mapping.done === '' || isReadOnlyView(sectionId)) return
     const path = item.mapping.done
     if (await updateChecklistValue(item, path, !item.done, false, true)) {
       if (sectionId) await refreshBlockChecklist(sectionId)
@@ -6270,6 +6320,7 @@
     sectionId?: string,
   ): Promise<void> {
     if (item.mapping.label === '' || item.label === value) return
+    if (isReadOnlyView(sectionId)) return
     // A cut removes the entry and then blurs its label editor. Do not save a
     // label for an entry that is no longer in the list; that would push a late
     // history entry and become the target of the next Ctrl+Z.
@@ -8374,6 +8425,7 @@
     item: ChecklistItemState,
     sectionId?: string,
   ): Promise<void> {
+    if (isReadOnlyView(sectionId)) return
     if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8556,7 +8608,7 @@
     ) => ReferenceAnnotation[] | null,
   ): Promise<void> {
     const block = blockChecklistForSection(sectionId)
-    if (!block) return
+    if (!block || isReadOnlyView(sectionId)) return
     if (!canWriteReference(block.sourceId)) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8582,6 +8634,7 @@
     insertIndex: number,
     sectionId?: string,
   ): void {
+    if (isReadOnlyView(sectionId)) return
     if (sectionId && blockChecklistForSection(sectionId)) {
       void reorderBlockChecklist(sectionId, sourceKey, (list, index) =>
         moveChecklistSubtree(list, index, insertIndex),
@@ -8641,6 +8694,7 @@
     direction: -1 | 1,
     sectionId?: string,
   ): Promise<void> {
+    if (isReadOnlyView(sectionId)) return
     if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
       showWarning('You have read-only access to this checklist.')
       return
@@ -8692,6 +8746,7 @@
     key: string,
     sectionId: PageSectionKey,
   ): void {
+    if (isReadOnlyView(sectionId)) return
     const block = blockChecklistForSection(sectionId)
     if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
       return
@@ -8754,6 +8809,7 @@
     offset: number,
     sectionId?: string,
   ): Promise<void> {
+    if (isReadOnlyView(sectionId)) return
     if (pageCanWrite && sectionId && blockChecklistForSection(sectionId)) {
       await reorderBlockChecklist(sectionId, key, (list, index) =>
         moveItemByOffset(list, index, offset),
@@ -9779,19 +9835,6 @@
     return null
   }
 
-  function linkChecklistSource(option: { id: DocumentId; title: string }): void {
-    const linked = {
-      $ref: option.id,
-      section: 'checklist',
-    } satisfies ReferenceAnnotation
-    applySectionValues([
-      [
-        'checklist',
-        checklistSection ? linked : [linked],
-      ],
-    ])
-  }
-
   function openViewSourceEditor(sectionId: SectionId): void {
     if (!pageCanWrite) return
     const section = pageSections.find((entry) => entry.id === sectionId)
@@ -9822,7 +9865,11 @@
     // The source picker may temporarily take focus outside the draft.
     if (viewSourceEditor?.sectionId === sectionId) return
     const section = findPageSection(sectionId)
-    if (!section || section.type !== 'view' || section.view) return
+    // Only a draft is discarded. A stored view without a source of its own
+    // (it shows the page's linked checklist) must survive a cancelled picker.
+    if (!section || section.type !== 'view' || section.view || !section.draft) {
+      return
+    }
     if (viewDraftSection === sectionId) viewDraftSection = null
     void removeSection(section)
   }
@@ -9860,75 +9907,64 @@
     }
   }
 
-  async function applyViewChecklistSource(
-    option: { id: DocumentId; title: string },
-    sectionId: SectionId,
-  ): Promise<void> {
-    const editor = viewSourceEditor
-    if (editor) {
-      editor.loading = true
-      editor.error = ''
-    }
-    linkChecklistSource(option)
-    const saved = await savePageSection({
-      id: sectionId,
-      type: 'view',
-      view: { $ref: option.id, section: 'checklist' },
-    })
-    if (saved) {
-      if (viewDraftSection === sectionId) viewDraftSection = null
-      viewSourceEditor = null
-    } else if (editor) {
-      editor.loading = false
-      editor.error = 'Could not update the view.'
-    }
-  }
-
+  /**
+   * FR-SECTION-054: point a view block at its source. A view that already had
+   * a source is re-bound in place, and that change is undoable.
+   */
   async function saveViewSource(): Promise<void> {
     const editor = viewSourceEditor
     if (!editor || editor.loading || editor.loadingSections) return
+    if (!requirePageWrite()) return
     if (!editor.docId) {
       editor.error = 'Choose a page.'
       return
     }
     const section = pageSections.find((entry) => entry.id === editor.sectionId)
-    if (!section) return
-    const option = { id: editor.docId, title: pageTitle(editor.docId) }
-    if (editor.section === 'checklist') {
-      if (!editor.availableSections.includes('checklist')) {
-        editor.error = 'That page has no checklist section.'
-        return
-      }
-      if (!checklistSourceId && checklistRefs.length > 0) {
-        requestConfirm({
-          title: 'Use a source checklist?',
-          message:
-            'The local checklist entries on this page will be replaced by the source checklist.',
-          confirmLabel: 'Use source',
-          action: () => void applyViewChecklistSource(option, section.id),
-        })
-        return
-      }
-      await applyViewChecklistSource(option, section.id)
+    if (!section || section.type !== 'view') return
+    const sectionId = section.id
+    const previous = section.view ?? null
+    const next = { $ref: editor.docId, section: editor.section }
+    if (previous?.$ref === next.$ref && previous.section === next.section) {
+      viewSourceEditor = null
       return
     }
     editor.loading = true
     editor.error = ''
     try {
-      const sections = await fetchPageSections(editor.docId)
-      if (!sections.some((entry) => entry.type === 'table' && entry.table)) {
-        editor.error = 'That page has no table section.'
-        return
+      if (next.section === 'checklist') {
+        if (!editor.availableSections.includes('checklist')) {
+          editor.error = 'That page has no checklist section.'
+          return
+        }
+      } else {
+        const sections = await fetchPageSections(next.$ref)
+        if (!sections.some((entry) => entry.type === 'table' && entry.table)) {
+          editor.error = 'That page has no table section.'
+          return
+        }
       }
       const saved = await savePageSection({
-        id: section.id,
+        id: sectionId,
         type: 'view',
-        view: { $ref: editor.docId, section: 'table' },
+        view: next,
       })
-      if (saved) {
-        if (viewDraftSection === section.id) viewDraftSection = null
-        viewSourceEditor = null
+      if (!saved) {
+        editor.error = 'Could not update the view.'
+        return
       }
+      if (viewDraftSection === sectionId) viewDraftSection = null
+      if (viewSourceEditor === editor) viewSourceEditor = null
+      if (!previous) return
+      const rebind = async (view: typeof next): Promise<void> => {
+        const current = findPageSection(sectionId)
+        if (current?.type === 'view') {
+          await savePageSection({ id: sectionId, type: 'view', view })
+        }
+      }
+      pushPageHistory({
+        undo: () => rebind(previous),
+        redo: () => rebind(next),
+      })
     } catch (error) {
       editor.error = errorText(error)
     } finally {
@@ -9936,16 +9972,17 @@
     }
   }
 
-  async function clearViewSource(): Promise<void> {
+  /**
+   * The picker's Unlink, offered for a checklist view: the block becomes this
+   * page's own copy of the list (FR-SECTION-014, FR-CHECK-045).
+   */
+  async function unlinkViewSource(): Promise<void> {
     const editor = viewSourceEditor
     if (!editor) return
-    const section = pageSections.find((entry) => entry.id === editor.sectionId)
-    if (!section) return
-    if (checklistSourceId) {
-      void applySectionValues([['checklist', []]])
-    }
-    const saved = await savePageSection({ id: section.id, type: 'view' })
-    if (saved) viewSourceEditor = null
+    const section = findPageSection(editor.sectionId)
+    if (section?.view?.section !== 'checklist') return
+    viewSourceEditor = null
+    await unlinkChecklistBlock(section.id)
   }
 
   function viewEditorLink(
@@ -9954,6 +9991,17 @@
     return (
       pageSections.find((entry) => entry.id === editor.sectionId)?.view ?? null
     )
+  }
+
+  /**
+   * FR-SECTION-014: unlinking copies the source's list, which takes write
+   * access to the source; a writer without it is not offered the action.
+   */
+  function viewSourceCanUnlink(
+    editor: NonNullable<typeof viewSourceEditor>,
+  ): boolean {
+    const link = viewEditorLink(editor)
+    return link?.section === 'checklist' && canWriteReference(link.$ref)
   }
 
   function viewSourceEditorUnpublished(
@@ -10035,18 +10083,20 @@
   }
 
   /**
-   * Remove the text and heading sections that a cross-section deletion wholly
-   * covered. The editor holds their current content, which `page_blocks` may
-   * not have yet, so the returned callback restores them from those values.
+   * Remove the blocks that a deletion across blocks wholly covered. The editor
+   * holds the current content of text and heading blocks, which `page_blocks`
+   * may not have yet, so the returned callback restores those from the given
+   * values; an opaque block is restored as it was stored. Every block goes
+   * back to the place it had, so the page has the same structure again.
    */
   function removeCoveredSections(
     covered: SerializedFlowSection[],
+    options?: { placeholder?: string },
   ): (() => void) | undefined {
     if (!requirePageWrite()) return undefined
     const removed = covered.flatMap((entry) => {
       const section = findPageSection(entry.id)
       if (!section) return []
-      if (section.type !== 'text' && section.type !== 'heading') return []
       const restored: PageSectionEntry =
         section.type === 'heading'
           ? {
@@ -10054,25 +10104,236 @@
               value: entry.value,
               level: (entry.level ?? section.level ?? 2) as HeadingLevel,
             }
-          : { ...section, value: entry.value }
+          : section.type === 'text'
+            ? { ...section, value: entry.value }
+            : section
       return [{ index: pageSectionIndex(entry.id), section, restored }]
     })
     if (removed.length === 0) return undefined
-    const removal = (async () => {
-      for (const { section } of removed) await removeSection(section)
-    })()
+    removed.sort((left, right) => left.index - right.index)
+    // A page never has zero blocks. When everything goes, an empty text block
+    // takes its place; the restore removes that block again. The page editor
+    // has put that block in its document already and names it here.
+    const removedIds = new Set(removed.map((entry) => entry.section.id))
+    const placeholderId = trySectionId(options?.placeholder)
+    const placeholder: PageSectionEntry | null =
+      placeholderId ||
+      pageSections.every((section) => removedIds.has(section.id))
+        ? { id: placeholderId ?? newSectionId(), type: 'text', value: '' }
+        : null
+    // Removing, restoring, and removing again each take several writes; they
+    // run one after another, never interleaved.
+    let work: Promise<void> = Promise.resolve()
+    const queue = (step: () => Promise<void>): Promise<void> => {
+      work = work.then(step, step)
+      return work
+    }
+    const remove = async (): Promise<void> => {
+      if (placeholder && !findPageSection(placeholder.id)) {
+        await insertPageSection(0, placeholder)
+      }
+      for (const { restored } of removed) {
+        const current = findPageSection(restored.id)
+        if (current) await removeSection(current)
+      }
+      flowRevision += 1
+    }
+    const restore = async (): Promise<void> => {
+      for (const { index, restored } of removed) {
+        if (findPageSection(restored.id)) continue
+        await insertPageSection(Math.min(index, pageSections.length), restored)
+      }
+      const filler = placeholder ? findPageSection(placeholder.id) : null
+      if (
+        filler &&
+        isRichTextEmpty(sectionDrafts.value[filler.id] ?? filler.value ?? '')
+      ) {
+        await removeSection(filler)
+      }
+      flowRevision += 1
+    }
+    void queue(remove)
+    // The removal is a step of the page history, so it can still be undone
+    // after the writer went on editing (FR-SECTION-011, FR-SECTION-051).
+    // Set when the blocks were restored without stepping the history; the
+    // step is then spent and must not remove them again.
+    let spent = false
+    const entry: PageHistoryEntry = {
+      undo: async () => {
+        if (!spent) await queue(restore)
+      },
+      redo: async () => {
+        if (!spent) await queue(remove)
+      },
+    }
+    // A cut that also takes checklist entries gathers their removals into one
+    // step while they are saved; this step stays its own, below that one.
+    pushPageHistory(entry, true)
     return () => {
-      void removal.then(async () => {
-        for (const { index, restored } of removed) {
-          if (findPageSection(restored.id)) continue
-          await insertPageSection(
-            Math.min(index, pageSections.length),
-            restored,
-          )
-        }
-        flowRevision += 1
+      // The undo used directly after the removal restores the blocks together
+      // with the text the editor takes back. That is this step, undone.
+      if (pageHistory.at(-1) === entry) {
+        void stepPageHistory('undo').catch((error) => {
+          editorError = errorText(error)
+        })
+        return
+      }
+      spent = true
+      void queue(restore).catch((error) => {
+        editorError = errorText(error)
       })
     }
+  }
+
+  /**
+   * Give a pasted table its own copies of the row documents that were made
+   * for the copied table (DR-0023: a row made for a table names it in
+   * `source`). Each copy is placed under this page and names the pasted table
+   * `sectionId`. A row that points at a page of its own stays a link.
+   */
+  async function cloneTableForPaste(
+    table: TableSectionConfig,
+    pageId: DocumentId | null,
+    sectionId: string,
+  ): Promise<TableSectionConfig> {
+    if (!pageId) return table
+    // What a row is is read from the row itself, as page duplication does: the
+    // copied table may be on another page, with none of its rows loaded here.
+    const updates = new Map<DocumentId, Uint8Array>()
+    for (const row of table.rows) {
+      const id = tryDocumentId(row.$ref)
+      if (!id || updates.has(id)) continue
+      try {
+        const document = new WasmCrdtDocument()
+        document.loadSnapshot(await readPageState(id))
+        if (partSource(parseSnapshot(document).properties) === null) continue
+        updates.set(
+          id,
+          document.setProperty('source', JSON.stringify(sectionId)),
+        )
+      } catch {
+        // An unreadable row stays a link to the original.
+      }
+    }
+    const plan = planTableClone(
+      table,
+      (ref) => updates.has(ref),
+      newDocumentId,
+      { content_type: PAGE_CONTENT_TYPE, parent: pageId },
+      (ref) => updates.get(ref),
+    )
+    if (plan.operations.length === 0) return table
+    try {
+      const created = await workspace.applyDocumentBatch(plan.operations)
+      const ids = new Set(created.map((document) => document.id))
+      documents = [
+        // The copies are rows of the pasted table from the start, before
+        // their content is read back.
+        ...created.map((document) => ({
+          ...document,
+          properties: { ...document.properties, source: sectionId },
+        })),
+        ...documents.filter((document) => !ids.has(document.id)),
+      ]
+      return plan.table
+    } catch {
+      // The rows could not be copied (gone, unreadable, or not on this device
+      // while offline): the pasted table shows the original rows instead.
+      return table
+    }
+  }
+
+  /**
+   * FR-SECTION-059: rebuild a copied run of blocks after the block that holds
+   * the caret, in the copied order. An empty block under the caret is replaced,
+   * so pasting a whole page into an empty one gives the same structure back.
+   */
+  function pastePageBlocks(
+    sectionId: PageSectionKey,
+    blocks: PageClipboardBlock[],
+    replaceEmpty: boolean,
+  ): void {
+    if (!requirePageWrite()) return
+    const pageId = selectedId
+    const work = (async () => {
+      const sections = await pageSectionsFromClipboard(blocks, {
+        newSectionId,
+        cloneTable: (table, sectionId) =>
+          cloneTableForPaste(table, pageId, sectionId),
+        createChecklist: async (entries) => {
+          if (!isTemplatePage) return null
+          const created = await createChecklistSourceDocument(
+            entries,
+            pageId ?? undefined,
+          )
+          return created?.id ?? null
+        },
+      })
+      if (sections.length === 0 || selectedId !== pageId) return null
+      const anchorIndex = pageSectionIndex(sectionId)
+      const anchor = anchorIndex < 0 ? null : (pageSections[anchorIndex] ?? null)
+      let index = anchorIndex < 0 ? pageSections.length : anchorIndex + 1
+      const inserted: PageSectionEntry[] = []
+      for (const section of sections) {
+        if (!(await insertPageSection(index, section))) break
+        inserted.push(section)
+        index += 1
+      }
+      if (inserted.length === 0) return null
+      // The blocks took a moment to make (a checklist, a table's rows): the
+      // writer may have typed into the block meanwhile. Only an empty one goes.
+      const stillThere = anchor ? findPageSection(anchor.id) : null
+      const replaced =
+        replaceEmpty &&
+        stillThere?.type === 'text' &&
+        isRichTextEmpty(
+          sectionDrafts.value[stillThere.id] ?? stillThere.value ?? '',
+        )
+          ? stillThere
+          : null
+      if (replaced) await removeSection(replaced)
+      flowRevision += 1
+      return { inserted, replaced, anchorIndex }
+    })()
+    void work.then((pasted) => {
+      if (!pasted) return
+      const { inserted, replaced, anchorIndex } = pasted
+      pushPageHistory({
+        undo: async () => {
+          if (selectedId !== pageId) return
+          if (replaced && !findPageSection(replaced.id)) {
+            await insertPageSection(
+              Math.min(anchorIndex, pageSections.length),
+              { ...replaced, value: '' },
+            )
+          }
+          for (const section of inserted.toReversed()) {
+            const current = findPageSection(section.id)
+            if (current) await removeSection(current)
+          }
+          flowRevision += 1
+        },
+        redo: async () => {
+          if (selectedId !== pageId) return
+          // After the block the paste went after, wherever it is by now.
+          const at = pageSectionIndex(sectionId)
+          let index =
+            at >= 0
+              ? at + 1
+              : Math.min(anchorIndex + 1, pageSections.length)
+          for (const section of inserted) {
+            if (findPageSection(section.id)) continue
+            if (!(await insertPageSection(index, section))) break
+            index += 1
+          }
+          const current = replaced ? findPageSection(replaced.id) : null
+          if (current) await removeSection(current)
+          flowRevision += 1
+        },
+      })
+    }).catch((error) => {
+      editorError = errorText(error)
+    })
   }
 
   function saveSection(id: string, html: string): void {
@@ -14838,11 +15099,12 @@
     <ViewSourceEditorPanel
       editor={viewSourceEditor}
       pageOptions={viewSourcePageOptions}
-      showUnlink={viewEditorLink(viewSourceEditor) !== null}
+      showUnlink={viewSourceCanUnlink(viewSourceEditor)}
+      unlinkTitle="Copy the entries into this page and stop following the source"
       unpublished={viewSourceEditorUnpublished(viewSourceEditor)}
       onclose={() => closeViewSourceEditor()}
       onChoosePage={(id) => void refreshViewSourceSections(id)}
-      onClear={() => void clearViewSource()}
+      onClear={() => void unlinkViewSource()}
       onSave={() => void saveViewSource()}
     />
   {/if}
@@ -15435,6 +15697,7 @@
               {checklistDragSection}
               {checklistItemCanWrite}
               checklistPasteEntries={pasteChecklistEntries}
+              {pastePageBlocks}
               checklistIndent={(item, direction, sectionId) =>
                 void indentChecklistItem(item, direction, sectionId)}
               checklistPasteSection={pasteChecklistSection}
@@ -15523,7 +15786,6 @@
               {cutChecklistSelection}
               {registerPageCutUndo}
               onRemoveBlockEnd={removeBlockAtEnd}
-              onUnlinkChecklist={unlinkChecklistBlock}
               {saveChecklistLabel}
               {saveHeadingSection}
               {saveSection}

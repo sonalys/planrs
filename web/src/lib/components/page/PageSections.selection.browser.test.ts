@@ -626,8 +626,272 @@ describe('PageSections selection bridge', () => {
     flow.dispatchEvent(paste)
 
     expect(onPasteChecklistSection).toHaveBeenCalledOnce()
-    expect(onPasteChecklistSection).toHaveBeenCalledWith(textA, entries)
+    // FR-SECTION-063: the labels arrive as the editor schema holds them, one
+    // line of inline content each, not as the clipboard spelled them.
+    expect(onPasteChecklistSection).toHaveBeenCalledWith(textA, [
+      { html: 'Buy milk', text: 'Buy milk' },
+      { html: 'Ship release', text: 'Ship release' },
+    ])
     expect(flow.textContent).toContain('alpha beta gamma delta')
     expect(flow.textContent).not.toContain('Buy milk')
+  })
+})
+
+describe('PageSections keyboard selection from a checklist', () => {
+  const selected = (): string =>
+    (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()
+
+  function focusBlock(): Element | null {
+    const node = window.getSelection()?.focusNode ?? null
+    const element = node instanceof Element ? node : node?.parentElement
+    return (
+      element?.closest('.check-row .rich-text-content') ??
+      element?.closest('p') ??
+      null
+    )
+  }
+
+  async function caretAtEnd(label: HTMLElement): Promise<void> {
+    await userEvent.click(label)
+    await userEvent.keyboard('{End}')
+    await waitFor(() => {
+      expect(window.getSelection()?.isCollapsed).toBe(true)
+      expect(label.contains(window.getSelection()?.focusNode ?? null)).toBe(
+        true,
+      )
+    })
+  }
+
+  // FR-CHECK-051
+  it('extends a selection out of an entry with Shift+ArrowUp and back', async () => {
+    const container = setup()
+    const { flow, labels } = await flowAndLabels(container)
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    await caretAtEnd(second)
+
+    // Inside the entry it is an ordinary keyboard selection. The entry ends
+    // with a reference, which is taken as one character.
+    await userEvent.keyboard('{Shift>}{ArrowLeft}')
+    await waitFor(() => expect(selected()).toBe('Related page'))
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}')
+    await waitFor(() => expect(selected()).toBe('l Related page'))
+
+    // One line up: the entry above.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(focusBlock()).toBe(first))
+    expect(selected()).toContain('second checklist label')
+    expect(selected()).not.toContain('alpha')
+
+    // Another line up: the page text above the checklist.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() =>
+      expect(focusBlock()?.textContent).toBe('alpha beta gamma delta'),
+    )
+    expect(selected()).toContain('first checklist label')
+    expect(selected()).toContain('second checklist label')
+
+    // And back down the same way, entry by entry.
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(focusBlock()).toBe(first))
+    expect(selected()).not.toContain('alpha')
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(focusBlock()).toBe(second))
+    expect(selected()).not.toContain('first checklist label')
+
+    await userEvent.keyboard('{/Shift}')
+    // The page text was never edited by the selection keys.
+    expect(flow.textContent).toContain('alpha beta gamma delta')
+    expect(first.textContent).toContain('first checklist label')
+  })
+
+  // FR-CHECK-051
+  it('extends a selection past the last entry with Shift+ArrowRight and Shift+ArrowDown', async () => {
+    const container = setup()
+    const { labels } = await flowAndLabels(container)
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    await caretAtEnd(first)
+
+    // The first step takes the line break, the next ones the entry below.
+    await userEvent.keyboard('{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}')
+    await waitFor(() => expect(selected()).toBe('se'))
+    expect(focusBlock()).toBe(second)
+
+    // One line down from the last entry: the text after the checklist.
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() =>
+      expect(focusBlock()?.textContent).toBe('tail text after checklist'),
+    )
+    expect(selected()).toContain('second checklist label')
+
+    // Shrinking it back to nothing returns the caret to the entry, where the
+    // next key is an ordinary selection key again.
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(focusBlock()).toBe(second))
+    // Step back over what is left of the entry below and the line break.
+    for (
+      let step = 0;
+      step < 8 && !window.getSelection()?.isCollapsed;
+      step += 1
+    ) {
+      await userEvent.keyboard('{ArrowLeft}')
+    }
+    expect(window.getSelection()?.isCollapsed).toBe(true)
+    expect(focusBlock()).toBe(first)
+    await userEvent.keyboard('{ArrowLeft}{/Shift}')
+    await waitFor(() => expect(selected()).toBe('l'))
+    expect(document.activeElement).toBe(first)
+  })
+})
+
+describe('PageSections ending a selection that spans editors', () => {
+  const selected = (): string =>
+    (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()
+
+  async function selectUpIntoText(container: HTMLElement) {
+    const { flow, labels } = await flowAndLabels(container)
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    await userEvent.click(first)
+    await userEvent.keyboard('{End}')
+    await userEvent.keyboard('{Shift>}{ArrowUp}{ArrowUp}{/Shift}')
+    await waitFor(() => {
+      expect(selected()).toContain('first checklist label')
+      expect(selected()).toMatch(/^[a-z ]+ first checklist label$/)
+    })
+    return { flow, first }
+  }
+
+  // FR-CHECK-052
+  it('puts the caret at the end of the selection with ArrowRight', async () => {
+    const { first } = await selectUpIntoText(setup())
+
+    await userEvent.keyboard('{ArrowRight}')
+    await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+    expect(document.activeElement).toBe(first)
+
+    // The entry has the caret again: a key typed now lands at its end.
+    await userEvent.keyboard('!')
+    await waitFor(() =>
+      expect(first.textContent).toBe('first checklist label!'),
+    )
+  })
+
+  // FR-CHECK-052
+  it('puts the caret at the start of the selection with ArrowLeft', async () => {
+    const { flow } = await selectUpIntoText(setup())
+    const before = selected()
+
+    await userEvent.keyboard('{ArrowLeft}')
+    await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+    expect(document.activeElement).toBe(flow)
+
+    // The page text has the caret: a key typed now lands where the
+    // selection started, in front of what was selected there.
+    await userEvent.keyboard('!')
+    const kept = before.replace(' first checklist label', '')
+    await waitFor(() =>
+      expect(flow.querySelector('p')?.textContent).toContain(`!${kept}`),
+    )
+  })
+})
+
+describe('PageSections drag selection beside the content', () => {
+  const selected = (): string =>
+    (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()
+
+  /** Give the page margins, as the app's page has beside its text column. */
+  async function withMargins() {
+    const container = setup()
+    container.style.padding = '40px 70px'
+    const { labels } = await flowAndLabels(container)
+    const paragraph = (text: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === text,
+      )
+      if (!found) throw new Error(`paragraph "${text}" missing`)
+      return found
+    }
+    /** A point in the container's own box, at the height of `element`. */
+    const beside = (element: HTMLElement, x: number) => {
+      const box = container.getBoundingClientRect()
+      const rect = element.getBoundingClientRect()
+      return {
+        target: container,
+        coords: { x, y: rect.top - box.top + rect.height / 2 },
+      }
+    }
+    return { container, labels, paragraph, beside }
+  }
+
+  // FR-SECTION-061
+  it('follows the pointer up the left margin from a checklist entry', async () => {
+    const { labels, paragraph, beside } = await withMargins()
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    const top = paragraph('alpha beta gamma delta')
+    const lengths: number[] = []
+
+    await userEvent.pointer([
+      {
+        target: second,
+        coords: { x: 60, y: second.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      // Leave the content sideways first, at the same height.
+      beside(second, 12),
+    ])
+    lengths.push(selected().length)
+    await userEvent.pointer([beside(first, 12)])
+    lengths.push(selected().length)
+    // Beside the first entry the selection ends at the start of its line.
+    expect(selected()).toContain('first checklist label')
+    expect(selected()).not.toContain('alpha')
+
+    await userEvent.pointer([beside(top, 12)])
+    lengths.push(selected().length)
+    expect(selected()).toContain('alpha beta gamma delta')
+    expect(selected()).toContain('first checklist label')
+
+    // Wiggling in the margin at one height changes nothing: no blinking.
+    for (const x of [8, 20, 5, 30]) {
+      await userEvent.pointer([beside(top, x)])
+      lengths.push(selected().length)
+    }
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+
+    expect(lengths.slice(3)).toEqual(lengths.slice(3).map(() => lengths[2]))
+    // It only ever grew on the way up.
+    expect(lengths).toEqual([...lengths].sort((left, right) => left - right))
+    expect(lengths[0]).toBeGreaterThan(0)
+  })
+
+  // FR-SECTION-061
+  it('follows the pointer up the right margin from page text', async () => {
+    const { container, labels, paragraph, beside } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const tail = paragraph('tail text after checklist')
+    const top = paragraph('alpha beta gamma delta')
+    const right = container.getBoundingClientRect().width - 12
+
+    await userEvent.pointer([
+      {
+        target: tail,
+        coords: { x: 60, y: tail.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      beside(tail, right),
+      beside(first, right),
+    ])
+    // Right of the entry the selection ends after its text, so the entry
+    // above is not in it yet but everything below is.
+    await waitFor(() => expect(selected()).toContain('second checklist label'))
+    expect(selected()).not.toContain('first checklist label')
+
+    await userEvent.pointer([beside(top, right), { keys: '[/MouseLeft]' }])
+    await waitFor(() => expect(selected()).toContain('first checklist label'))
+    expect(selected()).not.toContain('alpha')
   })
 })

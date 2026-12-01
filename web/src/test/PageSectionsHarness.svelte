@@ -49,6 +49,18 @@
       sectionId: string,
       entries: ChecklistClipboardEntry[],
     ) => void
+    ownsChecklistView?: (section: PageSectionEntry) => boolean
+    onOpenViewSource?: (sectionId: string) => void
+    onToggleChecklist?: (item: ChecklistItemState) => void
+    /** Bumped by a test page model when it changes the block list itself. */
+    flowRevision?: number
+    /** The entries of one checklist block, when blocks differ. */
+    checklistItemsFor?: (sectionId: string) => ChecklistItemState[]
+    onPastePageBlocks?: ComponentProps<typeof PageSections>['pastePageBlocks']
+    viewTableConfigs?: ComponentProps<typeof PageSections>['viewTableConfigs']
+    viewTableStatuses?: ComponentProps<
+      typeof PageSections
+    >['viewTableStatuses']
   }
 
   let {
@@ -79,6 +91,14 @@
     onScheduleSectionSave,
     onScheduleHeadingSave,
     onPasteChecklistSection,
+    ownsChecklistView,
+    onOpenViewSource,
+    onToggleChecklist,
+    flowRevision = 0,
+    checklistItemsFor,
+    onPastePageBlocks,
+    viewTableConfigs = {},
+    viewTableStatuses = {},
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -92,6 +112,9 @@
   type HarnessProps = Omit<
     PageSectionsProps,
     | 'newSectionMenuIndex'
+    | 'flowRevision'
+    | 'viewTableConfigs'
+    | 'viewTableStatuses'
     | 'dropzone'
     | 'tableColumnEditor'
     | 'tableCellSetup'
@@ -102,9 +125,6 @@
   const pageProps: HarnessProps = {
     // svelte-ignore state_referenced_locally
     pageSections: sections,
-    flowRevision: 0,
-    viewTableConfigs: {},
-    viewTableStatuses: {},
     viewTableErrors: {},
     viewTableHeaderSnippet: (() => {}) as never,
     viewTableCellSnippet: (() => {}) as never,
@@ -118,9 +138,11 @@
     arrangeSelection: [],
     // svelte-ignore state_referenced_locally
     checklistItems,
-    checklistItemsFor: () => checklistItems,
+    checklistItemsFor: (sectionId) =>
+      checklistItemsFor?.(sectionId) ?? checklistItems,
+    pastePageBlocks: (sectionId, blocks, replaceEmpty) =>
+      onPastePageBlocks?.(sectionId, blocks, replaceEmpty),
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
-    onUnlinkChecklist: () => {},
     checklistDraft: null,
     checklistDraftIndent: () => {},
     // svelte-ignore state_referenced_locally
@@ -190,7 +212,10 @@
     setChecklistDraftLabel: () => {},
     commitNewSection: async () => {},
     removeEmptyTextSection: (id) => onRemoveEmptyTextSection?.(id),
-    removeCoveredSections: (covered) => onRemoveCoveredSections?.(covered),
+    removeCoveredSections: (covered, options) =>
+      options
+        ? onRemoveCoveredSections?.(covered, options)
+        : onRemoveCoveredSections?.(covered),
     dragOverChecklistSlot: () => {},
     dragOverTableColumn: () => {},
     dragOverTableRow: () => {},
@@ -227,10 +252,12 @@
     scheduleHeadingSave: (id, value) => onScheduleHeadingSave?.(id, value),
     scheduleSectionSave: (id, html) => onScheduleSectionSave?.(id, html),
     setHeadingLevel: async () => {},
-    toggleChecklist: async () => {},
+    toggleChecklist: async (item) => onToggleChecklist?.(item),
+    // svelte-ignore state_referenced_locally
+    ownsChecklistView,
     // svelte-ignore state_referenced_locally
     togglePageReorderMode: onToggleArrange ?? (() => {}),
-    openViewSourceEditor: () => {},
+    openViewSourceEditor: (id) => onOpenViewSource?.(id),
     confirmRemoveSection: () => {},
     dragOverPageSectionBody: () => {},
     dropPageSectionBody: () => {},
@@ -250,6 +277,9 @@
   {awaitCollaboration}
   {pageReorderMode}
   pageSections={sections}
+  {flowRevision}
+  {viewTableConfigs}
+  {viewTableStatuses}
   {checklistItems}
   bind:newSectionMenuIndex
   {dropzone}

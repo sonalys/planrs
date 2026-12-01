@@ -123,7 +123,7 @@ impl Seeder<'_> {
                 title: "Launch checklist",
                 icon: "🚀",
                 sections: vec![
-                    text("<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here or on the hub and both pages stay in sync.</p>"),
+                    text("<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here and the hub follows; the view on the hub is read-only.</p>"),
                     checklist_section(),
                 ],
                 checklist: ChecklistSpec::Items(vec![
@@ -435,7 +435,7 @@ impl Seeder<'_> {
                     text("<p>This block is a view of the read-only checklist page. Editing the source updates this block, and the block never owns a second copy.</p>"),
                     checklist_view(read_only_checklist.id),
                     heading(2, "Table view"),
-                    text("<p>This block is a view of the source page's table. Its cells link to the source properties and stay read-only outside the owner's session.</p>"),
+                    text("<p>This block is a view of the source page's table. Its cells link to the source properties and are read-only for everyone; edit them on the source page.</p>"),
                     table_view(read_only_checklist.id),
                     heading(2, "Local table"),
                     text("<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>"),

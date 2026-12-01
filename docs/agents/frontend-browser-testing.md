@@ -198,6 +198,56 @@ label text, then undo it (`Control+z` or `Backspace`) and verify the original
 text is back. Take a screenshot of the final state; do not rely on the numbers
 alone when the requirement is visual.
 
+## Read state at a source line (breakpoints)
+
+To see what a function holds at one line, set a breakpoint instead of adding
+`console.log` to the source. Nothing is edited, so there is no hot reload
+between the reproduction and the reading, nothing to strip before committing,
+and each reading comes with the call stack that led there.
+
+`scripts/agent-debugger.mjs` does it through the Chrome debugger protocol. It
+takes a source file and the line number the editor shows, maps the line through
+Vite's source map, and resumes on its own after every reading:
+
+```js
+import { launch } from '<repo>/scripts/agent-debugger.mjs'
+
+const { page, debug, close } = await launch()
+// Sign in and open the page first: a file can only be found once it is loaded.
+
+await debug.breakAt('src/lib/components/page/PageSections.svelte', 833, {
+  read: 'JSON.stringify({ key: event.key, crossed, offset: target && target.offset })',
+  when: "event.key === 'ArrowUp'", // optional: pause only on these calls
+})
+await page.keyboard.press('Shift+ArrowUp')
+console.log(debug.hits) // [{ at, function, stack, value }]
+
+// Record without pausing, where a pause would change the outcome.
+await debug.logAt('src/lib/navigation/selectionStops.ts', 120, '[focus.offset, direction]')
+console.log(await debug.logs())
+await close()
+```
+
+- This is one of the cases that needs Playwright: the in-app `browser` tools
+  have no debugger. Write the probe in the scratchpad, not in the repository.
+- `read` runs in the scope of that line, so parameters and `let`/`const` locals
+  are read by name. A line holds its values only **after** it ran: to read what
+  a statement assigned, break on the next line.
+- **Svelte state is a signal in the served code.** For a `$state` or `$derived`
+  variable, write `$.get(name)`; the bare name is the signal object. A prop is
+  `$$props.name`; its bare name is not a variable there. Plain variables and
+  everything in `.ts` files read as written.
+- Return plain data. A DOM node or a signal cannot be returned by value and
+  fails with `Object reference chain is too long`; pick the fields you need,
+  usually inside `JSON.stringify(...)`.
+- A pause stops the page while it is read. For a drag, focus, `selectionchange`,
+  or timer bug, use `logAt`: it evaluates in place and never pauses.
+- Set the points after the last edit to that file. A hot update serves a new
+  script; a point set before it stays on the old one.
+- One point per line. To read more at the same line, put it in the same `read`.
+- Browser component tests (`vitest --config vitest.browser.config.ts`) are not
+  reachable this way; a temporary `console.log` is still the tool there.
+
 ## Editor modes: why a fix may not show up
 
 The live app currently renders **legacy flow-run editors**: text sections in one
@@ -232,7 +282,8 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
   bug, log `selectionchange`, `setBaseAndExtent`, the active drag target, and the
   relevant `contenteditable` mutations for one gesture; then change one thing.
   Several blind fixes to the selection bridge cost more than one instrumented
-  reproduction.
+  reproduction. In the running app, read the values with a breakpoint or a
+  no-pause log point (see above) instead of editing `console.log` in and out.
 - In flow-editor browser tests, re-query section nodes **after** `waitFor`.
   Capturing `[data-section-id]` before the editor finishes rendering leaves a
   stale reference whose `outerHTML` is empty even though the live editor has the
@@ -273,6 +324,8 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 | Behavior "not fixed" in the app | Legacy flow editors are active; see editor modes above |
 | Vite proxy 404/502 | Backend is not where the proxy points; set `PLANRS_API_TARGET` to its origin (default `http://127.0.0.1:3000`) |
 | Works locally, fails in CI | Browser tests use a mobile/touch viewport; check breakpoints |
+| Breakpoint read fails with `Object reference chain is too long` | The expression returned a Svelte signal or a DOM node; use `$.get(name)` and return plain fields |
+| Breakpoint never hits after an edit | The hot update served a new script; set the point again |
 
 For commands and layout, see [`../README.md`](../README.md),
 [`../../web/README.md`](../../web/README.md), and [`../../AGENTS.md`](../../AGENTS.md).

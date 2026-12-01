@@ -16,19 +16,26 @@ export function normalizeRichText(value: string): string {
     .join('')
 }
 
+/**
+ * Parse stored HTML to read it, never to show it. A stored value is not
+ * trusted (another writer, an import, or a paste may have put it there), and
+ * an element of the live document would load its media and run its handlers
+ * even while detached. A parsed document does neither.
+ */
+export function inertHtml(value: string): HTMLElement {
+  return new DOMParser().parseFromString(value, 'text/html').body
+}
+
 export function isRichTextEmpty(value: string): boolean {
   if (value.trim() === '') return true
-  const container = document.createElement('div')
-  container.innerHTML = value
+  const container = inertHtml(value)
   if (container.querySelector('hr, img')) return false
   return (container.textContent ?? '').trim() === ''
 }
 
 export function richTextToPlainText(value: string): string {
   if (!/<[a-z][\s\S]*>/i.test(value)) return value
-  const container = document.createElement('div')
-  container.innerHTML = value
-  return (container.textContent ?? '').trim()
+  return (inertHtml(value).textContent ?? '').trim()
 }
 
 /**

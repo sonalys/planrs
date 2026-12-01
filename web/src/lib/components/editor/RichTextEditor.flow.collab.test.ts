@@ -57,6 +57,43 @@ describe('RichTextEditor flow collaboration', () => {
     ).toBe(0)
   })
 
+  // FR-EDITOR-042
+  it('keeps the seeded content when undo is pressed on a page just opened', async () => {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const section = 'flow:0190a000-0000-7000-8000-000000000111'
+    render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000111',
+          type: 'text',
+          value: '<p>Seeded text</p>',
+        },
+      ],
+      collaboration: {
+        doc,
+        section,
+        awareness,
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    await waitFor(() => expect(editor).toHaveTextContent('Seeded text'), {
+      timeout: 2000,
+    })
+
+    editor.focus()
+    await userEvent.keyboard('{Control>}z{/Control}')
+    // Give a wrong undo of the seed time to reach the editor.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(editor).toHaveTextContent('Seeded text')
+    expect(doc.getXmlFragment(section).length).toBeGreaterThan(0)
+  })
+
   // FR-EDITOR-016
   it('seeds a page containing an opaque widget section', async () => {
     const doc = new Y.Doc()

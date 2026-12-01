@@ -1025,10 +1025,38 @@ describe('ChecklistBlock', () => {
       screen.queryByRole('button', { name: 'Reorder checklist item' }),
     ).not.toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Edit entry' }),
-    ).toBeInTheDocument()
-    expect(
       document.querySelector<HTMLElement>('.check-row')?.dataset.touchDrag,
     ).toBeUndefined()
+  })
+
+  // FR-CHECK-020
+  it('does not reorder a view with Alt+Arrow', async () => {
+    const { onReorderKeydown } = setup({ reorderable: false })
+
+    const row = document.querySelector<HTMLElement>('.check-row')
+    if (!row) throw new Error('row missing')
+    await fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true })
+    await fireEvent.keyDown(row, { key: 'ArrowUp', altKey: true })
+
+    expect(onReorderKeydown).not.toHaveBeenCalled()
+  })
+
+  // FR-CHECK-046
+  it('offers no edit or remove action on a read-only view entry', () => {
+    setup({
+      reorderable: false,
+      canWriteSource: false,
+      itemCanWrite: false,
+    })
+
+    expect(
+      screen.queryByRole('button', { name: 'Edit entry' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Remove checklist item' }),
+    ).not.toBeInTheDocument()
+    for (const checkbox of screen.getAllByRole('checkbox')) {
+      expect(checkbox).toBeDisabled()
+    }
   })
 })

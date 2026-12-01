@@ -23,9 +23,11 @@ which checklist an entry belongs to.
 
 A checklist entry is a reference to a page whose label and checked state come
 from that page's properties. Editing a label writes the referenced page, while
-the checklist section only stores the entry order. A checklist can also be a
-view of another page's checklist, so write access to the source and write access
-to each referenced page are separate gates.
+the checklist section only stores the entry order. Write access to the
+checklist and write access to each referenced page are separate gates. A
+checklist can also be shown as a view of another page's checklist: a view is a
+read-only presentation of that checklist for everyone, and its entries are
+changed on the page that owns them.
 
 Readers need native text selection across checklist labels. Writers need the
 same gesture so they can select, copy, and cut a run of entries in one action.
@@ -39,7 +41,8 @@ remain references.
 - **Writer** — a member with write access to the checklist source and the entry
   page; may select, copy, cut, and paste entries.
 - **Reader** — a member without one of those write grants; may read and copy
-  label text but cannot change entries.
+  label text but cannot change entries. Everyone is a reader of a checklist
+  view, whatever their access to its source.
 
 ## Definitions
 
@@ -63,6 +66,18 @@ remain references.
 - **FR-CHECK-002** In write mode, the system shall allow one native text
   selection to cross between checklist labels and neighboring text sections in
   either direction, while a click still places the caret for editing.
+- **FR-CHECK-051** When a user presses Shift with an arrow key in a checklist
+  entry, the system shall extend the selection by one character or one line
+  and, at the edge of the entry, continue into the neighboring entry or text
+  block instead of stopping; the opposite key shall shrink it the same way,
+  and a selection shrunk to nothing shall leave the caret in the entry it
+  started in. A reference or mention counts as one character, and a table is
+  passed over.
+- **FR-CHECK-052** When a user presses an arrow key without a modifier while
+  a selection spans a checklist entry and another entry or text block, the
+  system shall end the selection and place the caret at its start for
+  ArrowLeft and ArrowUp and at its end for ArrowRight and ArrowDown, in the
+  entry or text block that holds that position, ready for typing.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -156,9 +171,18 @@ remain references.
 - **FR-CHECK-021** When an entry is added, removed, relabelled, or toggled in a
   checklist source, the system shall update every open view of that checklist
   and shall keep each unchanged view row attached to its entry.
-- **FR-CHECK-022** When a writer adds an entry from a checklist view, the system
-  shall write it to that view's source checklist instead of the page's own
-  checklist.
+- **FR-CHECK-022** Withdrawn (2026-11-30): a checklist view no longer accepts
+  new entries; `FR-CHECK-046` makes a view read-only.
+- **FR-CHECK-047** When a user copies or cuts a selection that holds a
+  checklist together with other page content and pastes it into page text, the
+  system shall recreate that checklist as a checklist block at its place among
+  the pasted blocks, with its entries, indentation, and checked states, and not
+  as plain text, a list, or a quotation.
+- **FR-CHECK-046** A checklist view shall present its entries read-only to
+  every user, including a writer of the view's source: the system shall not
+  toggle, relabel, add, remove, indent, reorder, cut, or paste entries through
+  the view, and shall still let the user select and copy the entries' text and
+  open their references.
 - **FR-CHECK-023** When a checklist entry stores its checked state in a
   document property, the system shall store it as a typed boolean property.
 - **FR-CHECK-024** When a writer toggles a checklist entry, the system shall
@@ -283,17 +307,48 @@ remain references.
   assert it is clamped; the live app shows the draft row shifting and the
   committed entry retaining its depth.
 - `FR-CHECK-020` — `ChecklistBlock.test.ts` renders a non-reorderable view and
-  asserts no drop slots or reorder grips; `PageSections.view.browser.test.ts`
-  renders the view block in the real page flow and confirms the same.
+  asserts no drop slots or reorder grips, and that Alt+ArrowUp and
+  Alt+ArrowDown on its row report no reorder;
+  `PageSections.view.browser.test.ts` renders the view block in the real page
+  flow and confirms the same.
 - `FR-CHECK-021` — `checklistView.test.ts` rebuilds a view after an entry is
   inserted above it and after a different entry is removed, asserting current
   order, redaction, and stable target keys; `ChecklistBlock.test.ts` keeps the
   same mounted label editors when another entry is added or removed. `App.svelte`
   listens to the source section and each item page so an open view follows the
   source without a reload.
-- `FR-CHECK-022` — `App.svelte` commits a draft created from a view section
-  through `updateBlockChecklistArray`, so the new entry lands in the source
-  checklist that the view mirrors.
+- `FR-CHECK-051` — `selectionStops.test.ts` walks a selection focus backward
+  and forward over text blocks and labels, asserting the order, that a table is
+  skipped, that an emoji of several code points and a reference each count as
+  one character, and that the page's ends stop it.
+  `PageSections.selection.browser.test.ts` holds Shift in a checklist entry
+  and presses real arrow keys: up through the entry above into the page text
+  and back down, and right and down past the last entry into the text after
+  the checklist, then back until the caret is in the entry again
+  (`extendSelectionWithKeyboard` in `PageSections.svelte`). Verified in the
+  running app on the "All features" page, including a paragraph that wraps.
+- `FR-CHECK-052` — `PageSections.selection.browser.test.ts` selects from a
+  checklist entry up into the page text with Shift+ArrowUp, releases Shift,
+  presses ArrowRight or ArrowLeft, and asserts one caret, the focused editor,
+  and that a typed character lands at the end of the entry or in front of the
+  selected page text (`collapseCrossEditorSelection` in `PageSections.svelte`).
+- `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
+  "All features" structure and pastes it: the page's checklist comes back as an
+  editable checklist block after the same paragraph with its three entries and
+  their checked states, and the page text holds no `blockquote` and no plain
+  list. `ChecklistBlock.svelte` answers the page's copy with its entries
+  (`handlePageCopy`); the page writes them under `FR-SECTION-057`.
+- `FR-CHECK-046` — `PageSections.view.browser.test.ts` renders a view for a
+  writer of the page and the source and asserts disabled checkboxes,
+  non-editable labels, no edit or remove action, that a real press on the
+  checkbox and typing into the label change nothing, and that label text can
+  still be selected; the same file renders a checklist the page owns
+  (`FR-CHECK-041`) and asserts it stays editable. `ChecklistBlock.test.ts`
+  asserts a read-only entry offers no edit or remove action. `isReadOnlyView`
+  in `App.svelte` refuses every checklist write that names a view section.
+  Verified in the running app on the "All features" page as the workspace
+  owner: the view's checkboxes are disabled and its labels are not editable,
+  while the page's own checklist stays editable.
 - `FR-CHECK-023`–`FR-CHECK-024` — `checklist.test.ts` asserts the typed boolean
   property shape built by the checklist helpers; `ChecklistBlock.test.ts` proves
   the checkbox sends a toggle, and the running app writes a typed boolean to a
@@ -356,8 +411,12 @@ remain references.
   and `Thr`, and editing and toggling them leaves the source entries unchanged
   after a reload.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
-  `Checklist` label, no view bar, and no unlink control, before and after a
-  reload (`ownsChecklistView` in `App.svelte`).
+  `Checklist` label, no view bar, and no source control, before and after a
+  reload (`ownsChecklistView` in `App.svelte`). When the document list does
+  not hold the pasted list (an offline set, a list another session made
+  moments ago), the list's parent is taken from the paste that made it or
+  asked for (DR-0023), so the page's checklist is not mistaken for a
+  read-only view.
 - `FR-CHECK-042` — verified in the running app on a pasted four-entry
   checklist: Alt+ArrowUp twice moves the entry two places and typing continues
   in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
@@ -367,9 +426,10 @@ remain references.
   aliased clone per source; the live app pastes four whole entries with one
   `CreateDocument` (the list) and one `CloneDocuments` mutation.
 - `FR-CHECK-045` — verified in the running app on the "All features" page:
-  unlinking the checklist view sends one `ApplyDocumentBatch`, the block reads
-  as a checklist with no unlink control, and it is the same after a reload
-  (`unlinkChecklistBlock` in `App.svelte`).
+  unlinking the checklist view from its source picker sends one
+  `ApplyDocumentBatch`, the block reads as an editable checklist with no source
+  control, and one undo makes it a view again (`unlinkChecklistBlock` in
+  `App.svelte`).
 - `FR-CHECK-044` — verified in the running app: six of six pastes followed by
   a keyboard reorder kept every row rendered; before, a read that ran ahead of
   the save emptied the block (`blockChecklistRevisions` and

@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest'
+import {
+  documentId,
+  newDocumentId,
+  newSectionId,
+  tryColumnId,
+  type ColumnId,
+  type SectionId,
+} from '@/lib/models/ids'
+import type { TableSectionConfig } from '@/lib/models/types'
+import {
+  pageClipboardHasStructure,
+  pageClipboardText,
+  pageSectionsFromClipboard,
+  parsePageClipboard,
+  serializePageClipboard,
+  type PageClipboardBlock,
+} from './pageClipboard'
+
+/*
+ * Requirements: a selection that spans page blocks is copied with its block
+ * boundaries, and a paste turns those blocks back into page blocks in the
+ * same order. Clipboard content is untrusted and is validated as a whole.
+ */
+
+const SOURCE = documentId('0190a000-0000-7000-8000-000000000a01')
+const ROW = documentId('0190a000-0000-7000-8000-000000000a02')
+const COLUMN = tryColumnId('0190a000-0000-7000-8000-000000000a03') as ColumnId
+
+const table: TableSectionConfig = {
+  columns: [{ id: COLUMN, name: 'Title', type: 'string' }],
+  rows: [{ $ref: ROW }],
+  cells: { [`${ROW}|${COLUMN}`]: { $ref: ROW, path: 'title' } },
+}
+
+const blocks: PageClipboardBlock[] = [
+  { type: 'text', html: '<h2>Heading</h2>' },
+  { type: 'text', html: '<p>One</p><p>Two</p>' },
+  {
+    type: 'checklist',
+    entries: [
+      {
+        html: 'First',
+        text: 'First',
+        indent: 0,
+        done: true,
+        reference: { $ref: ROW, label: 'title', done: 'done' },
+      },
+      { html: 'Sec', text: 'Sec', indent: 1, done: false },
+    ],
+  },
+  { type: 'table', table },
+  { type: 'view', view: { $ref: SOURCE, section: 'table' } },
+]
+
+describe('page clipboard format', () => {
+  // FR-SECTION-057
+  it('round-trips every kind of block in order', () => {
+    expect(parsePageClipboard(serializePageClipboard(blocks))).toEqual(blocks)
+  })
+
+  // FR-SECTION-057
+  it('rejects a payload with a block it does not understand', () => {
+    const payload = (extra: unknown) =>
+      JSON.stringify({ version: 1, blocks: [...blocks, extra] })
+    expect(parsePageClipboard(payload({ type: 'script', html: 'x' }))).toBeNull()
+    expect(
+      parsePageClipboard(
+        payload({ type: 'view', view: { $ref: 'not-an-id', section: 'table' } }),
+      ),
+    ).toBeNull()
+    expect(
+      parsePageClipboard(
+        payload({ type: 'view', view: { $ref: SOURCE, section: 'page' } }),
+      ),
+    ).toBeNull()
+    expect(
+      parsePageClipboard(
+        payload({
+          type: 'table',
+          table: { columns: [{ id: 'x', name: 'A', type: 'string' }], rows: [] },
+        }),
+      ),
+    ).toBeNull()
+    expect(parsePageClipboard(payload({ type: 'text', html: 7 }))).toBeNull()
+  })
+
+  // FR-SECTION-063
+  it('rejects a table whose cells are not named by a row and a column', () => {
+    const payload = (cells: string) =>
+      `{"version":1,"blocks":[{"type":"table","table":{"columns":[],"rows":[],"cells":${cells}}}]}`
+    const cell = `{"$ref":"${ROW}","path":"title"}`
+    expect(parsePageClipboard(payload(`{"__proto__":${cell}}`))).toBeNull()
+    expect(parsePageClipboard(payload(`{"${ROW}":${cell}}`))).toBeNull()
+    const parsed = parsePageClipboard(payload(`{"${ROW}|${COLUMN}":${cell}}`))
+    expect(parsed?.[0]).toEqual({
+      type: 'table',
+      table: {
+        columns: [],
+        rows: [],
+        cells: { [`${ROW}|${COLUMN}`]: { $ref: ROW, path: 'title' } },
+      },
+    })
+  })
+
+  it('rejects other versions, empty payloads, and broken JSON', () => {
+    expect(parsePageClipboard('')).toBeNull()
+    expect(parsePageClipboard('{')).toBeNull()
+    expect(parsePageClipboard(JSON.stringify({ version: 2, blocks }))).toBeNull()
+    expect(
+      parsePageClipboard(JSON.stringify({ version: 1, blocks: [] })),
+    ).toBeNull()
+    expect(parsePageClipboard(JSON.stringify([blocks]))).toBeNull()
+  })
+
+  it('needs the page flavour only for more than one run of text', () => {
+    expect(pageClipboardHasStructure([{ type: 'text', html: '<p>a</p>' }])).toBe(
+      false,
+    )
+    expect(
+      pageClipboardHasStructure([
+        { type: 'text', html: '<p>a</p>' },
+        { type: 'text', html: '<p>b</p>' },
+      ]),
+    ).toBe(true)
+    expect(
+      pageClipboardHasStructure([
+        { type: 'view', view: { $ref: SOURCE, section: 'checklist' } },
+      ]),
+    ).toBe(true)
+  })
+
+  it('gives plain text one block per paragraph group', () => {
+    expect(
+      pageClipboardText(blocks, (index) => (index === 3 ? ' Title\tRow ' : '')),
+    ).toBe('Heading\n\nOne\nTwo\n\nFirst\nSec\n\nTitle\tRow')
+  })
+})
+
+describe('pasting page blocks', () => {
+  // FR-SECTION-059
+  it('rebuilds the blocks in order with ids of their own', async () => {
+    const list = newDocumentId()
+    const cloned: TableSectionConfig = { ...table, rows: [] }
+    const ids: SectionId[] = []
+    const asked: unknown[] = []
+    const sections = await pageSectionsFromClipboard(blocks, {
+      newSectionId: () => {
+        const id = newSectionId()
+        ids.push(id)
+        return id
+      },
+      createChecklist: async (entries) => {
+        asked.push(entries)
+        return list
+      },
+      cloneTable: async (source, sectionId) => {
+        asked.push(source)
+        // The copies of the table's rows are made for the pasted block.
+        expect(sectionId).toBe(ids.at(-1))
+        return cloned
+      },
+    })
+
+    expect(sections).toEqual([
+      { id: ids[0], type: 'text', value: '<h2>Heading</h2>' },
+      { id: ids[1], type: 'text', value: '<p>One</p><p>Two</p>' },
+      // FR-CHECK-041: a pasted checklist is a list the page owns.
+      { id: ids[2], type: 'view', view: { $ref: list, section: 'checklist' } },
+      { id: ids[3], type: 'table', table: cloned },
+      { id: ids[4], type: 'view', view: { $ref: SOURCE, section: 'table' } },
+    ])
+    expect(new Set(ids).size).toBe(5)
+    expect(asked).toEqual([
+      (blocks[2] as { entries: unknown }).entries,
+      table,
+    ])
+  })
+
+  // FR-SECTION-059
+  it('leaves out a checklist that could not be created', async () => {
+    const sections = await pageSectionsFromClipboard(blocks, {
+      newSectionId,
+      createChecklist: async () => null,
+      cloneTable: async (source) => source,
+    })
+    expect(sections.map((section) => section.type)).toEqual([
+      'text',
+      'text',
+      'table',
+      'view',
+    ])
+  })
+})

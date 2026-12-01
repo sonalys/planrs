@@ -80,7 +80,8 @@ the editor-side section nodes. Design: DR-0013.
   the system shall clone the referenced checklist and item documents, keep the
   source author as creator and copy the source access grants, and point only
   that block at the clone. A writer without write access to the source shall
-  not unlink it.
+  not unlink it. The unlink action is offered in the view's source picker
+  (`FR-SECTION-054`).
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
@@ -95,8 +96,15 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-019** When a pointer drags a selection across page text and an
   opaque widget, the system shall keep one continuous range without a visible
   collapse to the widget's first entry while the gesture moves.
-- **FR-SECTION-020** A checklist view's unlink control shall be a chain icon in
-  the page gutter, outside the checklist content and its row grips.
+- **FR-SECTION-061** While a pointer that is dragging a selection is outside
+  the page content, whether beside it in the page margin, above or below it,
+  or over a bar or panel that covers it, the system shall keep the selection
+  ending on the line at the pointer's height: at the start of that line from
+  the left of the text, at its end from the right. The selection shall not
+  change while the pointer moves at one height there, and shall follow the
+  content when the page scrolls under a pointer held still.
+- **FR-SECTION-020** A view's source control shall be a chain icon in the page
+  gutter, outside the view's content, on a checklist view and on a table view.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
   shall leave the widget frame non-editable and shall not move focus or the
   caret to the page editor.
@@ -140,6 +148,50 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-053** Undo and redo shall affect only the changes made by the
   writer who presses the shortcut in this session: text, entries, and order
   that other writers changed in the meantime shall stay as they are.
+- **FR-SECTION-054** When a writer of the page activates a view's source
+  control, the system shall open the source picker for that view with its
+  current source selected; choosing another source document and section shall
+  point that view block at the new source in place, keeping the block's
+  position on the page. A reader of the page shall get no source control.
+- **FR-SECTION-055** When a writer undoes a change of a view's source, the
+  system shall point the view back at its previous source, and redo shall
+  point it at the new one again.
+- **FR-SECTION-056** Linking or re-linking a view to a checklist source shall
+  leave the page's own checklist and its entries unchanged.
+
+### Copying, removing, and pasting whole blocks
+
+- **FR-SECTION-057** When a user copies or cuts a selection that spans more
+  than one block, the system shall put the selected blocks on the clipboard in
+  page order with their boundaries: the selected part of each text or heading
+  block, the selected entries of each checklist, and each table or view that
+  the selection wholly covers. It shall also provide the selection as plain
+  text.
+- **FR-SECTION-058** When a writer cuts a selection, or presses Backspace or
+  Delete over it, the system shall remove every block the selection wholly
+  covers, whether text, heading, checklist, table, or view. When the selection
+  covers the whole page, the system shall leave one block: a text block,
+  emptied and holding the caret, or the first block of a page that has no
+  text. The undo shortcut used directly afterwards shall restore every
+  removed block with its content at its former place, and the removal shall
+  stay in the page's undo order (`FR-SECTION-051`), so the blocks can still
+  be restored after the writer went on editing.
+- **FR-SECTION-059** When a writer pastes blocks copied under
+  `FR-SECTION-057` into page text, the system shall rebuild them as blocks
+  after the block that holds the caret, in the copied order, and shall replace
+  that block when it is empty and still empty once the pasted blocks exist: text as text blocks, checklist entries as a
+  checklist of the page with entries independent of the copied ones
+  (`FR-CHECK-040`, `FR-CHECK-041`), a table as a table with its own copies of
+  the rows the copied table owned, and a view as a view of the same source.
+- **FR-SECTION-063** When a paste carries blocks or checklist entries in the
+  app's own clipboard formats, the system shall store from their HTML only
+  what the page editor itself can produce: its text structure, formatting,
+  references, and mentions. It shall drop every other element and attribute,
+  shall run nothing the clipboard content names, and shall not take an
+  entry's plain text as markup.
+- **FR-SECTION-060** When a writer undoes that paste, the system shall remove
+  the pasted blocks and bring back a block the paste replaced; redo shall
+  paste them again.
 
 ### Cutting across blocks
 
@@ -152,9 +204,11 @@ the editor-side section nodes. Design: DR-0013.
   writable checklist from outside it, the system shall remove that checklist's
   wholly selected entries and the selected part of its partly selected labels,
   as `FR-CHECK-004` specifies for a cut inside the checklist.
-- **FR-SECTION-032** When a writer cuts a selection that covers or reaches
-  into a table or a view, the system shall leave that table or view and its
-  content unchanged.
+- **FR-SECTION-032** When a writer cuts a selection that reaches into a table
+  or a view without covering the whole block, the system shall leave that
+  table or view unchanged; a cut never changes the content a table's rows or a
+  view's source hold. A block the selection wholly covers is removed as
+  `FR-SECTION-058` specifies.
 - **FR-SECTION-033** When a writer uses the undo shortcut directly after a cut
   that removed checklist entries or spanned page text and opaque blocks, the
   system shall restore everything that cut removed in one step.
@@ -169,6 +223,9 @@ the editor-side section nodes. Design: DR-0013.
   wherever on the page the touch started.
 - **FR-SECTION-036** When a touch on page text or a checklist label lifts
   without moving, the system shall place the caret at the touched position.
+- **FR-SECTION-062** When a touch on a view lifts without moving, the system
+  shall not move the page caret into the text beside the view: a view is
+  read-only (`FR-CHECK-046`), so it has no caret of its own to place.
 
 ### Withdrawn requirements
 
@@ -188,6 +245,9 @@ the editor-side section nodes. Design: DR-0013.
   keeps them as opaque widgets.
 - Removing table rows, table cell text, or view content with a cut that spans
   blocks (`FR-SECTION-032`), and redo of a cut that spans blocks.
+- Splitting a text block at the caret for a paste under `FR-SECTION-059`: the
+  pasted blocks land after the block that holds the caret, as a pasted
+  checklist does (`FR-CHECK-007`).
 
 ## Acceptance criteria
 
@@ -234,9 +294,33 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-019` — `PageSections.selection.browser.test.ts` drags a selection
   from page text into a checklist and asserts the visible range grows without
   collapsing back to the checklist's own text.
+- `FR-SECTION-061` — `PageSections.selection.browser.test.ts` gives the page
+  margins and drags with a real mouse: from a checklist entry out into the
+  left margin and up, asserting the selection takes each line above in turn,
+  never shrinks, and does not change while the pointer wiggles in the margin;
+  and from page text up the right margin, asserting it ends after the entry
+  beside the pointer. Verified in the running app at 1200px: in either margin
+  the selection grows line by line where it used to freeze, and it grows
+  while the page scrolls under a pointer held at the top
+  (`extendSelectionBesideContent` in `PageSections.svelte`,
+  `selectionPointNear` in `selectionStops.ts`).
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
-  view, asserts the unlink control is a chain icon with no label text, and
-  checks its right edge stays outside the block content.
+  view, asserts the source control is a chain icon with no label text, and
+  checks its right edge stays outside the block content; it also finds the
+  control on a table view.
+- `FR-SECTION-054` — `PageSections.view.browser.test.ts` presses the gutter
+  control of a checklist view and of a table view and asserts each asks for the
+  source picker of its own block, and that a reader of the page gets no
+  control. Verified in the running app on the "All features" page: the picker
+  opens with the current source selected, choosing "Launch checklist" shows its
+  entries in the same block, and choosing "Release tracker" for the table view
+  shows that table (`saveViewSource` in `App.svelte`).
+- `FR-SECTION-055` — verified in the running app: `Ctrl+Z` after each of those
+  changes restores the previous source's content and `Ctrl+Shift+Z` shows the
+  new source again.
+- `FR-SECTION-056` — verified in the running app: after re-linking the
+  checklist view, the page's own "Local checklist" keeps its three entries and
+  stays editable; `saveViewSource` writes only the view block.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.
@@ -280,10 +364,57 @@ the editor-side section nodes. Design: DR-0013.
   another writer changed; the live app runs two sessions on one page: each
   session's undo takes back only its own text, and undoing a reorder keeps an
   entry the other session added meanwhile.
+- `FR-SECTION-057` — `virtualSections.test.ts` asserts `pageRangeSections`
+  lists the blocks of a range in order with the selected part of the text at
+  both ends and only the wholly covered widgets; `pageClipboard.test.ts`
+  round-trips every kind of block and rejects a payload with an unknown block,
+  a bad id, or a malformed table. `PageSections.structure.browser.test.ts`
+  renders the "All features" block structure, selects all, copies, and asserts
+  the clipboard carries its fourteen blocks in order with the checklist's
+  entries and checked states, and that the page is unchanged.
+- `FR-SECTION-058` — `virtualSections.test.ts` asserts
+  `deleteTextAcrossSections` reports the covered text blocks and widgets and
+  keeps one empty text section, holding the caret, when the range covers the
+  whole page. `PageSections.structure.browser.test.ts` selects all on the "All
+  features" structure and (a) cuts, asserting one empty paragraph is left, and
+  (b) presses Backspace and then the undo shortcut, asserting the rendered
+  structure equals the original. Verified in the running app on the seeded
+  "All features" page with real `Ctrl+A`, `Ctrl+X` or Backspace, and `Ctrl+Z`:
+  the page returns to its fourteen blocks with the same content, and does the
+  same for a cut followed by one undo: a checklist the cut wholly covers goes
+  as one block and its entries are not also cut one by one
+  (`cutBridgedSelection` in `PageSections.svelte`). After a
+  Backspace and a typed character, and after a cut, a paste, and an undo of
+  that paste, further undos still bring the fourteen blocks and their content
+  back (`removeCoveredSections` in `App.svelte`, which records the removal in
+  the page history, `deleteSelectionAcrossBlocks` and
+  `cutPageRange` in `RichTextEditor.svelte`).
+- `FR-SECTION-059` — `pageClipboard.test.ts` asserts `pageSectionsFromClipboard`
+  rebuilds each kind of block in order with new ids; `tableClone.test.ts`
+  asserts a pasted table gets copies of the rows it owns and keeps linked and
+  local rows. `PageSections.structure.browser.test.ts` selects all on the "All
+  features" structure, cuts, pastes, and asserts the rendered structure equals
+  the original with no quotation or plain list, the pasted checklist editable,
+  and both views still views. Verified in the running app on the seeded "All
+  features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
+  rows, and checked states, before and after a reload (`pastePageBlocks` and
+  `cloneTableForPaste` in `App.svelte`).
+- `FR-SECTION-063` — `clipboardHtml.test.ts` passes hostile HTML (event
+  handler attributes, `script`, `img` with `onerror`, `iframe`, inline style,
+  a forged widget section) through `sanitizeRichTextHtml` and
+  `sanitizeInlineHtml` and asserts only the schema's structure is left and
+  that nothing ran; it asserts an entry's text is escaped, not parsed.
+  `PageSections.selection.browser.test.ts` and
+  `ChecklistBlock.clipboard.browser.test.ts` paste checklist entries and
+  assert the labels the app receives are the sanitized ones
+  (`handlePaste` in `RichTextEditor.svelte`).
+- `FR-SECTION-060` — verified in the running app: `Ctrl+Z` after that paste
+  leaves the one empty block and `Ctrl+Shift+Z` or `Ctrl+Y` shows the fourteen
+  blocks again.
 - `FR-SECTION-030`, `FR-SECTION-032` — `virtualSections.test.ts` applies
   `deleteTextAcrossSections` over text, a table, a heading, and a view and
-  asserts the trimmed end blocks, the reported covered heading, and the
-  untouched widgets; `PageSections.selection.browser.test.ts` cuts from a text
+  asserts the trimmed end blocks, the reported covered blocks, and a document
+  in which no widget changed; `PageSections.selection.browser.test.ts` cuts from a text
   block into checklist labels and asserts the text block is trimmed while the
   later text block is unchanged. The running app cuts text–view–text on the
   "All features" copy and finds the view unchanged.
@@ -306,3 +437,13 @@ the editor-side section nodes. Design: DR-0013.
 - `FR-SECTION-036` — verified in the running app in touch-emulated Chromium: a
   tap on a checklist label and a tap on page text each leave one caret at the
   tapped position.
+- `FR-SECTION-062` — `PageSections.view.browser.test.ts` puts the page caret in
+  the text below a view, sends a real touch tap to an entry of the view
+  through the browser's input pipeline, and asserts the selection is not in
+  the text above the view and that a key typed afterwards changes neither that
+  text nor the entry. Verified in the running app in touch-emulated Chromium
+  (414×896) on the "All features" page: after a tap on a checklist view entry
+  and on a table view cell the selection rests inside the view and the focused
+  element is not editable. The report that prompted this, a caret landing
+  above the view on a phone, was not reproduced in Chromium before or after
+  `FR-CHECK-046`; other mobile browsers were not available to check.

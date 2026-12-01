@@ -71,6 +71,17 @@
     normalizeRichText,
   } from '@/lib/editor/richText'
   import {
+    sanitizeChecklistEntries,
+    sanitizePageBlocks,
+  } from '@/lib/editor/clipboardHtml'
+  import {
+    PAGE_CLIPBOARD_MIME,
+    pageClipboardHasStructure,
+    parsePageClipboard,
+    serializePageClipboard,
+    type PageClipboardBlock,
+  } from '@/lib/editor/pageClipboard'
+  import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
     parseChecklistClipboard,
@@ -99,13 +110,14 @@
     sectionAt,
     sectionIdAt,
     deleteTextAcrossSections,
+    pageRangeSections,
     replaceAcrossSections,
     sectionRange,
     serializeFlowSections,
   } from '@/lib/editor/virtualSections'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-import { isDocumentId, isUserId } from '@/lib/models/ids'
+import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
@@ -666,6 +678,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     )
   }
 
+  const COLLABORATION_SEED_ORIGIN = 'planrs-collaboration-seed'
+
   async function seedCollaborationFragment(
     config: CollaborationConfig,
     content: string | Record<string, unknown>,
@@ -710,8 +724,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         typeof content === 'string'
           ? generateJSON(normalizeRichText(content), extensions)
           : content
-      prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
-      meta.set(flag, true)
+      // FR-EDITOR-042: the fill is not an edit. Written under the editor
+      // binding's own origin it would be the first undo step, and one Ctrl+Z
+      // on a page opened for the first time would empty it. A transaction
+      // with another origin stays out of every editor's history.
+      config.doc.transact(() => {
+        prosemirrorJSONToYXmlFragment(seedSchema, json, fragment)
+        meta.set(flag, true)
+      }, COLLABORATION_SEED_ORIGIN)
     } catch (error) {
       console.warn('Could not seed collaborative text', error)
     }
@@ -1393,12 +1413,25 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
      */
     onRemoveCoveredSections?: (
       sections: SerializedFlowSection[],
+      /**
+       * `placeholder`: the sections were the whole page, and the editor put
+       * one empty text section with this id in their place.
+       */
+      options?: { placeholder?: string },
     ) => (() => void) | undefined
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
     onfocus?: () => void
     onblur?: (html: string) => void
     /** A copied checklist payload should recreate entries instead of text. */
+    /**
+     * Page editor only: a paste carried a run of page blocks. `sectionId` is
+     * the block holding the caret and `empty` says it has no content.
+     */
+    onpastepage?: (
+      blocks: PageClipboardBlock[],
+      target: { sectionId: string; empty: boolean },
+    ) => void
     onpastechecklist?: (
       entries: ChecklistClipboardEntry[],
       sectionId?: string,
@@ -1445,6 +1478,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     onchange,
     onfocus,
     onblur,
+    onpastepage,
     onpastechecklist,
     onselectionhandle,
   }: Props = $props()
@@ -1563,6 +1597,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
   // Whether the writer changed the content since the editor took focus.
   let editedSinceFocus = false
   let bubblePointerDown = false
+  // True while Shift is held, so a selection that is still being extended
+  // with Shift+Arrow or Shift+click does not raise the toolbar.
+  let bubbleShiftDown = false
 
   function isActive(name: string): boolean {
     revision
@@ -1894,6 +1931,23 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       cutPageRange(range) {
         return cutPageRange(view, range)
       },
+      copyPageRange(range) {
+        if (!flowMode) return null
+        const from = pageRangePosition(
+          view,
+          range.startContainer,
+          range.startOffset,
+          'start',
+        )
+        const to = pageRangePosition(
+          view,
+          range.endContainer,
+          range.endOffset,
+          'end',
+        )
+        if (from === null || to === null) return null
+        return pageRangeSections(view.state.doc, from, to)
+      },
       focusSelection() {
         view.focus()
       },
@@ -1944,13 +1998,32 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         PLANRS_CLIPBOARD_MIME,
         serializePlanrsClipboard(serialized.slice),
       )
+      if (flowMode) {
+        // A selection across several text blocks keeps its block boundaries,
+        // so a paste rebuilds them instead of merging them (FR-SECTION-057).
+        const parts = pageRangeSections(
+          view.state.doc,
+          selection.from,
+          selection.to,
+        )
+        const blocks = parts.map(
+          (part): PageClipboardBlock => ({ type: 'text', html: part.html }),
+        )
+        if (
+          parts.every((part) => !part.widget) &&
+          pageClipboardHasStructure(blocks)
+        ) {
+          data.setData(PAGE_CLIPBOARD_MIME, serializePageClipboard(blocks))
+        }
+      }
     } catch {
       // Some browsers refuse custom clipboard types. The HTML flavour still
       // carries references and user tags, so copying keeps working.
     }
     if (
       cut &&
-      !replaceSelectionAcrossSections(view, selection.from, selection.to, '')
+      !replaceSelectionAcrossSections(view, selection.from, selection.to, '') &&
+      !deleteSelectionAcrossBlocks(view, selection.from, selection.to)
     ) {
       view.dispatch(
         view.state.tr
@@ -2272,13 +2345,104 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     if (!result) return false
     // Without the app there is no way to remove the sections in between.
     if (result.covered.length > 0 && !onRemoveCoveredSections) return false
-    coveredSectionsUndo = applyCrossSectionDeletion(
+    const changed = transaction.docChanged
+    const restore = applyCrossSectionDeletion(
       view,
       before,
       transaction,
       result.covered,
     )
+    coveredSectionsUndo = restore
+      ? () => {
+          if (changed) editor?.commands.undo()
+          restore()
+        }
+      : null
     return true
+  }
+
+  /**
+   * Whether the selection wholly covers at least one block of the page: an
+   * opaque block, or a text block from its first to its last position.
+   */
+  function selectionCoversBlock(state: EditorState): boolean {
+    if (!flowMode || state.selection.empty) return false
+    const { from, to } = state.selection
+    let covers = false
+    state.doc.forEach((section, offset) => {
+      if (offset >= from && offset + section.nodeSize <= to) covers = true
+    })
+    return covers
+  }
+
+  /**
+   * FR-SECTION-058: delete a selection that covers whole blocks, such as the
+   * whole page. Each covered block goes, the text blocks at the ends of the
+   * selection are trimmed, and the next undo restores all of it.
+   */
+  function deleteSelectionAcrossBlocks(
+    view: EditorView,
+    from: number,
+    to: number,
+  ): boolean {
+    if (!flowMode || readOnly || !view.editable) return false
+    const doc = view.state.doc
+    if (from >= to || doc.resolve(from).index(0) === doc.resolve(to).index(0)) {
+      // Inside one block: an ordinary edit of that block.
+      return false
+    }
+    const undo = removeAcrossBlocks(view, from, to)
+    if (!undo) return false
+    coveredSectionsUndo = undo
+    return true
+  }
+
+  /**
+   * Remove what a range of the page covers: the text inside it, and every
+   * block it wholly covers. Returns the callback that takes it all back, or
+   * null when the range held nothing to remove.
+   */
+  function removeAcrossBlocks(
+    view: EditorView,
+    from: number,
+    to: number,
+    uiEvent?: string,
+  ): (() => void) | null {
+    const before = view.state.doc
+    const transaction = view.state.tr
+    if (uiEvent) transaction.setMeta('uiEvent', uiEvent)
+    const result = deleteTextAcrossSections(
+      transaction,
+      from,
+      to,
+      onRemoveCoveredSections ? newSectionId : undefined,
+    )
+    if (!result) return null
+    // FR-SECTION-058: a block the range wholly covers goes with the text.
+    let covered = [...result.covered, ...(result.widgets ?? [])]
+    if (covered.length > 0 && !onRemoveCoveredSections) covered = []
+    if (result.placeholder) {
+      // The whole page went: the transaction only adds the empty block that
+      // takes its place. That block is the app's as much as this editor's,
+      // and the app restores every original block, so this is not an edit
+      // for this editor's history.
+      transaction
+        .setMeta(flowStructureUpdate, true)
+        .setMeta('addToHistory', false)
+    }
+    const textChanged = transaction.docChanged && !result.placeholder
+    const restore = applyCrossSectionDeletion(
+      view,
+      before,
+      transaction,
+      covered,
+      result.placeholder,
+    )
+    if (!transaction.docChanged && !restore) return null
+    return () => {
+      if (textChanged) editor?.commands.undo()
+      restore?.()
+    }
   }
 
   /**
@@ -2291,6 +2455,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     before: ProseMirrorNode,
     transaction: Transaction,
     coveredIds: readonly string[],
+    placeholder?: string,
   ): (() => void) | null {
     const ids = new Set(coveredIds)
     const covered = serializeFlowSections(before).filter((section) =>
@@ -2300,7 +2465,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     coveredSectionsUndo = null
     if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
     if (covered.length === 0) return null
-    const restore = onRemoveCoveredSections?.(covered)
+    const restore = placeholder
+      ? onRemoveCoveredSections?.(covered, { placeholder })
+      : onRemoveCoveredSections?.(covered)
     if (!restore) return null
     // External flow updates wait while the editor keeps focus.
     pruneFlowSections(ids)
@@ -2357,25 +2524,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       'end',
     )
     if (from === null || to === null) return null
-    const before = view.state.doc
-    const transaction = view.state.tr.setMeta('uiEvent', 'cut')
-    const result = deleteTextAcrossSections(transaction, from, to)
-    if (!result) return null
-    if (result.covered.length > 0 && !onRemoveCoveredSections) {
-      result.covered = []
-    }
-    const changed = transaction.docChanged
-    const restore = applyCrossSectionDeletion(
-      view,
-      before,
-      transaction,
-      result.covered,
-    )
-    if (!changed && !restore) return null
-    return () => {
-      if (changed) editor?.commands.undo()
-      restore?.()
-    }
+    return removeAcrossBlocks(view, from, to, 'cut')
   }
 
   /**
@@ -2906,7 +3055,16 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     view?: EditorView,
     element?: HTMLElement,
   ): boolean {
-    if (!editable || bubblePointerDown || referenceOpen || mentionOpen || slashOpen) return false
+    if (
+      !editable ||
+      bubblePointerDown ||
+      bubbleShiftDown ||
+      referenceOpen ||
+      mentionOpen ||
+      slashOpen
+    ) {
+      return false
+    }
     const crossEditorRange = crossEditorSelectionRange()
     if (crossEditorRange && editor) {
       // A range that only covers line breaks or the empty tail of a label has
@@ -3797,6 +3955,31 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         handlePaste: (view, event, slice) => {
           const data = event.clipboardData
           if (!data) return false
+          // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
+          const pageBlocks =
+            flowMode && onpastepage && view.editable
+              ? parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+              : null
+          if (pageBlocks && onpastepage) {
+            const sectionId = sectionIdAt(
+              view.state.doc,
+              view.state.selection.to,
+            )
+            const section = currentFlowSections().find(
+              (entry) => entry.id === sectionId,
+            )
+            if (sectionId && section) {
+              event.preventDefault()
+              commandUndo = null
+              // FR-SECTION-063: the clipboard is not trusted.
+              onpastepage(sanitizePageBlocks(pageBlocks, flowContentExtensions()), {
+                sectionId,
+                empty:
+                  section.type !== 'widget' && flowSectionValueEmpty(section),
+              })
+              return true
+            }
+          }
           const checklistEntries = parseChecklistClipboard(
             data.getData(CHECKLIST_CLIPBOARD_MIME),
           )
@@ -3807,7 +3990,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               ? (sectionIdAt(view.state.doc, view.state.selection.from) ??
                 undefined)
               : undefined
-            onpastechecklist(checklistEntries, sectionId)
+            // FR-SECTION-063: the clipboard is not trusted.
+            onpastechecklist(
+              sanitizeChecklistEntries(
+                checklistEntries,
+                flowContentExtensions(),
+              ),
+              sectionId,
+            )
             return true
           }
           const planrsSlice = parsePlanrsClipboard(
@@ -3883,7 +4073,6 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               const restore = coveredSectionsUndo
               coveredSectionsUndo = null
               event.preventDefault()
-              editor?.commands.undo()
               restore()
               return true
             }
@@ -3914,6 +4103,28 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             // An exhausted ProseMirror history must not fall back to native
             // undo of the temporarily editable selection-bridge DOM.
             event.preventDefault()
+          }
+          if (
+            (event.key === 'Backspace' || event.key === 'Delete') &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !referenceOpen &&
+            !mentionOpen &&
+            !slashOpen &&
+            selectionCoversBlock(view.state) &&
+            deleteSelectionAcrossBlocks(
+              view,
+              view.state.selection.from,
+              view.state.selection.to,
+            )
+          ) {
+            // FR-SECTION-058. This runs before the guard below: a selection
+            // that takes whole blocks is removed with the references in it,
+            // as a cut removes it.
+            event.preventDefault()
+            return true
           }
           if (
             !referenceOpen &&
@@ -4533,6 +4744,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         return
       }
       bubblePointerDown = true
+      // A press reports the modifier too, which covers a Shift key event the
+      // page never saw (pressed or released while another window had focus).
+      bubbleShiftDown = event.shiftKey
       if (!editor.state.selection.empty) bubbleMenuController.hide()
     }
     const handleBubblePointerUp = (): void => {
@@ -4561,6 +4775,50 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     }
     const handleBubblePointerCancel = (): void => {
       bubblePointerDown = false
+    }
+    const handleBubbleWindowBlur = (): void => {
+      bubblePointerDown = false
+      bubbleShiftDown = false
+    }
+    const handleBubbleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Shift') {
+        // Any key without the modifier proves Shift is up, even when its
+        // keyup was missed.
+        if (bubbleShiftDown && !event.shiftKey) bubbleShiftDown = false
+        return
+      }
+      if (bubbleShiftDown) return
+      // Typing a capital letter in the toolbar's own link field must not hide
+      // the toolbar that holds the field.
+      const target = event.target
+      if (target instanceof globalThis.Node && toolbarElement?.contains(target)) {
+        return
+      }
+      bubbleShiftDown = true
+      bubbleMenuController.hide()
+    }
+    const handleBubbleKeyUp = (event: KeyboardEvent): void => {
+      if (!bubbleShiftDown || event.shiftKey) return
+      bubbleShiftDown = false
+      if (!editor || bubblePointerDown) return
+      if (crossEditorSelectionRange()) {
+        showBubbleForAnchor()
+        return
+      }
+      // Every editor on the page hears this key. Require focus so only the
+      // editor that owns the selection shows its toolbar.
+      if (
+        bubbleMenuVisible ||
+        !shouldShowBubbleMenu(
+          editor.state,
+          editor.isEditable,
+          editor.view,
+          toolbarElement ?? undefined,
+        )
+      ) {
+        return
+      }
+      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'show'))
     }
     function setBubbleFlip(allowed: boolean): void {
       if (!editor || bubbleFlipAllowed === allowed) return
@@ -4597,6 +4855,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     document.addEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
     document.addEventListener('pointerup', handleBubblePointerUp, true)
     document.addEventListener('pointercancel', handleBubblePointerCancel, true)
+    document.addEventListener('keydown', handleBubbleKeyDown, true)
+    document.addEventListener('keyup', handleBubbleKeyUp, true)
     document.addEventListener('selectionchange', syncNativeSelectionToView)
     document.addEventListener(
       'selectionchange',
@@ -4609,7 +4869,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       'planrs-bridge-selectionchange',
       repositionCrossEditorBubbleMenu,
     )
-    window.addEventListener('blur', handleBubblePointerCancel)
+    window.addEventListener('blur', handleBubbleWindowBlur)
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
@@ -4633,6 +4893,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       ready = false
       colorOpen = false
       bubblePointerDown = false
+      bubbleShiftDown = false
       commandUndo = null
       unregisterBubbleMenu()
       document.removeEventListener('pointerdown', handleBubblePointerDown, true)
@@ -4643,6 +4904,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         handleBubblePointerCancel,
         true,
       )
+      document.removeEventListener('keydown', handleBubbleKeyDown, true)
+      document.removeEventListener('keyup', handleBubbleKeyUp, true)
       document.removeEventListener('selectionchange', syncNativeSelectionToView)
       document.removeEventListener(
         'selectionchange',
@@ -4652,7 +4915,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
         'planrs-bridge-selectionchange',
         repositionCrossEditorBubbleMenu,
       )
-      window.removeEventListener('blur', handleBubblePointerCancel)
+      window.removeEventListener('blur', handleBubbleWindowBlur)
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
