@@ -116,6 +116,19 @@ already behaves as a group for sharing. The requirements are in
   lets anyone who can claim a username at the provider take the matching
   account, including an administrator's.
 
+## Amendments
+
+### 2026-12-01: unmapped groups match roles ignoring case
+
+The decision above stands; this widens which unmapped groups match a role by
+name. Providers usually name groups in title case (`Engineering`), while role
+names are lowercase, so name matching without a map entry rarely fired. An
+unmapped group now matches the role named by its ASCII-lowercased name
+(`FR-OIDC-031`). Map entries still match a group's exact name, since the
+operator copies them from the provider. The administrator rule is unchanged:
+a group whose lowercased name is an administering role (`Admin`) is still
+passed over unless the map names it.
+
 ## Code anchors
 
 - `src/oidc.rs` — configuration, provider client, group-to-role and username
