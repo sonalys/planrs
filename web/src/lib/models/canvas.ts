@@ -374,6 +374,24 @@ export function pointsStoredValue(points: readonly Point[]): unknown {
   }
 }
 
+/**
+ * FR-CANVAS-095: the ends of a copied arrow that have to be rewritten so it
+ * joins the copies of its objects. Empty for anything that is not an arrow
+ * between copied objects.
+ */
+export function remappedArrowEnds(
+  properties: Record<string, unknown>,
+  copyOf: (id: DocumentId) => DocumentId | undefined,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {}
+  for (const end of ['start', 'end'] as const) {
+    const id = readObjectRef(properties[end])
+    const copy = id ? copyOf(id) : undefined
+    if (copy) next[end] = objectRefStoredValue(copy)
+  }
+  return next
+}
+
 /** How the object at one end of an arrow is stored. */
 export function objectRefStoredValue(id: DocumentId): unknown {
   return { type: 'reference', value: { $ref: id } }

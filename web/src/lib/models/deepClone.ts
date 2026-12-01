@@ -1,6 +1,7 @@
 import * as Y from 'yjs'
 import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import { remappedArrowEnds } from './canvas'
 import { isDocumentId, type DocumentId } from './ids'
 import { partSource } from './properties'
 import { remapTableRows } from './tableClone'
@@ -209,6 +210,25 @@ export async function planDeepClone(
       )
       if (!read) return null
       if (!canvas.objects.some((object) => copies.has(object.$ref))) continue
+      // FR-CANVAS-095: a copied arrow joins the copies of its objects.
+      for (const object of canvas.objects) {
+        const operation = children.find(
+          (child) => child.sourceId === object.$ref,
+        )
+        const state = operation ? await input.state(object.$ref) : null
+        if (!operation || !state) continue
+        const part = new WasmCrdtDocument()
+        part.loadSnapshot(state)
+        const ends = remappedArrowEnds(parseSnapshot(part).properties, (id) =>
+          copies.get(id),
+        )
+        const update = merged(
+          Object.entries(ends).map(([name, value]) =>
+            part.setProperty(name, JSON.stringify(value)),
+          ),
+        )
+        if (update) operation.update = update
+      }
       updates.push(
         root.setPageBlock(
           index,

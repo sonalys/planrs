@@ -1,7 +1,8 @@
 import { tick } from 'svelte'
-import type * as Y from 'yjs'
+import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { remappedArrowEnds } from '@/lib/models/canvas'
 import {
   insertPageBlock,
   PAGE_STRUCTURE_ORIGIN,
@@ -26,7 +27,11 @@ import {
 import { PAGE_SECTION_LABELS } from '@/lib/models/pageModel'
 import { partSource } from '@/lib/models/properties'
 import { planTableClone } from '@/lib/models/tableClone'
-import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
+import type {
+  CanvasSectionConfig,
+  PageSectionEntry,
+  TableSectionConfig,
+} from '@/lib/models/types'
 import { focusTextSection } from '@/lib/navigation/focusNavigation'
 import { focusAdjacentPageSection as focusAdjacentSection } from '@/lib/navigation/pageSectionFocus'
 import { TABLE_CELL_FOCUS_PREFIX } from '@/lib/table/tableCells'
@@ -434,6 +439,80 @@ async function cloneTableForPaste(
 }
 
 /**
+ * FR-CANVAS-041: give a pasted canvas its own copies of the objects made for
+ * the copied one. Each copy is placed under this page and names the pasted
+ * canvas; a copied arrow joins the copies of its objects (FR-CANVAS-095). An
+ * object that is not a part of the copied canvas stays shared.
+ */
+async function cloneCanvasForPaste(
+  canvas: CanvasSectionConfig,
+  pageId: DocumentId | null,
+  sectionId: string,
+): Promise<CanvasSectionConfig> {
+  if (!pageId) return canvas
+  const parts = new Map<DocumentId, WasmCrdtDocument>()
+  for (const object of canvas.objects) {
+    if (parts.has(object.$ref)) continue
+    try {
+      const document = new WasmCrdtDocument()
+      document.loadSnapshot(await readPageState(object.$ref))
+      if (partSource(parseSnapshot(document).properties) === null) continue
+      parts.set(object.$ref, document)
+    } catch {
+      // An unreadable object stays a link to the original.
+    }
+  }
+  if (parts.size === 0) return canvas
+  const copies = new Map<DocumentId, DocumentId>(
+    [...parts.keys()].map((id) => [id, newDocumentId()]),
+  )
+  const operations = [...parts].map(([id, document]) => {
+    const changes = {
+      source: sectionId,
+      ...remappedArrowEnds(parseSnapshot(document).properties, (end) =>
+        copies.get(end),
+      ),
+    }
+    const updates = Object.entries(changes)
+      .map(([name, value]) => document.setProperty(name, JSON.stringify(value)))
+      .filter((update) => update.length > 0)
+    return {
+      id: copies.get(id) as DocumentId,
+      sourceId: id,
+      properties: { content_type: PAGE_CONTENT_TYPE, parent: pageId },
+      ...(updates.length > 0
+        ? {
+            update:
+              updates.length === 1
+                ? (updates[0] as Uint8Array)
+                : Y.mergeUpdates(updates),
+          }
+        : {}),
+    }
+  })
+  try {
+    const created = await workspace.applyDocumentBatch(operations)
+    const ids = new Set(created.map((document) => document.id))
+    documentsState.documents = [
+      ...created.map((document) => ({
+        ...document,
+        properties: { ...document.properties, source: sectionId },
+      })),
+      ...documentsState.documents.filter((document) => !ids.has(document.id)),
+    ]
+    return {
+      ...canvas,
+      objects: canvas.objects.map((object) => ({
+        $ref: copies.get(object.$ref) ?? object.$ref,
+      })),
+    }
+  } catch {
+    // The objects could not be copied: the pasted canvas shows the originals.
+    return canvas
+  }
+}
+
+/**
  * FR-SECTION-059: rebuild a copied run of blocks after the block that holds
  * the caret, in the copied order. An empty block under the caret is replaced,
  * so pasting a whole page into an empty one gives the same structure back.
@@ -454,22 +533,8 @@ export function pastePageBlocks(
       newSectionId,
       cloneTable: (table, sectionId) =>
         cloneTableForPaste(table, pageId, sectionId),
-      cloneCanvas: async (canvas, sectionId) => {
-        // FR-CANVAS-041: a pasted canvas gets its own copies of the objects
-        // made for the copied one, as a pasted table does of its rows.
-        const copied = await cloneTableForPaste(
-          { columns: [], rows: canvas.objects, cells: {} },
-          pageId,
-          sectionId,
-        )
-        return {
-          ...canvas,
-          objects: copied.rows.flatMap((row) => {
-            const id = tryDocumentId(row.$ref)
-            return id ? [{ $ref: id }] : []
-          }),
-        }
-      },
+      cloneCanvas: (canvas, sectionId) =>
+        cloneCanvasForPaste(canvas, pageId, sectionId),
       createChecklist: async (entries) => {
         if (!pageSectionsState.isTemplatePage) return null
         const created = await createChecklistSourceDocument(

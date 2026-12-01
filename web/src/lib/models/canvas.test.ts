@@ -17,6 +17,7 @@ import {
   readCanvasValue,
   rectContains,
   rectFromPoints,
+  remappedArrowEnds,
   reorderCanvasObjects,
   resizeRect,
   resolveCanvasObject,
@@ -432,6 +433,19 @@ describe('arrows', () => {
     expect(canvasObjectAt(arrows, { x: 50, y: 3 }, paths)?.id).toBe('arrow')
     // The box an arrow's unused size would cover does not count.
     expect(canvasObjectAt(arrows, { x: 50, y: 40 }, paths)).toBeNull()
+  })
+
+  // FR-CANVAS-095
+  it('rewrites only the ends of a copied arrow that were copied too', () => {
+    const copy = documentId('0190a000-0000-7000-8000-00000000c009')
+    const properties = {
+      start: { type: 'reference', value: { $ref: page } },
+      end: { type: 'reference', value: { $ref: object } },
+    }
+    expect(
+      remappedArrowEnds(properties, (id) => (id === page ? copy : undefined)),
+    ).toEqual({ start: { type: 'reference', value: { $ref: copy } } })
+    expect(remappedArrowEnds(own, () => copy)).toEqual({})
   })
 
   // FR-CANVAS-092

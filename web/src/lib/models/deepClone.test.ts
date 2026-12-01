@@ -197,6 +197,7 @@ describe('planDeepClone', () => {
     const shapeDocument = id('0a101')
     const borrowed = id('0a102')
     const elsewhere = id('0a103')
+    const arrowDocument = id('0a104')
     const blocks: PageSectionEntry[] = [
       {
         id: canvasBlock,
@@ -206,6 +207,7 @@ describe('planDeepClone', () => {
             { $ref: shapeDocument },
             { $ref: borrowed },
             { $ref: elsewhere },
+            { $ref: arrowDocument },
           ],
           height: 300,
         },
@@ -218,14 +220,29 @@ describe('planDeepClone', () => {
       document.setProperty('source', JSON.stringify(block))
       return document.encodeState()
     }
+    const arrowState = (() => {
+      const document = new WasmCrdtDocument()
+      document.setProperty('source', JSON.stringify(canvasBlock))
+      document.setProperty(
+        'start',
+        JSON.stringify({ type: 'reference', value: { $ref: shapeDocument } }),
+      )
+      document.setProperty(
+        'end',
+        JSON.stringify({ type: 'reference', value: { $ref: borrowed } }),
+      )
+      return document.encodeState()
+    })()
     const states = new Map<DocumentId, Uint8Array>([
       [page, root.encodeState()],
+      [arrowDocument, arrowState],
       [shapeDocument, madeFor(canvasBlock)],
       // Made for another canvas of this page.
       [borrowed, madeFor(newSectionId())],
     ])
     const parents = new Map<DocumentId, string>([
       [shapeDocument, page],
+      [arrowDocument, page],
       [borrowed, page],
       // Names this canvas but belongs to another page.
       [elsewhere, otherPage],
@@ -235,13 +252,31 @@ describe('planDeepClone', () => {
       rootProperties: {},
       state: async (documentId) => states.get(documentId) ?? null,
       parentOf: async (documentId) => parents.get(documentId) ?? null,
-      newId: () => id('0b101'),
+      newId: (() => {
+        let next = 0
+        return () => {
+          next += 1
+          return id(`0b10${next}`)
+        }
+      })(),
     })
     if (!plan) throw new Error('no plan')
     expect(plan.operations.map((operation) => operation.sourceId)).toEqual([
       page,
       shapeDocument,
+      arrowDocument,
     ])
+    // FR-CANVAS-095: the copied arrow leaves the copy of its first object
+    // and still reaches the object that was not copied.
+    const arrowCopy = applied(arrowState, plan.operations[2]?.update)
+    expect(arrowCopy.properties.start).toEqual({
+      type: 'reference',
+      value: { $ref: plan.operations[1]?.id },
+    })
+    expect(arrowCopy.properties.end).toEqual({
+      type: 'reference',
+      value: { $ref: borrowed },
+    })
     expect(plan.operations[1]?.properties).toEqual({ parent: plan.rootId })
     const copied = applied(root.encodeState(), plan.operations[0]?.update)
     expect(copied.blocks?.[0]).toMatchObject({
@@ -252,6 +287,7 @@ describe('planDeepClone', () => {
           { $ref: plan.operations[1]?.id },
           { $ref: borrowed },
           { $ref: elsewhere },
+          { $ref: plan.operations[2]?.id },
         ],
         height: 300,
       },

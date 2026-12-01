@@ -237,6 +237,9 @@ style panel for the selection, and zoom controls in a corner.
   the copied canvas; a canvas only partly inside a selection shall not be
   copied.
 
+- **FR-CANVAS-095** When a page is duplicated or a canvas is pasted, a copied
+  arrow shall join the copies of its objects.
+
 ### Values from other documents
 
 - **FR-CANVAS-050** When a writer uses the link control of the text, position,
@@ -340,7 +343,8 @@ style panel for the selection, and zoom controls in a corner.
   shapes copies the arrow; trashing a linked page turns the link into its last
   value.
 - `FR-CANVAS-100` — `CanvasBlock.test.ts`.
-- `FR-CANVAS-040` — `deepClone.test.ts`.
+- `FR-CANVAS-040`, `FR-CANVAS-095` — `deepClone.test.ts`; `canvas.test.ts`
+  rewrites the ends of a copied arrow.
 - `FR-CANVAS-041` — `pageClipboard.test.ts`.
 - `FR-CANVAS-050`, `FR-CANVAS-053`, `FR-CANVAS-054` — `CanvasBlock.test.ts`
   asserts the link, unlink, and add-from-page requests; running app: the form
