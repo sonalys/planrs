@@ -24,7 +24,7 @@ property patches). Two ways for a session to end were not designed:
   been sent under that account.
 
 The requirements are in [`session.spec.md`](../../web/src/lib/app/session.spec.md)
-(`FR-SESSION`) and `FR-AUTH-015`–`FR-AUTH-017` in the product spec.
+(`FR-SESSION`) and `FR-AUTH-015`–`FR-AUTH-018` in the product spec.
 
 ## Decision
 
@@ -55,12 +55,22 @@ The requirements are in [`session.spec.md`](../../web/src/lib/app/session.spec.m
   needed, since a device holds one account's data at a time.
 - **Signing out clears the device.** Sign out needs a connection, because only
   the server can clear the `HttpOnly` cookie. It warns when unsent changes
-  would be lost, ends the session, deletes the workspace data and the offline
-  sign-in verifier from local storage and IndexedDB, and reloads into the
-  sign-in screen. The server also ends the connections made with that session
-  (`FR-AUTH-015`). A local `signedOut` flag, outside the cleared keys, stops
-  single sign-on from starting automatically, in every tab, until the next
-  sign-in, and the `storage` event takes the other tabs to the sign-in screen.
+  would be lost, then calls logout asking to forget the device: the response
+  carries `Clear-Site-Data: "cache", "storage"` (`FR-AUTH-018`), so the browser
+  itself removes local storage, IndexedDB, the Cache API, and the service
+  worker for the origin. The client then deletes everything the app stored
+  anyway, for browsers that ignore the header, and reloads into the sign-in
+  screen. The server also ends the connections made with that session
+  (`FR-AUTH-015`). After that, a local `signedOut` mark stops single sign-on
+  from starting automatically, in every tab, until the next sign-in, and its
+  `storage` event takes the other tabs to the sign-in screen.
+- **No `"cookies"` directive.** `Clear-Site-Data: "cookies"` clears cookies of
+  the whole registrable domain, which on a self-hosted `planrs.example.com`
+  would sign the person out of `auth.example.com` and every other app there.
+  The session cookie is cleared with `Set-Cookie` as before. Only the explicit
+  sign-out asks to forget the device; the other paths that log out (the other
+  account choosing to keep the owner's changes, a visitor's stale cookie)
+  keep the device data.
 - **The provider session is left alone.** Signing out of planrs does not sign
   the person out of the identity provider (RP-initiated logout stays out of
   scope, `oidc.spec.md`); signing in again with single sign-on may need no

@@ -8,7 +8,7 @@ Scope: what the web app does with the workspace kept on the device when a
 session ends: signing out, a session that expired or was revoked while the
 device held unsent changes, and another account signing in on a device that
 holds someone else's data. The server side of ending a session is in the
-product spec (`FR-AUTH-012`, `FR-AUTH-015`–`FR-AUTH-017`).
+product spec (`FR-AUTH-012`, `FR-AUTH-015`–`FR-AUTH-018`).
 
 Implemented by: `web/src/lib/app/session.svelte.ts` (sign out, device owner,
 ended session), `web/src/lib/api/offline.ts` (clearing the device),
@@ -43,11 +43,10 @@ DR-0040.
 
 ## Definitions
 
-- **Device data** — everything the app stores for a workspace in the
-  browser: the cached session, access lists, cached pages and their pending
-  edits, the offline sign-in verifier, the unsent-change queues, and caches
-  derived from them. Sign-in methods and layout preferences are not device
-  data.
+- **Device data** — everything the app stores in the browser: the cached
+  session, access lists, cached pages and their pending edits, the offline
+  sign-in verifier, the unsent-change queues, caches derived from them, and
+  preferences. Only the signed-out mark (`FR-SESSION-006`) is not device data.
 - **Unsent changes** — queued page creations, trash changes, relation edits,
   property patches, and pending page edits not yet acknowledged by the
   server.
@@ -63,12 +62,15 @@ DR-0040.
 - **FR-SESSION-001** While a member is signed in, the sidebar footer and the
   user tab of Settings shall offer a **Sign out** action.
 - **FR-SESSION-002** While the device cannot reach the server, **Sign out**
-  shall be unavailable and shall say that signing out needs a connection.
+  shall be unavailable, shall stay reachable by keyboard and assistive
+  technology, and shall say that signing out needs a connection.
 - **FR-SESSION-003** When the device holds unsent changes, **Sign out** shall
   say how many changes will be lost and shall sign out only after the member
   confirms.
-- **FR-SESSION-004** Signing out shall end the session on the server
-  (`FR-AUTH-012`), then delete the device data and show the sign-in screen.
+- **FR-SESSION-004** Signing out shall end the session on the server and ask
+  it to have the browser clear the site's storage and cache (`FR-AUTH-012`,
+  `FR-AUTH-018`), then delete the device data itself, for browsers that do
+  not honor that, and show the sign-in screen.
 - **FR-SESSION-005** When the server does not confirm the sign-out, the app
   shall keep the member signed in and the device data in place, and shall say
   that signing out failed.
@@ -128,7 +130,15 @@ DR-0040.
   (`planrs:signedOut`), so clearing the device does not remove it, and its
   `storage` event reaches the other tabs (`FR-SESSION-007`).
 - Signing out reloads the page after clearing, so no in-memory copy of the
-  workspace survives.
+  workspace survives. The signed-out mark is written after the logout
+  response, since `Clear-Site-Data: "storage"` removes local storage too.
+- Only the explicit **Sign out** asks the server to clear site data. Signing
+  out from the other-account choice (`FR-SESSION-021`) and clearing an ended
+  session's cookie for a visitor (`FR-SESSION-016`) use a plain logout, so
+  they keep the device data.
+- The offline **Sign out** uses `aria-disabled` rather than `disabled`, so it
+  stays focusable and its explanation can be read, and the app ignores
+  activation while it is unavailable.
 - A `401` from HTTP or GraphQL and a `4401` WebSocket close both count as an
   ended session; replay paths keep the entry and stop instead of dropping it.
 
@@ -141,9 +151,10 @@ DR-0040.
 
 ## Acceptance criteria
 
-- `FR-AUTH-015`–`FR-AUTH-017` — `src/controller/tests.rs` (logout ends its
+- `FR-AUTH-015`–`FR-AUTH-018` — `src/controller/tests.rs` (logout ends its
   session's connections; ended sessions get `401` outside the signed-out
-  endpoints; the WebSocket closes with `4401`).
+  endpoints; the WebSocket closes with `4401`; only a logout that asks to
+  forget the device carries `Clear-Site-Data`, without `"cookies"`).
 - `FR-SESSION-001`–`FR-SESSION-007` — `session.svelte.test.ts` (sign-out
   steps, failure, offline, unsent-change count, cleared keys, signed-out
   mark), `Sidebar.test.ts` and `SettingsPage.test.ts` (the action), and

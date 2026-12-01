@@ -8,9 +8,9 @@ use super::router::AppState;
 use crate::ports::repository::{User, UserId};
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{
-        HeaderValue, StatusCode,
+        HeaderName, HeaderValue, StatusCode,
         header::{COOKIE, SET_COOKIE},
     },
     middleware::Next,
@@ -47,6 +47,7 @@ pub(super) fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
 #[tracing::instrument(name = "http.logout", skip_all)]
 pub(super) async fn logout(
     State(state): State<Arc<AppState>>,
+    Query(params): Query<LogoutParams>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     if let Some(token) = session_token(&headers) {
@@ -84,10 +85,26 @@ pub(super) async fn logout(
         }
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(SET_COOKIE, session_cookie("", 0));
+    if params.forget_device {
+        // Not "cookies": that directive reaches every site under the
+        // registrable domain, such as the identity provider (FR-AUTH-018).
+        response_headers.insert(
+            HeaderName::from_static("clear-site-data"),
+            HeaderValue::from_static("\"cache\", \"storage\""),
+        );
+    }
     response
-        .headers_mut()
-        .insert(SET_COOKIE, session_cookie("", 0));
-    response
+}
+
+/// `POST /api/logout?forget_device=true` asks the browser to clear the
+/// site's storage and cache too, for a sign-out that leaves nothing on the
+/// device (`FR-AUTH-018`, `FR-SESSION-004`).
+#[derive(Debug, Default, serde::Deserialize)]
+pub(super) struct LogoutParams {
+    #[serde(default)]
+    pub forget_device: bool,
 }
 
 /// The hash of the session token a request was authenticated with. Lets a

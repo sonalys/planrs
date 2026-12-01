@@ -136,6 +136,10 @@ members or public links.
 - **FR-AUTH-017** A WebSocket connection whose upgrade presents a session
   cookie belonging to no live session shall be closed with code `4401` before
   the server sends any message on it.
+- **FR-AUTH-018** A logout request that asks to forget the device shall also
+  tell the browser to clear the site's storage and cache
+  (`Clear-Site-Data: "cache", "storage"`), and shall not tell it to clear
+  cookies, which would reach other sites under the same domain.
 
 ## Membership and roles
 

@@ -44,7 +44,7 @@
 
 use axum::{
     Json,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{
         StatusCode,
         header::{COOKIE, SET_COOKIE},
@@ -76,7 +76,7 @@ use super::invitations::{
 use super::password;
 use super::router::{AppState, Dependencies, app_with_state, with_web_dir};
 use super::session::{
-    AuthenticatedUser, LoginRequest, SessionHash, hash_session_token, login, logout,
+    AuthenticatedUser, LoginRequest, LogoutParams, SessionHash, hash_session_token, login, logout,
 };
 use super::setup::{SetupRequest, create_initial_admin, setup_status};
 use super::users::{
@@ -1384,8 +1384,15 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
         subscribe_access_events(&state, access_subject_key(&SubjectId::user(user.id)));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(COOKIE, "theme=dark; session=this-device".parse().unwrap());
-    let response = logout(State(state.clone()), headers).await;
+    let response = logout(
+        State(state.clone()),
+        Query(LogoutParams::default()),
+        headers,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    // A plain logout keeps the device's data (FR-AUTH-018).
+    assert!(response.headers().get("clear-site-data").is_none());
     // Only the connections opened with the signed-out session end.
     assert!(matches!(
         connections.try_recv(),
@@ -1404,8 +1411,36 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     );
 
     // Without a session there is nothing to end, and nothing to reveal.
-    let response = logout(State(state.clone()), axum::http::HeaderMap::new()).await;
+    let response = logout(
+        State(state.clone()),
+        Query(LogoutParams::default()),
+        axum::http::HeaderMap::new(),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+// FR-AUTH-018
+#[tokio::test]
+async fn a_logout_that_forgets_the_device_clears_storage_but_not_cookies() {
+    let state = test_state();
+    let response = logout(
+        State(state),
+        Query(LogoutParams {
+            forget_device: true,
+        }),
+        axum::http::HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let directives = response.headers()["clear-site-data"].to_str().unwrap();
+    assert!(directives.contains("\"storage\""), "{directives}");
+    assert!(directives.contains("\"cache\""), "{directives}");
+    // Cookies of other sites under the same domain are left alone.
+    assert!(!directives.contains("cookies"), "{directives}");
+    assert!(!directives.contains('*'), "{directives}");
+    let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("session=;"), "{cookie}");
 }
 
 // FR-AUTH-016
