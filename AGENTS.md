@@ -172,6 +172,7 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 | Is this behavior specified at all? | Gap register | Nearest test; write the missing spec |
 | Can I add a permission/relation? | `FR-ACCESS` in product spec | DR-0003; `crates/planrs-auth/tests/rebac.rs` |
 | How do I verify? | Spec acceptance criteria | `make spec-check`; narrow test target |
+| How should I build this UI, style, or browser behavior? | `modern-web-guidance` skill (`search` → `retrieve`) | Adapt the guide to Svelte 5; owning spec for behavior |
 
 ## Before you code
 
@@ -184,6 +185,15 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   symbol, and plan a `lsp.get_diagnostics` pass on each touched code file.
 - Confirm the current behavior by reading the test, not by guessing from a
   README summary.
+- **Frontend: load the `modern-web-guidance` skill first. Always.** Any change
+  under `web/` that touches `.svelte`, client-side `.ts`, CSS, or markup,
+  including bug fixes and small tweaks, starts by loading the skill. Search one
+  focused query per UI pattern or platform capability, retrieve the matching
+  guides, and check the change against them before it is done. The guides use
+  vanilla HTML/CSS/JS: adapt them to Svelte 5 (for example `bind:this` for
+  `showModal()`, per-instance IDs) without dropping the platform feature. Skip
+  it only for Rust, build/CI config, or test-only edits. When delegating
+  frontend work, tell the subagent to load the skill and pass the guide IDs.
 
 ## Working efficiently
 
@@ -213,6 +223,9 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - [ ] `docs/specs/README.md` and link targets updated.
 - [ ] `make spec-check` passes.
 - [ ] Touched code files report no new `lsp.get_diagnostics` errors or warnings.
+- [ ] Frontend changes were built from the `modern-web-guidance` guides retrieved
+      for them, and the summary names the guide IDs applied (or the topics
+      searched when none applied).
 - [ ] Frontend changes were exercised in a running app and the browser console
       has no new errors or Svelte warnings.
 - [ ] Narrow behavior tests pass.
