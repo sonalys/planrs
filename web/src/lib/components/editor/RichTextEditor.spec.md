@@ -1,6 +1,6 @@
 # Rich text flow editing Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-01)
 
 Scope: the page's single rich-text root, Backspace deletion of an empty page
 text section inside it, deleting or typing over a selection that spans page
@@ -124,6 +124,14 @@ section and ends inside a later one.
 - **FR-EDITOR-015** When a writer applies or removes a heading in a page text
   block and then refreshes the page, the system shall show the same heading
   state after the refresh.
+- **FR-EDITOR-043** When a writer copies or cuts a heading in page text, or a
+  part of one, and pastes it into page text outside a heading, the system
+  shall make a heading of the same level that holds only what was copied: in
+  place of the line that holds the caret when that line is empty, otherwise
+  at the caret, between the text before it and the text after it.
+- **FR-EDITOR-044** When a writer pastes a copied heading, or a part of one,
+  into a heading, the system shall add the copied text to that heading at
+  the caret and shall not make another heading.
 - **FR-EDITOR-042** When the system fills a page's collaborative body from its
   stored blocks on first open, that fill shall not be an undo step: the undo
   shortcut on a page that was just opened shall leave its content in place.
@@ -232,6 +240,24 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   collaborative page and asserts the section save receives the `<h1>` value;
   `RichTextEditor.flow.collab.test.ts` loads a stored `<h1>` text section; a
   manual Firefox run applies Heading 1, refreshes, and still sees the `h1`.
+- `FR-EDITOR-043` — `virtualSections.test.ts` asserts `sliceWithinSection`
+  gives a whole heading, one word of it, and a heading reached from the end
+  of the block above or left at the start of the block below as a closed
+  heading, leaves part of a paragraph or a list as open content of its
+  block, and that the heading pasted inside a paragraph stands between its
+  two parts. `RichTextEditor.flow.browser.test.ts` copies one word of a
+  heading and pastes it on an empty line, asserting an `h2` with only that
+  word, and pastes the whole heading inside a paragraph, asserting
+  paragraph, heading, paragraph. Verified in the running app in Chromium and
+  in Firefox 161 with `dom.event.clipboardevents.enabled` off: a heading
+  selected by triple click, one word of it, and a heading dragged over from
+  the end of the block above, each pasted on an empty line, at the end of a
+  paragraph, and inside one; copies of part of a paragraph and of list items
+  paste as before (`sliceWithinSection` in `virtualSections.ts`).
+- `FR-EDITOR-044` — `virtualSections.test.ts` pastes the copied part of a
+  heading at the end of a heading and asserts one heading with both texts;
+  `RichTextEditor.flow.browser.test.ts` does the same through the editor
+  (`sliceAt` in `richTextClipboard.ts`).
 - `FR-EDITOR-042` — `RichTextEditor.flow.collab.test.ts` seeds a collaborative
   page from its section values, presses the undo shortcut, and asserts the
   text and the `page-body` fragment are still there. Verified in the running

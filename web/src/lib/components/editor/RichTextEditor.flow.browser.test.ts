@@ -799,3 +799,130 @@ describe('RichTextEditor flow mode', () => {
     )
   })
 })
+
+/*
+ * FR-EDITOR-043: a heading, or the part of one that was selected, is copied
+ * as a heading. A paste makes a heading of it, holding only what was copied.
+ */
+describe('RichTextEditor flow mode: a copied heading', () => {
+  const HEADING = '0190a000-0000-7000-8000-000000000201'
+  const BODY = '0190a000-0000-7000-8000-000000000202'
+  const EMPTY = '0190a000-0000-7000-8000-000000000203'
+
+  function setup() {
+    const { editor } = renderFlow(false, undefined, undefined, undefined, [
+      { id: HEADING, type: 'text', value: '<h2>Copied heading here</h2>' },
+      { id: BODY, type: 'text', value: '<p>Body text</p>' },
+      { id: EMPTY, type: 'text', value: '<p></p>' },
+    ])
+    const section = (id: string): HTMLElement => {
+      const found = editor.querySelector<HTMLElement>(
+        `[data-section-id="${id}"]`,
+      )
+      if (!found) throw new Error('section missing')
+      return found
+    }
+    return { editor, section }
+  }
+
+  /** The tags and text of a section's blocks, in order. */
+  function shape(section: HTMLElement): string[] {
+    const content =
+      section.querySelector('.rich-text-section, .heading-input') ?? section
+    return [...content.children].map(
+      (child) => `${child.tagName.toLowerCase()}:${child.textContent ?? ''}`,
+    )
+  }
+
+  async function select(
+    element: Element,
+    start: number,
+    end: number,
+  ): Promise<void> {
+    const text = element.firstChild
+    if (!text) {
+      window.getSelection()?.collapse(element, 0)
+    } else {
+      window.getSelection()?.setBaseAndExtent(text, start, text, end)
+    }
+    document.dispatchEvent(new Event('selectionchange'))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  }
+
+  function clipboardEvent(type: 'copy' | 'paste', data: DataTransfer) {
+    const event = new ClipboardEvent(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: data })
+    return event
+  }
+
+  /** Copy `word` out of the heading and return what the clipboard holds. */
+  async function copyFromHeading(
+    editor: HTMLElement,
+    heading: Element,
+    word: string,
+  ): Promise<DataTransfer> {
+    const from = (heading.textContent ?? '').indexOf(word)
+    await userEvent.click(heading)
+    await select(heading, from, from + word.length)
+    const data = new DataTransfer()
+    editor.dispatchEvent(clipboardEvent('copy', data))
+    expect(data.getData('text/plain')).toBe(word)
+    return data
+  }
+
+  it('pastes the copied part as a heading onto an empty line', async () => {
+    const { editor, section } = setup()
+    const heading = section(HEADING).querySelector('h2')
+    const line = section(EMPTY).querySelector('p')
+    if (!heading || !line) throw new Error('blocks missing')
+    await waitFor(() => expect(heading.textContent).toBe('Copied heading here'))
+
+    const data = await copyFromHeading(editor, heading, 'heading')
+    await select(line, 0, 0)
+    editor.dispatchEvent(clipboardEvent('paste', data))
+
+    // The line became a heading of the same level with only that word.
+    await waitFor(() => expect(shape(section(EMPTY))).toEqual(['h2:heading']))
+    expect(shape(section(HEADING))).toEqual(['h2:Copied heading here'])
+    expect(shape(section(BODY))).toEqual(['p:Body text'])
+  })
+
+  it('pastes a whole heading as a heading inside a paragraph', async () => {
+    const { editor, section } = setup()
+    const heading = section(HEADING).querySelector('h2')
+    const body = section(BODY).querySelector('p')
+    if (!heading || !body) throw new Error('blocks missing')
+    await waitFor(() => expect(body.textContent).toBe('Body text'))
+
+    const data = await copyFromHeading(editor, heading, 'Copied heading here')
+    // The toolbar of the selection covers the paragraph: place the caret
+    // without a click.
+    await select(body, 'Body'.length, 'Body'.length)
+    editor.dispatchEvent(clipboardEvent('paste', data))
+
+    // The heading stands between the two parts of the paragraph.
+    await waitFor(() =>
+      expect(shape(section(BODY))).toEqual([
+        'p:Body',
+        'h2:Copied heading here',
+        'p: text',
+      ]),
+    )
+  })
+
+  it('joins the text of a heading pasted into a heading', async () => {
+    const { editor, section } = setup()
+    const heading = section(HEADING).querySelector('h2')
+    if (!heading) throw new Error('heading missing')
+    await waitFor(() => expect(heading.textContent).toBe('Copied heading here'))
+
+    const data = await copyFromHeading(editor, heading, 'heading')
+    const end = 'Copied heading here'.length
+    await select(heading, end, end)
+    editor.dispatchEvent(clipboardEvent('paste', data))
+
+    await waitFor(() =>
+      expect(shape(section(HEADING))).toEqual(['h2:Copied heading hereheading']),
+    )
+  })
+})
