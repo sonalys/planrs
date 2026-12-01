@@ -1101,6 +1101,26 @@
     return () => element.removeEventListener('keydown', handler, true)
   })
 
+  /**
+   * FR-CHECK-053: a press on a checkbox, or on the label around it that is
+   * as tall as the row, ticks it and does nothing to the selection. Left to
+   * the browser, a press that moves a little before it lifts is no click and
+   * leaves the selection in that label, in front of the checkbox, where no
+   * editor holds it.
+   */
+  $effect(() => {
+    const element = checklistElement
+    if (!element) return
+    const handler = (event: MouseEvent): void => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.check-row > label')) {
+        event.preventDefault()
+      }
+    }
+    element.addEventListener('mousedown', handler)
+    return () => element.removeEventListener('mousedown', handler)
+  })
+
   $effect(() => {
     const element = checklistElement
     if (!element) return

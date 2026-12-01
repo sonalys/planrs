@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-01)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -236,6 +236,10 @@ remain references.
 - **FR-CHECK-049** When a page that holds a view of another page's checklist
   is duplicated, the duplicate's view shall show that same checklist, not a
   copy of it.
+- **FR-CHECK-053** When a user presses the mouse on an entry's checkbox, or
+  on the label around it that is as tall as the row, the system shall leave
+  the selection where it was, whether or not the pointer moves before it
+  lifts.
 - **FR-CHECK-050** When a page whose checklist has an entry pointing at
   another page is duplicated, the duplicate's entry shall point at that same
   page.
@@ -448,5 +452,13 @@ remain references.
   list and none of its entries are cloned; verified in the running app:
   duplicating the "All features" page leaves its view on the "Read-only
   checklist" page and clones none of that page's entries.
+- `FR-CHECK-053` — `PageSections.selection.browser.test.ts` places the caret
+  in a paragraph, presses the top edge of an entry's checkbox label, moves
+  two pixels, and lifts, asserting the selection is still in the paragraph
+  and not in the label or the row. Verified in Firefox 161 against the
+  running app: presses on that label with and without a two-pixel move tick
+  the checkbox and leave the selection alone, where a press that moved used
+  to leave it in front of the checkbox (the `mousedown` listener in
+  `ChecklistBlock.svelte`).
 - `FR-CHECK-050` — `deepClone.test.ts` leaves an entry that points at a
   document placed elsewhere naming that document.

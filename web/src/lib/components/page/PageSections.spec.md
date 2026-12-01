@@ -128,6 +128,10 @@ action that changes text and blocks is recorded.
   or `FR-SECTION-072`, the system shall select from that caret to the
   pointer, over the content and beside it alike, and shall scroll the page
   while the pointer is held at or past its top or bottom edge.
+- **FR-SECTION-074** While a writer holds the mouse down on the blank space
+  between two blocks of the page, the system shall keep the selection out of
+  the chrome of the block below, and on release the caret shall be in the
+  page text nearest to the press.
 - **FR-SECTION-020** A view's source control shall be a chain icon in the page
   gutter, outside the view's content, on a checklist view and on a table view.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
@@ -403,6 +407,16 @@ action that changes text and blocks is recorded.
   running app: a drag up the margin held at the top edge scrolls the page to
   its top with the selection reaching the first heading (Firefox 161), and
   one held at the bottom edge scrolls it to its end (Chromium and Firefox).
+- `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
+  page editor's own box just above a checklist and asserts that the press is
+  not left to the browser, that the selection is outside the checklist while
+  the button is held, and that it is in the page text after release.
+  Verified in Firefox 161 against the running app, pressing and holding at
+  nine points of the gap between a paragraph and a checklist: the selection
+  never enters the checklist row, where it used to rest in front of the
+  first checkbox until release, and a key typed after release lands at the
+  end of the paragraph; confirmed by the reporter in their own Firefox
+  (`activatePageSelectionBridge` in `PageSections.svelte`).
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the source control is a chain icon with no label text, and
   checks its right edge stays outside the block content; it also finds the
