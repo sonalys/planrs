@@ -10,6 +10,7 @@ import {
 import {
   PAGE_CLIPBOARD_MIME,
   parsePageClipboard,
+  serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
 import { ClipboardContent } from '@/lib/editor/clipboardCommands'
 import type { ChecklistItemState } from '@/lib/models/checklist'
@@ -338,6 +339,107 @@ describe('PageSections whole-page structure', () => {
  * DR-0026: an action that changes text and blocks is one step of the page
  * editor's history. Undo and redo walk those steps; nothing else is involved.
  */
+/*
+ * FR-SECTION-075: pasted blocks go where the caret is. Inside the text of a
+ * block they stand between its two parts; at its start they go before it,
+ * and at its end after it.
+ */
+describe('PageSections paste at the caret', () => {
+  const TEXT = 'This checklist belongs to the gallery itself.'
+
+  function copiedChecklist(): DataTransfer {
+    const data = new DataTransfer()
+    data.setData(
+      PAGE_CLIPBOARD_MIME,
+      serializePageClipboard([
+        {
+          type: 'checklist',
+          entries: [
+            { html: 'Pasted one', text: 'Pasted one', done: false },
+            { html: 'Pasted two', text: 'Pasted two', done: true },
+          ],
+        },
+      ]),
+    )
+    data.setData('text/plain', 'Pasted one\nPasted two')
+    return data
+  }
+
+  /** Put the caret after `before` in the paragraph and paste a checklist. */
+  async function pasteAt(container: HTMLElement, before: string) {
+    const paragraph = [...flowEditor(container).querySelectorAll('p')].find(
+      (entry) => entry.textContent === TEXT,
+    )
+    const text = paragraph?.firstChild
+    if (!paragraph || !text) throw new Error('paragraph missing')
+    paragraph.scrollIntoView({ block: 'center' })
+    await userEvent.click(paragraph)
+    window.getSelection()?.collapse(text, before.length)
+    document.dispatchEvent(new Event('selectionchange'))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    flowEditor(container).dispatchEvent(
+      clipboardEvent('paste', copiedChecklist()),
+    )
+  }
+
+  // Two entries, the second ticked: the pasted checklist, whatever the
+  // harness shows for its labels.
+  const pasted = /^checklist( view)?: \[ \][^|]*\| \[x\][^|]*$/
+
+  // FR-SECTION-075
+  it('puts a pasted checklist between the two parts of the text', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await pasteAt(container, 'This checklist belongs')
+
+    await waitFor(() => expect(structure(container)).toHaveLength(16), {
+      timeout: 5000,
+    })
+    const after = structure(container)
+    expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
+    expect(after[12]).toBe('text: p(This checklist belongs)')
+    expect(after[13]).toMatch(pasted)
+    expect(after[14]).toBe('text: p(to the gallery itself.)')
+    expect(after[15]).toBe(before[13])
+
+    // One undo takes the checklist away and joins the text again.
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+  })
+
+  // FR-SECTION-075
+  it('puts a pasted checklist before the text for a caret at its start', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await pasteAt(container, '')
+
+    await waitFor(() => expect(structure(container)).toHaveLength(15), {
+      timeout: 5000,
+    })
+    const after = structure(container)
+    expect(after[12]).toMatch(pasted)
+    expect(after[13]).toBe(before[12])
+    expect(after[14]).toBe(before[13])
+  })
+
+  // FR-SECTION-059
+  it('puts a pasted checklist after the text for a caret at its end', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await pasteAt(container, TEXT)
+
+    await waitFor(() => expect(structure(container)).toHaveLength(15), {
+      timeout: 5000,
+    })
+    const after = structure(container)
+    expect(after[12]).toBe(before[12])
+    expect(after[13]).toMatch(pasted)
+    expect(after[14]).toBe(before[13])
+  })
+})
+
 describe('PageSections whole-page undo and redo', () => {
   const undo = () => userEvent.keyboard('{Control>}z{/Control}')
   const redo = () => userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')

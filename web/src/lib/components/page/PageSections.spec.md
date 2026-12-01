@@ -217,11 +217,19 @@ action that changes text and blocks is recorded.
   without entries.
 - **FR-SECTION-059** When a writer pastes blocks copied under
   `FR-SECTION-057` into page text, the system shall rebuild them as blocks
-  after the block that holds the caret, in the copied order, and shall replace
+  at the block that holds the caret (placed under `FR-SECTION-075`), in the
+  copied order, and shall replace
   that block when it is empty and still empty once the pasted blocks exist: text as text blocks, checklist entries as a
   checklist of the page with entries independent of the copied ones
   (`FR-CHECK-040`, `FR-CHECK-041`), a table as a table with its own copies of
   the rows the copied table owned, and a view as a view of the same source.
+- **FR-SECTION-075** When a writer pastes blocks under `FR-SECTION-059`, or
+  checklist entries copied inside a checklist, with the caret inside the
+  text of a block, the system shall divide that block at the caret and place
+  the pasted blocks between its two parts; with the caret at the start of
+  the block's text it shall place them before the block, and with the caret
+  at its end, after it. One undo shall take the pasted blocks away and join
+  the two parts again.
 - **FR-SECTION-063** When a paste carries blocks or checklist entries in the
   app's own clipboard formats, the system shall store from their HTML only
   what the page editor itself can produce: its text structure, formatting,
@@ -538,6 +546,16 @@ action that changes text and blocks is recorded.
   a checklist entry, which becomes a link; and HTML with a script and event
   handler attributes, which pastes as text and a link and runs nothing
   (`catchPaste` in `clipboardCommands.ts`; DR-0027).
+- `FR-SECTION-075` — `PageSections.structure.browser.test.ts` pastes a
+  checklist with the caret inside a paragraph, at its start, and at its end,
+  asserting paragraph part, checklist, paragraph part in the first case, the
+  checklist before the paragraph in the second and after it in the third,
+  and that one undo restores the structure. Verified in Firefox 161 with
+  `dom.event.clipboardevents.enabled` off against the running app: entries
+  copied inside a checklist, and text with entries copied across blocks,
+  pasted in the middle of a paragraph divide it at the caret, entries pasted
+  at the end of a heading go after it, and one undo restores each
+  (`insertPageSections` in `RichTextEditor.svelte`).
 - `FR-SECTION-065` — `PageSections.structure.browser.test.ts` selects all,
   presses Backspace, then undo, redo, and undo, asserting the original
   structure, the one empty paragraph, and the original structure again; and
