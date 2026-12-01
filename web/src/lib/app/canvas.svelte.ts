@@ -15,6 +15,7 @@ import {
   type CanvasObjectInit,
   type CanvasObject,
   type CanvasProperty,
+  anchorStoredValue,
   canvasLink,
   canvasLinkValue,
   canvasOrders,
@@ -361,6 +362,21 @@ export async function applyCanvasChanges(
         own.points,
       )
     }
+    if (canWriteReference(change.id)) {
+      // FR-CANVAS-102: an end of an arrow moved to another object or point.
+      for (const end of ['start', 'end'] as const) {
+        const target = change.values[end]
+        if (target) put(change.id, end, objectRefStoredValue(target), own[end])
+        const anchor = change.values[`${end}_anchor`]
+        if (anchor === undefined) continue
+        put(
+          change.id,
+          `${end}_anchor`,
+          anchor === null ? undefined : anchorStoredValue(anchor),
+          own[`${end}_anchor`],
+        )
+      }
+    }
     for (const property of CANVAS_PROPERTIES) {
       const value = change.values[property]
       if (value === undefined) continue
@@ -416,9 +432,16 @@ function storedValues(values: CanvasObjectInit): Record<string, unknown> {
         canvasStoredValue(property, complete[property]),
       ]),
     ),
-    // FR-CANVAS-090: an arrow names the two objects it joins.
+    // FR-CANVAS-090: an arrow names the two objects it joins, and
+    // FR-CANVAS-097 the points it is attached at.
     ...(values.start ? { start: objectRefStoredValue(values.start) } : {}),
     ...(values.end ? { end: objectRefStoredValue(values.end) } : {}),
+    ...(values.start_anchor
+      ? { start_anchor: anchorStoredValue(values.start_anchor) }
+      : {}),
+    ...(values.end_anchor
+      ? { end_anchor: anchorStoredValue(values.end_anchor) }
+      : {}),
     ...(values.points ? { points: pointsStoredValue(values.points) } : {}),
   }
 }
@@ -685,6 +708,10 @@ export async function duplicateCanvasObjects(
       if (!start || !end) continue
       copy.start = objectRefStoredValue(start)
       copy.end = objectRefStoredValue(end)
+      // FR-CANVAS-097: the copy is attached at the same points.
+      for (const anchor of ['start_anchor', 'end_anchor'] as const) {
+        if (properties[anchor] !== undefined) copy[anchor] = properties[anchor]
+      }
       const flat = (properties.points as { value?: unknown } | undefined)?.value
       if (Array.isArray(flat)) {
         copy.points = {

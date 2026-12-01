@@ -115,6 +115,8 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     locked: [],
     start: null,
     end: null,
+    start_anchor: null,
+    end_anchor: null,
     points: [],
     group: null,
     ...values,
@@ -617,6 +619,13 @@ describe('CanvasBlock', () => {
         points: [],
       }),
     )
+    // Pressed and released away from any point: both ends have none.
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.not.objectContaining({ start_anchor: expect.anything() }),
+    )
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.not.objectContaining({ end_anchor: expect.anything() }),
+    )
     await rerender({
       objects: [
         shape(first),
@@ -627,29 +636,143 @@ describe('CanvasBlock', () => {
     const drawn = container.querySelector(`[data-canvas-object="${arrow}"]`)
     const lines = [...(drawn?.querySelectorAll<HTMLElement>('.canvas-line') ?? [])]
     // One stretch from the edge of the first box to the edge of the second,
-    // and the two strokes of the head.
+    // touching both, and the two strokes of the head.
     expect(lines).toHaveLength(3)
-    expect(lines[0]?.style.left).toBe('204px')
-    expect(lines[0]?.style.width).toBe('92px')
+    expect(lines[0]?.style.left).toBe('200px')
+    expect(lines[0]?.style.width).toBe('100px')
     expect(screen.getByRole('img', { name: 'Arrow' })).toBeTruthy()
   })
 
-  // FR-CANVAS-096
+  // FR-CANVAS-096, FR-CANVAS-097
   it('pulls an arrow out of a dot beside the selected shape', async () => {
     const { pointer, oncreate, container } = setup()
     await pointer('pointerdown', 150, 130)
     await pointer('pointerup', 150, 130)
     const dots = container.querySelectorAll('[data-canvas-connector]')
     expect(dots).toHaveLength(8)
+    const east = container.querySelector('[data-canvas-connector="e"]')
+    if (!east) throw new Error('no east dot')
     await fireEvent(
-      dots[3] as Element,
+      east,
       new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 130 }),
     )
-    await pointer('pointermove', 300, 130)
+    await pointer('pointermove', 300, 140)
+    // While it is pulled, the arrow is drawn from the point it left.
+    const pending = container.querySelector('.canvas-arrow.pending .canvas-line')
+    expect((pending as HTMLElement | null)?.style.left).toBe('200px')
+    // A line is placed by its top edge, half its width above the point.
+    expect((pending as HTMLElement | null)?.style.top).toBe('129px')
     await pointer('pointerup', 350, 130)
     expect(oncreate).toHaveBeenCalledWith(
-      expect.objectContaining({ shape: 'arrow', start: first, end: second }),
+      expect.objectContaining({
+        shape: 'arrow',
+        start: first,
+        end: second,
+        start_anchor: 'e',
+      }),
     )
+    // Dropped in the middle of the ellipse, away from its points.
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.not.objectContaining({ end_anchor: expect.anything() }),
+    )
+  })
+
+  // FR-CANVAS-099, FR-CANVAS-091
+  it('catches the ends of an arrow on the nearest connection point', async () => {
+    const { pointer, oncreate, container } = setup()
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const corner = container.querySelector('[data-canvas-connector="se"]')
+    if (!corner) throw new Error('no corner dot')
+    await fireEvent(
+      corner,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 180 }),
+    )
+    // Near the ellipse, its points are shown; within reach of the left one,
+    // that point is taken.
+    await pointer('pointermove', 285, 140)
+    expect(container.querySelectorAll('[data-canvas-anchor]')).toHaveLength(8)
+    expect(container.querySelector('.canvas-anchor.active')).toBeNull()
+    await pointer('pointermove', 296, 134)
+    expect(
+      container.querySelector('.canvas-anchor.active')?.getAttribute(
+        'data-canvas-anchor',
+      ),
+    ).toBe('w')
+    await pointer('pointerup', 296, 134)
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start: first,
+        end: second,
+        start_anchor: 'se',
+        end_anchor: 'w',
+      }),
+    )
+    expect(container.querySelector('[data-canvas-anchor]')).toBeNull()
+    // The arrow tool starts at a point within reach of the press, too, and
+    // shows the points of the shape it hovers.
+    await fireEvent.keyDown(container.querySelector('.canvas-surface') as Element, {
+      key: 'a',
+    })
+    await pointer('pointermove', 150, 130)
+    expect(container.querySelectorAll('[data-canvas-anchor]')).toHaveLength(8)
+    await pointer('pointerdown', 197, 103)
+    await pointer('pointermove', 350, 165)
+    await pointer('pointerup', 350, 165)
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start: first,
+        end: second,
+        start_anchor: 'ne',
+        end_anchor: 's',
+      }),
+    )
+  })
+
+  // FR-CANVAS-102
+  it('attaches an end of the selected arrow somewhere else', async () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
+    const third = documentId('0190a000-0000-7000-8000-00000000d00a')
+    const { pointer, onchange, container } = setup({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(third, { x: 300, y: 300 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+    })
+    await pointer('pointerdown', 250, 131)
+    await pointer('pointerup', 250, 131)
+    const end = () => {
+      const handle = container.querySelector('[data-canvas-end="end"]')
+      if (!handle) throw new Error('no end handle')
+      return handle
+    }
+    expect(container.querySelector('[data-canvas-end="start"]')).toBeTruthy()
+    const dragEnd = async (x: number, y: number) => {
+      await fireEvent(
+        end(),
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 296, clientY: 130 }),
+      )
+      await pointer('pointermove', x, y)
+      await pointer('pointerup', x, y)
+    }
+    // Another point of the same shape.
+    await dragEnd(352, 163)
+    expect(onchange).toHaveBeenCalledTimes(1)
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: arrow, values: { end: second, end_anchor: 's' } },
+    ])
+    // Another shape, away from its points.
+    await dragEnd(350, 330)
+    expect(onchange).toHaveBeenCalledTimes(2)
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: arrow, values: { end: third, end_anchor: null } },
+    ])
+    // Empty canvas, or where it already is: nothing changes.
+    await dragEnd(600, 400)
+    await dragEnd(350, 130)
+    expect(onchange).toHaveBeenCalledTimes(2)
   })
 
   // FR-CANVAS-092

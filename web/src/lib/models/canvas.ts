@@ -73,6 +73,12 @@ export interface CanvasObject extends CanvasValues {
   /** An arrow: the objects it leaves and reaches, and the dots it passes. */
   start: DocumentId | null
   end: DocumentId | null
+  /**
+   * FR-CANVAS-097: the connection point each end is attached at; null when
+   * the end is attached to its object without a point.
+   */
+  start_anchor: CanvasAnchor | null
+  end_anchor: CanvasAnchor | null
   points: Point[]
   /** FR-CANVAS-110: the group the object belongs to, if any. */
   group: string | null
@@ -87,14 +93,26 @@ export interface CanvasObject extends CanvasValues {
 /** New values for some canvas properties of one object. */
 export interface CanvasChange {
   id: DocumentId
-  /** `group: null` takes the object out of its group. */
-  values: Partial<CanvasValues> & { points?: Point[]; group?: string | null }
+  /**
+   * `group: null` takes the object out of its group; an anchor of null
+   * attaches that end of an arrow without a point.
+   */
+  values: Partial<CanvasValues> & {
+    points?: Point[]
+    group?: string | null
+    start?: DocumentId
+    end?: DocumentId
+    start_anchor?: CanvasAnchor | null
+    end_anchor?: CanvasAnchor | null
+  }
 }
 
 /** What a new object starts with; an arrow also names its two objects. */
 export type CanvasObjectInit = Partial<CanvasValues> & {
   start?: DocumentId
   end?: DocumentId
+  start_anchor?: CanvasAnchor
+  end_anchor?: CanvasAnchor
   points?: Point[]
 }
 
@@ -408,6 +426,8 @@ export function resolveCanvasObject(
     locked,
     start: readObjectRef(properties.start),
     end: readObjectRef(properties.end),
+    start_anchor: readAnchor(properties.start_anchor),
+    end_anchor: readAnchor(properties.end_anchor),
     points: readPoints(properties.points),
     group: readGroup(properties.group),
     ...(textValue !== undefined ? { textValue } : {}),
@@ -493,6 +513,37 @@ export function remappedArrowEnds(
 /** How the object at one end of an arrow is stored. */
 export function objectRefStoredValue(id: DocumentId): unknown {
   return { type: 'reference', value: { $ref: id } }
+}
+
+/**
+ * FR-CANVAS-097: the connection points of a shape, clockwise from the top
+ * (DR-0034).
+ */
+export const CANVAS_ANCHORS = [
+  'n',
+  'ne',
+  'e',
+  'se',
+  's',
+  'sw',
+  'w',
+  'nw',
+] as const
+export type CanvasAnchor = (typeof CANVAS_ANCHORS)[number]
+
+function isCanvasAnchor(value: unknown): value is CanvasAnchor {
+  return (CANVAS_ANCHORS as readonly unknown[]).includes(value)
+}
+
+/** An unknown or missing anchor attaches the end without a point. */
+function readAnchor(raw: unknown): CanvasAnchor | null {
+  const value = storedValue(raw)
+  return isCanvasAnchor(value) ? value : null
+}
+
+/** How the connection point at one end of an arrow is stored. */
+export function anchorStoredValue(anchor: CanvasAnchor): unknown {
+  return { type: 'string', value: anchor }
 }
 
 // Geometry
@@ -647,61 +698,348 @@ function centerOf(rect: Rect): Point {
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
 }
 
-/**
- * Where the line from the middle of an object towards a point leaves the
- * object's outline, pushed out by `gap`.
- */
-export function outlinePoint(object: Outline, toward: Point, gap = 0): Point {
-  const center = centerOf(object)
-  const dx = toward.x - center.x
-  const dy = toward.y - center.y
-  const length = Math.hypot(dx, dy)
-  if (length === 0) return center
-  const halfWidth = Math.max(object.width / 2, 0.001)
-  const halfHeight = Math.max(object.height / 2, 0.001)
-  let scale: number
-  if (object.shape === 'ellipse') {
-    scale = 1 / Math.hypot(dx / halfWidth, dy / halfHeight)
-  } else if (object.shape === 'diamond') {
-    scale = 1 / (Math.abs(dx) / halfWidth + Math.abs(dy) / halfHeight)
-  } else {
-    scale = Math.min(
-      dx === 0 ? Number.POSITIVE_INFINITY : halfWidth / Math.abs(dx),
-      dy === 0 ? Number.POSITIVE_INFINITY : halfHeight / Math.abs(dy),
-    )
-  }
-  const reach = scale + gap / length
-  return { x: center.x + dx * reach, y: center.y + dy * reach }
+/** FR-CANVAS-099: how near, in screen pixels, a dragged end catches a point. */
+export const CANVAS_ANCHOR_REACH = 16
+
+/** The side of a shape a line leaves or reaches it through. */
+type Side = 'n' | 'e' | 's' | 'w'
+
+const SIDE_STEP: Record<Side, Point> = {
+  n: { x: 0, y: -1 },
+  e: { x: 1, y: 0 },
+  s: { x: 0, y: 1 },
+  w: { x: -1, y: 0 },
 }
 
-export const CANVAS_ARROW_GAP = 4
+const OPPOSITE: Record<Side, Side> = { n: 's', e: 'w', s: 'n', w: 'e' }
+
+/** A corner point may be left along either of the sides it joins. */
+const ANCHOR_SIDES: Record<CanvasAnchor, readonly Side[]> = {
+  n: ['n'],
+  ne: ['n', 'e'],
+  e: ['e'],
+  se: ['s', 'e'],
+  s: ['s'],
+  sw: ['s', 'w'],
+  w: ['w'],
+  nw: ['n', 'w'],
+}
+
+/** Which way an anchor faces: -1, 0, or 1 along each axis. */
+export function anchorFacing(anchor: CanvasAnchor): Point {
+  return {
+    x: anchor.endsWith('e') ? 1 : anchor.endsWith('w') ? -1 : 0,
+    y: anchor.startsWith('s') ? 1 : anchor.startsWith('n') ? -1 : 0,
+  }
+}
 
 /**
- * FR-CANVAS-090: the line an arrow draws: from the outline of its first
- * object, through its dots, to the outline of its second. Null while either
- * object is not on the canvas.
+ * FR-CANVAS-097: where a connection point lies on a shape's outline. The
+ * points between the four sides are the corners of a rectangle, the middles
+ * of a diamond's sides, and the points of an ellipse halfway round.
  */
-export function arrowPath(
-  arrow: { start: string | null; end: string | null; points: readonly Point[] },
+export function anchorPoint(object: Outline, anchor: CanvasAnchor): Point {
+  const facing = anchorFacing(anchor)
+  let { x, y } = facing
+  if (x !== 0 && y !== 0) {
+    if (object.shape === 'ellipse') {
+      x *= Math.SQRT1_2
+      y *= Math.SQRT1_2
+    } else if (object.shape === 'diamond') {
+      x /= 2
+      y /= 2
+    }
+  }
+  return {
+    x: object.x + (object.width * (1 + x)) / 2,
+    y: object.y + (object.height * (1 + y)) / 2,
+  }
+}
+
+/**
+ * FR-CANVAS-099: the connection point nearest to a point, within `reach`,
+ * of the shapes that are not arrows; the topmost shape wins a tie.
+ */
+export function nearestAnchor<T extends Outline & { id: string }>(
+  objects: readonly T[],
+  point: Point,
+  reach: number,
+): { object: T; anchor: CanvasAnchor } | null {
+  let found: { object: T; anchor: CanvasAnchor } | null = null
+  let nearest = reach
+  for (let index = objects.length - 1; index >= 0; index -= 1) {
+    const object = objects[index]
+    if (!object || object.shape === 'arrow') continue
+    for (const anchor of CANVAS_ANCHORS) {
+      const at = anchorPoint(object, anchor)
+      const distance = Math.hypot(at.x - point.x, at.y - point.y)
+      if (distance < nearest || (found === null && distance <= reach)) {
+        found = { object, anchor }
+        nearest = distance
+      }
+    }
+  }
+  return found
+}
+
+/** One end of an arrow: an object and its point, or a free point. */
+export type ArrowEnd = { object: Outline; anchor: CanvasAnchor | null } | Point
+
+/** A place a route may start or finish, and the side it must pass. */
+interface Port {
+  point: Point
+  side: Side | null
+  owner: Outline | null
+}
+
+function moved(point: Point, side: Side, distance: number): Point {
+  const step = SIDE_STEP[side]
+  return { x: point.x + step.x * distance, y: point.y + step.y * distance }
+}
+
+/**
+ * The ends touch the outline at their point. An end without a point may use
+ * the middle of any side.
+ */
+function portsOf(end: ArrowEnd): Port[] {
+  if (!('object' in end)) return [{ point: end, side: null, owner: null }]
+  const anchors = end.anchor ? [end.anchor] : (['n', 'e', 's', 'w'] as const)
+  return anchors.flatMap((anchor) =>
+    ANCHOR_SIDES[anchor].map((side) => ({
+      point: anchorPoint(end.object, anchor),
+      side,
+      owner: end.object,
+    })),
+  )
+}
+
+// How far a line runs straight out of a side before it may turn, how far a
+// route keeps from the arrow's objects, what a turn costs in length, and what
+// a route that breaks FR-CANVAS-098 costs.
+const ROUTE_STUB = 20
+const ROUTE_CLEAR = 12
+const ROUTE_TURN = 24
+const ROUTE_HUG = 200
+const ROUTE_FAULT = 100_000
+
+function sideOf(a: Point, b: Point): Side | null {
+  if (a.x === b.x && a.y === b.y) return null
+  if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) return b.x > a.x ? 'e' : 'w'
+  return b.y > a.y ? 's' : 'n'
+}
+
+/** Drops repeated points and the middle of three in line one way. */
+function simplified(route: readonly Point[]): Point[] {
+  const kept: Point[] = []
+  for (const point of route) {
+    const last = kept[kept.length - 1]
+    if (last && last.x === point.x && last.y === point.y) continue
+    const before = kept[kept.length - 2]
+    if (before && last && sideOf(before, last) === sideOf(last, point)) {
+      kept[kept.length - 1] = point
+      continue
+    }
+    kept.push(point)
+  }
+  return kept
+}
+
+/**
+ * Whether a horizontal or vertical stretch passes through a shape grown by
+ * `margin` on every side. Touching the outline does not count.
+ */
+function crosses(a: Point, b: Point, object: Outline, margin: number): boolean {
+  const halfWidth = object.width / 2 + margin
+  const halfHeight = object.height / 2 + margin
+  if (halfWidth <= 0 || halfHeight <= 0) return false
+  const center = centerOf(object)
+  const horizontal = a.y === b.y
+  const across = horizontal
+    ? Math.abs(a.y - center.y) / halfHeight
+    : Math.abs(a.x - center.x) / halfWidth
+  if (across >= 1) return false
+  let reach = horizontal ? halfWidth : halfHeight
+  if (object.shape === 'ellipse') reach *= Math.sqrt(1 - across * across)
+  else if (object.shape === 'diamond') reach *= 1 - across
+  const middle = horizontal ? center.x : center.y
+  const from = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y)
+  const to = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y)
+  const slack = 0.5
+  return to > middle - reach + slack && from < middle + reach - slack
+}
+
+/** Every route of the shapes DR-0034 allows between two ports. */
+function candidateRoutes(a: Port, b: Port, around: Rect | null): Point[][] {
+  const aOut = a.side ? moved(a.point, a.side, ROUTE_STUB) : a.point
+  const bOut = b.side ? moved(b.point, b.side, ROUTE_STUB) : b.point
+  const xs = new Set([(a.point.x + b.point.x) / 2, (aOut.x + bOut.x) / 2])
+  const ys = new Set([(a.point.y + b.point.y) / 2, (aOut.y + bOut.y) / 2])
+  if (around) {
+    xs.add(around.x - ROUTE_STUB)
+    xs.add(around.x + around.width + ROUTE_STUB)
+    ys.add(around.y - ROUTE_STUB)
+    ys.add(around.y + around.height + ROUTE_STUB)
+  }
+  const routes: Point[][] = []
+  for (const [from, to] of [
+    [a.point, b.point],
+    [aOut, bOut],
+  ] as const) {
+    const inner: Point[][] = [
+      [from, { x: to.x, y: from.y }, to],
+      [from, { x: from.x, y: to.y }, to],
+    ]
+    for (const x of xs) inner.push([from, { x, y: from.y }, { x, y: to.y }, to])
+    for (const y of ys) inner.push([from, { x: from.x, y }, { x: to.x, y }, to])
+    for (const route of inner) {
+      routes.push(simplified([a.point, ...route, b.point]))
+    }
+  }
+  return routes
+}
+
+/** FR-CANVAS-098: what a route costs; lower is better. */
+function routeCost(
+  route: readonly Point[],
+  a: Port,
+  b: Port,
+  obstacles: readonly Outline[],
+  incoming: Side | null,
+): number {
+  const count = route.length - 1
+  if (count < 1) return ROUTE_FAULT
+  let cost = ROUTE_TURN * (count - 1)
+  let previous: Side | null = incoming
+  for (let index = 0; index < count; index += 1) {
+    const from = route[index] as Point
+    const to = route[index + 1] as Point
+    const side = sideOf(from, to) as Side
+    cost += Math.abs(to.x - from.x) + Math.abs(to.y - from.y)
+    if (index === 0 && a.side && side !== a.side) cost += ROUTE_FAULT
+    if (index === count - 1 && b.side && side !== OPPOSITE[b.side]) {
+      cost += ROUTE_FAULT
+    }
+    if (previous && side === OPPOSITE[previous]) cost += ROUTE_FAULT
+    previous = side
+    for (const object of obstacles) {
+      // A stretch that leaves or reaches an object starts on its outline.
+      if (index === 0 && object === a.owner) continue
+      if (index === count - 1 && object === b.owner) continue
+      if (crosses(from, to, object, 0)) cost += ROUTE_FAULT
+      else if (crosses(from, to, object, ROUTE_CLEAR)) cost += ROUTE_HUG
+    }
+  }
+  return cost
+}
+
+function bestRoute(
+  froms: readonly Port[],
+  tos: readonly Port[],
+  obstacles: readonly Outline[],
+  incoming: Side | null,
+): Point[] {
+  const around = boundsOf(obstacles)
+  let best: Point[] | null = null
+  let lowest = Number.POSITIVE_INFINITY
+  for (const a of froms) {
+    for (const b of tos) {
+      for (const route of candidateRoutes(a, b, around)) {
+        const cost = routeCost(route, a, b, obstacles, incoming)
+        if (cost < lowest) {
+          best = route
+          lowest = cost
+        }
+      }
+    }
+  }
+  const from = froms[0]?.point ?? { x: 0, y: 0 }
+  return best ?? [from, tos[0]?.point ?? from]
+}
+
+/**
+ * The line of an arrow, and for each of its stretches the index of the dot
+ * it runs to (the number of dots for the stretches after the last one), so a
+ * dot pulled out of a stretch is put in the right place.
+ */
+export interface ArrowRoute {
+  path: Point[]
+  legs: number[]
+}
+
+/**
+ * FR-CANVAS-097, FR-CANVAS-098: the route of an arrow from one end, through
+ * its dots, to the other, as horizontal and vertical stretches.
+ */
+export function routeArrow(
+  start: ArrowEnd,
+  dots: readonly Point[],
+  end: ArrowEnd,
+): ArrowRoute {
+  const obstacles = [start, end].flatMap((entry) =>
+    'object' in entry ? [entry.object] : [],
+  )
+  const stops = [
+    ...dots.map((dot) => [{ point: dot, side: null, owner: null }]),
+    portsOf(end),
+  ]
+  const path: Point[] = []
+  const legs: number[] = []
+  let froms = portsOf(start)
+  let incoming: Side | null = null
+  stops.forEach((tos, leg) => {
+    const route = bestRoute(froms, tos, obstacles, incoming)
+    if (path.length === 0 && route[0]) path.push(route[0])
+    for (let index = 1; index < route.length; index += 1) {
+      path.push(route[index] as Point)
+      legs.push(leg)
+    }
+    const last = route[route.length - 1] as Point
+    incoming = sideOf(route[route.length - 2] ?? last, last) ?? incoming
+    froms = [{ point: last, side: null, owner: null }]
+  })
+  return { path, legs }
+}
+
+/**
+ * FR-CANVAS-090: the route an arrow draws between its two objects. Null
+ * while either object is not on the canvas.
+ */
+export function arrowRoute(
+  arrow: {
+    start: string | null
+    end: string | null
+    points: readonly Point[]
+    start_anchor?: CanvasAnchor | null
+    end_anchor?: CanvasAnchor | null
+  },
   objects: ReadonlyMap<string, Outline>,
-): Point[] | null {
+): ArrowRoute | null {
   const start = arrow.start ? objects.get(arrow.start) : undefined
   const end = arrow.end ? objects.get(arrow.end) : undefined
   if (!start || !end || start.shape === 'arrow' || end.shape === 'arrow') {
     return null
   }
-  const first = arrow.points[0] ?? centerOf(end)
-  const last = arrow.points[arrow.points.length - 1] ?? centerOf(start)
+  const startAnchor = arrow.start_anchor ?? null
+  const endAnchor = arrow.end_anchor ?? null
   // Two objects on the same spot have no direction to draw a line in.
-  if (arrow.points.length === 0) {
+  if (arrow.points.length === 0 && !startAnchor && !endAnchor) {
     const from = centerOf(start)
-    if (from.x === first.x && from.y === first.y) return null
+    const to = centerOf(end)
+    if (from.x === to.x && from.y === to.y) return null
   }
-  return [
-    outlinePoint(start, first, CANVAS_ARROW_GAP),
-    ...arrow.points,
-    outlinePoint(end, last, CANVAS_ARROW_GAP),
-  ]
+  return routeArrow(
+    { object: start, anchor: startAnchor },
+    arrow.points,
+    { object: end, anchor: endAnchor },
+  )
+}
+
+/** FR-CANVAS-090: the line an arrow draws, as a list of points. */
+export function arrowPath(
+  arrow: Parameters<typeof arrowRoute>[0],
+  objects: ReadonlyMap<string, Outline>,
+): Point[] | null {
+  return arrowRoute(arrow, objects)?.path ?? null
 }
 
 function distanceToSegment(a: Point, b: Point, point: Point): number {

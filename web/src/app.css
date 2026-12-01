@@ -7978,6 +7978,32 @@ th {
   inset: calc(-6px * var(--canvas-inverse, 1));
 }
 
+/* FR-CANVAS-102: the two ends of the selected arrow. */
+.canvas-dot.canvas-end {
+  background: var(--canvas-accent);
+  cursor: crosshair;
+}
+
+/* FR-CANVAS-099: the connection points a dragged arrow end can catch on. */
+.canvas-anchor {
+  --dot: calc(7px * var(--canvas-inverse, 1));
+  position: absolute;
+  width: var(--dot);
+  height: var(--dot);
+  margin: calc(var(--dot) / -2) 0 0 calc(var(--dot) / -2);
+  border: calc(1.5px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  border-radius: 50%;
+  background: var(--canvas-island);
+  pointer-events: none;
+}
+
+.canvas-anchor.active {
+  --dot: calc(11px * var(--canvas-inverse, 1));
+  background: var(--canvas-accent);
+  box-shadow: 0 0 0 calc(4px * var(--canvas-inverse, 1))
+    color-mix(in srgb, var(--canvas-accent) 25%, transparent);
+}
+
 .canvas-object.pending {
   opacity: 0.55;
 }
@@ -8106,10 +8132,11 @@ th {
   pointer-events: auto;
 }
 
-/* FR-CANVAS-096: dots outside the frame that an arrow is pulled from. */
+/* FR-CANVAS-096: dots beyond the connection points that an arrow is pulled
+   from; each is placed `--reach` out from its point. */
 .canvas-handle.canvas-connector {
   --handle: calc(9px * var(--canvas-inverse, 1));
-  --offset: calc(-20px * var(--canvas-inverse, 1) - var(--handle) / 2);
+  --reach: calc(20px * var(--canvas-inverse, 1));
   border-radius: 50%;
   background: var(--canvas-accent);
   opacity: 0.45;

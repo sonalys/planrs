@@ -46,7 +46,8 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0028](0028-app-composition.md) | The web app is domain modules with module-level state under `web/src/lib/app/`; `App.svelte` is the shell that registers their effects | — |
 | [DR-0029](0029-canvas-objects-are-documents.md) | A canvas block lists its objects; each object is a document holding its own position and looks, and any of those properties may be a reference to a property of another document | `FR-CANVAS`, `FR-DOC`, `FR-PROP`, `FR-PRESENCE` |
 | [DR-0031](0031-canvas-list-entries.md) | The objects a canvas lists, their order, and its height are entries of the page document, one per object, so concurrent changes merge (supersedes the list of DR-0029) | `FR-CANVAS`, `FR-SYNC`, `FR-COLLAB` |
-| [DR-0030](0030-canvas-arrows-and-looks.md) | A canvas arrow is an object naming its two ends and its path dots; looks are more properties; the dark sheet filters instead of recolouring; a deleted link becomes its last value | `FR-CANVAS`, `FR-PROP` |
+| [DR-0030](0030-canvas-arrows-and-looks.md) | A canvas arrow is an object naming its two ends and its path dots; looks are more properties; the dark sheet filters instead of recolouring; a deleted link becomes its last value (where an end is drawn superseded by DR-0034) | `FR-CANVAS`, `FR-PROP` |
+| [DR-0034](0034-canvas-arrow-anchors-and-elbows.md) | An arrow end may name one of eight connection points of its object; arrows are drawn with right-angle turns, routed when drawn and never stored | `FR-CANVAS` |
 | [DR-0032](0032-workspace-snapshot-codec.md) | The browser workspace snapshot is postcard behind a magic prefix; older snapshots are discarded, not migrated | `FR-SYNC` |
 | [DR-0033](0033-server-composition-and-errors.md) | The server controller is one module per concern; repository ports return a typed error and storage failures never reach clients verbatim; strict lints for both targets | `FR-AUTH`, `FR-API` |
 

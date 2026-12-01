@@ -1,6 +1,7 @@
 # DR-0030: Arrows are canvas objects that name their two ends; looks are properties
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); where an end is drawn is superseded by
+DR-0034
 
 ## Context
 
@@ -74,7 +75,7 @@ that keeps DR-0029's rule: nothing about an object is stored in the block.
 
 ## Code anchors
 
-- `web/src/lib/models/canvas.ts` — `arrowPath`, `outlinePoint`,
+- `web/src/lib/models/canvas.ts` — `arrowPath` (its route is DR-0034's),
   `pointsStoredValue`, `CANVAS_CHOICES`, `canvasStoredValue`.
 - `web/src/lib/app/canvas.svelte.ts` — `removeCanvasObjects`,
   `duplicateCanvasObjects`, `unbindDeletedCanvasLinks`.
