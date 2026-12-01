@@ -172,10 +172,20 @@ let selectedOfflinePolicy = $derived<OfflinePagePolicy>(
     : 'auto',
 )
 
-let viewLinks = $derived(
-  pageSectionsState.pageSections.flatMap((section) =>
-    section.type === 'view' && section.view ? [section.view] : [],
-  ),
+// The documents the page's blocks name: a view's source, and the list of
+// each checklist block (FR-CHECK-054), so both stay available offline.
+let blockLinks = $derived(
+  pageSectionsState.pageSections.flatMap((section) => {
+    // A view's source page, named by a bare reference: the block it shows
+    // is not a section of that page.
+    if (section.type === 'view' && section.view) {
+      return [{ $ref: section.view.$ref }]
+    }
+    if (section.type === 'checklist' && section.checklist) {
+      return [section.checklist]
+    }
+    return []
+  }),
 )
 
 interface OfflineAccessSnapshot {
@@ -347,7 +357,7 @@ function currentPageDependencies(): DocumentId[] {
     pageDocumentState.snapshot,
     Object.values(referencesState.richTextReferences),
     linkedChecklistState.linkedChecklistAnnotations,
-    viewLinks,
+    blockLinks,
     tableDataState.tableConfigs,
     tableDataState.viewTableConfigs,
   )
@@ -360,7 +370,7 @@ export function trackOfflineDependencies() {
   void pageDocumentState.snapshot
   void referencesState.richTextReferences
   void linkedChecklistState.linkedChecklistAnnotations
-  void viewLinks
+  void blockLinks
   void tableDataState.tableConfigs
   void tableDataState.viewTableConfigs
   void routingState.selectedId

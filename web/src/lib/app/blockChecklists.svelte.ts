@@ -11,11 +11,11 @@ import { checklistViewItems } from '@/lib/models/checklistView'
 import type { DocumentId } from '@/lib/models/ids'
 import {
   isReferenceAnnotation,
+  type PageSectionEntry,
   type ReferenceAnnotation,
 } from '@/lib/models/types'
 import { canReadReference } from './access.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
-import { documentSummary } from './documents.svelte'
 import {
   linkedChecklistState,
   updateLinkedChecklistArray,
@@ -25,32 +25,60 @@ import { applySectionValues } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
-import { documentParent } from './tableRows.svelte'
+import { viewSourceBlock } from './viewSources.svelte'
 
 class BlockChecklistsState {
   /**
-   * Per-block checklist content for view blocks that point at their own
-   * checklist document. Direct checklist blocks keep using the page-level
-   * source above.
+   * Per-block checklist content, keyed by the list a block shows: a
+   * checklist block's own list (FR-CHECK-054), or the list a view names.
    */
-  // DR-0023: a list belongs to the document it is placed under. The parent of
-  // a list is kept here when it was learned without a document summary: at
-  // the paste or unlink that made the list, or by asking for it.
-  checklistListParents = $state<Record<string, string | null>>({})
   blockChecklists = $state<Record<string, BlockChecklistState>>({})
 }
 
 export const blockChecklistsState = new BlockChecklistsState()
 
-export function noteChecklistListParent(
-  id: DocumentId,
-  parent: string | null,
-): void {
-  if (blockChecklistsState.checklistListParents[id] === parent) return
-  blockChecklistsState.checklistListParents = {
-    ...blockChecklistsState.checklistListParents,
-    [id]: parent,
+/**
+ * DR-0034: the list a block shows. A checklist block names its own list in
+ * `checklist.$ref`; a view names a block of another page, and shows that
+ * block's list while the block is a checklist.
+ */
+function blockChecklistSource(
+  section: PageSectionEntry | undefined,
+): { sourceId: DocumentId; section: string } | null {
+  if (section?.type === 'checklist') {
+    return section.checklist
+      ? { sourceId: section.checklist.$ref, section: 'checklist' }
+      : null
   }
+  if (section?.type === 'view' && !section.draft && section.view) {
+    const target = viewSourceBlock(section.view.$ref, section.view.block)
+    const list = target?.type === 'checklist' ? target.checklist?.$ref : null
+    return list ? { sourceId: list, section: 'checklist' } : null
+  }
+  return null
+}
+
+// A list the `/checklist` command named before the server has it: the block
+// is placed at once, and reads and writes of its list wait for the list.
+const pendingChecklistLists = new Map<DocumentId, Promise<boolean>>()
+
+/** Hold reads and writes of `id` until `created` says whether it exists. */
+export function notePendingChecklistList(
+  id: DocumentId,
+  created: Promise<boolean>,
+): void {
+  const settled = created.catch(() => false)
+  pendingChecklistLists.set(id, settled)
+  void settled.then(() => {
+    if (pendingChecklistLists.get(id) === settled) {
+      pendingChecklistLists.delete(id)
+    }
+  })
+}
+
+/** Whether a list can be read and written: false while it failed to be made. */
+export async function checklistListReady(id: DocumentId): Promise<boolean> {
+  return (await pendingChecklistLists.get(id)) ?? true
 }
 
 interface BlockChecklistState {
@@ -200,6 +228,17 @@ function connectBlockChecklistSource(
   section: string,
 ): void {
   if (blockChecklistSourceSockets.has(key)) return
+  const pending = pendingChecklistLists.get(sourceId)
+  if (pending) {
+    // The list is still being made: listen once it exists, if the block is
+    // still shown.
+    void pending.then((created) => {
+      if (created && key in blockChecklistsState.blockChecklists) {
+        connectBlockChecklistSource(key, sourceId, section)
+      }
+    })
+    return
+  }
   const socket = new DocumentSocket(
     sourceId,
     { kind: 'sections', sections: [section] },
@@ -328,6 +367,7 @@ export async function loadBlockChecklist(
   blockChecklistLoads.add(key)
   try {
     const revision = blockChecklistRevisions.get(key) ?? 0
+    if (!(await checklistListReady(sourceId))) return
     const initial = await readPageState(sourceId)
     if ((blockChecklistRevisions.get(key) ?? 0) !== revision) {
       // The list was set while this read was under way (a paste primes it,
@@ -344,17 +384,6 @@ export async function loadBlockChecklist(
     const document = new WasmCrdtDocument()
     document.loadSnapshot(initial)
     const source = parseSnapshot(document)
-    if (
-      !documentSummary(sourceId) &&
-      !(sourceId in blockChecklistsState.checklistListParents)
-    ) {
-      // Not in the document list (it is cut down to the offline set, and a
-      // list another session pasted moments ago is not in it yet): ask whose
-      // list this is, so the page's own checklist is not shown as a view.
-      void documentParent(sourceId)
-        .then((parent) => noteChecklistListParent(sourceId, parent))
-        .catch(() => {})
-    }
     const raw = source.sections[section]
     const annotations = Array.isArray(raw)
       ? raw.filter(isReferenceAnnotation)
@@ -400,26 +429,23 @@ export async function loadBlockChecklist(
   }
 }
 
-export function blockChecklistItems(sectionId: string): ChecklistItemState[] {
-  const section = pageSectionsState.pageSections.find(
-    (entry) => entry.id === sectionId,
+function sectionChecklistSource(sectionId: string) {
+  return blockChecklistSource(
+    pageSectionsState.pageSections.find((entry) => entry.id === sectionId),
   )
-  if (section?.type !== 'view' || section.draft)
-    return checklistItemsState.checklistItems
-  if (section.view?.section !== 'checklist')
-    return checklistItemsState.checklistItems
-  return blockChecklist(section.view.$ref, 'checklist')?.items ?? []
+}
+
+export function blockChecklistItems(sectionId: string): ChecklistItemState[] {
+  const source = sectionChecklistSource(sectionId)
+  if (!source) return checklistItemsState.checklistItems
+  return blockChecklist(source.sourceId, source.section)?.items ?? []
 }
 
 export function blockChecklistForSection(
   sectionId: string,
 ): BlockChecklistState | null {
-  const section = pageSectionsState.pageSections.find(
-    (entry) => entry.id === sectionId,
-  )
-  if (section?.type !== 'view' || section.draft) return null
-  if (section.view?.section !== 'checklist') return null
-  return blockChecklist(section.view.$ref, 'checklist')
+  const source = sectionChecklistSource(sectionId)
+  return source ? blockChecklist(source.sourceId, source.section) : null
 }
 
 export async function refreshBlockChecklist(sectionId: string): Promise<void> {
@@ -468,6 +494,10 @@ export async function updateBlockChecklistArray(
   if (!state) return false
   const next = change(state.annotations)
   try {
+    if (!(await checklistListReady(state.sourceId))) {
+      noticesState.editorError = 'This checklist could not be created'
+      return false
+    }
     await withDocumentSocket(
       state.sourceId,
       (document, socket) => {
@@ -514,9 +544,9 @@ export function syncBlockChecklists() {
   if (!page) return
   const wanted = new Set<string>()
   for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'view' || section.draft) continue
-    if (section.view?.section !== 'checklist') continue
-    const key = blockChecklistKey(section.view.$ref, 'checklist')
+    const source = blockChecklistSource(section)
+    if (!source) continue
+    const key = blockChecklistKey(source.sourceId, source.section)
     wanted.add(key)
     const state = blockChecklistsState.blockChecklists[key]
     if (state) {
@@ -524,7 +554,7 @@ export function syncBlockChecklists() {
       syncBlockChecklistItemSockets(key, state.sourceId, state.annotations)
       continue
     }
-    void loadBlockChecklist(section.id, section.view.$ref, 'checklist')
+    void loadBlockChecklist(section.id, source.sourceId, source.section)
   }
   const stale = Object.keys(blockChecklistsState.blockChecklists).filter(
     (key) => !wanted.has(key),

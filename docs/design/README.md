@@ -49,6 +49,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0030](0030-canvas-arrows-and-looks.md) | A canvas arrow is an object naming its two ends and its path dots; looks are more properties; the dark sheet filters instead of recolouring; a deleted link becomes its last value | `FR-CANVAS`, `FR-PROP` |
 | [DR-0032](0032-workspace-snapshot-codec.md) | The browser workspace snapshot is postcard behind a magic prefix; older snapshots are discarded, not migrated | `FR-SYNC` |
 | [DR-0033](0033-server-composition-and-errors.md) | The server controller is one module per concern; repository ports return a typed error and storage failures never reach clients verbatim; strict lints for both targets | `FR-AUTH`, `FR-API` |
+| [DR-0034](0034-views-name-a-block.md) | A view names one block of another page by id (any kind but a view) and is resolved live and read-only; every checklist block names its own list document (partly supersedes DR-0023) | `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-CANVAS` |
 
 ## Conventions
 

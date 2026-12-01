@@ -30,6 +30,7 @@ import {
   blockChecklistForSection,
   blockChecklistItems,
   checklistListFor,
+  checklistListReady,
   setChecklistList,
   updateBlockChecklistArray,
 } from './blockChecklists.svelte'
@@ -321,6 +322,11 @@ async function createChecklistEntry(
 ): Promise<void> {
   if (isReadOnlyView(draft.sectionId)) return
   const block = blockChecklistForSection(draft.sectionId)
+  // FR-CHECK-054: an entry is a part of its list, so a list that is still
+  // being made must exist before the entry is placed under it.
+  if (block && !(await checklistListReady(block.sourceId))) {
+    throw new Error('This checklist could not be created')
+  }
   const reference = await createChecklistDocument(
     plain,
     false,

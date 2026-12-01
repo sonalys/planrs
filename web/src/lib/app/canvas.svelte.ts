@@ -57,6 +57,7 @@ import {
 import { loadReferenceTarget } from './references.svelte'
 import { routingState } from './routing.svelte'
 import { tableDataState } from './tableData.svelte'
+import { viewSourceBlock } from './viewSources.svelte'
 
 /**
  * The canvas block (FR-CANVAS, DR-0029). The block lists its objects; each
@@ -163,8 +164,13 @@ function saveCanvasList(
 export function canvasDocumentIds(): DocumentId[] {
   const ids: DocumentId[] = []
   for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'canvas') continue
-    for (const object of section.canvas?.objects ?? []) {
+    // FR-CANVAS-141: a view of a canvas draws that canvas's objects.
+    const canvas =
+      section.type === 'view' && !section.draft && section.view
+        ? viewSourceBlock(section.view.$ref, section.view.block)
+        : section
+    if (canvas?.type !== 'canvas') continue
+    for (const object of canvas.canvas?.objects ?? []) {
       ids.push(object.$ref)
       const properties = tableDataState.tableDocValues[object.$ref]
       if (!properties) continue
@@ -177,10 +183,16 @@ export function canvasDocumentIds(): DocumentId[] {
   return ids
 }
 
-/** FR-CANVAS-010: the objects a canvas draws, bottom to top. */
-export function canvasObjects(section: PageSectionEntry): CanvasObject[] {
+/**
+ * FR-CANVAS-010: the objects a canvas draws, bottom to top. A canvas a view
+ * shows is drawn for a reader (FR-CANVAS-141): pass `canWrite` false.
+ */
+export function canvasObjects(
+  section: PageSectionEntry,
+  canWrite = accessState.pageCanWrite,
+): CanvasObject[] {
   const values = tableDataState.tableDocValues
-  const pageCanWrite = accessState.pageCanWrite
+  const pageCanWrite = canWrite
   return (section.canvas?.objects ?? []).flatMap((entry) => {
     const ref = entry.$ref
     const properties = values[ref]

@@ -27,11 +27,13 @@ export interface TableCellSetupState {
 
 export interface ViewSourceEditorState {
   anchor: string
+  /** The view block being edited. */
   sectionId: string
+  /** The chosen source page. */
   docId: DocumentId | null
-  section: 'checklist' | 'table'
-  availableSections: Array<'checklist' | 'table'>
+  /** The chosen block id on that page. */
+  block: string | null
+  /** Saving. */
   loading: boolean
-  loadingSections: boolean
   error: string
 }

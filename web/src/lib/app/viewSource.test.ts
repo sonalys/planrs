@@ -1,0 +1,327 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { CANVAS_PROPERTIES } from '@/lib/models/canvas'
+import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
+import type { ViewSourceState } from './viewSources.svelte'
+
+/*
+ * Requirements: a view names one block of another page by its id
+ * (FR-SECTION-077), says in its place when that block is gone
+ * (FR-SECTION-081), is pointed at a block by its source picker with undo and
+ * redo (FR-SECTION-054, FR-SECTION-055), holds its page live while shown
+ * (FR-SECTION-079), and draws a canvas for a reader (FR-CANVAS-141).
+ */
+
+const fake = vi.hoisted(() => ({
+  sections: [] as PageSectionEntry[],
+  sources: {} as Record<string, ViewSourceState>,
+  held: {} as Record<string, number>,
+  saved: [] as PageSectionEntry[],
+  history: [] as Array<{ undo: () => unknown; redo: () => unknown }>,
+  unlinked: [] as string[],
+  values: {} as Record<string, Record<string, unknown>>,
+  options: [] as Array<{ id: string; title: string }>,
+  summaries: {} as Record<string, { properties: Record<string, unknown> }>,
+}))
+
+vi.mock('./viewSources.svelte', () => ({
+  retainViewSource: (pageId: string) => {
+    fake.held[pageId] = (fake.held[pageId] ?? 0) + 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      fake.held[pageId] = (fake.held[pageId] ?? 0) - 1
+    }
+  },
+  viewSourceState: (pageId: string) => fake.sources[pageId] ?? null,
+  viewSourceBlock: (pageId: string, blockId: string) =>
+    fake.sources[pageId]?.blocks.find((block) => block.id === blockId) ??
+    null,
+  viewSourceSectionContent: () => null,
+}))
+vi.mock('./pageSections.svelte', () => ({
+  pageSectionsState: {
+    get pageSections() {
+      return fake.sections
+    },
+  },
+  findPageSection: (id: string) =>
+    fake.sections.find((section) => section.id === id) ?? null,
+  isPageSectionKey: () => true,
+  removeSection: vi.fn(),
+  savePageSection: async (section: PageSectionEntry) => {
+    fake.saved.push(section)
+    fake.sections = fake.sections.map((entry) =>
+      entry.id === section.id ? section : entry,
+    )
+    return true
+  },
+}))
+vi.mock('./access.svelte', () => ({
+  accessState: { pageCanWrite: true },
+  canWriteReference: () => true,
+  requirePageWrite: () => true,
+}))
+vi.mock('./pageHistory', () => ({
+  pushPageHistory: (entry: { undo: () => unknown; redo: () => unknown }) => {
+    fake.history.push(entry)
+  },
+}))
+vi.mock('./checklistPaste', () => ({
+  unlinkChecklistBlock: async (id: string) => {
+    fake.unlinked.push(id)
+  },
+}))
+vi.mock('./documents.svelte', () => ({
+  pageTitle: () => 'Source',
+  documentSummary: (id: string) => fake.summaries[id] ?? null,
+}))
+vi.mock('./pageProperties.svelte', () => ({
+  pagePropertiesState: {
+    get propertyDocumentOptions() {
+      return fake.options
+    },
+  },
+}))
+vi.mock('./routing.svelte', () => ({ routingState: { selectedId: null } }))
+vi.mock('./tableData.svelte', () => ({
+  tableDataState: {
+    get tableDocValues() {
+      return fake.values
+    },
+  },
+}))
+
+const {
+  chooseViewSourceBlock,
+  chooseViewSourcePage,
+  closeViewSourceEditor,
+  openViewSourceEditor,
+  resolveViewTarget,
+  saveViewSource,
+  syncPageViews,
+  unlinkViewSource,
+  viewSourceCandidates,
+  viewSourceCanUnlink,
+  viewSourceEditorUnpublished,
+  viewSourceState,
+} = await import('./viewSource.svelte')
+
+const SOURCE = newDocumentId()
+const OTHER = newDocumentId()
+const firstChecklist = newSectionId()
+const secondChecklist = newSectionId()
+const table = newSectionId()
+const nestedView = newSectionId()
+const otherText = newSectionId()
+
+function ready(blocks: PageSectionEntry[]): ViewSourceState {
+  return { status: 'ready', error: '', blocks, revision: 1 }
+}
+
+function viewOf(page: DocumentId, block: PageSectionEntry['id']) {
+  return { $ref: page, block }
+}
+
+const viewId = newSectionId()
+
+beforeEach(() => {
+  closeViewSourceEditor(false)
+  fake.sections = [
+    { id: viewId, type: 'view', view: viewOf(SOURCE, firstChecklist) },
+  ]
+  fake.sources = {
+    [SOURCE]: ready([
+      {
+        id: firstChecklist,
+        type: 'checklist',
+        checklist: { $ref: newDocumentId() },
+      },
+      {
+        id: secondChecklist,
+        type: 'checklist',
+        checklist: { $ref: newDocumentId() },
+      },
+      { id: table, type: 'table', table: { columns: [], rows: [], cells: {} } },
+      { id: nestedView, type: 'view', view: viewOf(OTHER, otherText) },
+    ]),
+    [OTHER]: ready([{ id: otherText, type: 'text', value: '<p>x</p>' }]),
+  }
+  fake.held = {}
+  fake.saved = []
+  fake.history = []
+  fake.unlinked = []
+})
+
+describe('view target', () => {
+  // FR-SECTION-077
+  it('resolves the block the view names, not the first of its kind', () => {
+    const second = resolveViewTarget(viewOf(SOURCE, secondChecklist))
+    expect(second.status === 'ready' && second.block.id).toBe(secondChecklist)
+    const first = resolveViewTarget(viewOf(SOURCE, firstChecklist))
+    expect(first.status === 'ready' && first.block.id).toBe(firstChecklist)
+  })
+
+  // FR-SECTION-081
+  it('says when the block is gone or the page cannot be read', () => {
+    expect(resolveViewTarget(viewOf(SOURCE, newSectionId()))).toEqual({
+      status: 'error',
+      message: 'The block this view shows was removed from Source.',
+    })
+    fake.sources[OTHER] = {
+      status: 'error',
+      error: 'You do not have access to that page.',
+      blocks: [],
+      revision: 2,
+    }
+    expect(resolveViewTarget(viewOf(OTHER, otherText))).toEqual({
+      status: 'error',
+      message: 'You do not have access to that page.',
+    })
+    // FR-SECTION-077: a view never shows another view.
+    expect(resolveViewTarget(viewOf(SOURCE, nestedView)).status).toBe('error')
+    expect(resolveViewTarget(viewOf(newDocumentId(), table))).toEqual({
+      status: 'loading',
+    })
+  })
+
+  // FR-SECTION-079
+  it('holds the pages the views show and lets go of the others', async () => {
+    const stop = syncPageViews()
+    expect(fake.held[SOURCE]).toBe(1)
+    fake.sections = [
+      { id: viewId, type: 'view', view: viewOf(OTHER, otherText) },
+    ]
+    stop()
+    const next = syncPageViews()
+    await Promise.resolve()
+    expect(fake.held).toEqual({ [SOURCE]: 0, [OTHER]: 1 })
+    next()
+    await Promise.resolve()
+    expect(fake.held[OTHER]).toBe(0)
+  })
+})
+
+describe('view source picker', () => {
+  // FR-SECTION-054, FR-SECTION-078
+  it('opens on the current block and lists the blocks of a chosen page', () => {
+    openViewSourceEditor(viewId)
+    const editor = viewSourceState.viewSourceEditor
+    if (!editor) throw new Error('picker missing')
+    expect(editor.docId).toBe(SOURCE)
+    expect(editor.block).toBe(firstChecklist)
+    expect(fake.held[SOURCE]).toBe(1)
+    expect(viewSourceCandidates(editor).map((block) => block.id)).toEqual([
+      firstChecklist,
+      secondChecklist,
+      table,
+    ])
+    expect(viewSourceEditorUnpublished(editor)).toBe(false)
+
+    chooseViewSourcePage(OTHER)
+    expect(editor.block).toBeNull()
+    expect(fake.held).toEqual({ [SOURCE]: 0, [OTHER]: 1 })
+    expect(viewSourceEditorUnpublished(editor)).toBe(true)
+
+    chooseViewSourcePage(null)
+    expect(editor.docId).toBeNull()
+    expect(fake.held[OTHER]).toBe(0)
+    chooseViewSourcePage(OTHER)
+    expect(fake.held[OTHER]).toBe(1)
+
+    closeViewSourceEditor(false)
+    expect(fake.held[OTHER]).toBe(0)
+  })
+
+  // FR-SECTION-054, FR-SECTION-055, FR-SECTION-056
+  it('points the view at the chosen block, with undo and redo', async () => {
+    openViewSourceEditor(viewId)
+    chooseViewSourceBlock(table)
+    await saveViewSource()
+
+    expect(fake.saved).toEqual([
+      { id: viewId, type: 'view', view: { $ref: SOURCE, block: table } },
+    ])
+    expect(viewSourceState.viewSourceEditor).toBeNull()
+    expect(fake.held[SOURCE]).toBe(0)
+
+    await fake.history[0]?.undo()
+    expect(fake.sections[0]?.view).toEqual(viewOf(SOURCE, firstChecklist))
+    await fake.history[0]?.redo()
+    expect(fake.sections[0]?.view).toEqual(viewOf(SOURCE, table))
+  })
+
+  // FR-SECTION-077
+  it('refuses a block that is gone or is a view', async () => {
+    openViewSourceEditor(viewId)
+    chooseViewSourceBlock(nestedView)
+    await saveViewSource()
+    expect(viewSourceState.viewSourceEditor?.error).toBe(
+      'A view cannot show another view.',
+    )
+    chooseViewSourceBlock(newSectionId())
+    await saveViewSource()
+    expect(viewSourceState.viewSourceEditor?.error).toBe(
+      'That block is no longer on its page.',
+    )
+    expect(fake.saved).toEqual([])
+  })
+
+  // FR-SECTION-014
+  it('offers unlink only while the view shows a checklist', async () => {
+    openViewSourceEditor(viewId)
+    const editor = viewSourceState.viewSourceEditor
+    if (!editor) throw new Error('picker missing')
+    expect(viewSourceCanUnlink(editor)).toBe(true)
+    await unlinkViewSource()
+    expect(fake.unlinked).toEqual([viewId])
+
+    fake.sections = [{ id: viewId, type: 'view', view: viewOf(SOURCE, table) }]
+    openViewSourceEditor(viewId)
+    const tableEditor = viewSourceState.viewSourceEditor
+    if (!tableEditor) throw new Error('picker missing')
+    expect(viewSourceCanUnlink(tableEditor)).toBe(false)
+  })
+})
+
+describe('canvas view', () => {
+  // FR-SECTION-080, FR-CANVAS-141
+  it('draws the canvas of another page for a reader', async () => {
+    const { canvasObjects } = await import('./canvas.svelte')
+    const object = newDocumentId()
+    fake.values = { [object]: { shape: 'rect', x: 10, y: 20 } }
+    const canvas: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'canvas',
+      canvas: { objects: [{ $ref: object }] },
+    }
+    const [writable] = canvasObjects(canvas, true)
+    expect(writable?.locked).toEqual([])
+    const [viewed] = canvasObjects(canvas, false)
+    expect(viewed?.locked).toEqual([...CANVAS_PROPERTIES])
+  })
+
+  // FR-SECTION-082
+  it('offers pages as sources, not the parts of a page', () => {
+    const page = newDocumentId()
+    const childPage = newDocumentId()
+    const list = newDocumentId()
+    const object = newDocumentId()
+    fake.options = [page, childPage, list, object].map((id) => ({
+      id,
+      title: id,
+    }))
+    fake.summaries = {
+      [page]: { properties: { folder: 'projects' } },
+      [childPage]: { properties: {} },
+      [list]: { properties: { parent: page } },
+      [object]: { properties: { parent: page, source: 'canvas' } },
+    }
+
+    expect(viewSourceState.viewSourcePageOptions.map(({ id }) => id)).toEqual([
+      page,
+      childPage,
+    ])
+  })
+})

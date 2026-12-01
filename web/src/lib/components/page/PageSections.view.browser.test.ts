@@ -3,26 +3,77 @@ import { describe, expect, it } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ViewTarget } from '@/lib/app/viewSource.svelte'
 import { documentId, trySectionId } from '@/lib/models/ids'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry, ViewBlockConfig } from '@/lib/models/types'
 
 /*
  * Requirements: a view presents another page's content and is read-only for
  * everyone, including a writer of the source. It exposes no reorder slots or
  * grips, and a writer of the page re-binds it to another source from a chain
  * icon in the page gutter, outside the view's content. A pasted checklist is
- * stored like a view but belongs to the page and stays editable.
+ * a checklist block of the page, with a list of its own, and stays editable.
  */
+
+const SOURCE = documentId('0190a000-0000-7000-8000-000000000402')
+
+function blockId(suffix: string): PageSectionEntry['id'] {
+  return trySectionId(
+    `0190a000-0000-7000-8000-0000000004${suffix}`,
+  ) as PageSectionEntry['id']
+}
+
+// DR-0034: the blocks of the source page, two checklists among them.
+const sourceChecklist = blockId('03')
+const otherChecklist = blockId('04')
+const sourceTable = blockId('13')
+const sourceText = blockId('14')
+const sourceCanvas = blockId('15')
+const sourceBlocks: PageSectionEntry[] = [
+  {
+    id: sourceChecklist,
+    type: 'checklist',
+    checklist: { $ref: documentId('0190a000-0000-7000-8000-000000000405') },
+  },
+  {
+    id: otherChecklist,
+    type: 'checklist',
+    checklist: { $ref: documentId('0190a000-0000-7000-8000-000000000406') },
+  },
+  {
+    id: sourceTable,
+    type: 'table',
+    table: { columns: [], rows: [], cells: {} },
+  },
+  { id: sourceText, type: 'text', value: '<p>source text</p>' },
+  { id: sourceCanvas, type: 'canvas', canvas: { objects: [] } },
+]
+
+/** What the app resolves a view to: its block by id on its page. */
+function resolveView(target: ViewBlockConfig): ViewTarget {
+  const block = sourceBlocks.find((entry) => entry.id === target.block)
+  if (!block) {
+    return {
+      status: 'error',
+      message: 'The block this view shows was removed from Source.',
+    }
+  }
+  return {
+    status: 'ready',
+    block,
+    content:
+      block.type === 'text'
+        ? { kind: 'text', doc: block.value ?? '' }
+        : null,
+  }
+}
 
 const view: PageSectionEntry = {
   id: trySectionId(
     '0190a000-0000-7000-8000-000000000401',
   ) as PageSectionEntry['id'],
   type: 'view',
-  view: {
-    $ref: documentId('0190a000-0000-7000-8000-000000000402'),
-    section: 'checklist',
-  },
+  view: { $ref: SOURCE, block: sourceChecklist },
 }
 
 const tableView: PageSectionEntry = {
@@ -30,10 +81,7 @@ const tableView: PageSectionEntry = {
     '0190a000-0000-7000-8000-000000000411',
   ) as PageSectionEntry['id'],
   type: 'view',
-  view: {
-    $ref: documentId('0190a000-0000-7000-8000-000000000412'),
-    section: 'table',
-  },
+  view: { $ref: SOURCE, block: sourceTable },
 }
 
 const items: ChecklistItemState[] = ['first entry', 'second entry'].map(
@@ -97,6 +145,7 @@ describe('PageSections checklist view', () => {
   // FR-CHECK-020
   it('renders no reorder slots or grips for the mirrored checklist', async () => {
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [view],
       newSectionAfterKey: null,
       pageCanWrite: true,
@@ -117,6 +166,7 @@ describe('PageSections checklist view', () => {
   it('is read-only for a writer of both the page and the source', async () => {
     const toggled: string[] = []
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [view],
       newSectionAfterKey: null,
       pageCanWrite: true,
@@ -153,6 +203,7 @@ describe('PageSections checklist view', () => {
   // FR-CHECK-046
   it('lets a reader select the text of a view entry', async () => {
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [view],
       newSectionAfterKey: null,
       pageCanWrite: true,
@@ -176,15 +227,20 @@ describe('PageSections checklist view', () => {
     ).not.toBe('none')
   })
 
-  // FR-CHECK-041
+  // FR-CHECK-041, FR-CHECK-054
   it('keeps a checklist the page owns editable', async () => {
+    const owned: PageSectionEntry = {
+      id: view.id,
+      type: 'checklist',
+      checklist: { $ref: documentId('0190a000-0000-7000-8000-000000000403') },
+    }
     const { container } = render(PageSectionsHarness, {
-      sections: [view],
+      resolveView,
+      sections: [owned],
       newSectionAfterKey: null,
       pageCanWrite: true,
       checklistItems: items,
       checklistSupported: true,
-      ownsChecklistView: () => true,
     })
     const [first] = await rows(container)
 
@@ -206,6 +262,7 @@ describe('PageSections checklist view', () => {
   // FR-SECTION-020
   it('keeps the source control in the gutter as a chain icon', async () => {
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [view],
       newSectionAfterKey: null,
       pageCanWrite: true,
@@ -232,6 +289,7 @@ describe('PageSections checklist view', () => {
   it('opens the source picker for the view from the gutter control', async () => {
     const opened: string[] = []
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [view, tableView],
       newSectionAfterKey: null,
       pageCanWrite: true,
@@ -262,6 +320,7 @@ describe('PageSections checklist view', () => {
   // FR-SECTION-054
   it('offers no source control to a reader of the page', async () => {
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [view, tableView],
       newSectionAfterKey: null,
       pageCanWrite: false,
@@ -285,6 +344,7 @@ describe('PageSections checklist view', () => {
       value,
     })
     const { container } = render(PageSectionsHarness, {
+      resolveView,
       sections: [
         text('31', '<p>text above the view</p>'),
         view,
@@ -330,5 +390,82 @@ describe('PageSections checklist view', () => {
     expect(above.textContent).toBe('text above the view')
     expect(first?.textContent).toContain('first entry')
     expect(first?.textContent).not.toContain('x')
+  })
+
+  // FR-SECTION-077: each view shows the one block it names, so two
+  // checklists of one page are told apart, and a text block can be viewed.
+  it('shows the block the view names among the blocks of its page', async () => {
+    const other: PageSectionEntry = {
+      id: blockId('21'),
+      type: 'view',
+      view: { $ref: SOURCE, block: otherChecklist },
+    }
+    const textView: PageSectionEntry = {
+      id: blockId('22'),
+      type: 'view',
+      view: { $ref: SOURCE, block: sourceText },
+    }
+    const { container } = render(PageSectionsHarness, {
+      resolveView,
+      sections: [view, other, tableView, textView],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      checklistSupported: true,
+      checklistItemsFor: (sectionId: string) =>
+        sectionId === view.id ? items : [],
+    })
+    await rows(container)
+    const block = (id: string): HTMLElement => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-page-section="${id}"]`,
+      )
+      if (!found) throw new Error(`block ${id} missing`)
+      return found
+    }
+
+    expect(block(view.id).textContent).toContain('first entry')
+    expect(block(other.id).classList.contains('checklist-block')).toBe(true)
+    expect(block(other.id).textContent).not.toContain('first entry')
+    expect(block(tableView.id).classList.contains('checklist-block')).toBe(
+      false,
+    )
+    await waitFor(() =>
+      expect(block(textView.id).textContent).toContain('source text'),
+    )
+    for (const id of [view.id, other.id, tableView.id, textView.id]) {
+      expect(block(id).classList.contains('view-block')).toBe(true)
+      expect(
+        block(id).querySelector('[aria-label="Change view source"]'),
+      ).not.toBeNull()
+    }
+  })
+
+  // FR-SECTION-081, FR-SECTION-020
+  it('says in its place that its block is gone and keeps the source control', async () => {
+    const gone: PageSectionEntry = {
+      id: blockId('23'),
+      type: 'view',
+      view: { $ref: SOURCE, block: blockId('99') },
+    }
+    const { container } = render(PageSectionsHarness, {
+      resolveView,
+      sections: [gone],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+    })
+
+    const message = await waitFor(() => {
+      const found = container.querySelector('.view-block-message')
+      if (!found) throw new Error('message missing')
+      return found
+    })
+    expect(message.textContent).toBe(
+      'The block this view shows was removed from Source.',
+    )
+    const block = message.closest<HTMLElement>('[data-view-link]')
+    expect(block?.classList.contains('view-block')).toBe(true)
+    expect(
+      block?.querySelector('[aria-label="Change view source"]'),
+    ).not.toBeNull()
   })
 })

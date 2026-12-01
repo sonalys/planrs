@@ -7,6 +7,7 @@ import { inertHtml } from '@/lib/editor/richText'
 import {
   tryColumnId,
   tryDocumentId,
+  trySectionId,
   tryTableRowKey,
   type DocumentId,
   type SectionId,
@@ -43,7 +44,10 @@ type ViewLink = NonNullable<PageSectionEntry['view']>
 export type PageClipboardBlock =
   /** The selected part of a text block, as rich-text HTML. */
   | { type: 'text'; html: string }
-  /** Checklist entries; a paste makes them a checklist of the page. */
+  /**
+   * Checklist entries, also of a whole checklist block; a paste makes them a
+   * checklist block of the page with a new list (FR-CHECK-054).
+   */
   | { type: 'checklist'; entries: ChecklistClipboardEntry[] }
   /** A table the page owns, with its columns, rows, and cell links. */
   | { type: 'table'; table: TableSectionConfig }
@@ -153,10 +157,11 @@ function parseBlock(value: unknown): PageClipboardBlock | null {
   }
   if (value.type === 'view') {
     if (!isRecord(value.view)) return null
+    // DR-0034: a view names one block of its page by the block's id.
     const ref = tryDocumentId(value.view.$ref)
-    const section = value.view.section
-    if (!ref || (section !== 'checklist' && section !== 'table')) return null
-    return { type: 'view', view: { $ref: ref, section } }
+    const block = trySectionId(value.view.block)
+    if (!ref || !block) return null
+    return { type: 'view', view: { $ref: ref, block } }
   }
   return null
 }
@@ -306,11 +311,12 @@ export async function pageSectionsFromClipboard(
     }
     const list = await tools.createChecklist(block.entries)
     if (!list) continue
-    // FR-CHECK-041: a pasted checklist is a view of a list the page owns.
+    // FR-CHECK-041, FR-CHECK-054: a pasted checklist is a checklist block of
+    // the page with a new list of its own, never the copied block's list.
     sections.push({
       id: tools.newSectionId(),
-      type: 'view',
-      view: { $ref: list, section: 'checklist' },
+      type: 'checklist',
+      checklist: { $ref: list },
     })
   }
   return sections

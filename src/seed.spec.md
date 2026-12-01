@@ -57,9 +57,10 @@ only which documents the seed creates and the access relations it installs.
 
 ### Gallery content
 
-- **FR-SEED-004** The gallery shall contain one checklist view and one table
-  view that both read the read-only checklist page, expressed as `view` blocks
-  with `$ref` and `section`.
+- **FR-SEED-004** The gallery shall contain a view of the read-only checklist
+  page's checklist block, of its table block, and of one of its text blocks,
+  each expressed as a `view` block with `$ref` (the page) and `block` (the
+  viewed block's id) (DR-0034).
 - **FR-SEED-005** The gallery shall contain one local checklist, one local table,
   and user properties including a `Tags` list, so views, tags, tables, and
   checklists appear on one page.
@@ -76,6 +77,14 @@ only which documents the seed creates and the access relations it installs.
   straight-cornered box, two arrows that each join two of its shapes (one of
   them bent through a dot), and every `fill` and `stroke` stored as the colour
   property type.
+- **FR-SEED-009** Every seeded checklist block shall name a list document of
+  its own (`checklist.$ref`) whose `parent` is the block's page and whose
+  entries are parts of that list, and no seeded page shall keep checklist
+  entries in a page-level `checklist` section (`FR-CHECK-054`, DR-0034).
+- **FR-SEED-010** The project hub shall hold a view of the launch checklist's
+  checklist block, and the feature tour a view of the gallery's canvas block,
+  so a new workspace shows views of a checklist, a table, a text block, and a
+  canvas.
 
 ## Non-functional requirements
 
@@ -98,7 +107,8 @@ only which documents the seed creates and the access relations it installs.
   checks the public folder grant, and asserts the direct viewer grants.
 - `FR-SEED-004`–`FR-SEED-007` — `src/seed.rs`
   (`seeded_pages_render_references_and_public_view_access`) asserts the gallery's
-  two view blocks, local table rows and cells, `Tags` and `Related pages`
+  three view blocks (each `view.block` exists on the read-only checklist page
+  and is not a view), local table rows and cells, `Tags` and `Related pages`
   properties, redacted private reference target, and the public read/write
   matrix.
 - `FR-SEED-008` — `src/seed.rs`
@@ -109,6 +119,16 @@ only which documents the seed creates and the access relations it installs.
   `start` and `end` reference shapes of the same canvas (exactly one with a
   non-empty, even-length `points` list), and the `color` type of every `fill`
   and `stroke`.
+- `FR-SEED-009` — `src/seed.rs`
+  (`seeded_pages_render_references_and_public_view_access`) follows every
+  checklist block's `checklist.$ref` to a list whose `parent` is the page and
+  whose entries have the list as `parent`, compares the launch checklist's
+  labels and checked states, and asserts no page keeps a non-empty `checklist`
+  section.
+- `FR-SEED-010` — `src/seed.rs`
+  (`seeded_pages_render_references_and_public_view_access`) asserts the project
+  hub views exactly the launch checklist's checklist block and the feature tour
+  exactly the gallery's canvas block.
 - `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
   including the gallery and both read-only fixtures.
 

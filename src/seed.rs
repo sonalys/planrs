@@ -59,10 +59,30 @@ struct Seeder<'a> {
     owner: String,
 }
 
-enum ChecklistSpec {
-    Hidden,
-    Items(Vec<(&'static str, bool)>),
-    Linked(DocumentId, &'static str),
+/// The title of a seeded checklist block's list document.
+const CHECKLIST_LIST_TITLE: &str = "📋 Checklist";
+
+/// One seeded page block. A checklist block is written once its page exists:
+/// its list document is a part of the page and its entries are parts of the
+/// list (DR-0023, DR-0034), so the page id must be known first.
+enum SeedBlock {
+    /// A block stored as it is.
+    Stored(Value),
+    /// A checklist block with the entries (label, done) of its own list.
+    Checklist {
+        id: String,
+        entries: &'static [(&'static str, bool)],
+    },
+}
+
+impl SeedBlock {
+    /// The block's id, so a later page can name it in a view.
+    fn id(&self) -> String {
+        match self {
+            Self::Stored(block) => block["id"].as_str().unwrap_or_default().to_string(),
+            Self::Checklist { id, .. } => id.clone(),
+        }
+    }
 }
 
 /// One seeded canvas object. `text` is a full property value so it can be a
@@ -96,8 +116,7 @@ struct PageSpec<'a> {
     folder: &'a str,
     title: &'a str,
     icon: &'a str,
-    sections: Vec<Value>,
-    checklist: ChecklistSpec,
+    sections: Vec<SeedBlock>,
     user_properties: Map<String, Value>,
 }
 
@@ -157,6 +176,13 @@ impl Seeder<'_> {
             )
             .await?;
 
+        let launch_checklist = checklist_section(&[
+            ("Ship the generic page-section model", true),
+            ("Verify offline edits replay", true),
+            ("Review sharing rules", false),
+            ("Publish the demo workspace", false),
+        ]);
+        let launch_checklist_id = launch_checklist.id();
         let launch = self
             .create_page(PageSpec {
                 folder: PROJECTS_FOLDER,
@@ -164,14 +190,8 @@ impl Seeder<'_> {
                 icon: "🚀",
                 sections: vec![
                     text("<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here and the hub follows; the view on the hub is read-only.</p>"),
-                    checklist_section(),
+                    launch_checklist,
                 ],
-                checklist: ChecklistSpec::Items(vec![
-                    ("Ship the generic page-section model", true),
-                    ("Verify offline edits replay", true),
-                    ("Review sharing rules", false),
-                    ("Publish the demo workspace", false),
-                ]),
                 user_properties: properties(json!({
                     "Status": { "type": "string", "value": "In progress" },
                     "Due": { "type": "date", "value": "2026-12-15" },
@@ -192,18 +212,17 @@ impl Seeder<'_> {
                     heading(2, "A tour of the page model"),
                     text(&tour_intro),
                     heading(2, "Views and checklists"),
-                    text("<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>"),
+                    text("<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page's checklist block, so both stay in sync. Add one with <code>/view</code> at the start of a new block, choose a page, then pick one of its blocks: text, a heading, a checklist, a table, or a canvas.</p>"),
                     heading(2, "References and mentions"),
                     text("<p>Type <code>#</code> in a text block to insert a reference to a page, a section, or a property. Type <code>@</code> to mention a workspace member, or <code>@me</code> to tag yourself. Labels resolve live and redact when the target is not readable.</p>"),
                     heading(2, "Offline first"),
                     text("<p>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</p>"),
-                    checklist_section(),
+                    checklist_section(&[
+                        ("Read the opaque block model", true),
+                        ("Insert a reference with #", false),
+                        ("Edit an opaque block in place", false),
+                    ]),
                 ],
-                checklist: ChecklistSpec::Items(vec![
-                    ("Read the opaque block model", true),
-                    ("Insert a reference with #", false),
-                    ("Edit an opaque block in place", false),
-                ]),
                 user_properties: properties(json!({
                     "Related page": { "type": "reference", "value": { "$ref": launch.id.to_string() } },
                     "Status": { "type": "string", "value": "Draft" },
@@ -231,8 +250,10 @@ impl Seeder<'_> {
                 folder: PROJECTS_FOLDER,
                 title: "Project hub",
                 icon: "📚",
-                sections: vec![text(&project_intro), view_section()],
-                checklist: ChecklistSpec::Linked(launch.id, "checklist"),
+                sections: vec![
+                    text(&project_intro),
+                    view_block(launch.id, &launch_checklist_id),
+                ],
                 user_properties: properties(json!({
                     "Related page": { "type": "reference", "value": { "$ref": tour.id.to_string() } },
                     "Status": { "type": "string", "value": "Active" },
@@ -315,7 +336,6 @@ impl Seeder<'_> {
                         "cells": Value::Object(cells),
                     })),
                 ],
-                checklist: ChecklistSpec::Hidden,
                 user_properties: Map::new(),
             })
             .await?;
@@ -326,11 +346,13 @@ impl Seeder<'_> {
                 folder: RESOURCES_FOLDER,
                 title: "Shared resources",
                 icon: "🌐",
-                sections: vec![text(shared_intro), checklist_section()],
-                checklist: ChecklistSpec::Items(vec![
-                    ("Open this page through its public link", false),
-                    ("Compare it with the workspace-only pages as a guest", false),
-                ]),
+                sections: vec![
+                    text(shared_intro),
+                    checklist_section(&[
+                        ("Open this page through its public link", false),
+                        ("Compare it with the workspace-only pages as a guest", false),
+                    ]),
+                ],
                 user_properties: properties(json!({
                     "Visibility": { "type": "string", "value": "Anyone with the link" },
                 })),
@@ -339,21 +361,24 @@ impl Seeder<'_> {
 
         // Shared fixtures for the read-only and redaction scenarios. They live
         // in the public folder so a guest can open the gallery through its
-        // public link and see the same content without write access.
+        // public link and see the same content without write access. The
+        // gallery views this page's introduction, checklist, and table.
+        let source_intro = text(
+            "<p>This page is the shared source for the gallery's views. Its checklist is shared as a <strong>viewer</strong>, so its checkboxes stay disabled outside the owner's session.</p>",
+        );
+        let source_intro_id = source_intro.id();
+        let source_checklist = checklist_section(&[
+            ("Open this page through the public link", true),
+            ("Try to toggle this item as a guest", false),
+            ("Confirm the checkbox stays read-only", false),
+        ]);
+        let source_checklist_id = source_checklist.id();
         let read_only_checklist = self
             .create_page(PageSpec {
                 folder: RESOURCES_FOLDER,
                 title: "Read-only checklist",
                 icon: "🔒",
-                sections: vec![
-                    text("<p>This checklist is shared as a <strong>viewer</strong>. Its checkboxes stay disabled outside the owner's session.</p>"),
-                    checklist_section(),
-                ],
-                checklist: ChecklistSpec::Items(vec![
-                    ("Open this page through the public link", true),
-                    ("Try to toggle this item as a guest", false),
-                    ("Confirm the checkbox stays read-only", false),
-                ]),
+                sections: vec![source_intro, source_checklist],
                 user_properties: properties(json!({
                     "Status": { "type": "string", "value": "Viewer access" },
                     "Due": { "type": "date", "value": "2026-12-20" },
@@ -372,7 +397,6 @@ impl Seeder<'_> {
                 title: "Read-only table entry",
                 icon: "🔒",
                 sections: vec![text("<p>This page is a <strong>viewer-only</strong> row in the feature table. Its cells link back to these properties and cannot be edited outside the owner's session.</p>")],
-                checklist: ChecklistSpec::Hidden,
                 user_properties: properties(json!({
                     "Status": { "type": "string", "value": "Blocked" },
                     "Due": { "type": "date", "value": "2026-12-31" },
@@ -391,7 +415,6 @@ impl Seeder<'_> {
                 title: "Private notes",
                 icon: "🔐",
                 sections: vec![text("<p>This page is workspace-only. Guests never learn its title, so references to it render as <strong>Redacted</strong>.</p>")],
-                checklist: ChecklistSpec::Hidden,
                 user_properties: properties(json!({
                     "Status": { "type": "string", "value": "Private" },
                 })),
@@ -444,21 +467,18 @@ impl Seeder<'_> {
                 .collect::<Vec<_>>(),
             "cells": Value::Object(feature_cells),
         });
-        // The checklist page also owns the table the gallery views, so the
-        // source page carries both a checklist and a table section.
-        self.set_sections(
+        // The checklist page also owns the table the gallery views. Its rows
+        // name pages created after it, so the table is added after them.
+        let source_table = table_section(&feature_table);
+        let source_table_id = source_table.id();
+        self.append_sections(
             read_only_checklist.id,
-            vec![
-                text("<p>This page is the shared source for the gallery's checklist and table views.</p>"),
-                checklist_section(),
-                heading(2, "Shared table"),
-                table_section(&feature_table),
-            ],
+            vec![heading(2, "Shared table"), source_table],
         )
         .await?;
 
         let gallery_intro = format!(
-            "<p>One page for every page feature. The checklist and table below are <strong>views</strong>: they read the {} page and stay in sync with it. The local table and checklist beneath them are owned by this page. <strong>Tags</strong> are the list property in the page properties.</p><p>Open this page through its public link as a guest to try a read-only checklist, a read-only table entry, and one redacted reference. The {} is workspace-only, so guests see it redacted. Ask {} or type <code>@</code> to mention a teammate.</p>",
+            "<p>One page for every page feature. The checklist, table, and text below are <strong>views</strong>: each one shows a block of the {} page and stays in sync with it. The local table and checklist beneath them are owned by this page. <strong>Tags</strong> are the list property in the page properties.</p><p>Open this page through its public link as a guest to try a read-only checklist, a read-only table entry, and one redacted reference. The {} is workspace-only, so guests see it redacted. Ask {} or type <code>@</code> to mention a teammate.</p>",
             reference(read_only_checklist.id, "🔒 Read-only checklist", None),
             reference(private_notes.id, "🔐 Private notes", None),
             mention(self.actor_id, &self.owner),
@@ -468,14 +488,19 @@ impl Seeder<'_> {
             text(&gallery_intro),
             heading(2, "Checklist view"),
             text(
-                "<p>This block is a view of the read-only checklist page. Editing the source updates this block, and the block never owns a second copy.</p>",
+                "<p>This block is a view of the read-only checklist page's checklist. Editing the source updates this block, and the block never owns a second copy.</p>",
             ),
-            checklist_view(read_only_checklist.id),
+            view_block(read_only_checklist.id, &source_checklist_id),
             heading(2, "Table view"),
             text(
                 "<p>This block is a view of the source page's table. Its cells link to the source properties and are read-only for everyone; edit them on the source page.</p>",
             ),
-            table_view(read_only_checklist.id),
+            view_block(read_only_checklist.id, &source_table_id),
+            heading(2, "Text view"),
+            text(
+                "<p>A view can show any block of another page, not only a checklist or a table. This one shows the source page's introduction; edit the text there and the view follows.</p>",
+            ),
+            view_block(read_only_checklist.id, &source_intro_id),
             heading(2, "Local table"),
             text(
                 "<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>",
@@ -485,19 +510,18 @@ impl Seeder<'_> {
             text(
                 "<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>",
             ),
-            checklist_section(),
+            checklist_section(&[
+                ("Open the public link as a guest", false),
+                ("Confirm the checklist is read-only", false),
+                ("Check the redacted private reference", false),
+            ]),
         ];
         let gallery = self
             .create_page(PageSpec {
                 folder: RESOURCES_FOLDER,
                 title: "All features",
                 icon: "🧪",
-                sections: gallery_sections.clone(),
-                checklist: ChecklistSpec::Items(vec![
-                    ("Open the public link as a guest", false),
-                    ("Confirm the checklist is read-only", false),
-                    ("Check the redacted private reference", false),
-                ]),
+                sections: gallery_sections,
                 user_properties: properties(json!({
                     "Status": { "type": "string", "value": "Showcase" },
                     "Tags": {
@@ -643,6 +667,22 @@ impl Seeder<'_> {
         )
         .await?;
 
+        // A view of the gallery's canvas, on another page: a view can show
+        // any block except another view (FR-SECTION-077).
+        let canvas_view_intro = format!(
+            "<p>A view can show any block of another page: text, a heading, a checklist, a table, or a canvas. The canvas below is a view of the one on the {} page; its shapes are read-only here.</p>",
+            reference(gallery.id, "🧪 All features", None),
+        );
+        self.append_sections(
+            tour.id,
+            vec![
+                heading(2, "Views of any block"),
+                text(&canvas_view_intro),
+                view_block(gallery.id, &canvas_id),
+            ],
+        )
+        .await?;
+
         let welcome_intro = format!(
             "<p>This workspace shows the full page model: opaque page blocks, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The {} collects views, tags, tables, checklists, read-only sharing, and redaction on one page. The Project hub is currently {} and its checklist is a live view of the {}.</p>",
             reference(tour.id, "🧭 Feature tour", None),
@@ -668,15 +708,14 @@ impl Seeder<'_> {
                     )),
                     heading(2, "Sharing model"),
                     text("<p>The <strong>Resources</strong> folder is shared with anyone who has the link. Everything else is workspace-only. Authors always keep write access, and access checks run in the WASM ReBAC core offline and on the server online.</p>"),
-                    checklist_section(),
+                    checklist_section(&[
+                        ("Open the Feature tour from the sidebar", false),
+                        ("Toggle a checklist item", false),
+                        ("Open the Related page property", false),
+                        ("Insert a reference with #", false),
+                        ("Select text to format it", true),
+                    ]),
                 ],
-                checklist: ChecklistSpec::Items(vec![
-                    ("Open the Feature tour from the sidebar", false),
-                    ("Toggle a checklist item", false),
-                    ("Open the Related page property", false),
-                    ("Insert a reference with #", false),
-                    ("Select text to format it", true),
-                ]),
                 user_properties: properties(json!({
                     "Related page": { "type": "reference", "value": { "$ref": project.id.to_string() } },
                     "Status": { "type": "string", "value": "Ready" },
@@ -730,42 +769,71 @@ impl Seeder<'_> {
             }))
             .await?;
         self.record_owner(page.id).await?;
-
-        let checklist = match spec.checklist {
-            ChecklistSpec::Hidden => None,
-            ChecklistSpec::Items(items) => {
-                let mut references = Vec::with_capacity(items.len());
-                for (label, done) in items {
-                    references.push(self.create_checklist_item(label, done, page.id).await?);
-                }
-                Some(Value::Array(references))
-            }
-            ChecklistSpec::Linked(id, section) => Some(json!([
-                { "$ref": id.to_string(), "section": section }
-            ])),
-        };
+        let blocks = self.store_blocks(page.id, spec.sections).await?;
 
         let mut document = CrdtDocument::new();
-        document.define_shape(
-            "page".to_string(),
-            BTreeMap::from([
-                ("checklist".to_string(), SectionType::Array),
-                ("scratch".to_string(), SectionType::String),
-            ]),
-        )?;
+        document.define_shape("page".to_string(), page_shape())?;
         document.set_property("title", &json!(page_name(spec.title, spec.icon)))?;
         for (key, value) in spec.user_properties {
             document.set_property(&key, &value)?;
         }
-        document.set_page_blocks(&Value::Array(spec.sections))?;
-        if let Some(checklist) = checklist {
-            document.set_section(&SetSection {
-                section: "checklist".to_string(),
-                value: checklist,
-            })?;
-        }
+        document.set_page_blocks(&Value::Array(blocks))?;
         self.append(&page.id, document).await?;
         Ok(page)
+    }
+
+    /// Turn the seeded blocks of `page` into stored ones. Each checklist block
+    /// gets its own list, so no block reads the page's `checklist` section.
+    async fn store_blocks(
+        &self,
+        page: DocumentId,
+        blocks: Vec<SeedBlock>,
+    ) -> Result<Vec<Value>, SeedError> {
+        let mut stored = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            stored.push(match block {
+                SeedBlock::Stored(block) => block,
+                SeedBlock::Checklist { id, entries } => {
+                    let list = self.create_checklist_list(page, entries).await?;
+                    json!({
+                        "id": id,
+                        "type": "checklist",
+                        "checklist": { "$ref": list.to_string() },
+                    })
+                }
+            });
+        }
+        Ok(stored)
+    }
+
+    /// Create a checklist block's list: a part of `page` whose `checklist`
+    /// section lists `entries`, each a document that is a part of the list.
+    async fn create_checklist_list(
+        &self,
+        page: DocumentId,
+        entries: &[(&str, bool)],
+    ) -> Result<DocumentId, SeedError> {
+        let list = self
+            .documents
+            .create_document(&json!({
+                "content_type": PAGE_CONTENT_TYPE,
+                "parent": page.to_string(),
+            }))
+            .await?;
+        self.record_owner(list.id).await?;
+        let mut references = Vec::with_capacity(entries.len());
+        for (label, done) in entries {
+            references.push(self.create_checklist_item(label, *done, list.id).await?);
+        }
+        let mut document = CrdtDocument::new();
+        document.define_shape("page".to_string(), page_shape())?;
+        document.set_property("title", &json!(CHECKLIST_LIST_TITLE))?;
+        document.set_section(&SetSection {
+            section: "checklist".to_string(),
+            value: Value::Array(references),
+        })?;
+        self.append(&list.id, document).await?;
+        Ok(list.id)
     }
 
     async fn create_checklist_item(
@@ -891,18 +959,16 @@ impl Seeder<'_> {
         self.append(&id, document).await
     }
 
-    /// Replace the page's ordered block summary after the page already exists.
-    /// Used when a block needs ids of documents created later in the seed.
-    async fn set_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), SeedError> {
-        let mut document = CrdtDocument::new();
-        document.set_page_blocks(&Value::Array(sections))?;
-        self.append(&id, document).await
-    }
-
     /// Add blocks after the page's existing ones. Editing the stored document
     /// keeps the new blocks last; a fresh document's blocks would merge at an
-    /// arbitrary position among the existing ones.
-    async fn append_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), SeedError> {
+    /// arbitrary position among the existing ones. Used when a block needs ids
+    /// of documents created later in the seed.
+    async fn append_sections(
+        &self,
+        id: DocumentId,
+        sections: Vec<SeedBlock>,
+    ) -> Result<(), SeedError> {
+        let sections = self.store_blocks(id, sections).await?;
         let mut document = self
             .documents
             .load_document(id)
@@ -1023,58 +1089,59 @@ fn new_id() -> String {
     planrs_api::PageSectionId::new().to_string()
 }
 
-fn heading(level: u8, value: &str) -> Value {
+/// The shape of a page and of a checklist block's list document.
+fn page_shape() -> BTreeMap<String, SectionType> {
+    BTreeMap::from([
+        ("checklist".to_string(), SectionType::Array),
+        ("scratch".to_string(), SectionType::String),
+    ])
+}
+
+fn heading(level: u8, value: &str) -> SeedBlock {
     // Headings are authored rich text now; there is no separate block kind.
-    json!({
+    SeedBlock::Stored(json!({
         "id": new_id(),
         "type": "text",
         "value": format!("<h{level}>{value}</h{level}>"),
-    })
+    }))
 }
 
-fn text(value: &str) -> Value {
-    json!({
+fn text(value: &str) -> SeedBlock {
+    SeedBlock::Stored(json!({
         "id": new_id(),
         "type": "text",
         "value": value,
-    })
+    }))
 }
 
-fn checklist_section() -> Value {
-    json!({ "id": new_id(), "type": "checklist" })
+/// A checklist block whose own list holds `entries` (label, done).
+fn checklist_section(entries: &'static [(&'static str, bool)]) -> SeedBlock {
+    SeedBlock::Checklist {
+        id: new_id(),
+        entries,
+    }
 }
 
-fn view_section() -> Value {
-    json!({ "id": new_id(), "type": "view" })
-}
-
-fn checklist_view(source: DocumentId) -> Value {
-    json!({
+/// A view of the block `block` of the page `source`, read-only (DR-0034).
+fn view_block(source: DocumentId, block: &str) -> SeedBlock {
+    SeedBlock::Stored(json!({
         "id": new_id(),
         "type": "view",
-        "view": { "$ref": source.to_string(), "section": "checklist" },
-    })
+        "view": { "$ref": source.to_string(), "block": block },
+    }))
 }
 
-fn table_view(source: DocumentId) -> Value {
-    json!({
-        "id": new_id(),
-        "type": "view",
-        "view": { "$ref": source.to_string(), "section": "table" },
-    })
-}
-
-fn table_section(table: &Value) -> Value {
-    json!({ "id": new_id(), "type": "table", "table": table })
+fn table_section(table: &Value) -> SeedBlock {
+    SeedBlock::Stored(json!({ "id": new_id(), "type": "table", "table": table }))
 }
 
 /// `objects` order is the stacking order; the last object is on top.
-fn canvas_section(id: &str, objects: &[Value], height: u32) -> Value {
-    json!({
+fn canvas_section(id: &str, objects: &[Value], height: u32) -> SeedBlock {
+    SeedBlock::Stored(json!({
         "id": id,
         "type": "canvas",
         "canvas": { "objects": objects, "height": height },
-    })
+    }))
 }
 
 fn canvas_string(value: &str) -> Value {
@@ -1201,7 +1268,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(pages.len(), 37);
+        // Ten pages, six checklist lists (one per checklist block), their
+        // twenty entries, and seven canvas objects.
+        assert_eq!(pages.len(), 43);
 
         let public_relations = access
             .list_subject_relations(&SubjectId::public())
@@ -1277,8 +1346,16 @@ mod tests {
             .iter()
             .map(|page| page.id.to_string())
             .collect::<BTreeSet<_>>();
+        let summary = |id: &str| {
+            pages
+                .iter()
+                .find(|page| page.id.to_string() == id)
+                .unwrap_or_else(|| panic!("seeded document {id}"))
+        };
         let mut refs_by_title = BTreeMap::new();
         let mut snapshots = BTreeMap::new();
+        let mut checklist_entries = BTreeMap::new();
+        let mut views = Vec::new();
 
         for page in &page_docs {
             let title = page.properties["title"].as_str().unwrap().to_string();
@@ -1298,7 +1375,59 @@ mod tests {
                     ),
                     "unexpected section type {kind}"
                 );
+                if kind == "view" {
+                    views.push((page.id, section.clone()));
+                }
+                if kind != "checklist" {
+                    continue;
+                }
+                // DR-0034: every checklist block names a list of its own,
+                // a part of the page whose entries are parts of the list.
+                let list_id = section["checklist"]["$ref"]
+                    .as_str()
+                    .expect("checklist block names its list");
+                let list = summary(list_id);
+                assert_eq!(list.properties["parent"], json!(page.id));
+                let list_snapshot = documents
+                    .load_document(list.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .document
+                    .snapshot()
+                    .unwrap();
+                let mut entries = Vec::new();
+                for entry in list_snapshot.sections["checklist"].as_array().unwrap() {
+                    assert_eq!(
+                        entry["properties"],
+                        json!({ "label": "title", "done": "done" })
+                    );
+                    let item = summary(entry["$ref"].as_str().unwrap());
+                    assert_eq!(item.properties["parent"], json!(list.id));
+                    let properties = documents
+                        .load_document(item.id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .document
+                        .snapshot()
+                        .unwrap()
+                        .properties;
+                    entries.push((properties["title"].clone(), properties["done"].clone()));
+                }
+                assert!(
+                    checklist_entries.insert(id.to_string(), entries).is_none(),
+                    "duplicate checklist block id"
+                );
             }
+            assert!(
+                snapshot
+                    .sections
+                    .get("checklist")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty),
+                "{title} keeps its entries in its checklist blocks' lists"
+            );
 
             let mut strings = Vec::new();
             collect_strings(&Value::Array(snapshot.blocks.clone()), &mut strings);
@@ -1326,6 +1455,7 @@ mod tests {
             ("👋 Welcome to planrs", "🧪 All features", "title"),
             ("👋 Welcome to planrs", "📚 Project hub", "Status"),
             ("🧭 Feature tour", "🚀 Launch checklist", "title"),
+            ("🧭 Feature tour", "🧪 All features", "title"),
             ("📚 Project hub", "🧭 Feature tour", "title"),
             ("🧪 All features", "🔒 Read-only checklist", "title"),
             ("🧪 All features", "🔐 Private notes", "title"),
@@ -1348,14 +1478,61 @@ mod tests {
         );
         assert_eq!(welcome["Owner"]["value"]["$user"], json!(actor.to_string()));
 
-        let project = &snapshots[&titles["📚 Project hub"]];
-        let linked = project.sections["checklist"].as_array().unwrap();
-        assert_eq!(linked.len(), 1);
+        // DR-0034: a view names one block of another page, never a view.
+        let block_of = |page: DocumentId, block: &str| {
+            snapshots[&page]
+                .blocks
+                .iter()
+                .find(|section| section["id"] == json!(block))
+                .cloned()
+        };
+        let view_target = |view: &Value| {
+            let source = view["view"]["$ref"].as_str().expect("view names a page");
+            let block = view["view"]["block"].as_str().expect("view names a block");
+            let source = titles
+                .values()
+                .copied()
+                .find(|id| id.to_string() == source)
+                .expect("view source is a seeded page");
+            let target = block_of(source, block).expect("view target block exists");
+            (source, target)
+        };
+        assert!(!views.is_empty());
+        for (page, view) in &views {
+            assert!(view["view"].get("section").is_none());
+            let (source, target) = view_target(view);
+            assert_ne!(&source, page, "a view shows another page's block");
+            assert_ne!(target["type"], json!("view"), "a view never targets a view");
+        }
+        let views_on = |page: DocumentId| {
+            views
+                .iter()
+                .filter(|(id, _)| *id == page)
+                .map(|(_, view)| view_target(view))
+                .collect::<Vec<_>>()
+        };
+
+        let launch = titles["🚀 Launch checklist"];
+        let launch_checklist = snapshots[&launch]
+            .blocks
+            .iter()
+            .find(|section| section["type"] == json!("checklist"))
+            .expect("launch checklist block");
         assert_eq!(
-            linked[0]["$ref"],
-            json!(titles["🚀 Launch checklist"].to_string())
+            checklist_entries[launch_checklist["id"].as_str().unwrap()],
+            [
+                ("Ship the generic page-section model", true),
+                ("Verify offline edits replay", true),
+                ("Review sharing rules", false),
+                ("Publish the demo workspace", false),
+            ]
+            .map(|(label, done)| (json!(label), json!(done)))
         );
-        assert_eq!(linked[0]["section"], json!("checklist"));
+        assert_eq!(
+            views_on(titles["📚 Project hub"]),
+            [(launch, launch_checklist.clone())],
+            "the project hub views the launch checklist block"
+        );
 
         let tracker = &snapshots[&titles["📊 Release tracker"]];
         let table = tracker
@@ -1375,20 +1552,22 @@ mod tests {
         let read_only_checklist = titles["🔒 Read-only checklist"];
         let read_only_entry = titles["🔒 Read-only table entry"];
         let private_notes = titles["🔐 Private notes"];
-        let views = gallery
-            .blocks
-            .iter()
-            .filter(|section| section["type"] == json!("view"))
-            .collect::<Vec<_>>();
-        assert_eq!(views.len(), 2, "gallery needs a checklist and a table view");
-        assert!(views.iter().any(|section| {
-            section["view"]["$ref"] == json!(read_only_checklist)
-                && section["view"]["section"] == json!("checklist")
-        }));
-        assert!(views.iter().any(|section| {
-            section["view"]["$ref"] == json!(read_only_checklist)
-                && section["view"]["section"] == json!("table")
-        }));
+        // FR-SEED-004: the gallery views the read-only checklist page's
+        // checklist, table, and text blocks.
+        let gallery_views = views_on(gallery_id);
+        assert_eq!(
+            gallery_views.len(),
+            3,
+            "gallery needs a checklist, a table, and a text view"
+        );
+        for kind in ["checklist", "table", "text"] {
+            assert!(
+                gallery_views.iter().any(|(source, target)| {
+                    *source == read_only_checklist && target["type"] == json!(kind)
+                }),
+                "gallery views the read-only checklist page's {kind} block"
+            );
+        }
         let gallery_table = gallery
             .blocks
             .iter()
@@ -1424,6 +1603,11 @@ mod tests {
         assert_eq!(canvases.len(), 1, "gallery needs exactly one canvas block");
         let canvas = canvases[0];
         assert_eq!(gallery.blocks.last(), Some(canvas));
+        assert_eq!(
+            views_on(titles["🧭 Feature tour"]),
+            [(gallery_id, canvas.clone())],
+            "the feature tour views the gallery canvas"
+        );
         assert_eq!(canvas["canvas"]["height"], json!(420));
         let objects = canvas["canvas"]["objects"].as_array().unwrap();
         assert_eq!(objects.len(), 7);

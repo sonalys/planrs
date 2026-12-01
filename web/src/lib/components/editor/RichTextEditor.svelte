@@ -5,6 +5,7 @@
     Extension,
     getMarkRange,
     getSchema,
+    type JSONContent,
     mergeAttributes,
     Node,
   } from '@tiptap/core'
@@ -1348,6 +1349,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   interface Props {
     value: string
+    /**
+     * Content given as an editor document instead of `value`, for a
+     * read-only view of another page's text (FR-SECTION-079). It replaces
+     * the content whenever it changes. Ignored with `collaboration` or flow
+     * sections.
+     */
+    doc?: JSONContent | null
     placeholder?: string
     ariaLabel?: string
     compact?: boolean
@@ -1484,6 +1492,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   let {
     value,
+    doc = null,
     placeholder = '',
     ariaLabel = 'Rich text',
     compact = false,
@@ -1636,6 +1645,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   let lastReferenceIds = ''
   let syncing = false
   let pendingExternalValue: string | null = null
+  // The `doc` the editor shows; content is only replaced when it changes.
+  let appliedDoc: JSONContent | null = null
   // Whether the writer changed the content since the editor took focus.
   let editedSinceFocus = false
   let bubblePointerDown = false
@@ -4099,7 +4110,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         ? ''
         : flowMode
           ? flowDocumentJSON(flowSections ?? [], flowContentExtensions())
-          : normalizeRichText(value),
+          : (doc ?? normalizeRichText(value)),
       editorProps: {
         /**
          * Opaque sections host their own editors. A caret inside one is not a
@@ -5367,6 +5378,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       return
     }
     if (collaboration || editorIsYBound()) return
+    if (doc) {
+      // FR-SECTION-079: a view follows its source block's text.
+      const nextDoc = doc
+      if (!ready || !editor || nextDoc === appliedDoc) return
+      appliedDoc = nextDoc
+      syncing = true
+      editor.chain().setMeta('addToHistory', false)
+        .setContent(nextDoc, { emitUpdate: false }).run()
+      syncing = false
+      reportReferences()
+      return
+    }
+    // Showing `value` again: a later `doc` must be applied even if it is the
+    // one shown before.
+    appliedDoc = null
     const next = normalizeRichText(value)
     if (!ready || !editor) return
     if (next === editor.getHTML()) {

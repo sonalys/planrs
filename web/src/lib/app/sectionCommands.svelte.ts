@@ -11,7 +11,7 @@ import type { PageSectionEntry } from '@/lib/models/types'
 import { focusTableCell } from '@/lib/navigation/focusNavigation'
 import { requirePageWrite } from './access.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
-import { checklistPasteState } from './checklistPaste'
+import { checklistPasteState, newChecklistBlock } from './checklistPaste'
 import { documentsState, touchSelectedDocument } from './documents.svelte'
 import {
   addSectionAfter,
@@ -142,7 +142,8 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
     }
   }
   return {
-    block: { id: sectionId, type },
+    // FR-CHECK-054: every new checklist block gets an empty list of its own.
+    block: newChecklistBlock(sectionId),
     settle: async () => {
       // FR-CHECK-026: an empty checklist has no row to type in, so open
       // its first entry instead of leaving the caret in the text above it.

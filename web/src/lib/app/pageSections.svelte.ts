@@ -42,16 +42,14 @@ import {
   requirePageWrite,
 } from './access.svelte'
 import { forgetCanvasState } from './canvas.svelte'
-import { blockChecklistsState } from './blockChecklists.svelte'
+import { blockChecklistItems } from './blockChecklists.svelte'
 import { cellSetupState } from './cellSetup.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
 import { createChecklistSourceDocument } from './checklistPaste'
 import { checklistReorderState } from './checklistReorder.svelte'
 import { workspace } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import {
   documentsState,
-  documentSummary,
   PAGE_CONTENT_TYPE,
   touchSelectedDocument,
 } from './documents.svelte'
@@ -119,39 +117,18 @@ export function pageSectionLabel(
   const entry = typeof section === 'string' ? findPageSection(section) : section
   if (!entry) return 'Section'
   if (entry.type === 'heading') return `Heading ${entry.level ?? 2}`
-  if (ownsChecklistView(entry)) return PAGE_SECTION_LABELS.checklist
   return PAGE_SECTION_LABELS[entry.type] ?? 'Text'
 }
 
 /**
- * FR-CHECK-041: a pasted checklist is stored as a view of a list document
- * that is a child of this page. It is this page's own content, so it is
- * presented as a checklist, with nothing to unlink.
- */
-export function ownsChecklistView(section: PageSectionEntry): boolean {
-  if (section.type !== 'view' || section.draft) return false
-  if (section.view?.section !== 'checklist') return false
-  // The document list does not hold every list, so the parent may be known
-  // only from the paste that made the list or from asking for it. Without
-  // that the page's own checklist would be shown as a view, and a view is
-  // read-only (FR-CHECK-046).
-  const summary = documentSummary(section.view.$ref)
-  const parent = summary
-    ? summary.properties.parent
-    : blockChecklistsState.checklistListParents[section.view.$ref]
-  return routingState.selectedId !== null && parent === routingState.selectedId
-}
-
-/**
- * FR-CHECK-046: a view presents another page's content and is read-only for
- * everyone, whatever their access to the source. A pasted or unlinked
- * checklist is stored the same way but belongs to this page (FR-CHECK-041)
- * and stays editable.
+ * FR-CHECK-046, DR-0034: a view presents another page's content and is
+ * read-only for everyone, whatever their access to the source. A pasted or
+ * unlinked checklist is a checklist block of this page (FR-CHECK-041) and
+ * stays editable.
  */
 export function isReadOnlyView(sectionId: string | null | undefined): boolean {
   if (!sectionId) return false
-  const section = findPageSection(sectionId)
-  return section?.type === 'view' && !ownsChecklistView(section)
+  return findPageSection(sectionId)?.type === 'view'
 }
 
 export function findPageSection(id: string): PageSectionEntry | null {
@@ -664,7 +641,7 @@ export function forgetSectionState(section: PageSectionEntry): void {
   pageSectionsState.headingDrafts.value = headingDraftsNext
   removeRichTextReferences(section.id)
   if (section.type === 'checklist' || section.type === 'view') {
-    for (const item of checklistItemsState.checklistItems) {
+    for (const item of blockChecklistItems(section.id)) {
       removeRichTextReferences(`checklist:${item.targetId}`)
     }
   }
