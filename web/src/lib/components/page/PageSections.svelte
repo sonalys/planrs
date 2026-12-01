@@ -6,7 +6,9 @@
   import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
   import {
     type ChecklistClipboardEntry,
+    PAGE_COVERS_EVENT,
     PAGE_CUT_EVENT,
+    type PageCoversDetail,
   } from '@/lib/editor/checklistClipboard'
   import {
     PAGE_CLIPBOARD_MIME,
@@ -1313,13 +1315,54 @@
       .join('\n')
   }
 
+  /** Whether the page may cut entries out of the checklist in this frame. */
+  function ownsChecklistIn(frame: HTMLElement): boolean {
+    const owner = pageSections.find(
+      (section) => section.id === frame.dataset.sectionWidgetFrame,
+    )
+    return (
+      owner?.type === 'checklist' ||
+      (owner !== undefined && ownsChecklistView?.(owner) === true)
+    )
+  }
+
+  /**
+   * FR-SECTION-068: a range that reaches into a checklist of the page from
+   * outside and holds every entry of it covers that block, though it ends
+   * inside it. Widen the range over the block, so the block goes as one
+   * (FR-SECTION-058) and is not left without entries.
+   */
+  function widenOverCoveredChecklists(range: Range): Element[] {
+    const widened: Element[] = []
+    for (const end of ['start', 'end'] as const) {
+      const node = end === 'start' ? range.startContainer : range.endContainer
+      const frame = (
+        node instanceof Element ? node : node.parentElement
+      )?.closest<HTMLElement>('[data-section-widget-frame]')
+      const checklist = frame?.querySelector('.checklist')
+      if (!frame || !checklist || !ownsChecklistIn(frame)) continue
+      // A selection inside one checklist is that checklist's own to cut.
+      const other = end === 'start' ? range.endContainer : range.startContainer
+      if (frame.contains(other)) continue
+      const detail: PageCoversDetail = { range, covered: false }
+      checklist.dispatchEvent(new CustomEvent(PAGE_COVERS_EVENT, { detail }))
+      if (!detail.covered) continue
+      if (end === 'start') range.setStartBefore(frame)
+      else range.setEndAfter(frame)
+      widened.push(checklist)
+    }
+    return widened
+  }
+
   /**
    * Remove a cut selection that crosses opaque blocks. Page text belongs to
    * the page editor and checklist entries to their checklist. A table or a
    * view has no partial cut: it goes only when the selection covers it wholly.
    */
   function cutBridgedSelection(selection: Selection): void {
-    const range = selection.getRangeAt(0).cloneRange()
+    const selected = selection.getRangeAt(0).cloneRange()
+    const range = selected.cloneRange()
+    const widened = widenOverCoveredChecklists(range)
     const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
       '[data-flow-editor]',
     )
@@ -1340,25 +1383,32 @@
       '.checklist',
     ) ?? []) {
       if (!range.intersectsNode(checklist)) continue
-      // A view mirrors entries that another checklist owns; a cut that merely
-      // passes over it must not remove them there.
-      const sectionId = checklist.closest<HTMLElement>(
+      const frame = checklist.closest<HTMLElement>(
         '[data-section-widget-frame]',
-      )?.dataset.sectionWidgetFrame
-      if (sectionId && wholeBlocks.has(sectionId)) continue
-      const owner = pageSections.find((section) => section.id === sectionId)
-      if (
-        owner?.type !== 'checklist' &&
-        !(owner && ownsChecklistView?.(owner) === true)
-      ) {
+      )
+      if (!frame || wholeBlocks.has(frame.dataset.sectionWidgetFrame ?? '')) {
         continue
       }
+      // A view mirrors entries that another checklist owns; a cut that merely
+      // passes over it must not remove them there.
+      if (!ownsChecklistIn(frame)) continue
       checklist.dispatchEvent(
         new CustomEvent(PAGE_CUT_EVENT, { detail: { range } }),
       )
     }
     const undo = handle?.cutPageRange?.(range)
-    if (undo) registerPageCutUndo(undo)
+    if (undo) {
+      registerPageCutUndo(undo)
+    } else if (wholeBlocks.size > 0) {
+      // The page removed nothing, so no block went with it: the entries of a
+      // checklist the range was widened over are still that checklist's to
+      // cut.
+      for (const checklist of widened) {
+        checklist.dispatchEvent(
+          new CustomEvent(PAGE_CUT_EVENT, { detail: { range: selected } }),
+        )
+      }
+    }
     // Leave one caret where the cut started, as a cut inside one editor does.
     // The page editor already holds it when the cut started in page text; the
     // rendered range cannot be trusted once the cut content is gone.

@@ -894,4 +894,56 @@ describe('PageSections drag selection beside the content', () => {
     await waitFor(() => expect(selected()).toContain('first checklist label'))
     expect(selected()).not.toContain('alpha')
   })
+
+  // FR-SECTION-069
+  it('ends at the pointer under a bar that covers the text', async () => {
+    const { labels, paragraph } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const top = paragraph('alpha beta gamma delta')
+    // A bar over the first paragraph, as the app's top bar is over the text
+    // that has scrolled under it.
+    const rect = top.getBoundingClientRect()
+    const bar = document.createElement('div')
+    bar.style.cssText = `position:fixed;left:0;right:0;top:${rect.top - 4}px;height:${rect.height + 8}px;background:#888;z-index:50`
+    document.body.append(bar)
+    try {
+      // The pointer's place in the covered line: between "beta" and "gamma".
+      const word = document.createRange()
+      const text = top.firstChild
+      if (!text) throw new Error('text missing')
+      word.setStart(text, 'alpha beta '.length)
+      word.setEnd(text, 'alpha beta gamma'.length)
+      const gamma = word.getBoundingClientRect()
+      const lengths: number[] = []
+
+      await userEvent.pointer([
+        {
+          target: first,
+          coords: { x: 60, y: first.getBoundingClientRect().height / 2 },
+          keys: '[MouseLeft>]',
+        },
+        { target: bar, coords: { x: gamma.left - 1, y: rect.height / 2 + 4 } },
+      ])
+      lengths.push(selected().length)
+      // It ends where the pointer is, not at an end of the paragraph.
+      expect(selected()).toContain('gamma delta')
+      expect(selected()).not.toContain('beta')
+
+      // Moving along the bar moves the end along the line under it.
+      for (const x of [gamma.left + 2, gamma.left - 1]) {
+        await userEvent.pointer([
+          { target: bar, coords: { x, y: rect.height / 2 + 4 } },
+        ])
+        lengths.push(selected().length)
+      }
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+      expect(lengths[2]).toBe(lengths[0])
+      expect(Math.abs(lengths[0] - lengths[1])).toBeLessThanOrEqual(1)
+      expect(selected()).toContain('gamma delta')
+      expect(selected()).not.toContain('beta')
+    } finally {
+      bar.remove()
+    }
+  })
 })

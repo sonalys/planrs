@@ -306,11 +306,115 @@ export function lineSelectionPoint(
 }
 
 /**
- * The selection point for a pointer that is beside, above, or below the text:
- * the caret on the line of the stop nearest to the pointer's height, at the
- * pointer's horizontal position clamped into that line. A pointer left of the
- * text gives the start of the line and one right of it the end, so a drag in
- * the page margin selects whole lines, as it does in any text field.
+ * The caret in `stop` on the line at height `y`, nearest to `x`, found from
+ * the layout of its text. Unlike a hit test it also answers for text that
+ * something covers (a bar over the page) or that is scrolled out of view.
+ * Null when the stop has no text, or runs right to left: the search below
+ * reads left to right.
+ */
+function caretByLayout(
+  stop: HTMLElement,
+  x: number,
+  y: number,
+): SelectionPoint | null {
+  const style = getComputedStyle(stop)
+  if (style.direction === 'rtl') return null
+  const nodes = textNodes(stop)
+  // Every offset of every text node, in reading order. The end of one node
+  // and the start of the next are two carets: a line break may lie between.
+  const carets: SelectionPoint[] = []
+  const firsts: number[] = []
+  let count = 0
+  for (const node of nodes) {
+    firsts.push(count)
+    count += node.length + 1
+  }
+  if (count === 0) return null
+  const pointOf = (index: number): SelectionPoint => {
+    const known = carets[index]
+    if (known) return known
+    let at = nodes.length - 1
+    while (at > 0 && (firsts[at] ?? 0) > index) at -= 1
+    const point = { node: nodes[at] ?? stop, offset: index - (firsts[at] ?? 0) }
+    carets[index] = point
+    return point
+  }
+  // A caret is as tall as its font, a line as tall as its line height: take
+  // the line, so a pointer between two lines of text is still on one.
+  const declared = Number.parseFloat(style.lineHeight)
+  const lineOf = (index: number) => {
+    const rect = caretRect(pointOf(index))
+    const height =
+      Number.isFinite(declared) && declared > rect.height
+        ? declared
+        : rect.height
+    const middle = (rect.top + rect.bottom) / 2
+    return {
+      top: middle - height / 2,
+      bottom: middle + height / 2,
+      left: rect.left,
+    }
+  }
+  // Text runs in reading order: a caret comes before the pointer when its
+  // line is above it, or it is on the pointer's line and left of it.
+  const before = (index: number): boolean => {
+    const line = lineOf(index)
+    if (line.bottom <= y) return true
+    if (line.top > y) return false
+    return line.left <= x
+  }
+  let low = 0
+  let high = count - 1
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (before(middle)) low = middle
+    else high = middle - 1
+  }
+  // `low` is the last caret before the pointer; the one after it is nearer
+  // when the pointer is past the middle of the character between them.
+  const nearer = (left: number, right: number): boolean =>
+    Math.abs(right - x) < Math.abs(left - x)
+  if (low < count - 1) {
+    const here = lineOf(low)
+    const next = lineOf(low + 1)
+    const sameLine = next.top < here.bottom && next.bottom > here.top
+    const onLine = here.top <= y && here.bottom > y
+    if (sameLine && onLine && nearer(here.left, next.left)) low += 1
+  }
+  let point = pointOf(low)
+  // Not inside a character made of several code units, such as an emoji.
+  if (point.node instanceof Text) {
+    const text = point.node.data
+    if (point.offset > 0 && point.offset < text.length) {
+      const rest = characterLength(text, point.offset, 'forward')
+      const end = point.offset + rest
+      const whole = characterLength(text, end, 'backward')
+      if (whole > rest) {
+        const start = { node: point.node, offset: end - whole }
+        const after = { node: point.node, offset: end }
+        point = nearer(caretRect(start).left, caretRect(after).left)
+          ? after
+          : start
+      }
+    }
+  }
+  // A reference or mention is one unit: rest beside it, not inside.
+  const side = pastAtom(stop, point, 'backward')
+  if (side === point) return point
+  const atom = side.node.childNodes[side.offset]
+  const box = atom instanceof Element ? atom.getBoundingClientRect() : null
+  return box && x > box.left + box.width / 2
+    ? pastAtom(stop, point, 'forward')
+    : side
+}
+
+/**
+ * The selection point for a pointer that is beside, above, or below the text,
+ * or over something that covers it: the caret on the line of the stop nearest
+ * to the pointer's height, at the pointer's horizontal position clamped into
+ * that line. A pointer left of the text gives the start of the line and one
+ * right of it the end, so a drag in the page margin selects whole lines, as
+ * it does in any text field.
  *
  * This reads layout, so it only works for rendered content.
  */
@@ -336,14 +440,16 @@ export function selectionPointNear(
     if (rect.top > y) break
   }
   if (!nearest || !box) return null
-  const range = caretRangeAtPoint(
-    Math.min(Math.max(x, box.left + 1), box.right - 1),
-    Math.min(Math.max(y, box.top + 1), box.bottom - 1),
-  )
+  const column = Math.min(Math.max(x, box.left + 1), box.right - 1)
+  const height = Math.min(Math.max(y, box.top + 1), box.bottom - 1)
+  const range = caretRangeAtPoint(column, height)
   if (range && nearest.contains(range.startContainer)) {
     return { node: range.startContainer, offset: range.startOffset }
   }
-  // Off screen, or the hit test answered with page chrome.
+  // Off screen, or the hit test answered with what covers the text: the
+  // same caret, from where the text is laid out.
+  const laidOut = caretByLayout(nearest, column, height)
+  if (laidOut) return laidOut
   const before = y < box.top || (y <= box.bottom && x <= box.left)
   return before ? startOf(nearest) : endOf(nearest)
 }

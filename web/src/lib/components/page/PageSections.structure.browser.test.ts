@@ -545,6 +545,93 @@ describe('PageSections clipboard commands', () => {
     expect(structure(container)).toEqual(before)
   })
 
+  // FR-SECTION-068
+  it('removes a checklist a cut from the text above took every entry of', async () => {
+    const container = setup()
+    const before = await settled(container)
+    const paragraph = [...flowEditor(container).querySelectorAll('p')].find(
+      (entry) => entry.textContent?.includes('This checklist belongs'),
+    )
+    const labels = flowEditor(container).querySelectorAll<HTMLElement>(
+      '.checklist-block:not(.view-block) .check-row .rich-text-content',
+    )
+    const last = labels[labels.length - 1]
+    if (!paragraph || !last) throw new Error('blocks missing')
+    last.scrollIntoView({ block: 'center' })
+
+    // From inside the paragraph to the end of the last entry: the selection
+    // ends inside the checklist, yet holds all of it.
+    const end = { x: last.getBoundingClientRect().width - 4, y: 8 }
+    await userEvent.pointer([
+      { target: paragraph, coords: { x: 60, y: 8 }, keys: '[MouseLeft>]' },
+      { target: last, coords: end },
+      { target: last, coords: end, keys: '[/MouseLeft]' },
+    ])
+    await waitFor(() =>
+      expect(window.getSelection()?.toString()).toContain(
+        'Check the redacted private reference',
+      ),
+    )
+    await userEvent.keyboard('{Control>}x{/Control}')
+
+    // The checklist is gone with its entries, not left empty.
+    await waitFor(() => expect(structure(container)).toHaveLength(13))
+    const after = structure(container)
+    expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
+    expect(after[12]).toMatch(/^text: p\(This/)
+    expect(after[12]).not.toBe(before[12])
+    // What was cut still has its three entries.
+    const cut = parsePageClipboard(
+      clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
+    )?.at(-1)
+    expect(cut?.type === 'checklist' ? cut.entries : null).toHaveLength(3)
+
+    // One undo brings the block and the text back.
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+  })
+
+  // FR-SECTION-068
+  it('keeps a checklist a cut from the text above left an entry of', async () => {
+    const container = setup()
+    const before = await settled(container)
+    const paragraph = [...flowEditor(container).querySelectorAll('p')].find(
+      (entry) => entry.textContent?.includes('This checklist belongs'),
+    )
+    const labels = flowEditor(container).querySelectorAll<HTMLElement>(
+      '.checklist-block:not(.view-block) .check-row .rich-text-content',
+    )
+    const second = labels[1]
+    if (!paragraph || !second) throw new Error('blocks missing')
+    second.scrollIntoView({ block: 'center' })
+
+    const end = { x: second.getBoundingClientRect().width - 4, y: 8 }
+    await userEvent.pointer([
+      { target: paragraph, coords: { x: 60, y: 8 }, keys: '[MouseLeft>]' },
+      { target: second, coords: end },
+      { target: second, coords: end, keys: '[/MouseLeft]' },
+    ])
+    await waitFor(() =>
+      expect(window.getSelection()?.toString()).toContain(
+        'Confirm the checklist is read-only',
+      ),
+    )
+    await userEvent.keyboard('{Control>}x{/Control}')
+
+    // Two entries went; the block stays with the third.
+    await waitFor(() =>
+      expect(structure(container)[13]).toBe(
+        'checklist: [ ] Check the redacted private reference',
+      ),
+    )
+    // The blocks above it are as they were, but for the cut paragraph.
+    const after = structure(container)
+    expect(after).toHaveLength(14)
+    expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
+  })
+
   // FR-SECTION-064
   it('copies the whole page with the shortcut without changing it', async () => {
     const container = setup()

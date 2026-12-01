@@ -650,11 +650,25 @@ export interface PageRangeSection {
 }
 
 /**
+ * Whether anything lies between two positions: text, a reference, a line
+ * break, a rule. The blocks that only wrap such content do not count.
+ */
+function hasContent(doc: ProseMirrorNode, from: number, to: number): boolean {
+  if (from >= to) return false
+  let found = false
+  doc.nodesBetween(from, to, (node) => {
+    if (node.isLeaf) found = true
+    return !found
+  })
+  return found
+}
+
+/**
  * The blocks a range of the page document covers, in page order.
  *
  * A text or heading section contributes the part of its content inside the
- * range; a section the range only touches at an edge contributes nothing. An
- * opaque widget is listed only when it lies wholly inside the range, since the
+ * range; a section the range only touches at an edge, so that nothing of its
+ * content is inside, contributes nothing. An opaque widget is listed only when it lies wholly inside the range, since the
  * page document holds none of its content.
  */
 export function pageRangeSections(
@@ -685,9 +699,10 @@ export function pageRangeSections(
     const whole = offset >= from && end <= to
     const start = Math.max(from, offset + 1)
     const stop = Math.min(to, end - 1)
-    // A section the range merely reaches the edge of holds nothing selected;
-    // a wholly covered one is kept even when it is an empty paragraph.
-    if (start >= stop && !whole) return
+    // A section the range merely reaches the edge of holds nothing selected:
+    // the range ends before its first character or starts after its last. A
+    // wholly covered one is kept even when it is an empty paragraph.
+    if (!whole && !hasContent(doc, start, stop)) return
     const host = document.createElement('div')
     host.appendChild(
       serializer.serializeFragment(
