@@ -71,6 +71,10 @@
     normalizeRichText,
   } from '@/lib/editor/richText'
   import {
+    sanitizeChecklistEntries,
+    sanitizePageBlocks,
+  } from '@/lib/editor/clipboardHtml'
+  import {
     PAGE_CLIPBOARD_MIME,
     pageClipboardHasStructure,
     parsePageClipboard,
@@ -3938,7 +3942,8 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
             if (sectionId && section) {
               event.preventDefault()
               commandUndo = null
-              onpastepage(pageBlocks, {
+              // FR-SECTION-063: the clipboard is not trusted.
+              onpastepage(sanitizePageBlocks(pageBlocks, flowContentExtensions()), {
                 sectionId,
                 empty:
                   section.type !== 'widget' && flowSectionValueEmpty(section),
@@ -3956,7 +3961,14 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
               ? (sectionIdAt(view.state.doc, view.state.selection.from) ??
                 undefined)
               : undefined
-            onpastechecklist(checklistEntries, sectionId)
+            // FR-SECTION-063: the clipboard is not trusted.
+            onpastechecklist(
+              sanitizeChecklistEntries(
+                checklistEntries,
+                flowContentExtensions(),
+              ),
+              sectionId,
+            )
             return true
           }
           const planrsSlice = parsePlanrsClipboard(

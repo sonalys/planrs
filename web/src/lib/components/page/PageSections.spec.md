@@ -180,6 +180,12 @@ the editor-side section nodes. Design: DR-0013.
   checklist of the page with entries independent of the copied ones
   (`FR-CHECK-040`, `FR-CHECK-041`), a table as a table with its own copies of
   the rows the copied table owned, and a view as a view of the same source.
+- **FR-SECTION-063** When a paste carries blocks or checklist entries in the
+  app's own clipboard formats, the system shall store from their HTML only
+  what the page editor itself can produce: its text structure, formatting,
+  references, and mentions. It shall drop every other element and attribute,
+  shall run nothing the clipboard content names, and shall not take an
+  entry's plain text as markup.
 - **FR-SECTION-060** When a writer undoes that paste, the system shall remove
   the pasted blocks and bring back a block the paste replaced; redo shall
   paste them again.
@@ -386,6 +392,15 @@ the editor-side section nodes. Design: DR-0013.
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
   rows, and checked states, before and after a reload (`pastePageBlocks` and
   `cloneTableForPaste` in `App.svelte`).
+- `FR-SECTION-063` — `clipboardHtml.test.ts` passes hostile HTML (event
+  handler attributes, `script`, `img` with `onerror`, `iframe`, inline style,
+  a forged widget section) through `sanitizeRichTextHtml` and
+  `sanitizeInlineHtml` and asserts only the schema's structure is left and
+  that nothing ran; it asserts an entry's text is escaped, not parsed.
+  `PageSections.selection.browser.test.ts` and
+  `ChecklistBlock.clipboard.browser.test.ts` paste checklist entries and
+  assert the labels the app receives are the sanitized ones
+  (`handlePaste` in `RichTextEditor.svelte`).
 - `FR-SECTION-060` — verified in the running app: `Ctrl+Z` after that paste
   leaves the one empty block and `Ctrl+Shift+Z` or `Ctrl+Y` shows the fourteen
   blocks again.

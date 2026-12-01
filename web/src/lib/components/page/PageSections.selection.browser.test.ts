@@ -626,7 +626,12 @@ describe('PageSections selection bridge', () => {
     flow.dispatchEvent(paste)
 
     expect(onPasteChecklistSection).toHaveBeenCalledOnce()
-    expect(onPasteChecklistSection).toHaveBeenCalledWith(textA, entries)
+    // FR-SECTION-063: the labels arrive as the editor schema holds them, one
+    // line of inline content each, not as the clipboard spelled them.
+    expect(onPasteChecklistSection).toHaveBeenCalledWith(textA, [
+      { html: 'Buy milk', text: 'Buy milk' },
+      { html: 'Ship release', text: 'Ship release' },
+    ])
     expect(flow.textContent).toContain('alpha beta gamma delta')
     expect(flow.textContent).not.toContain('Buy milk')
   })

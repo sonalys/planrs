@@ -344,7 +344,12 @@ describe('ChecklistBlock paste', () => {
     second.dispatchEvent(event)
 
     expect(onPasteEntries).toHaveBeenCalledOnce()
-    expect(onPasteEntries).toHaveBeenCalledWith(items[1], entries)
+    // FR-SECTION-063: the labels arrive as the editor schema holds them, one
+    // line of inline content each, not as the clipboard spelled them.
+    expect(onPasteEntries).toHaveBeenCalledWith(items[1], [
+      { html: 'Copied one', text: 'Copied one' },
+      { html: 'Copied two', text: 'Copied two' },
+    ])
     expect(labelText(second)).toBe('second entry text')
   })
 })
