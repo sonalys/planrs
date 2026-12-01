@@ -38,7 +38,8 @@ and `App.svelte` is the shell that composes them.
   order they ran before the split. Startup and the document-level listeners
   are `startApp` in `boot.ts`.
 - **Views import what they show.** The components under
-  `web/src/lib/components/app/` (`PageView`, `AppSidebar`, `AppTopbar`,
+  `web/src/lib/components/app/` (`PageView`, `PageBody` and the table cell,
+  header, and editor-panel components it renders, `AppSidebar`, `AppTopbar`,
   `AppOverlays`, `WindowEvents`) import stores and functions directly rather
   than receiving them as props. The shared components they render still take
   props and know nothing about the stores.
@@ -69,8 +70,7 @@ and `App.svelte` is the shell that composes them.
   - `App.svelte` is not imported statically by `main.ts`.
 - **Follow-up** — the modules were cut along the regions the old file already
   had, with state assigned to the module that used it most. Some seams are
-  rough: `PageView.svelte` still carries the table cell snippets (about 500
-  lines), and several stores are read widely (`routingState`, `authState`,
+  rough: several stores are read widely (`routingState`, `authState`,
   `documentsState`). Narrowing those is ordinary refactoring from here.
 
 ## Alternatives considered

@@ -12,7 +12,7 @@ content contract remains the `FR-EDITOR` gap.
 
 Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
 `virtualSections.ts`, `PageSections.svelte`,
-`web/src/lib/app/pageSections.svelte.ts`, `PageView.svelte`.
+`web/src/lib/app/pageSections.svelte.ts`, `PageBody.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 [`product.spec.md`](../../../../../docs/specs/product.spec.md).
 

@@ -19,8 +19,9 @@ open cell editor, and `cellEditSaves.svelte.ts` orders the saves made from it.
 `columnWidths.ts` resize columns and remember their widths, for local tables
 and, through `ViewTableBlock.svelte`, for linked table views.
 `TableColumnMenu.svelte` is the menu a column header opens; the header itself
-is the `tableHeaderSnippet` in
-`web/src/lib/components/app/PageView.svelte`. `virtualSections.ts` mounts the
+is
+`web/src/lib/components/app/PageTableColumnHeader.svelte`; the cell is
+`PageTableCell.svelte`. `virtualSections.ts` mounts the
 block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
@@ -326,7 +327,7 @@ reader can arrange a table they cannot edit.
   drag sources or drop handlers.
 - `FR-TABLE-004` — `TableBlock.test.ts` proves the row keeps its touch hold
   source but is not a browser-native drag source; the gutter grip in
-  `PageView.svelte` remains the native drag source.
+  `PageTableRowActions.svelte` remains the native drag source.
 - `FR-TABLE-005` — `tableCells.test.ts` covers a section or property reference
   pasted from HTML and from a typed value.
 - `FR-TABLE-006` — `PropertyValueDisplay.test.ts` covers a reference-valued cell
@@ -349,7 +350,8 @@ reader can arrange a table they cannot edit.
   add-row, row grip, or remove-row control and pressing a cell opens no editor,
   while the local table beside it has all of them. `PageSections.svelte` gives
   `LinkedTableView` display snippets only (`viewTableHeaderSnippet` and
-  `viewTableCellSnippet` in `PageView.svelte`).
+  `viewTableCellSnippet` in `PageBody.svelte`, which render a read-only
+  `PageTableColumnHeader.svelte` and `PageViewTableCell.svelte`).
 - `FR-TABLE-011` — `ViewTableCell.browser.test.ts` renders a row with a short
   and a tall cell and asserts the short cell matches the row height and receives
   a hit at its bottom edge.

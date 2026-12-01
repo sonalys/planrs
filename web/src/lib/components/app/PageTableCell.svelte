@@ -1,0 +1,262 @@
+<script lang="ts">
+  import type { CellContext } from '@tanstack/svelte-table'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
+  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import type { DocumentId } from '@/lib/models/ids'
+  import {
+    defaultTablePropertyValue,
+    propertyEntry,
+    tableColumnType,
+  } from '@/lib/models/properties'
+  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
+  import { focusTableCellEditorOnMount } from '@/lib/navigation/focusNavigation'
+  import {
+    cellEditorMinWidth,
+    floatCellEditor,
+  } from '@/lib/table/cellEditorSurface'
+  import {
+    tableCellConfig as linkedTableCellConfig,
+    tableCellDisplayEmpty,
+    tableCellIsColumnBinding,
+    tableCellKey,
+    tableCellReferenceDisplay,
+    tableCellSelectionText,
+    tableCellValueForColumn,
+  } from '@/lib/table/tableCells'
+  import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
+  import { openTableCellSetup } from '@/lib/app/cellSetup.svelte'
+  import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
+  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import {
+    loadReferenceTarget,
+    referencesState,
+  } from '@/lib/app/references.svelte'
+  import {
+    openDocumentReference,
+    openUserProfile,
+  } from '@/lib/app/routing.svelte'
+  import {
+    finishTableCellEdit,
+    focusAdjacentTableCell,
+    handleTableCellClick,
+    handleTableCellClickCapture,
+    handleTableCellEditorKeydown,
+    handleTableCellKeydown,
+    handleTableCellPointerDown,
+    saveTableCell,
+    storeTableCell,
+    tableCellCanWrite,
+    tableCellDraftInvalid,
+    tableCellEditorValue,
+    tableCellRedacted,
+    tableCellSaveTarget,
+    tableCellSaves,
+    tableCellValueFrom,
+    tableCellsState,
+    tableFeatureSet,
+  } from '@/lib/app/tableCells.svelte'
+  import { tableRowsState } from '@/lib/app/tableRows.svelte'
+
+  let {
+    sectionId,
+    config,
+    context,
+  }: {
+    sectionId: string
+    config: TableSectionConfig
+    context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
+  } = $props()
+
+  const row = $derived(context.row.original)
+  const column = $derived(
+    config.columns.find((entry) => entry.id === context.column.id),
+  )
+</script>
+
+{#if column}
+  {@const cellValue = tableCellValueFrom(config, row.$ref, column)}
+  {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
+  {@const cellReference = tableCellReferenceDisplay(
+    config,
+    row.$ref,
+    column,
+    tableRowsState.tableRowPageIds,
+  )}
+  {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
+  {@const cellSelections = cellRedacted
+    ? []
+    : (pageDocumentState.remoteSelections[cellSelectionKey] ?? [])}
+  {@const cellFocusUsers = pageDocumentState.remoteCellFocus[cellSelectionKey] ?? []}
+  {@const cellReferenceColor =
+    cellSelections.find(
+      (selection) =>
+        selection.references.length > 0 && selection.ranges.length === 0,
+    )?.color ?? null}
+  {@const cellSelectionText = tableCellSelectionText(cellValue, {
+    documents: pagePropertiesState.propertyDocumentOptions,
+    users: pagePropertiesState.propertyUserOptions,
+  })}
+  {@const editing =
+    accessState.pageCanWrite &&
+    tableCellsState.tableCellEdit?.sectionId === sectionId &&
+    tableCellsState.tableCellEdit.rowRef === row.$ref &&
+    tableCellsState.tableCellEdit.columnId === column.id}
+  {@const cellBinding = linkedTableCellConfig(config, row.$ref, column)}
+  {@const hasLinkAction = accessState.pageCanWrite && cellBinding !== null}
+  {@const cellTypeMismatch =
+    cellBinding !== null &&
+    !cellRedacted &&
+    tableCellIsColumnBinding(cellBinding, row.$ref, column) &&
+    tableCellValueForColumn(cellValue, column.type).mismatch}
+  {@const cellDisplayValue =
+    cellValue === undefined && hasLinkAction && column.type === 'boolean'
+      ? defaultTablePropertyValue(column.type)
+      : cellValue}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    class="table-cell"
+    class:is-editing={editing}
+    class:remote-cell-focus={cellFocusUsers.length > 0}
+    class:remote-selection-tint={cellReferenceColor !== null}
+    class:has-link-action={hasLinkAction}
+    class:type-mismatch={cellTypeMismatch}
+    title={cellTypeMismatch
+      ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
+      : undefined}
+    data-table-cell={cellSelectionKey}
+    data-table-row-ref={row.$ref}
+    data-table-column-id={column.id}
+    data-selection-key={cellSelectionKey}
+    data-selection-private="true"
+    style:--cell-focus-color={cellFocusUsers[0]?.color}
+    style:--remote-selection-color={cellReferenceColor ?? undefined}
+    role={accessState.pageCanWrite && !editing ? 'button' : undefined}
+    tabindex={editing ? -1 : 0}
+    onpointerdown={handleTableCellPointerDown}
+    onclickcapture={(event) =>
+      handleTableCellClickCapture(event, row.$ref, column, editing)}
+    onclick={(event) =>
+      handleTableCellClick(event, row.$ref, column, editing)}
+    onkeydown={(event) => {
+      if (editing) return
+      handleTableCellKeydown(event, row.$ref, column)
+    }}
+  >
+    {#if cellSelections.length > 0}
+      <RemoteTextSelection
+        text={cellSelectionText ?? ''}
+        selections={cellSelections}
+        fallback="chip"
+        mode={cellSelectionText === null ? 'chip' : 'both'}
+      />
+    {/if}
+    {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
+      <span class="muted">—</span>
+    {:else}
+      <PropertyValueDisplay
+        value={cellDisplayValue}
+        documents={pagePropertiesState.propertyDocumentOptions}
+        users={pagePropertiesState.propertyUserOptions}
+        referenceValues={referencesState.referenceValues}
+        redacted={cellRedacted}
+        referenceTarget={cellReference?.$ref ?? null}
+        referenceProperty={cellReference?.path}
+        referenceAccess={referenceDisplayAccess}
+        booleanLabel={column.name}
+        onToggleBoolean={tableCellCanWrite(row.$ref, column)
+          ? (next) =>
+              void saveTableCell(row.$ref, column, {
+                type: 'boolean',
+                value: next,
+              })
+          : undefined}
+        onOpenDocument={(id, section, property) =>
+          void openDocumentReference(id, section, property)}
+        onOpenUser={openUserProfile}
+      />
+    {/if}
+    {#if editing}
+      {@const pendingEdit = tableCellSaves.pending(cellSelectionKey)}
+      <!-- The surface is shown before its field is focused: a field in a
+           surface that is not displayed yet cannot take focus. It is
+           focusable itself so a press on its blank part keeps focus inside
+           the editor instead of closing it. -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="table-cell-editor"
+        role="group"
+        aria-label="Edit cell value"
+        tabindex="-1"
+        use:floatCellEditor={cellEditorMinWidth(
+          propertyEntry(tableCellEditorValue(row.$ref, column)).type,
+        )}
+        use:focusTableCellEditorOnMount
+        onfocusout={(event) => {
+          if (
+            event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            return
+          }
+          // Closing would drop a draft that could not be saved, with its
+          // reason. The writer is free to leave; the editor just stays.
+          if (tableCellDraftInvalid()) return
+          finishTableCellEdit()
+        }}
+        onkeydown={(event) =>
+          handleTableCellEditorKeydown(event, row.$ref, column)}
+      >
+        <PropertyValueEditor
+          value={pendingEdit
+            ? pendingEdit.value
+            : tableCellEditorValue(row.$ref, column)}
+          documents={referencesState.linkOptions}
+          users={pagePropertiesState.propertyUserOptions}
+          readOnly={!tableCellCanWrite(row.$ref, column)}
+          showType={false}
+          multiline
+          commitInPlace
+          ondone={() => finishTableCellEdit(true)}
+          oninvalid={(field) => {
+            tableCellsState.tableCellInvalidDraft = {
+              field,
+              raw:
+                field instanceof HTMLInputElement ||
+                field instanceof HTMLTextAreaElement
+                  ? field.value
+                  : '',
+            }
+          }}
+          loadReferenceTarget={(id) =>
+            loadReferenceTarget(id as DocumentId)}
+          onNavigate={(direction) =>
+            focusAdjacentTableCell(row.$ref, column, direction)}
+          onchange={(next) => {
+            const target = tableCellSaveTarget(row.$ref, column)
+            if (!target) return
+            void tableCellSaves.save(cellSelectionKey, next, (value) =>
+              storeTableCell(target, value),
+            )
+          }}
+        />
+        {#if hasLinkAction}
+          <button
+            type="button"
+            class="table-cell-link-action"
+            title="Change linked property"
+            aria-label="Change linked property"
+            onpointerdown={(event) => event.preventDefault()}
+            onclick={(event) => {
+              event.stopPropagation()
+              openTableCellSetup(row.$ref, column)
+            }}
+          >
+            <Icon name="clip" />
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/if}

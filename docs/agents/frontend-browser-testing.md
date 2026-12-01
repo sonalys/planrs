@@ -252,7 +252,7 @@ await close()
 
 The live app currently renders **legacy flow-run editors**: text sections in one
 ProseMirror run, each checklist/table/view in its own widget. The
-**single-page root** is an opt-in prototype and is not wired into the app's page view (`PageView.svelte`).
+**single-page root** is an opt-in prototype and is not wired into the app's page body (`PageBody.svelte`).
 `PageSections` only uses it when all of these are true:
 
 ```ts
@@ -263,7 +263,7 @@ usePageRoot = singlePageRoot && !pageReorderMode && !collabDoc
 renders the legacy path. To verify root-only behavior in the real app:
 
 1. Temporarily pass `singlePageRoot` from
-   `web/src/lib/components/app/PageView.svelte` and drop
+   `web/src/lib/components/app/PageBody.svelte` and drop
    `&& !collabDoc` from `usePageRoot`.
 2. Reload; confirm `document.querySelector('[data-page-root]')` is not null.
 3. Reproduce and measure. The root prototype must not be driven with live
