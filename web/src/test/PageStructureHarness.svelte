@@ -15,7 +15,9 @@
   import type {
     PageSectionEntry,
     TableSectionConfig,
+    ViewBlockConfig,
   } from '@/lib/models/types'
+  import type { ViewTarget } from '@/lib/app/viewSource.svelte'
   import PageSectionsHarness from './PageSectionsHarness.svelte'
 
   /*
@@ -28,13 +30,34 @@
    */
   interface Props {
     sections: PageSectionEntry[]
-    /** Checklist entries by list: a block id, or the source of a view. */
+    /**
+     * Checklist entries by list: the list a checklist block names, or a
+     * block id for a block without one.
+     */
     lists: Record<string, ChecklistItemState[]>
+    /** The tables views show, by view block id. */
     viewTables?: Record<string, TableSectionConfig>
+    /** The blocks of the pages views show, by page (DR-0037). */
+    viewSources?: Record<string, PageSectionEntry[]>
   }
 
-  let { sections: initial, lists: initialLists, viewTables = {} }: Props =
-    $props()
+  let {
+    sections: initial,
+    lists: initialLists,
+    viewTables = {},
+    viewSources = {},
+  }: Props = $props()
+
+  function viewBlock(view: ViewBlockConfig): PageSectionEntry | null {
+    return viewSources[view.$ref]?.find((block) => block.id === view.block) ?? null
+  }
+
+  function resolveView(view: ViewBlockConfig): ViewTarget {
+    const block = viewBlock(view)
+    return block
+      ? { status: 'ready', block, content: null }
+      : { status: 'error', message: 'The block this view shows was removed.' }
+  }
 
   const doc = new Y.Doc()
   const awareness = new Awareness(doc)
@@ -56,8 +79,6 @@
   })
   // svelte-ignore state_referenced_locally
   let lists = $state.raw(initialLists)
-  // Lists made by a paste belong to the page (FR-CHECK-041).
-  const owned = new Set<string>()
 
   const viewTableStatuses = $derived(
     Object.fromEntries(
@@ -66,8 +87,13 @@
   )
 
   function listKey(section: PageSectionEntry): string {
-    return section.type === 'view' && section.view?.section === 'checklist'
-      ? section.view.$ref
+    if (section.type === 'checklist' && section.checklist) {
+      return section.checklist.$ref
+    }
+    const target =
+      section.type === 'view' && section.view ? viewBlock(section.view) : null
+    return target?.type === 'checklist' && target.checklist
+      ? target.checklist.$ref
       : section.id
   }
 
@@ -144,7 +170,6 @@
       cloneTable: async (table) => table,
       createChecklist: async (entries) => {
         const id = newDocumentId()
-        owned.add(id)
         lists = { ...lists, [id]: pastedItems(id, entries) }
         return id
       },
@@ -172,8 +197,7 @@
   checklistItemsFor={itemsFor}
   viewTableConfigs={viewTables}
   {viewTableStatuses}
-  ownsChecklistView={(section) =>
-    section.type === 'view' && owned.has(section.view?.$ref ?? '')}
+  {resolveView}
   onRemoveCoveredSections={removeCoveredSections}
   onCutChecklistSelection={cutChecklist}
   onRegisterPageCutUndo={registerPageCutUndo}

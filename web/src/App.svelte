@@ -104,8 +104,8 @@
   import {
     stopTableDataOnPageChange,
     syncTableData,
-    syncViewTables,
   } from './lib/app/tableData.svelte'
+  import { syncPageViews } from './lib/app/viewSource.svelte'
   import { workspaceIndexState } from './lib/app/workspaceIndex.svelte'
   import {
     retryMissingWorkspaceIndex,
@@ -140,7 +140,7 @@
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)
   $effect(unbindDeletedCanvasLinks)
-  $effect(syncViewTables)
+  $effect(syncPageViews)
   $effect(closeStaleTableColumnMenu)
   $effect(trackPagePropertyReferences)
   onMount(watchClipboardPaste)

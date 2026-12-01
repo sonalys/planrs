@@ -9,6 +9,7 @@
   import PageTableColumnHeader from './PageTableColumnHeader.svelte'
   import PageTableRowActions from './PageTableRowActions.svelte'
   import PageViewSourceEditor from './PageViewSourceEditor.svelte'
+  import ViewCanvas from './ViewCanvas.svelte'
   import PageViewTableCell from './PageViewTableCell.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import type {
@@ -69,7 +70,6 @@
     addSectionAfter,
     confirmRemoveSection,
     focusAdjacentPageSection,
-    ownsChecklistView,
     pageSectionLabel,
     pageSectionsState,
     pastePageBlocks,
@@ -134,6 +134,7 @@
   import {
     discardViewDraft,
     openViewSourceEditor,
+    resolveViewTarget,
   } from '@/lib/app/viewSource.svelte'
 </script>
 
@@ -191,6 +192,10 @@
 {#snippet checklistEntryEditorPanel()}<PageChecklistEntryEditor />{/snippet}
 
 {#snippet canvasBlock(section: PageSectionEntry)}<PageCanvas {section} />{/snippet}
+
+{#snippet viewCanvasBlock(section: PageSectionEntry, canvas: PageSectionEntry)}
+  <ViewCanvas {section} {canvas} />
+{/snippet}
 
 {#snippet pageSectionDropzone(index: number)}
   <div
@@ -275,6 +280,8 @@
   {dropPageSectionBody}
   dropzone={pageSectionDropzone}
   {canvasBlock}
+  resolveView={resolveViewTarget}
+  {viewCanvasBlock}
   tableColumnEditor={tableColumnEditorPanel}
   tableCellSetup={tableCellSetupPanel}
   viewSourceEditor={viewSourceEditorPanel}
@@ -305,7 +312,6 @@
   {focusAdjacentPageSection}
   {handleChecklistDraftEnter}
   {navigateChecklistDraft}
-  {ownsChecklistView}
   backspaceEmptyChecklistEntry={(sectionId, item) =>
     void backspaceEmptyChecklistEntry(sectionId, item)}
   {handleChecklistReorderKeydown}

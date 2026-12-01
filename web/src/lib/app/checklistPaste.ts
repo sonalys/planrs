@@ -1,6 +1,6 @@
 import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
-import { errorText, WasmCrdtDocument } from '@/lib/api/wasm'
+import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   type ChecklistClipboardEntry,
@@ -18,12 +18,14 @@ import {
   type DocumentId,
   newDocumentId,
   newSectionId,
+  type SectionId,
   tryDocumentId,
 } from '@/lib/models/ids'
-import type {
-  DocumentSummary,
-  PageSectionEntry,
-  ReferenceAnnotation,
+import {
+  type DocumentSummary,
+  isReferenceAnnotation,
+  type PageSectionEntry,
+  type ReferenceAnnotation,
 } from '@/lib/models/types'
 import {
   canReadReference,
@@ -36,7 +38,7 @@ import {
   blockChecklistKey,
   buildBlockChecklistItems,
   loadBlockChecklist,
-  noteChecklistListParent,
+  notePendingChecklistList,
   primeBlockChecklist,
   updateBlockChecklistArray,
 } from './blockChecklists.svelte'
@@ -62,6 +64,7 @@ import {
   savePageSection,
 } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
+import { viewSourceBlock } from './viewSources.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
 
 class ChecklistPasteState {
@@ -202,18 +205,24 @@ export function pasteChecklistEntries(
 }
 
 /**
- * Make a pasted checklist: its list document and every entry, stored as one
- * all-or-nothing batch, so a failure never leaves a half-built list behind.
+ * Make the list of a new checklist block (DR-0037, FR-CHECK-054): its list
+ * document and every entry, stored as one all-or-nothing batch, so a failure
+ * never leaves a half-built list behind. The list is a part of `parentId`
+ * and the entries are parts of the list. Without entries the list starts
+ * empty; with entries of which none could be made, nothing is made and the
+ * answer is null. `list.id` names the list before it exists, so a block can
+ * name it at once.
  */
 export async function createChecklistSourceDocument(
   entries: ChecklistClipboardEntry[],
   parentId?: DocumentId,
+  list: { id?: DocumentId; title?: string } = {},
 ): Promise<{
   id: DocumentId
   annotations: ReferenceAnnotation[]
 } | null> {
-  const listId = newDocumentId()
-  const title = '📋 Copied checklist'
+  const listId = list.id ?? newDocumentId()
+  const title = list.title ?? '📋 Copied checklist'
   const plan = (cloneWhole: boolean) => {
     const items = planPastedChecklistEntries(entries, listId, cloneWhole)
     const annotations = normalizeChecklistIndents(items.annotations)
@@ -237,18 +246,46 @@ export async function createChecklistSourceDocument(
     return { operations, annotations, titles: items.titles }
   }
   let planned = plan(true)
-  if (planned.annotations.length === 0) return null
+  if (entries.length > 0 && planned.annotations.length === 0) return null
   let created: DocumentSummary[]
   try {
     created = await workspace.applyDocumentBatch(planned.operations)
-  } catch {
+  } catch (error) {
+    // An empty list clones nothing, so there is nothing to fall back to.
+    if (planned.annotations.length === 0) throw error
     // See createPastedChecklistEntries: fall back to the copied labels.
     planned = plan(false)
     created = await workspace.applyDocumentBatch(planned.operations)
   }
   adoptBatchDocuments(created, [[listId, title], ...planned.titles])
-  noteChecklistListParent(listId, parentId ?? null)
   return { id: listId, annotations: planned.annotations }
+}
+
+/**
+ * FR-CHECK-054: a checklist block made from the block menu or a slash
+ * command, with an empty list of its own under the page. The block names the
+ * list at once and can be placed straight away; the list is made meanwhile,
+ * and reads and writes of it wait for that. The block starts with no entries
+ * shown, so its first entry can be typed at once (FR-CHECK-026).
+ */
+export function newChecklistBlock(sectionId: SectionId): PageSectionEntry {
+  const listId = newDocumentId()
+  const pageId = routingState.selectedId
+  notePendingChecklistList(
+    listId,
+    createChecklistSourceDocument([], pageId ?? undefined, {
+      id: listId,
+      title: '📋 Checklist',
+    }).then(
+      (created) => created !== null,
+      (error) => {
+        noticesState.editorError = errorText(error)
+        return false
+      },
+    ),
+  )
+  primeBlockChecklist(listId, 'checklist', sectionId, [], [])
+  return { id: sectionId, type: 'checklist', checklist: { $ref: listId } }
 }
 
 /**
@@ -271,10 +308,12 @@ export function pasteChecklistSection(
     if (!createdSource) return null
     if (routingState.selectedId !== pageId) return null
     const index = pageSectionIndex(sectionId)
+    // FR-CHECK-041, FR-CHECK-054: a checklist block of this page that names
+    // the list just made.
     const block: PageSectionEntry = {
       id: newSectionId(),
-      type: 'view',
-      view: { $ref: createdSource.id, section: 'checklist' },
+      type: 'checklist',
+      checklist: { $ref: createdSource.id },
     }
     const inserted = await insertPageSection(index + 1, block)
     if (!inserted) return null
@@ -307,7 +346,7 @@ export function pasteChecklistSection(
           if (routingState.selectedId !== pageId) return
           const index = pageSectionIndex(sectionId)
           await insertPageSection(index + 1, block)
-          const source = block.view?.$ref
+          const source = block.checklist?.$ref
           if (source) void loadBlockChecklist(block.id, source, 'checklist')
         },
       })
@@ -318,29 +357,38 @@ export function pasteChecklistSection(
 }
 
 /**
- * Break a checklist block's source reference by cloning the referenced list
- * and its item documents. The original source and every other block that
- * references it stay untouched.
+ * Turn a checklist view into a checklist of this page by cloning the list it
+ * shows and every entry (FR-CHECK-045). The block becomes a checklist block
+ * naming the copy (FR-CHECK-054); the original list and every other block
+ * that shows it stay untouched.
  */
 export async function unlinkChecklistBlock(
   sectionId: PageSectionKey,
 ): Promise<void> {
   const section = findPageSection(sectionId)
   if (section?.type !== 'view' || !section.view) return
-  if (section.view.section !== 'checklist') return
+  // DR-0037: a view names a block of its page; clone that block's list.
+  const target = viewSourceBlock(section.view.$ref, section.view.block)
+  const sourceList =
+    target?.type === 'checklist' ? (target.checklist?.$ref ?? null) : null
+  if (!sourceList) return
   if (!requirePageWrite()) return
-  const oldView = section.view
-  if (!canWriteReference(oldView.$ref)) {
+  if (!canWriteReference(sourceList)) {
     showWarning('You have read-only access to this checklist.')
     return
   }
   try {
-    const annotations = blockChecklistForSection(sectionId)?.annotations ?? []
     // FR-CHECK-045: the list and every entry are cloned in one
     // all-or-nothing request. Cloning goes through the server, so each copy
-    // keeps its source author and direct grants (DR-0016).
+    // keeps its source author and direct grants (DR-0016). The entries are
+    // read from the list itself, so a view that has not loaded yet is not
+    // copied as an empty list.
     const list = new WasmCrdtDocument()
-    list.loadSnapshot(await readPageState(oldView.$ref))
+    list.loadSnapshot(await readPageState(sourceList))
+    const stored = parseSnapshot(list).sections.checklist
+    const annotations = Array.isArray(stored)
+      ? stored.filter(isReferenceAnnotation)
+      : []
     const listId = newDocumentId()
     const cloned: ReferenceAnnotation[] = []
     const entries: DocumentBatchOperation[] = []
@@ -355,12 +403,12 @@ export async function unlinkChecklistBlock(
       cloned.push({ ...annotation, $ref: id })
     }
     const update = mergedUpdate([
-      list.setSection(oldView.section, JSON.stringify(cloned)),
+      list.setSection('checklist', JSON.stringify(cloned)),
     ])
     const created = await workspace.applyDocumentBatch([
       {
         id: listId,
-        sourceId: oldView.$ref,
+        sourceId: sourceList,
         properties: {
           content_type: PAGE_CONTENT_TYPE,
           ...(routingState.selectedId
@@ -378,35 +426,25 @@ export async function unlinkChecklistBlock(
         (document) => !createdIds.has(document.id),
       ),
     ]
-    const clone = { id: listId }
-    noteChecklistListParent(listId, routingState.selectedId)
-    const newView = { $ref: clone.id, section: oldView.section }
     const clonedItems = await buildBlockChecklistItems(
       sectionId,
       cloned,
-      blockChecklistKey(clone.id, oldView.section),
+      blockChecklistKey(listId, 'checklist'),
     )
-    primeBlockChecklist(
-      clone.id,
-      oldView.section,
-      sectionId,
-      cloned,
-      clonedItems,
-    )
-    const saved = await savePageSection({ ...section, view: newView })
+    primeBlockChecklist(listId, 'checklist', sectionId, cloned, clonedItems)
+    const unlinked: PageSectionEntry = {
+      id: section.id,
+      type: 'checklist',
+      checklist: { $ref: listId },
+    }
+    const saved = await savePageSection(unlinked)
     if (!saved) return
     pushPageHistory({
       undo: async () => {
-        const current = findPageSection(sectionId)
-        if (current) {
-          await savePageSection({ ...current, view: oldView })
-        }
+        if (findPageSection(sectionId)) await savePageSection(section)
       },
       redo: async () => {
-        const current = findPageSection(sectionId)
-        if (current) {
-          await savePageSection({ ...current, view: newView })
-        }
+        if (findPageSection(sectionId)) await savePageSection(unlinked)
       },
     })
   } catch (error) {
@@ -416,12 +454,10 @@ export async function unlinkChecklistBlock(
 
 function pasteChecklist(
   entries: ChecklistClipboardEntry[],
-  target:
-    | { afterItem: DocumentId; sectionId?: string }
-    | { afterSection: PageSectionKey },
+  target: { afterItem: DocumentId; sectionId?: string },
 ): void {
   if (!requirePageWrite()) return
-  if ('afterItem' in target && isReadOnlyView(target.sectionId)) return
+  if (isReadOnlyView(target.sectionId)) return
   if (!checklistSourceCanWrite()) {
     showWarning('You have read-only access to this checklist.')
     return
@@ -430,7 +466,7 @@ function pasteChecklist(
   const pageId = routingState.selectedId
   const sourceId = linkedChecklistState.checklistSourceId
   const sourceSection = linkedChecklistState.checklistSourceSection
-  const blockSectionId = 'afterItem' in target ? target.sectionId : undefined
+  const blockSectionId = target.sectionId
   const blockState = blockSectionId
     ? blockChecklistForSection(blockSectionId)
     : null
@@ -438,7 +474,6 @@ function pasteChecklist(
     routingState.selectedId === pageId &&
     linkedChecklistState.checklistSourceId === sourceId &&
     linkedChecklistState.checklistSourceSection === sourceSection
-  let createdBlock: PageSectionEntry | null = null
   let undone = false
 
   async function updateEntries(
@@ -468,35 +503,9 @@ function pasteChecklist(
       blockState?.sourceId || sourceId || pageId || undefined,
     )
     if (undone || !sameChecklist() || created.length === 0) return []
-    if (
-      'afterSection' in target &&
-      !pageSectionsState.pageSections.some(
-        (section) =>
-          section.type === 'checklist' ||
-          (section.type === 'view' &&
-            !section.draft &&
-            section.view?.section === 'checklist'),
-      )
-    ) {
-      const index = pageSectionIndex(target.afterSection)
-      const block: PageSectionEntry = { id: newSectionId(), type: 'checklist' }
-      if (
-        !(await insertPageSection(
-          index >= 0 ? index + 1 : pageSectionsState.pageSections.length,
-          block,
-        ))
-      )
-        return []
-      createdBlock = block
-    }
-    if (undone || !sameChecklist()) return []
     await updateEntries((current) =>
       normalizeChecklistIndents(
-        insertChecklistEntriesAfter(
-          current,
-          'afterItem' in target ? target.afterItem : null,
-          created,
-        ),
+        insertChecklistEntriesAfter(current, target.afterItem, created),
       ),
     )
     return created
@@ -513,30 +522,11 @@ function pasteChecklist(
           !checklistSourceCanWrite()
         )
           return
-        const blockNow = blockSectionId
-          ? blockChecklistForSection(blockSectionId)
-          : null
-        let empty = blockNow
-          ? blockNow.annotations.length === 0
-          : sourceId
-            ? linkedChecklistState.linkedChecklistAnnotations.length === 0
-            : checklistItemsState.checklistRefs.length === 0
         if (created.length > 0) {
           const ids = new Set(created.map((entry) => entry.$ref))
-          await updateEntries((current) => {
-            const remaining = removeChecklistEntries(current, ids)
-            empty = remaining.length === 0
-            return remaining
-          })
-        }
-        if (
-          sameChecklist() &&
-          empty &&
-          createdBlock &&
-          pageSectionsState.pageSections.length > 1 &&
-          findPageSection(createdBlock.id)
-        ) {
-          await removeSection(createdBlock)
+          await updateEntries((current) =>
+            removeChecklistEntries(current, ids),
+          )
         }
       })
       .catch((error) => {

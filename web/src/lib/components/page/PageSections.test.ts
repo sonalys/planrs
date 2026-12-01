@@ -159,7 +159,8 @@ describe('PageSections command menu binding', () => {
     expect(document.querySelector('.checklist')).toBeNull()
   })
 
-  it('renders a linked view without a kind as a checklist view', async () => {
+  // FR-SECTION-081, FR-SECTION-020
+  it('says in place that a view’s block is gone and keeps its source control', async () => {
     renderHarness(0, {
       sections: [
         {
@@ -167,10 +168,20 @@ describe('PageSections command menu binding', () => {
             '0190a000-0000-7000-8000-000000000605',
           ) as PageSectionEntry['id'],
           type: 'view',
-          view: { $ref: documentId('0190a000-0000-7000-8000-000000000606') },
+          view: {
+            $ref: documentId('0190a000-0000-7000-8000-000000000606'),
+            block: trySectionId(
+              '0190a000-0000-7000-8000-000000000607',
+            ) as PageSectionEntry['id'],
+          },
         },
       ],
       newSectionAfterKey: null,
+      pageCanWrite: true,
+      resolveView: () => ({
+        status: 'error',
+        message: 'The block this view shows was removed from Launch.',
+      }),
     })
 
     expect(
@@ -178,9 +189,12 @@ describe('PageSections command menu binding', () => {
     ).not.toBeInTheDocument()
     await waitFor(() =>
       expect(
-        screen.getByText(/uses an older checklist format/),
+        screen.getByText('The block this view shows was removed from Launch.'),
       ).toBeInTheDocument(),
     )
+    expect(
+      screen.getByRole('button', { name: 'Change view source' }),
+    ).toBeInTheDocument()
   })
 
   it('discards an unlinked view draft on backspace', async () => {
@@ -287,21 +301,33 @@ describe('PageSections command menu binding', () => {
     expect(sections[1]?.querySelector('tr.dragging')).toBeNull()
   })
 
+  // FR-SECTION-077: a view of a table shows the table its block id names,
+  // read by the view's own id.
   it('renders a linked table view from its own source', async () => {
+    const id = trySectionId(
+      '0190a000-0000-7000-8000-000000000602',
+    ) as PageSectionEntry['id']
+    const block = trySectionId(
+      '0190a000-0000-7000-8000-000000000604',
+    ) as PageSectionEntry['id']
     renderHarness(0, {
       sections: [
         {
-          id: trySectionId(
-            '0190a000-0000-7000-8000-000000000602',
-          ) as PageSectionEntry['id'],
+          id,
           type: 'view',
           view: {
             $ref: documentId('0190a000-0000-7000-8000-000000000603'),
-            section: 'table',
+            block,
           },
         },
       ],
       newSectionAfterKey: null,
+      resolveView: () => ({
+        status: 'ready',
+        block: { id: block, type: 'table' },
+        content: null,
+      }),
+      viewTableStatuses: { [id]: 'loading' },
     })
 
     await waitFor(() =>

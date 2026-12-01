@@ -28,7 +28,7 @@ import {
   tableColumnsState,
 } from './tableColumns.svelte'
 import { trashState } from './trash.svelte'
-import { viewSourceState } from './viewSource.svelte'
+import { closeViewSourceEditor, viewSourceState } from './viewSource.svelte'
 
 class ArrangeState {
   pageReorderMode = $state(false)
@@ -81,7 +81,7 @@ export function togglePageReorderMode(): void {
   if (cellSetupState.tableCellSetup) closeTableCellSetup()
   if (tableCellsState.tableCellEdit) finishTableCellEdit(true)
   if (pagePropertiesState.editingProperty) finishPropertyEdit()
-  viewSourceState.viewSourceEditor = null
+  closeViewSourceEditor(false)
   arrangeState.pageReorderMode = true
   arrangeState.arrangeActiveSection =
     routingState.focusedSectionKey &&

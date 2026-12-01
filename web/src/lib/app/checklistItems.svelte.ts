@@ -51,6 +51,7 @@ import {
   removeRichTextReferences,
 } from './references.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
+import { viewSourceBlock } from './viewSources.svelte'
 
 // The label save an Enter in an existing entry must wait for.
 let checklistLabelSave: Promise<void> = Promise.resolve()
@@ -67,7 +68,14 @@ class ChecklistItemsState {
       pageDocumentState.snapshot.shape?.sections.checklist === 'array' ||
       pageSectionsState.pageSections.some(
         (section) =>
-          section.type === 'view' && section.view?.section === 'checklist',
+          // FR-CHECK-054: a checklist block that names its own list.
+          (section.type === 'checklist' && section.checklist !== undefined) ||
+          // DR-0037: a view whose block is a checklist of another page.
+          (section.type === 'view' &&
+            !section.draft &&
+            section.view !== undefined &&
+            viewSourceBlock(section.view.$ref, section.view.block)?.type ===
+              'checklist'),
       ),
   )
   checklistLabelName = $derived(

@@ -5,6 +5,7 @@ import {
   newSectionId,
   tryColumnId,
   type ColumnId,
+  type DocumentId,
   type SectionId,
 } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
@@ -24,6 +25,7 @@ import {
  */
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000a01')
+const SOURCE_BLOCK = newSectionId()
 const ROW = documentId('0190a000-0000-7000-8000-000000000a02')
 const COLUMN = tryColumnId('0190a000-0000-7000-8000-000000000a03') as ColumnId
 
@@ -50,7 +52,7 @@ const blocks: PageClipboardBlock[] = [
     ],
   },
   { type: 'table', table },
-  { type: 'view', view: { $ref: SOURCE, section: 'table' } },
+  { type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
 ]
 
 describe('page clipboard format', () => {
@@ -66,12 +68,12 @@ describe('page clipboard format', () => {
     expect(parsePageClipboard(payload({ type: 'script', html: 'x' }))).toBeNull()
     expect(
       parsePageClipboard(
-        payload({ type: 'view', view: { $ref: 'not-an-id', section: 'table' } }),
+        payload({ type: 'view', view: { $ref: 'not-an-id', block: SOURCE_BLOCK } }),
       ),
     ).toBeNull()
     expect(
       parsePageClipboard(
-        payload({ type: 'view', view: { $ref: SOURCE, section: 'page' } }),
+        payload({ type: 'view', view: { $ref: SOURCE, block: 'not-a-block' } }),
       ),
     ).toBeNull()
     expect(
@@ -125,7 +127,7 @@ describe('page clipboard format', () => {
     ).toBe(true)
     expect(
       pageClipboardHasStructure([
-        { type: 'view', view: { $ref: SOURCE, section: 'checklist' } },
+        { type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
       ]),
     ).toBe(true)
   })
@@ -205,16 +207,53 @@ describe('pasting page blocks', () => {
     expect(sections).toEqual([
       { id: ids[0], type: 'text', value: '<h2>Heading</h2>' },
       { id: ids[1], type: 'text', value: '<p>One</p><p>Two</p>' },
-      // FR-CHECK-041: a pasted checklist is a list the page owns.
-      { id: ids[2], type: 'view', view: { $ref: list, section: 'checklist' } },
+      // FR-CHECK-041, FR-CHECK-054: a pasted checklist is a checklist block
+      // with a list of its own.
+      { id: ids[2], type: 'checklist', checklist: { $ref: list } },
       { id: ids[3], type: 'table', table: cloned },
-      { id: ids[4], type: 'view', view: { $ref: SOURCE, section: 'table' } },
+      { id: ids[4], type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
     ])
     expect(new Set(ids).size).toBe(5)
     expect(asked).toEqual([
       (blocks[2] as { entries: unknown }).entries,
       table,
     ])
+  })
+
+  // FR-CHECK-054
+  it('makes a new list for each paste of a whole checklist block', async () => {
+    // An entry of the copied block's list: only its entries are on the
+    // clipboard, never the list itself.
+    const entries = [
+      {
+        html: 'Pack',
+        text: 'Pack',
+        reference: { $ref: ROW, label: 'title', done: 'done' },
+      },
+    ]
+    const made: DocumentId[] = []
+    const paste = () =>
+      pageSectionsFromClipboard([{ type: 'checklist', entries }], {
+        newSectionId,
+        createChecklist: async () => {
+          const list = newDocumentId()
+          made.push(list)
+          return list
+        },
+        cloneTable: async (source) => source,
+      })
+    const [first] = await paste()
+    const [second] = await paste()
+    expect(first).toMatchObject({
+      type: 'checklist',
+      checklist: { $ref: made[0] },
+    })
+    expect(second).toMatchObject({
+      type: 'checklist',
+      checklist: { $ref: made[1] },
+    })
+    expect(made[0]).not.toBe(made[1])
+    expect(first?.view).toBeUndefined()
   })
 
   // FR-SECTION-059

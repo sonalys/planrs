@@ -49,7 +49,6 @@
       sectionId: string,
       entries: ChecklistClipboardEntry[],
     ) => void
-    ownsChecklistView?: (section: PageSectionEntry) => boolean
     onOpenViewSource?: (sectionId: string) => void
     onToggleChecklist?: (item: ChecklistItemState) => void
     /** Bumped by a test page model when it changes the block list itself. */
@@ -61,6 +60,8 @@
     viewTableStatuses?: ComponentProps<
       typeof PageSections
     >['viewTableStatuses']
+    /** What each view shows; every view is loading unless given. */
+    resolveView?: ComponentProps<typeof PageSections>['resolveView']
   }
 
   let {
@@ -91,7 +92,6 @@
     onScheduleSectionSave,
     onScheduleHeadingSave,
     onPasteChecklistSection,
-    ownsChecklistView,
     onOpenViewSource,
     onToggleChecklist,
     flowRevision = 0,
@@ -99,6 +99,7 @@
     onPastePageBlocks,
     viewTableConfigs = {},
     viewTableStatuses = {},
+    resolveView = () => ({ status: 'loading' }),
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -115,6 +116,7 @@
     | 'flowRevision'
     | 'viewTableConfigs'
     | 'viewTableStatuses'
+    | 'resolveView'
     | 'dropzone'
     | 'tableColumnEditor'
     | 'tableCellSetup'
@@ -254,8 +256,6 @@
     setHeadingLevel: async () => {},
     toggleChecklist: async (item) => onToggleChecklist?.(item),
     // svelte-ignore state_referenced_locally
-    ownsChecklistView,
-    // svelte-ignore state_referenced_locally
     togglePageReorderMode: onToggleArrange ?? (() => {}),
     openViewSourceEditor: (id) => onOpenViewSource?.(id),
     confirmRemoveSection: () => {},
@@ -280,6 +280,7 @@
   {flowRevision}
   {viewTableConfigs}
   {viewTableStatuses}
+  {resolveView}
   {checklistItems}
   bind:newSectionMenuIndex
   {dropzone}

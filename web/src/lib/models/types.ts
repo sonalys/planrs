@@ -175,9 +175,21 @@ export interface TableSectionConfig {
   cells: Record<string, TableCellConfig>
 }
 
-interface ViewSectionConfig {
+/**
+ * DR-0037, FR-SECTION-077: a view names one block of another page, by the
+ * page and the block's id. The block is never another view.
+ */
+export interface ViewBlockConfig {
   $ref: DocumentId
-  section: 'checklist' | 'table'
+  block: SectionId
+}
+
+/**
+ * DR-0037, FR-CHECK-054: a checklist block names its own list, a document
+ * placed under the page whose `checklist` section holds the entries.
+ */
+interface ChecklistBlockConfig {
+  $ref: DocumentId
 }
 
 /**
@@ -198,7 +210,8 @@ export interface PageSectionEntry {
   level?: HeadingLevel
   value?: string
   table?: TableSectionConfig
-  view?: ViewSectionConfig
+  checklist?: ChecklistBlockConfig
+  view?: ViewBlockConfig
   canvas?: CanvasSectionConfig
   /** A view inserted from the slash menu until its source is linked. */
   draft?: boolean

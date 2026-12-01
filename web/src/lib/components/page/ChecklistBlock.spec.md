@@ -243,6 +243,12 @@ remain references.
 - **FR-CHECK-050** When a page whose checklist has an entry pointing at
   another page is duplicated, the duplicate's entry shall point at that same
   page.
+- **FR-CHECK-054** Each checklist block of a page shall hold its own entries:
+  when a writer adds a checklist with the block menu or a slash command,
+  pastes one, or unlinks a view of one, the system shall give that block a
+  list of its own, and an entry added to, changed in, or removed from one
+  checklist block shall not appear in or disappear from another block of the
+  same page.
 
 ## Out of scope
 
@@ -416,11 +422,10 @@ remain references.
   after a reload.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
   `Checklist` label, no view bar, and no source control, before and after a
-  reload (`ownsChecklistView` in `pageSections.svelte.ts`). When the document list does
-  not hold the pasted list (an offline set, a list another session made
-  moments ago), the list's parent is taken from the paste that made it or
-  asked for (DR-0023), so the page's checklist is not mistaken for a
-  read-only view.
+  reload. Since DR-0037 a pasted checklist is stored as a `checklist` block
+  naming its list (`pasteChecklistSection` in `checklistPaste.ts`), so it is
+  told from a view by its block type alone (`isReadOnlyView` in
+  `pageSections.svelte.ts`).
 - `FR-CHECK-042` — verified in the running app on a pasted four-entry
   checklist: Alt+ArrowUp twice moves the entry two places and typing continues
   in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
@@ -442,8 +447,9 @@ remain references.
   page and under its pasted list, once each however many blocks show the
   list. An entry is placed under the checklist that receives it by
   `createChecklistEntry`, `pasteChecklist`, `createChecklistSourceDocument`,
-  and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `DemoPlanner.page`
-  in `web/src/lib/models/demoWorkspace.ts`; verified in the running app: duplicating a page with its
+  and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `DemoPlanner.checklistList`
+  in `web/src/lib/models/demoWorkspace.ts`, which places each seeded entry under
+  its block's own list (FR-CHECK-054); verified in the running app: duplicating a page with its
   own checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
   page, the list, and every entry, and unticking an entry of the copy leaves
   the original ticked.
@@ -462,3 +468,11 @@ remain references.
   `ChecklistBlock.svelte`).
 - `FR-CHECK-050` — `deepClone.test.ts` leaves an entry that points at a
   document placed elsewhere naming that document.
+- `FR-CHECK-054` — `checklistPaste.test.ts` makes two checklist blocks with
+  `newChecklistBlock` and asserts each names a different list, each list is
+  made empty with the page as its `parent`; `pageClipboard.test.ts` pastes one
+  copied checklist block twice and gets two different lists;
+  `deepClone.test.ts` duplicates a page and asserts its checklist block names
+  the cloned list; `PageSections.view.browser.test.ts` keeps a checklist
+  block with a list of its own editable. Verified in the running app: two
+  `/checklist` blocks on one page keep their own entries (DR-0037).

@@ -86,12 +86,8 @@ import {
   syncReferences,
 } from './references.svelte'
 import { routingState } from './routing.svelte'
-import {
-  stopTableSubscriptions,
-  stopViewTable,
-  viewTableSockets,
-} from './tableData.svelte'
-import { viewSourceState } from './viewSource.svelte'
+import { stopTableSubscriptions } from './tableData.svelte'
+import { closeViewSourceEditor } from './viewSource.svelte'
 
 class PageDocumentState {
   collabDoc = $state.raw<Y.Doc | null>(null)
@@ -785,7 +781,6 @@ export function closeSelectedPage(): void {
   checklistEntriesState.pendingChecklistFocus = null
   stopReferenceValueSubscriptions()
   stopReferenceResolvers(true)
-  for (const id of [...viewTableSockets.keys()]) stopViewTable(id)
   stopTableSubscriptions()
-  viewSourceState.viewSourceEditor = null
+  closeViewSourceEditor(false)
 }

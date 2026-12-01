@@ -98,11 +98,12 @@ function blocks(page: Planned): Array<Record<string, unknown>> {
 describe('planDemoWorkspace', () => {
   beforeAll(() => initWasm())
 
-  // FR-SEED-001, FR-SEED-002, NFR-SEED-001
+  // FR-SEED-001, FR-SEED-002, FR-SEED-017, NFR-SEED-001: ten pages, six
+  // checklist lists, twenty entries, and seven canvas objects.
   it('plans every demo page and its parts as one batch, parents first', () => {
     const { operations, documents, pages, page, welcomeId } = plan()
 
-    expect(operations).toHaveLength(37)
+    expect(operations).toHaveLength(43)
     expect(
       operations.every(({ properties }) => properties.content_type === 'page'),
     ).toBe(true)
@@ -136,16 +137,43 @@ describe('planDemoWorkspace', () => {
     }
   })
 
-  // FR-SEED-002
-  it('makes each checklist entry a part of its page, listed in order', () => {
-    const { documents, page } = plan()
-    const launch = page('🚀 Launch checklist')
-    const entries = launch.snapshot.sections.checklist as Array<{
+  // FR-SEED-002, FR-SEED-017
+  it('gives every checklist block its own list, whose entries are its parts', () => {
+    const { documents, pages, page } = plan()
+    const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
+    type Entries = Array<{
       $ref: DocumentId
       properties: Record<string, string>
     }>
-    expect(entries).toHaveLength(4)
-    const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
+    const lists = new Set<string>()
+    for (const current of pages) {
+      expect(current.snapshot.sections.checklist ?? []).toEqual([])
+      for (const block of blocks(current)) {
+        if (block.type !== 'checklist') continue
+        expect(Object.keys(block).sort()).toEqual(['checklist', 'id', 'type'])
+        const { $ref } = block.checklist as { $ref: DocumentId }
+        expect(lists.has($ref)).toBe(false)
+        lists.add($ref)
+        const list = byId.get($ref)
+        expect(list?.operation.properties.parent).toBe(current.operation.id)
+        expect(list?.operation.properties.folder).toBeUndefined()
+        expect(list?.snapshot.shape?.name).toBe('page')
+        expect(list?.snapshot.properties.title).toBe('📋 Checklist')
+        const entries = list?.snapshot.sections.checklist as Entries
+        expect(entries.length).toBeGreaterThan(0)
+        for (const entry of entries) {
+          expect(entry.properties).toEqual({ label: 'title', done: 'done' })
+          expect(byId.get(entry.$ref)?.operation.properties.parent).toBe($ref)
+        }
+      }
+    }
+    expect(lists.size).toBe(6)
+
+    const launch = blocks(page('🚀 Launch checklist')).find(
+      (block) => block.type === 'checklist',
+    ) as { checklist: { $ref: DocumentId } }
+    const entries = byId.get(launch.checklist.$ref)?.snapshot.sections
+      .checklist as Entries
     const items = entries.map((entry) => byId.get(entry.$ref))
     expect(items.map((item) => item?.snapshot.properties.title)).toEqual([
       'Ship the generic page-section model',
@@ -153,14 +181,64 @@ describe('planDemoWorkspace', () => {
       'Review sharing rules',
       'Publish the demo workspace',
     ])
-    expect(items[0]?.snapshot.properties.done).toEqual({
-      type: 'boolean',
-      value: true,
-    })
-    for (const item of items) {
-      expect(item?.operation.properties.parent).toBe(launch.operation.id)
+    expect(items.map((item) => item?.snapshot.properties.done)).toEqual(
+      [true, true, false, false].map((value) => ({ type: 'boolean', value })),
+    )
+  })
+
+  // FR-SEED-004, FR-SEED-018
+  it('names an existing, non-view block of the source page in every view', () => {
+    const { pages, page } = plan()
+    const byId = new Map(
+      pages.map((current) => [current.operation.id, current]),
+    )
+    const views = (title: string) =>
+      blocks(page(title))
+        .filter((block) => block.type === 'view')
+        .map((block) => block.view as { $ref: DocumentId; block: string })
+    const target = (view: { $ref: DocumentId; block: string }) => {
+      const source = byId.get(view.$ref)
+      if (!source) throw new Error(`view of an unplanned page ${view.$ref}`)
+      return blocks(source).find((block) => block.id === view.block)
     }
-    expect(entries[0].properties).toEqual({ label: 'title', done: 'done' })
+
+    let count = 0
+    for (const current of pages) {
+      for (const block of blocks(current)) {
+        if (block.type !== 'view') continue
+        count += 1
+        const view = block.view as { $ref: DocumentId; block: string }
+        expect(Object.keys(view).sort()).toEqual(['$ref', 'block'])
+        expect(view.$ref).not.toBe(current.operation.id)
+        expect(['text', 'checklist', 'table', 'canvas']).toContain(
+          target(view)?.type,
+        )
+      }
+    }
+    expect(count).toBe(5)
+
+    const launch = page('🚀 Launch checklist')
+    const hub = views('📚 Project hub')
+    expect(hub).toHaveLength(1)
+    expect(hub[0].$ref).toBe(launch.operation.id)
+    expect(target(hub[0])?.type).toBe('checklist')
+
+    const source = page('🔒 Read-only checklist')
+    const gallery = views('🧪 All features')
+    expect(gallery.map((view) => view.$ref)).toEqual(
+      Array(3).fill(source.operation.id),
+    )
+    expect(gallery.map((view) => target(view)?.type)).toEqual([
+      'checklist',
+      'table',
+      'text',
+    ])
+    expect(gallery[2].block).toBe(blocks(source)[0].id)
+
+    const tour = views('🧭 Feature tour')
+    expect(tour).toHaveLength(1)
+    expect(tour[0].$ref).toBe(page('🧪 All features').operation.id)
+    expect(target(tour[0])?.type).toBe('canvas')
   })
 
   // FR-SEED-003
@@ -223,6 +301,7 @@ describe('planDemoWorkspace', () => {
       ['👋 Welcome to planrs', '🧪 All features', 'title'],
       ['👋 Welcome to planrs', '📚 Project hub', 'Status'],
       ['🧭 Feature tour', '🚀 Launch checklist', 'title'],
+      ['🧭 Feature tour', '🧪 All features', 'title'],
       ['📚 Project hub', '🧭 Feature tour', 'title'],
       ['🧪 All features', '🔒 Read-only checklist', 'title'],
       ['🧪 All features', '🔐 Private notes', 'title'],
@@ -245,10 +324,6 @@ describe('planDemoWorkspace', () => {
       ),
     ).toBe(true)
 
-    expect(page('📚 Project hub').snapshot.sections.checklist).toEqual([
-      { $ref: id('🚀 Launch checklist'), section: 'checklist' },
-    ])
-
     const tracker = blocks(page('📊 Release tracker')).find(
       (block) => block.type === 'table',
     ) as { table: { cells: Record<string, { $ref: string }> } }
@@ -258,20 +333,18 @@ describe('planDemoWorkspace', () => {
     }
 
     const gallery = page('🧪 All features')
-    const views = blocks(gallery).filter((block) => block.type === 'view')
-    expect(views.map((block) => block.view)).toEqual([
-      { $ref: id('🔒 Read-only checklist'), section: 'checklist' },
-      { $ref: id('🔒 Read-only checklist'), section: 'table' },
-    ])
+    expect(
+      blocks(gallery).filter((block) => block.type === 'view'),
+    ).toHaveLength(3)
     const table = blocks(gallery).find((block) => block.type === 'table') as {
       table: { rows: Array<{ $ref: string }> }
     }
     const rows = table.table.rows.map((row) => row.$ref)
     expect(rows).toContain(id('🔒 Read-only table entry'))
     expect(rows).toContain(id('🔐 Private notes'))
-    expect(blocks(gallery).some((block) => block.type === 'checklist')).toBe(
-      true,
-    )
+    expect(
+      blocks(gallery).filter((block) => block.type === 'checklist'),
+    ).toHaveLength(1)
     expect(gallery.snapshot.properties.Tags).toEqual({
       type: 'list',
       item_type: 'string',
@@ -455,7 +528,7 @@ describe('addDemoContent', () => {
     expect(workspace.applyDocumentBatch).toHaveBeenCalledOnce()
     const [operations] = workspace.applyDocumentBatch.mock
       .calls[0] as unknown as [DocumentBatchOperation[]]
-    expect(operations).toHaveLength(37)
+    expect(operations).toHaveLength(43)
     expect(outcome).toEqual({
       kind: 'seeded',
       welcomeId: expect.any(String),

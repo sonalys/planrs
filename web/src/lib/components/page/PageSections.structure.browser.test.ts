@@ -39,6 +39,8 @@ import type {
  */
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000c01')
+// DR-0037: the list of the source page's checklist block.
+const SOURCE_LIST = documentId('0190a000-0000-7000-8000-000000000c02')
 
 function sectionId(suffix: string): PageSectionEntry['id'] {
   return trySectionId(
@@ -71,6 +73,9 @@ const checklistView = sectionId('05')
 const tableView = sectionId('08')
 const localTable = sectionId('11')
 const localChecklist = sectionId('14')
+// The blocks of the source page the two views show.
+const sourceChecklist = sectionId('a1')
+const sourceTable = sectionId('a2')
 
 function allFeatures(): PageSectionEntry[] {
   const text = (suffix: string, value: string): PageSectionEntry => ({
@@ -89,11 +94,11 @@ function allFeatures(): PageSectionEntry[] {
     {
       id: checklistView,
       type: 'view',
-      view: { $ref: SOURCE, section: 'checklist' },
+      view: { $ref: SOURCE, block: sourceChecklist },
     },
     text('06', '<h2>Table view</h2>'),
     text('07', "<p>This block is a view of the source page's table.</p>"),
-    { id: tableView, type: 'view', view: { $ref: SOURCE, section: 'table' } },
+    { id: tableView, type: 'view', view: { $ref: SOURCE, block: sourceTable } },
     text('09', '<h2>Local table</h2>'),
     text('10', "<p>The local table links each cell to the row page's property.</p>"),
     { id: localTable, type: 'table', table: tableConfig(3) },
@@ -128,7 +133,7 @@ function setup(): HTMLElement {
   const { container } = render(PageStructureHarness, {
     sections: allFeatures(),
     lists: {
-      [SOURCE]: items(SOURCE, [
+      [SOURCE_LIST]: items(SOURCE, [
         ['Open this page through the public link', true],
         ['Try to toggle this item as a guest', false],
         ['Confirm the checkbox stays read-only', false],
@@ -139,7 +144,17 @@ function setup(): HTMLElement {
         ['Check the redacted private reference', false],
       ]),
     },
-    viewTables: { [SOURCE]: tableConfig(3) },
+    viewTables: { [tableView]: tableConfig(3) },
+    viewSources: {
+      [SOURCE]: [
+        {
+          id: sourceChecklist,
+          type: 'checklist',
+          checklist: { $ref: SOURCE_LIST },
+        },
+        { id: sourceTable, type: 'table', table: tableConfig(3) },
+      ],
+    },
   })
   return container
 }
@@ -466,7 +481,7 @@ describe('PageSections paste at the caret', () => {
     await pasteAt(
       container,
       'This checklist belongs',
-      copied({ type: 'view', view: { $ref: SOURCE, section: 'table' } }),
+      copied({ type: 'view', view: { $ref: SOURCE, block: sourceTable } }),
     )
 
     await waitFor(() => expect(structure(container)).toHaveLength(16), {

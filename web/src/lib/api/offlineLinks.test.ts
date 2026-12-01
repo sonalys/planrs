@@ -41,7 +41,7 @@ describe('linkedDocumentIds', () => {
         {
           id: newSectionId(),
           type: 'view',
-          view: { $ref: VIEW, section: 'table' },
+          view: { $ref: VIEW, block: newSectionId() },
         },
         {
           id: newSectionId(),

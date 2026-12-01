@@ -48,12 +48,15 @@
     PageSectionEntry,
     Snapshot,
     TableSectionConfig,
+    ViewBlockConfig,
   } from '@/lib/models/types'
+  import type { ViewTarget } from '@/lib/app/viewSource.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
   import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
   import TableBlock from '@/lib/components/table/TableBlock.svelte'
+  import ViewTextContent from '@/lib/components/view/ViewTextContent.svelte'
   import ChecklistBlock from './ChecklistBlock.svelte'
 
   type PageSectionKey = string
@@ -246,11 +249,6 @@
       html: string,
     ) => 'clear' | undefined
     navigateChecklistDraft: (direction: -1 | 1, sectionId: string) => void
-    /**
-     * Whether a checklist view shows a list that belongs to this page (a
-     * pasted checklist), which reads as a plain checklist, not as a view.
-     */
-    ownsChecklistView?: (section: PageSectionEntry) => boolean
     /** Backspace in an empty entry, or in the empty new-entry row (null). */
     backspaceEmptyChecklistEntry?: (
       sectionId: string,
@@ -301,6 +299,16 @@
     dropPageSectionBody: (event: DragEvent, index: number) => void
     /** FR-CANVAS-001: what a canvas block renders inside its frame. */
     canvasBlock?: Snippet<[PageSectionEntry]>
+    /**
+     * DR-0037, FR-SECTION-077: what a view shows, resolved by its block id
+     * on its page.
+     */
+    resolveView: (view: ViewBlockConfig) => ViewTarget
+    /**
+     * FR-CANVAS-141: the canvas of another page a view shows, drawn for a
+     * reader: the view block, then the canvas block it shows.
+     */
+    viewCanvasBlock?: Snippet<[PageSectionEntry, PageSectionEntry]>
     updateRichTextReferences: (
       key: string,
       references: PageReference[],
@@ -402,7 +410,6 @@
     handleChecklistDraftEnter,
     navigateChecklistDraft,
     backspaceEmptyChecklistEntry,
-    ownsChecklistView,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
     openEditChecklistEntryEditor,
@@ -423,6 +430,8 @@
     dragOverPageSectionBody,
     dropPageSectionBody,
     canvasBlock,
+    resolveView,
+    viewCanvasBlock,
     updateRichTextReferences,
   }: Props = $props()
 
@@ -1417,6 +1426,12 @@
   }
 
   /** The entries of a checklist block that lie inside `range`. */
+  /** Whether a view shows a checklist, whose entries copy on their own. */
+  function viewShowsChecklist(view: ViewBlockConfig): boolean {
+    const target = resolveView(view)
+    return target.status === 'ready' && target.block.type === 'checklist'
+  }
+
   function checklistEntriesInRange(
     frame: HTMLElement | null,
     range: Range,
@@ -1486,10 +1501,12 @@
         continue
       }
       if (section.type !== 'checklist' && section.type !== 'view') continue
+      // FR-CHECK-054: a checklist block copies as its entries, so a paste
+      // makes a new list; only a view copies as a link to its source.
       const view = section.type === 'view' ? section.view : undefined
-      const mirrors = view !== undefined && ownsChecklistView?.(section) !== true
-      if (view && mirrors && (part.whole || view.section === 'table')) {
-        // A view is a link: copying the whole block copies the link.
+      if (view && (part.whole || !viewShowsChecklist(view))) {
+        // A view is a link: copying the whole block copies the link, which
+        // names the same block of the same page (DR-0037).
         if (!part.whole) continue
         blocks.push({ type: 'view', view })
         frames.push(frame)
@@ -1527,10 +1544,7 @@
     const owner = pageSections.find(
       (section) => section.id === frame.dataset.sectionWidgetFrame,
     )
-    return (
-      owner?.type === 'checklist' ||
-      (owner !== undefined && ownsChecklistView?.(owner) === true)
-    )
+    return owner?.type === 'checklist'
   }
 
   /**
@@ -1990,15 +2004,16 @@
 {/snippet}
 
 {#snippet sectionBlock(section: PageSectionEntry, index: number)}
+  {@const viewTarget =
+    section.type === 'view' && !section.draft && section.view
+      ? resolveView(section.view)
+      : null}
   {#if section.type === 'checklist' ||
-    (section.type === 'view' &&
-      !section.draft &&
-      section.view?.section !== 'table')}
-    <!-- FR-CHECK-046: a view of another page's checklist is read-only for
-         everyone. A pasted or unlinked checklist is stored as a view of a
-         list this page owns and stays editable (FR-CHECK-041). -->
-    {@const readOnlyView = section.type === 'view' &&
-      ownsChecklistView?.(section) !== true}
+    (viewTarget?.status === 'ready' && viewTarget.block.type === 'checklist')}
+    <!-- FR-CHECK-046, DR-0037: a view of another page's checklist is
+         read-only for everyone. A checklist block, pasted or unlinked ones
+         too, holds a list of this page and stays editable (FR-CHECK-054). -->
+    {@const readOnlyView = section.type === 'view'}
     <section
       class="block checklist-block page-block"
       class:view-block={readOnlyView}
@@ -2032,10 +2047,8 @@
           editor={checklistEntryEditor}
           dragKey={checklistDragKey}
           drop={checklistDrop}
-          dropActive={section.type !== 'view' &&
-            checklistDragSection === section.id}
-          reorderable={section.type !== 'view' ||
-            ownsChecklistView?.(section) === true}
+          dropActive={!readOnlyView && checklistDragSection === section.id}
+          reorderable={!readOnlyView}
           canWriteSource={() =>
             !readOnlyView && pageCanWrite && checklistSourceCanWrite()}
           itemCanWrite={(item) =>
@@ -2102,7 +2115,6 @@
       {@render blockEndCaret(section.id)}
     </section>
   {:else if section.type === 'view'}
-    {@const link = section.view}
     <section
       class="block table-block page-block view-block"
       class:dragging={pageSectionDragKeys.includes(section.id)}
@@ -2125,14 +2137,40 @@
         data-focus-key={section.id}
         inert={pageReorderMode}
       >
-        {#if link?.section === 'table'}
+        {#if viewTarget?.status === 'loading'}
+          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+        {:else if viewTarget?.status === 'error'}
+          <!-- FR-SECTION-081: say why there is nothing to show. -->
+          <p class="view-block-message" role="status">{viewTarget.message}</p>
+        {:else if viewTarget?.block.type === 'table'}
           <LinkedTableView
-            config={viewTableConfigs[link.$ref] ?? null}
-            status={viewTableStatuses[link.$ref] ?? 'idle'}
-            error={viewTableErrors[link.$ref] ?? ''}
+            config={viewTableConfigs[section.id] ??
+              viewTarget.block.table ??
+              null}
+            status={viewTableStatuses[section.id] ?? 'ready'}
+            error={viewTableErrors[section.id] ?? ''}
             tableId={section.id}
             headerSnippet={viewTableHeaderSnippet}
             cellSnippet={viewTableCellSnippet}
+          />
+        {:else if viewTarget?.block.type === 'canvas'}
+          {@render viewCanvasBlock?.(section, viewTarget.block)}
+        {:else if viewTarget}
+          <!-- FR-SECTION-080: a text block or heading of another page,
+               read-only. -->
+          <ViewTextContent
+            content={viewTarget.content}
+            editorProps={{
+              referenceValues,
+              resolveReferenceValue,
+              resolveReferencePropertyValue,
+              openDocumentReference,
+              openUser: openUserProfile,
+              loadReferenceTarget,
+              users: userDirectory,
+              currentUser: currentUserSummary,
+              linkOptions,
+            }}
           />
         {:else}
           <button
@@ -2164,7 +2202,7 @@
           </button>
         {/if}
       </div>
-      {#if link?.section === 'table'}
+      {#if viewTarget}
         {@render viewSourceControl(section)}
       {/if}
       {@render pageSectionArrangeChrome(section.id)}

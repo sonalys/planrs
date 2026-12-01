@@ -1,0 +1,298 @@
+<script lang="ts">
+  import { viewSourceSectionContent } from '@/lib/app/viewSources.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import type { IconName } from '@/lib/components/common/icons'
+  import { richTextToPlainText } from '@/lib/editor/richText'
+  import { pathSegments } from '@/lib/models/canvas'
+  import type { DocumentId } from '@/lib/models/ids'
+  import type { PageSectionEntry } from '@/lib/models/types'
+  import {
+    blockCountLabel,
+    blockKindLabel,
+    type CanvasPreview,
+    type ChecklistPreview,
+    loadCanvasPreview,
+    loadChecklistPreview,
+    loadTablePreview,
+    type TablePreview,
+    textPreviewLines,
+  } from './viewPreviews'
+
+  /**
+   * FR-SECTION-078: a block of a view's source page drawn small, with what it
+   * is and how much it holds. Nothing in it can be focused or changed.
+   */
+  interface Props {
+    pageId: DocumentId
+    block: PageSectionEntry
+  }
+
+  let { pageId, block }: Props = $props()
+
+  type Loaded =
+    | { kind: 'checklist'; value: ChecklistPreview }
+    | { kind: 'table'; value: TablePreview }
+    | { kind: 'canvas'; value: CanvasPreview }
+
+  const ICONS: Partial<Record<PageSectionEntry['type'], IconName>> = {
+    text: 'text',
+    checklist: 'check',
+    table: 'list',
+    canvas: 'rectangle',
+  }
+
+  let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  let loaded = $state.raw<Loaded | null>(null)
+
+  function startLoad(
+    page: DocumentId,
+    current: PageSectionEntry,
+  ): Promise<Loaded> | null {
+    if (current.type === 'checklist' && current.checklist?.$ref) {
+      return loadChecklistPreview(page, current.checklist.$ref).then(
+        (value) => ({ kind: 'checklist', value }),
+      )
+    }
+    if (current.type === 'table' && current.table) {
+      return loadTablePreview(current.table).then((value) => ({
+        kind: 'table',
+        value,
+      }))
+    }
+    if (current.type === 'canvas' && current.canvas) {
+      return loadCanvasPreview(current.canvas).then((value) => ({
+        kind: 'canvas',
+        value,
+      }))
+    }
+    return null
+  }
+
+  $effect(() => {
+    const load = startLoad(pageId, block)
+    if (!load) {
+      loaded = null
+      status = 'idle'
+      return
+    }
+    // A load that finishes after the block, the page, or the picker has
+    // gone is ignored.
+    let stale = false
+    status = 'loading'
+    load.then(
+      (value) => {
+        if (stale) return
+        loaded = value
+        status = 'ready'
+      },
+      () => {
+        if (stale) return
+        loaded = null
+        status = 'error'
+      },
+    )
+    return () => {
+      stale = true
+    }
+  })
+
+  const content = $derived(
+    block.type === 'text' || block.type === 'heading'
+      ? viewSourceSectionContent(pageId, block.id)
+      : null,
+  )
+  const textLines = $derived(
+    block.type !== 'text'
+      ? []
+      : content?.kind === 'text'
+        ? textPreviewLines(content.doc)
+        : textPreviewLines(block.value ?? ''),
+  )
+  const heading = $derived(
+    block.type !== 'heading'
+      ? null
+      : content?.kind === 'heading'
+        ? { level: content.level, text: content.text }
+        : {
+            level: block.level ?? 2,
+            text: richTextToPlainText(block.value ?? ''),
+          },
+  )
+  const checklist = $derived(loaded?.kind === 'checklist' ? loaded.value : null)
+  const table = $derived(loaded?.kind === 'table' ? loaded.value : null)
+  const canvas = $derived(loaded?.kind === 'canvas' ? loaded.value : null)
+
+  const kind = $derived(blockKindLabel(block))
+  const count = $derived(
+    heading
+      ? `Level ${heading.level}`
+      : blockCountLabel(block, checklist?.total ?? null),
+  )
+  const icon = $derived(ICONS[block.type])
+  const moreEntries = $derived(
+    checklist ? checklist.total - checklist.entries.length : 0,
+  )
+  const moreRows = $derived(
+    table ? (block.table?.rows?.length ?? 0) - table.rows.length : 0,
+  )
+  /** What the preview shows, said in words for the option's name. */
+  const summary = $derived.by(() => {
+    if (heading) return heading.text
+    if (block.type === 'text') return textLines.join(' ') || 'Empty'
+    if (checklist) return checklist.entries.map((entry) => entry.label).join(', ')
+    if (table) return table.columns.join(', ')
+    return ''
+  })
+
+  /** The area the miniature shows, in canvas units, with a margin. */
+  const canvasFrame = $derived.by(() => {
+    const bounds = canvas?.bounds
+    if (!bounds) return null
+    const pad = Math.max(bounds.width, bounds.height, 1) * 0.06
+    return {
+      x: bounds.x - pad,
+      y: bounds.y - pad,
+      width: Math.max(bounds.width + pad * 2, 1),
+      height: Math.max(bounds.height + pad * 2, 1),
+    }
+  })
+
+  /** A length in canvas units, scaled to fit the miniature. */
+  const at = (value: number) => `calc(${value} * var(--unit))`
+
+  const paint = (color: string) =>
+    color === '' || color === 'transparent' ? 'transparent' : color
+</script>
+
+<span class="view-block-caption">
+  {#if icon}
+    <Icon name={icon} size={12} />
+  {:else}
+    <span class="view-block-glyph" aria-hidden="true">H</span>
+  {/if}
+  <span class="view-block-kind">{kind}</span>
+  {#if count}
+    <span class="view-block-count">{count}</span>
+  {/if}
+</span>
+{#if summary}
+  <span class="view-block-summary">{summary}</span>
+{/if}
+<div
+  class={`view-block-body view-block-${block.type}`}
+  aria-hidden="true"
+  inert
+>
+  {#if heading}
+    <span class={`view-block-heading level-${heading.level}`}>
+      {heading.text || 'Untitled heading'}
+    </span>
+  {:else if block.type === 'text'}
+    {#if textLines.length > 0}
+      <span class="view-block-text">{textLines.join('\n')}</span>
+    {:else}
+      <span class="view-block-empty">Empty text</span>
+    {/if}
+  {:else if status === 'loading'}
+    <span class="view-block-loading">
+      <span class="skeleton"></span>
+      <span class="skeleton"></span>
+    </span>
+  {:else if status === 'error'}
+    <span class="view-block-empty">Preview unavailable</span>
+  {:else if checklist}
+    {#if checklist.entries.length === 0}
+      <span class="view-block-empty">No entries</span>
+    {:else}
+      <div class="view-block-entries">
+        {#each checklist.entries as entry (entry.id)}
+          <div class="view-block-entry" class:done={entry.done}>
+            <span class="view-block-check">{entry.done ? '✓' : ''}</span>
+            <span class="view-block-label">{entry.label || 'Untitled'}</span>
+          </div>
+        {/each}
+      </div>
+      {#if moreEntries > 0}
+        <span class="view-block-more">+{moreEntries} more</span>
+      {/if}
+    {/if}
+  {:else if table}
+    {#if table.columns.length === 0}
+      <span class="view-block-empty">No columns</span>
+    {:else}
+      <table class="view-block-grid">
+        <thead>
+          <tr>
+            {#each table.columns as column, index (index)}
+              <th>{column}</th>
+            {/each}
+          </tr>
+        </thead>
+        <tbody>
+          {#each table.rows as row, rowIndex (rowIndex)}
+            <tr>
+              {#each row as cell, cellIndex (cellIndex)}
+                <td>{cell}</td>
+              {/each}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if moreRows > 0}
+        <span class="view-block-more">+{moreRows} more rows</span>
+      {/if}
+    {/if}
+  {:else if canvas}
+    {#if canvasFrame}
+      {@const frame = canvasFrame}
+      <!-- Drawn with boxes as the canvas itself is: raw SVG belongs to Icon. -->
+      <div class="view-canvas-mini">
+        <div
+          class="view-canvas-mini-plane"
+          style:--unit={`min(calc(100cqw / ${frame.width}), calc(100cqh / ${frame.height}))`}
+          style:width={at(frame.width)}
+          style:height={at(frame.height)}
+        >
+          {#each canvas.shapes as shape (shape.id)}
+            {#if shape.path}
+              <span class="view-canvas-mini-arrow" data-shape="arrow">
+                {#each pathSegments(shape.path) as segment, index (index)}
+                  <span
+                    class="view-canvas-mini-line"
+                    style:left={at(segment.x - frame.x)}
+                    style:top={at(segment.y - frame.y)}
+                    style:width={at(segment.length)}
+                    style:transform={`rotate(${segment.angle}deg)`}
+                    style:background={paint(shape.stroke)}
+                  ></span>
+                {/each}
+              </span>
+            {:else}
+              <span
+                class="view-canvas-mini-shape"
+                data-shape={shape.shape === 'ellipse' ||
+                shape.shape === 'diamond' ||
+                shape.shape === 'text'
+                  ? shape.shape
+                  : 'rectangle'}
+                style:left={at(shape.x - frame.x)}
+                style:top={at(shape.y - frame.y)}
+                style:width={at(shape.width)}
+                style:height={at(shape.height)}
+                style:background={shape.shape === 'text'
+                  ? undefined
+                  : paint(shape.fill)}
+                style:border-color={shape.shape === 'text' ||
+                shape.shape === 'diamond'
+                  ? undefined
+                  : paint(shape.stroke)}
+              ></span>
+            {/if}
+          {/each}
+        </div>
+      </div>
+    {:else}
+      <span class="view-block-empty">Empty canvas</span>
+    {/if}
+  {/if}
+</div>

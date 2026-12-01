@@ -88,7 +88,7 @@ describe('clipboard HTML', () => {
   it('cleans the text and checklist blocks of a page paste', () => {
     const view = {
       type: 'view' as const,
-      view: { $ref: 'doc' as never, section: 'table' as const },
+      view: { $ref: 'doc' as never, block: 'block' as never },
     }
     expect(
       sanitizePageBlocks(

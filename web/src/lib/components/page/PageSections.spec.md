@@ -23,7 +23,10 @@ for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`) for
 the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
 paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
-action that changes text and blocks is recorded.
+action that changes text and blocks is recorded; DR-0037 for views, which name
+one block of another page and are resolved live by
+`web/src/lib/app/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
+source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`.
 
 ## Actors
 
@@ -78,12 +81,13 @@ action that changes text and blocks is recorded.
 - **FR-SECTION-013** A heading shall be a native rich-text heading inside a
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.
-- **FR-SECTION-014** When a writer unlinks a reference-backed checklist block,
-  the system shall clone the referenced checklist and item documents, keep the
-  source author as creator and copy the source access grants, and point only
-  that block at the clone. A writer without write access to the source shall
-  not unlink it. The unlink action is offered in the view's source picker
-  (`FR-SECTION-054`).
+- **FR-SECTION-014** When a writer unlinks a view of a checklist, the system
+  shall clone the viewed checklist's list and entry documents, keep the
+  source author as creator and copy the source access grants, and replace
+  only that view with a checklist of this page holding the clone. A writer
+  without write access to the source shall not unlink it. The unlink action
+  is offered in the view's source picker (`FR-SECTION-054`) only while the
+  view shows a checklist.
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
@@ -133,7 +137,8 @@ action that changes text and blocks is recorded.
   the chrome of the block below, and on release the caret shall be in the
   page text nearest to the press.
 - **FR-SECTION-020** A view's source control shall be a chain icon in the page
-  gutter, outside the view's content, on a checklist view and on a table view.
+  gutter, outside the view's content, on a view of every kind of block, and
+  on a view whose block is gone or cannot be read.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
   shall leave the widget frame non-editable and shall not move focus or the
   caret to the page editor.
@@ -183,14 +188,47 @@ action that changes text and blocks is recorded.
   (`FR-SECTION-051`, `FR-SECTION-052`).
 - **FR-SECTION-054** When a writer of the page activates a view's source
   control, the system shall open the source picker for that view with its
-  current source selected; choosing another source document and section shall
-  point that view block at the new source in place, keeping the block's
-  position on the page. A reader of the page shall get no source control.
+  current page and block selected; choosing another page and one of its
+  blocks shall point that view block at the new block in place, keeping the
+  view's position on the page. A reader of the page shall get no source
+  control.
 - **FR-SECTION-055** When a writer undoes a change of a view's source, the
   system shall point the view back at its previous source, and redo shall
   point it at the new one again.
-- **FR-SECTION-056** Linking or re-linking a view to a checklist source shall
-  leave the page's own checklist and its entries unchanged.
+- **FR-SECTION-056** Linking or re-linking a view shall leave every other
+  block of the page, including its checklists and their entries, unchanged.
+
+### Views
+
+- **FR-SECTION-077** A view shall show exactly one block of another page, the
+  one chosen for it, so that one of several checklists, tables, canvases, or
+  text blocks of a page can be viewed on its own. Its block may be a text
+  block, a heading, a checklist, a table, or a canvas, and shall not be
+  another view.
+- **FR-SECTION-078** When a writer chooses a page in a view's source picker,
+  the system shall list that page's blocks in page order, except its views,
+  each with a preview of what the view would show: the start of a text block,
+  a heading's text and level, a checklist's first entries with their checked
+  state, a table's column names and first rows, and a canvas's objects drawn
+  small. The writer shall be able to choose a block by pointer and by
+  keyboard, and the block the view shows shall be marked as chosen.
+- **FR-SECTION-079** While a view is on the page, the system shall show the
+  current content of its block, and shall update the view without a reload
+  when that block's content changes on its own page.
+- **FR-SECTION-080** A view shall present its block read-only to every user,
+  including a writer of the source page: text cannot be edited, checklist
+  entries cannot be changed (`FR-CHECK-046`), table cells cannot be edited
+  (`FR-TABLE-058`), and canvas objects cannot be added, moved, changed, or
+  removed, while text can still be selected and copied, references opened,
+  and a canvas panned and zoomed.
+- **FR-SECTION-081** When a view's block has been removed from its page, or
+  the viewer cannot read that page, the system shall say so in the view's
+  place and keep the view's source control, so a writer can choose another
+  block.
+- **FR-SECTION-082** A view's source picker shall offer as source pages only
+  the pages of the workspace other than the open one, and not the documents
+  that are parts of a page: a checklist's list or entries, a canvas's
+  objects, or a table's rows.
 
 ### Copying, removing, and pasting whole blocks
 
@@ -351,7 +389,10 @@ action that changes text and blocks is recorded.
 - `FR-SECTION-014` — the live app unlinks a copied checklist block, toggles the
   clone, and the original block keeps its previous checked value; the server
   test `cloning_preserves_source_author_and_direct_relations` covers authorship
-  and grant copying.
+  and grant copying. `viewSource.test.ts` offers Unlink only while the view
+  shows a checklist the writer can write, and unlinks that block's list
+  (`unlinkChecklistBlock` in `checklistPaste.ts` turns the view into a
+  checklist block naming the clone, DR-0037).
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
 - `FR-SECTION-016` — the live app types into a collaborative page and asserts
@@ -435,20 +476,55 @@ action that changes text and blocks is recorded.
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the source control is a chain icon with no label text, and
   checks its right edge stays outside the block content; it also finds the
-  control on a table view.
+  control on a table view and on a view whose block is gone, and
+  `PageSections.test.ts` finds it on a view that cannot be resolved.
 - `FR-SECTION-054` — `PageSections.view.browser.test.ts` presses the gutter
   control of a checklist view and of a table view and asserts each asks for the
   source picker of its own block, and that a reader of the page gets no
-  control. Verified in the running app on the "All features" page: the picker
-  opens with the current source selected, choosing "Launch checklist" shows its
-  entries in the same block, and choosing "Release tracker" for the table view
-  shows that table (`saveViewSource` in `viewSource.svelte.ts`).
-- `FR-SECTION-055` — verified in the running app: `Ctrl+Z` after each of those
-  changes restores the previous source's content and `Ctrl+Shift+Z` shows the
-  new source again.
-- `FR-SECTION-056` — verified in the running app: after re-linking the
-  checklist view, the page's own "Local checklist" keeps its three entries and
-  stays editable; `saveViewSource` writes only the view block.
+  control. `viewSource.test.ts` opens the picker on the view's page and block
+  and saves `{ $ref, block }` in place (`saveViewSource` in
+  `viewSource.svelte.ts`). Verified in the running app on the "All features"
+  page: the text view's picker opens with its block chosen, and ArrowDown,
+  Enter, Enter turns it into a view of the source's checklist.
+- `FR-SECTION-055` — `viewSource.test.ts` undoes and redoes a change of block.
+  Verified in the running app: `Ctrl+Z` after that change shows the text block
+  again and `Ctrl+Shift+Z` the checklist.
+- `FR-SECTION-056` — `viewSource.test.ts` asserts linking writes only the view
+  block. Verified in the running app: after re-linking, the page's own "Local
+  checklist" keeps its three entries and stays editable.
+- `FR-SECTION-077` — `viewSource.test.ts` resolves a view to the second of two
+  checklists of its page and refuses a view as a target;
+  `PageSections.view.browser.test.ts` renders views of two checklists, a
+  table, and a text block of one page and finds each showing its own block;
+  `ViewTextContent.test.ts` renders a text block and a heading. Verified in
+  the running app: the seeded views of a checklist, a table, a text block, and
+  a canvas render read-only, and a view chosen from a page with two
+  `/checklist` blocks shows the chosen one (`resolveViewTarget` in
+  `viewSource.svelte.ts`, `viewSources.svelte.ts`).
+- `FR-SECTION-078` — `ViewSourceEditorPanel.test.ts` lists one option per
+  block with its kind and preview, marks the chosen one, moves with the arrow
+  keys and chooses with Enter, disables Link without a block, and only reports
+  a chosen page; `ViewBlockPreview.test.ts` previews text, a heading, a
+  checklist's first entries, a table's columns and rows, and a canvas's
+  shapes. Verified in the running app: the picker lists the source's text,
+  checklist, heading text, table, and canvas blocks with their previews.
+- `FR-SECTION-079` — `viewSources.test.ts` applies a source update and finds
+  the new blocks and text; `ViewTextContent.test.ts` re-renders a text view
+  with changed content. Verified in the running app: text typed into the
+  source page in a second tab appears in the gallery's text view at once.
+- `FR-SECTION-080` — `ViewTextContent.test.ts` renders a viewed text block
+  that is not editable; `viewSource.test.ts` locks every property of a viewed
+  canvas's objects; `viewSources.test.ts` asserts a source replica sends
+  nothing. Verified in the running app: no view holds an editable element.
+- `FR-SECTION-081` — `viewSource.test.ts` reports a removed block and an
+  unreadable page; `PageSections.view.browser.test.ts` and
+  `PageSections.test.ts` show the message with the source control. Verified in
+  the running app: removing the viewed checklist from its page in a second tab
+  replaces the view with "The block this view shows was removed from …".
+- `FR-SECTION-082` — `viewSource.test.ts` offers a page in a folder and a page
+  without a parent but not a checklist's list or a canvas object. Verified in
+  the running app: the picker no longer lists "📋 Checklist" lists or canvas
+  objects.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.

@@ -16,8 +16,8 @@ import type {
 
 /**
  * Plan a copy of a page together with the documents that exist only as parts
- * of it (FR-DOC-011): its checklist entries, the lists of checklists pasted
- * into it with their entries, and the rows of its tables. Each of those gets
+ * of it (FR-DOC-011): its checklist entries, the list of each checklist block
+ * with its entries (FR-CHECK-054), and the rows of its tables. Each of those gets
  * its own copy, so the duplicate shares nothing editable with the original.
  * Pages that the original merely links to are left shared.
  *
@@ -151,22 +151,24 @@ export async function planDeepClone(
 
   const blocks: PageSectionEntry[] = snapshot.blocks ?? []
   for (const [index, block] of blocks.entries()) {
-    if (block.type === 'view' && block.view?.section === 'checklist') {
-      const listId = block.view.$ref
+    // FR-CHECK-048, FR-CHECK-054: a checklist block's list is a part of the
+    // page, so the copy gets a list of its own. A view is a link to another
+    // page's content and is never cloned (FR-CHECK-049).
+    if (block.type === 'checklist' && block.checklist) {
+      const listId = block.checklist.$ref
       if (!isDocumentId(listId)) continue
-      const viewOf = (list: DocumentId): Uint8Array =>
+      const checklistOf = (list: DocumentId): Uint8Array =>
         root.setPageBlock(
           index,
-          JSON.stringify({ ...block, view: { ...block.view, $ref: list } }),
+          JSON.stringify({ ...block, checklist: { $ref: list } }),
         )
       const earlier = copies.get(listId)
       if (earlier) {
-        // A second block showing a list that was already copied.
-        updates.push(viewOf(earlier))
+        // A second block naming a list that was already copied.
+        updates.push(checklistOf(earlier))
         continue
       }
-      // FR-CHECK-049: a list pasted into this page is part of it; a view of
-      // another page's checklist is a link and stays one.
+      // DR-0023: only a list placed under this page is a part of it.
       if ((await input.parentOf(listId)) !== input.rootId) continue
       const listState = await input.state(listId)
       // A list of the page that cannot be read cannot be copied, and a copy
@@ -189,7 +191,7 @@ export async function planDeepClone(
         list.setSection('checklist', JSON.stringify(copied)),
       ])
       if (update) operation.update = update
-      updates.push(viewOf(listCopy))
+      updates.push(checklistOf(listCopy))
       continue
     }
     if (block.type === 'table' && block.table) {

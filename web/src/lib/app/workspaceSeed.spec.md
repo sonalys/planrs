@@ -18,7 +18,9 @@ specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)
 (`FR-WORKSPACE`, `FR-ACCESS`), [`TableBlock.spec.md`](../components/table/TableBlock.spec.md),
 [`ChecklistBlock.spec.md`](../components/page/ChecklistBlock.spec.md),
 [`CanvasBlock.spec.md`](../components/canvas/CanvasBlock.spec.md). Design:
-[DR-0035](../../../../docs/design/0035-client-seeded-demo-workspace.md).
+[DR-0035](../../../../docs/design/0035-client-seeded-demo-workspace.md);
+the stored checklist and view block shapes follow
+[DR-0037](../../../../docs/design/0037-views-name-a-block.md).
 
 ## Context
 
@@ -62,18 +64,19 @@ access relations it installs.
   project hub, a launch checklist, a release tracker, a shared-resources page, a
   gallery, a read-only checklist page, a read-only table entry page, and a
   private notes page, and shall create no second workspace index.
-- **FR-SEED-002** The seed shall create the checklist item, table row, and
-  source documents referenced by the gallery in the same request as the pages
-  that point at them, each part after the page it belongs to.
+- **FR-SEED-002** The seed shall create the checklist list and entry, table
+  row, and source documents referenced by the gallery in the same request as
+  the pages that point at them, each part after the document it belongs to.
 - **FR-SEED-003** The Resources folder shall grant the public subject `viewer`,
   and the read-only checklist and read-only table entry documents shall each
   grant the `member` role and the public subject a direct `viewer` relation.
 
 ### Gallery content
 
-- **FR-SEED-004** The gallery shall contain one checklist view and one table
-  view that both read the read-only checklist page, expressed as `view` blocks
-  with `$ref` and `section`.
+- **FR-SEED-004** The gallery shall contain a view of the read-only checklist
+  page's checklist block, one of its table block, and one of its introductory
+  text block, each expressed as a `view` block with `$ref` (the page) and
+  `block` (the viewed block's id) (DR-0037).
 - **FR-SEED-005** The gallery shall contain one local checklist, one local table,
   and user properties including a `Tags` list, so views, tags, tables, and
   checklists appear on one page.
@@ -90,6 +93,19 @@ access relations it installs.
   straight-cornered box, two arrows that each join two of its shapes (one of
   them bent through a dot), and every `fill` and `stroke` stored as the colour
   property type.
+
+### Checklists and views
+
+- **FR-SEED-017** Every seeded checklist block shall name a list document of
+  its own (`checklist.$ref`) whose `parent` is the block's page and whose
+  `checklist` section lists the entries, each entry a document whose `parent`
+  is that list; no seeded page shall keep checklist entries in a page-level
+  `checklist` section (`FR-CHECK-054`, DR-0037).
+- **FR-SEED-018** The project hub shall hold a view of the launch checklist
+  page's checklist block, and the feature tour a view of the gallery's canvas
+  block, so the demo shows views of a checklist, a table, a text block, and a
+  canvas; every seeded view shall name a block that exists on its source page
+  and is not itself a view.
 
 ### Empty state
 
@@ -138,12 +154,23 @@ access relations it installs.
 
 - `FR-SEED-001`–`FR-SEED-003`, `NFR-SEED-001` (one batch, parts after their
   parent, folders) — `web/src/lib/models/demoWorkspace.test.ts` decodes the
-  planned batch, counts the seeded page documents and their parts, checks part
-  order and placement, the public folder grant and the direct viewer grants, and
+  planned batch, counts the seeded page documents and their parts (lists,
+  entries, canvas objects), checks part order and placement, the public folder grant and the direct viewer grants, and
   that `withDemoFolders` restores missing folders without touching others.
 - `FR-SEED-004`–`FR-SEED-007` — `demoWorkspace.test.ts` asserts the gallery's
-  two view blocks, local table rows and cells, `Tags` and `Related pages`
-  properties, and the private reference.
+  three view blocks, its one local checklist, local table rows and cells,
+  `Tags` and `Related pages` properties, and the private reference.
+- `FR-SEED-017` — `demoWorkspace.test.ts` ("gives every checklist block its
+  own list, whose entries are its parts") follows each checklist block's
+  `checklist.$ref` to a distinct list whose `parent` is the page and whose
+  entries have the list as `parent`, compares the launch checklist's labels and
+  checked states, and asserts no page keeps a non-empty `checklist` section.
+- `FR-SEED-004`, `FR-SEED-018` — `demoWorkspace.test.ts` ("names an existing,
+  non-view block of the source page in every view") checks every view stores
+  only `$ref` and `block` and names a non-view block of another seeded page,
+  that the project hub views the launch checklist's checklist block, the
+  gallery the read-only page's checklist, table, and introduction, and the
+  feature tour the gallery's canvas block.
 - `FR-SEED-008` — `demoWorkspace.test.ts` asserts the gallery's single canvas
   block, its seven object documents with their `parent` and `source`, the shape
   kinds the five shapes cover, the one `text` reference to a page `title`, the

@@ -1,11 +1,8 @@
-import { untrack } from 'svelte'
 import { DocumentSocket } from '@/lib/api/socket'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentId } from '@/lib/models/ids'
-import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
+import type { TableSectionConfig } from '@/lib/models/types'
 import {
   accessState,
-  canReadReference,
   ensureReferenceMetadata,
   referenceAccess,
   referenceVisible,
@@ -15,15 +12,39 @@ import { documentsState } from './documents.svelte'
 import { pageSectionsState, savePageSection } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
 import { isLocalTableRow } from './tableCells.svelte'
+import { viewSourceBlock, viewSourceState } from './viewSources.svelte'
 
 class TableDataState {
   tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   tableDocRedacted = $state<Record<DocumentId, boolean>>({})
-  viewTableConfigs = $state<Record<string, TableSectionConfig>>({})
-  viewTableStatuses = $state<
-    Record<string, 'idle' | 'loading' | 'ready' | 'error'>
-  >({})
-  viewTableErrors = $state<Record<string, string>>({})
+  /**
+   * DR-0037: the tables the open page's views show, by view block id, with
+   * where their pages are in being read.
+   */
+  viewTables = $derived.by(() => {
+    const configs: Record<string, TableSectionConfig> = {}
+    const statuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'> =
+      {}
+    const errors: Record<string, string> = {}
+    for (const section of pageSectionsState.pageSections) {
+      if (section.type !== 'view' || section.draft || !section.view) continue
+      const source = viewSourceState(section.view.$ref)
+      const target = viewSourceBlock(section.view.$ref, section.view.block)
+      if (target?.type === 'table') {
+        configs[section.id] = target.table ?? { columns: [], rows: [], cells: {} }
+        statuses[section.id] = 'ready'
+      } else if (source?.status === 'error') {
+        statuses[section.id] = 'error'
+        errors[section.id] = source.error
+      } else if (!source || source.status === 'loading') {
+        statuses[section.id] = 'loading'
+      }
+    }
+    return { configs, statuses, errors }
+  })
+  viewTableConfigs = $derived(this.viewTables.configs)
+  viewTableStatuses = $derived(this.viewTables.statuses)
+  viewTableErrors = $derived(this.viewTables.errors)
   activeTableSectionId = $state<string | null>(null)
   tableSection = $derived(
     pageSectionsState.pageSections.find(
@@ -50,10 +71,6 @@ class TableDataState {
 export const tableDataState = new TableDataState()
 
 const tableDocSockets = new Map<DocumentId, DocumentSocket>()
-
-export const viewTableSockets = new Map<DocumentId, DocumentSocket>()
-
-const viewTableDocuments = new Map<DocumentId, WasmCrdtDocument>()
 
 export function stopTableSubscriptions(): void {
   if (
@@ -201,8 +218,9 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
 
 export function syncTableData() {
   const page = routingState.selectedId
-  // FR-CANVAS-010: the objects of the page's canvases, and the documents
-  // their properties point at, are subscribed and redacted like table rows.
+  // FR-CANVAS-010: the objects of the page's canvases, and of the canvases
+  // its views show (FR-CANVAS-141), and the documents their properties point
+  // at, are subscribed and redacted like table rows.
   const others = canvasDocumentIds()
   const tables = [
     ...tableDataState.tableConfigs,
@@ -226,151 +244,6 @@ export function syncTableData() {
 export function stopTableDataOnPageChange() {
   routingState.selectedId
   return () => stopTableSubscriptions()
-}
-
-function setViewTableStatus(
-  id: DocumentId,
-  status: 'idle' | 'loading' | 'ready' | 'error',
-  error = '',
-): void {
-  tableDataState.viewTableStatuses = {
-    ...tableDataState.viewTableStatuses,
-    [id]: status,
-  }
-  tableDataState.viewTableErrors = {
-    ...tableDataState.viewTableErrors,
-    [id]: error,
-  }
-}
-
-export function stopViewTable(id: DocumentId): void {
-  viewTableSockets.get(id)?.close()
-  viewTableSockets.delete(id)
-  viewTableDocuments.delete(id)
-  if (id in tableDataState.viewTableConfigs) {
-    const configs = { ...tableDataState.viewTableConfigs }
-    delete configs[id]
-    tableDataState.viewTableConfigs = configs
-  }
-  setViewTableStatus(id, 'idle')
-}
-
-function refreshViewTable(id: DocumentId): void {
-  const document = viewTableDocuments.get(id)
-  if (!document) return
-  try {
-    const snapshot = parseSnapshot(document)
-    const sections = snapshot.blocks ?? []
-    const table = sections.find(
-      (section) => section.type === 'table' && section.table,
-    )
-    if (!table?.table) {
-      const configs = { ...tableDataState.viewTableConfigs }
-      delete configs[id]
-      tableDataState.viewTableConfigs = configs
-      setViewTableStatus(id, 'error', 'The linked page has no table section.')
-      return
-    }
-    tableDataState.viewTableConfigs = {
-      ...tableDataState.viewTableConfigs,
-      [id]: table.table,
-    }
-    setViewTableStatus(id, 'ready')
-  } catch (error) {
-    setViewTableStatus(id, 'error', errorText(error))
-  }
-}
-
-function startViewTable(id: DocumentId): void {
-  if (viewTableSockets.has(id)) return
-  setViewTableStatus(id, 'loading')
-  const socket = new DocumentSocket(
-    id,
-    { kind: 'stream' },
-    {
-      canWrite: () => false,
-      onInitial(state) {
-        if (viewTableSockets.get(id) !== socket) return
-        try {
-          const document = new WasmCrdtDocument()
-          document.loadSnapshot(state)
-          viewTableDocuments.set(id, document)
-          refreshViewTable(id)
-        } catch (error) {
-          setViewTableStatus(id, 'error', errorText(error))
-        }
-      },
-      onUpdate(update) {
-        if (viewTableSockets.get(id) !== socket) return
-        const document = viewTableDocuments.get(id)
-        if (!document) return
-        try {
-          document.applyUpdate(update)
-          refreshViewTable(id)
-        } catch (error) {
-          setViewTableStatus(id, 'error', errorText(error))
-        }
-      },
-      onError(message) {
-        if (viewTableSockets.get(id) !== socket) return
-        setViewTableStatus(id, 'error', message)
-      },
-    },
-  )
-  viewTableSockets.set(id, socket)
-  socket.connect()
-}
-
-let viewTableSourceKey = $derived.by(() => {
-  const sources = new Set<string>()
-  for (const section of pageSectionsState.pageSections) {
-    if (section.type === 'view' && section.view?.section === 'table') {
-      sources.add(section.view.$ref)
-    }
-  }
-  return [...sources].sort().join(',')
-})
-
-export function syncViewTables() {
-  const page = routingState.selectedId
-  const key = viewTableSourceKey
-  void page
-  void key
-  untrack(() => {
-    const sources = new Set((key === '' ? [] : key.split(',')) as DocumentId[])
-    for (const id of [...viewTableSockets.keys()]) {
-      if (!sources.has(id)) stopViewTable(id)
-    }
-    for (const id of sources) startViewTable(id)
-  })
-  return () =>
-    untrack(() => {
-      for (const id of [...viewTableSockets.keys()]) stopViewTable(id)
-    })
-}
-
-export async function fetchPageSections(
-  id: DocumentId,
-): Promise<PageSectionEntry[]> {
-  if (!canReadReference(id)) {
-    throw new Error('You do not have access to that page.')
-  }
-  const socket = new DocumentSocket(
-    id,
-    { kind: 'stream' },
-    {
-      canWrite: () => false,
-    },
-  )
-  socket.connect()
-  try {
-    const initial = await socket.waitForInitial(15_000)
-    const document = new WasmCrdtDocument()
-    document.loadSnapshot(initial)
-    return parseSnapshot(document).blocks ?? []
-  } finally {
-    socket.close()
-  }
 }
 
 export async function saveTableConfig(

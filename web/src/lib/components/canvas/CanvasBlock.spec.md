@@ -299,6 +299,12 @@ style panel for the selection, and zoom controls in a corner.
   its own objects, stacking order, height, view, selection, tools, property
   editor, and full screen, and copying, pasting, duplicating, or removing one
   shall leave the others as they are.
+- **FR-CANVAS-141** When a view on another page shows a canvas
+  (`FR-SECTION-077`), the system shall draw that canvas's objects in its
+  stacking order at its height, and redraw them when the canvas changes, and
+  shall treat every viewer of the view as a reader (`FR-CANVAS-004`): no
+  object can be added, moved, resized, restyled, edited, linked, or removed
+  through the view, and the canvas's height cannot be changed from it.
 
 ### Working at the same time
 
@@ -440,6 +446,12 @@ style panel for the selection, and zoom controls in a corner.
   running app: `/canvas` inserts the block.
 - `FR-CANVAS-002`, `FR-CANVAS-003` — running app: the new canvas has the
   focus; dragging the bottom edge changes the stored height.
+- `FR-CANVAS-141` — `viewSource.test.ts` resolves a viewed canvas's objects
+  with every property locked, and `viewSources.test.ts` applies the source
+  page's canvas list entries to the viewed block (`ViewCanvas.svelte` renders
+  it with `canWrite` false). Verified in the running app: the feature tour's
+  view of the gallery canvas draws its seven objects, offers only the hand and
+  selection tools, and has no height grip.
 - `FR-CANVAS-004` — `CanvasBlock.test.ts` renders a reader's canvas and asserts
   that no gesture or key calls a write handler.
 - `FR-CANVAS-005`, `FR-CANVAS-038` — `CanvasBlock.test.ts`.
