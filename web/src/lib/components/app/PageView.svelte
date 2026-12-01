@@ -165,7 +165,6 @@
     openDocumentReference,
     openPageFocus,
     openUserProfile,
-    routingState,
   } from '@/lib/app/routing.svelte'
   import {
     applyTextSectionCommand,
@@ -791,7 +790,7 @@
       session={authState.session}
       isAdmin={authState.isAdmin}
       {canWriteReference}
-      selectedId={routingState.selectedId}
+      selectedId={pageId}
       networkOnline={connectionState.networkOnline}
       {restoreTrashedPage}
       pageCanWrite={accessState.pageCanWrite}

@@ -27,8 +27,10 @@ and `App.svelte` is the shell that composes them.
 - **State another module reads is a field of the module's store.** Each
   module that shares state exports one object, named `<module>State`
   (`routingState.selectedId`, `authState.session`), an instance of a class
-  whose fields are `$state` and `$derived`. State no other module needs stays
-  a module-level `let`, unexported.
+  whose fields are `$state`, `$derived`, or plain values that were never
+  reactive (sockets, timers). State no other module needs stays a
+  module-level `let`, unexported. A few long-lived objects are exported as
+  constants beside the store (`workspace`, `emojiDrawer`, socket maps).
 - **Stores are created when their module loads**, not when the app mounts.
   There is one app per page, so the stores are singletons.
 - **Effects are named functions** in the module whose state they maintain.
@@ -54,8 +56,9 @@ and `App.svelte` is the shell that composes them.
   share state. Modules import each other in cycles; that is safe only under
   the invariant below.
 - **Invariants**
-  - A module does not read another module's store, or call a function that
-    does, while it is being evaluated. Store field initialisers may read
+  - A module does not read another module's store or exported constant, or
+    call a function that does, while it is being evaluated
+    (`moduleLoad.test.ts` loads each module first, on its own). Store field initialisers may read
     constants, the caches, and fields of their own store; everything else is
     read inside functions, `$derived`, or effects. Breaking this fails at
     load with a reference error, in whichever import order happens to apply.
@@ -88,5 +91,7 @@ and `App.svelte` is the shell that composes them.
 - `web/src/lib/app/` — the domain modules; `boot.ts` is startup.
 - `web/src/lib/components/app/` — the views bound to the stores.
 - `web/src/main.ts` — the dynamic import after the legacy cache reset.
+- `web/src/lib/app/moduleLoad.test.ts` — every module loads as the entry
+  point.
 - `docs/specs/README.md` — the code anchor map lists which spec owns which
   module.
