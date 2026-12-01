@@ -41,6 +41,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0023](0023-part-ownership.md) | A checklist entry, pasted list, or table row is a part of its `parent`; a row names its table block in `source`; the `*_created` markers are removed | `FR-CHECK`, `FR-TABLE`, `FR-DOC` |
 | [DR-0024](0024-clipboard-without-clipboard-events.md) | When the browser withholds clipboard events, the app dispatches them itself (superseded by DR-0025) | `FR-SECTION`, `FR-CHECK`, `FR-EDITOR` |
 | [DR-0025](0025-clipboard-commands.md) | Copy, cut, and paste are commands that clipboard owners answer; triggers are chosen by what the browser offers; one clipboard format, with the app's formats packed in the HTML | `FR-SECTION`, `FR-CHECK`, `FR-EDITOR` |
+| [DR-0026](0026-page-structure-transactions.md) | The editor's replica writes the page's block list; an action is one transaction and one undo step; changes in other documents are recorded as inverse operations | `FR-SECTION`, `FR-EDITOR`, `FR-CHECK`, `FR-SYNC` |
 
 ## Conventions
 

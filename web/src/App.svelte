@@ -459,6 +459,15 @@
     encodeAwarenessUpdate,
   } from 'y-protocols/awareness'
   import * as Y from 'yjs'
+  import {
+    insertPageBlock,
+    PAGE_STRUCTURE_ORIGIN,
+    pageBlocksOf,
+    REMOTE_ORIGIN,
+    removePageBlock,
+    setPageBlock,
+    setPageBlocks,
+  } from './lib/collab/pageBlocks'
 
   type PageSectionKey = string
   type HeadingLevel = 1 | 2 | 3
@@ -4531,7 +4540,7 @@
           return
         }
         try {
-          if (collabDoc) Y.applyUpdate(collabDoc, update, 'remote')
+          if (collabDoc) Y.applyUpdate(collabDoc, update, REMOTE_ORIGIN)
           crdt.applyUpdate(update)
           if (event) {
             if (event.resync) {
@@ -4762,7 +4771,7 @@
 
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (token !== connectToken || collabDoc !== doc) return
-      if (origin === 'remote') return
+      if (origin === REMOTE_ORIGIN) return
       try {
         crdt?.applyUpdate(update)
       } catch (error) {
@@ -4982,7 +4991,7 @@
         if (sameValue(snapshot.sections[section], value)) continue
         const update = crdt.setSection(section, JSON.stringify(value))
         if (update.length > 0) {
-          socket.sendUpdate(update)
+          sendPageUpdate(update)
           changed = true
         }
       }
@@ -8989,7 +8998,7 @@
         updates.push(crdt.removeProperty(key))
       }
       const sent = updates.filter((update) => update.length > 0)
-      for (const update of sent) socket.sendUpdate(update)
+      for (const update of sent) sendPageUpdate(update)
       if (sent.length > 0) {
         refreshSnapshot()
         touchSelectedDocument()
@@ -9369,21 +9378,36 @@
     })
   }
 
+  /**
+   * Send an update the WASM replica of the open page made, and give it to the
+   * replica the editor is bound to as well, so the two never differ (DR-0026).
+   */
+  function sendPageUpdate(update: Uint8Array): void {
+    if (update.length === 0) return
+    socket?.sendUpdate(update)
+    if (collabDoc) Y.applyUpdate(collabDoc, update, REMOTE_ORIGIN)
+  }
+
+  /**
+   * Change the page's block list. The change is made in the replica the
+   * editor is bound to; that replica's update listener passes it to the WASM
+   * replica and to the server (DR-0026).
+   */
   async function applyPageSectionUpdate(
-    build: (document: WasmCrdtDocument) => Uint8Array,
+    change: (blocks: Y.Array<string>) => void,
   ): Promise<boolean> {
     if (!requireLocalWrite()) return false
-    if (!crdt || !socket) {
+    const doc = collabDoc
+    if (!crdt || !socket || !doc) {
       editorError = 'Connect to a page before editing'
       return false
     }
     try {
-      const update = build(crdt)
-      if (update.length > 0) {
-        socket.sendUpdate(update)
-        refreshSnapshot()
-        touchSelectedDocument()
-      }
+      doc.transact(() => change(pageBlocksOf(doc)), PAGE_STRUCTURE_ORIGIN)
+      // A structural change is sent at once, with any text typed before it.
+      flushCollabUpdates()
+      refreshSnapshot()
+      touchSelectedDocument()
       return true
     } catch (error) {
       editorError = errorText(error)
@@ -9398,8 +9422,8 @@
     if (current && sameValue(current, section)) {
       return Promise.resolve(true)
     }
-    return applyPageSectionUpdate((document) =>
-      document.setPageBlock(index, JSON.stringify(section)),
+    return applyPageSectionUpdate((blocks) =>
+      setPageBlock(blocks, index, section),
     )
   }
 
@@ -9407,17 +9431,15 @@
     index: number,
     section: PageSectionEntry,
   ): Promise<boolean> {
-    return applyPageSectionUpdate((document) =>
-      document.insertPageBlock(index, JSON.stringify(section)),
+    return applyPageSectionUpdate((blocks) =>
+      insertPageBlock(blocks, index, section),
     )
   }
 
   function removePageSection(id: string): Promise<boolean> {
     const index = pageSectionIndex(id)
     if (index < 0) return Promise.resolve(false)
-    return applyPageSectionUpdate((document) =>
-      document.removePageBlock(index),
-    )
+    return applyPageSectionUpdate((blocks) => removePageBlock(blocks, index))
   }
 
   /**
@@ -9435,9 +9457,7 @@
     // Reordering is not in the page history: applying a whole-array snapshot
     // would rebuild the editor document and move the caret. Drag remains a
     // direct operation.
-    return applyPageSectionUpdate((document) =>
-      document.setPageBlocks(JSON.stringify(next)),
-    )
+    return applyPageSectionUpdate((blocks) => setPageBlocks(blocks, next))
   }
 
   function cancelNewSection(): void {
