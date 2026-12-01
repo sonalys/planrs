@@ -75,6 +75,8 @@ export default defineConfig({
         './src/main.ts',
         './src/App.svelte',
         './src/lib/components/app/PageView.svelte',
+        './src/lib/components/app/PageBody.svelte',
+        './src/lib/components/app/PageTableCell.svelte',
         './src/lib/components/page/PageSections.svelte',
         './src/lib/components/editor/RichTextEditor.svelte',
         './src/lib/components/navigation/Sidebar.svelte',

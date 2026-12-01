@@ -17,7 +17,8 @@ Implemented by: `web/src/lib/models/properties.ts`,
 `.page-properties` rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
-cell snippets in `web/src/lib/components/app/PageView.svelte`.
+cell components `PageTableCell.svelte` and `PageViewTableCell.svelte` in
+`web/src/lib/components/app/`.
 
 Related specs: [product.spec.md](../../../../docs/specs/product.spec.md)
 (`FR-DOC`), [TableBlock.spec.md](../components/table/TableBlock.spec.md)
