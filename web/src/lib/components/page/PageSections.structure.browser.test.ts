@@ -1,8 +1,8 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
-import { installClipboardFallback } from '@/lib/editor/clipboardFallback'
+import { copiedContent, useTestClipboard } from '@/test/clipboard'
 import {
   PAGE_CLIPBOARD_MIME,
   parsePageClipboard,
@@ -221,7 +221,7 @@ describe('PageSections whole-page structure', () => {
     const data = new DataTransfer()
     flowEditor(container).dispatchEvent(clipboardEvent('copy', data))
 
-    const blocks = parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+    const blocks = parsePageClipboard(copiedContent(data).getData(PAGE_CLIPBOARD_MIME))
     expect(blocks?.map((block) => block.type)).toEqual([
       'text',
       'text',
@@ -269,7 +269,7 @@ describe('PageSections whole-page structure', () => {
     await waitFor(() =>
       expect(structure(container)).toEqual(['text: p()']),
     )
-    expect(parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))).toHaveLength(
+    expect(parsePageClipboard(copiedContent(data).getData(PAGE_CLIPBOARD_MIME))).toHaveLength(
       14,
     )
 
@@ -330,68 +330,57 @@ describe('PageSections whole-page structure', () => {
 })
 
 /*
- * FR-SECTION-064: a browser can be set to withhold copy, cut, and paste
- * events (Firefox with `dom.event.clipboardevents.enabled` off). The test
- * sends what such a browser still sends: the shortcut's key event, and the
- * `beforeinput` that announces its own paste. No clipboard event follows.
+ * FR-SECTION-064: copy, cut, and paste do not depend on the browser's
+ * clipboard events. The shortcuts are answered directly, and a browser that
+ * withholds the events (Firefox with `dom.event.clipboardevents.enabled` off)
+ * still announces its own cut and paste of editable text with `beforeinput`.
  */
-describe('PageSections clipboard without clipboard events', () => {
-  let written: ClipboardItem[] = []
-  let uninstall = (): void => {}
+describe('PageSections clipboard commands', () => {
+  let clipboard: ReturnType<typeof useTestClipboard>
 
   beforeEach(() => {
-    written = []
-    vi.spyOn(navigator.clipboard, 'write').mockImplementation((items) => {
-      written = [...items]
-      return Promise.resolve()
-    })
-    vi.spyOn(navigator.clipboard, 'read').mockImplementation(() =>
-      Promise.resolve(written),
-    )
-    uninstall = installClipboardFallback()
+    clipboard = useTestClipboard()
   })
 
   afterEach(() => {
-    uninstall()
-    vi.restoreAllMocks()
+    clipboard.restore()
   })
 
-  function shortcut(target: Element, key: string): void {
-    target.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key,
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
+  function announce(target: Element, inputType: string): InputEvent {
+    const event = new InputEvent('beforeinput', {
+      inputType,
+      bubbles: true,
+      cancelable: true,
+    })
+    target.dispatchEvent(event)
+    return event
+  }
+
+  function caretParagraph(container: HTMLElement): Element {
+    const paragraph = flowEditor(container).querySelector('p')
+    if (!paragraph) throw new Error('paragraph missing')
+    return paragraph
   }
 
   // FR-SECTION-064
-  it('cuts and pastes the whole page', async () => {
+  it('cuts the whole page with the shortcut and pastes it back', async () => {
     const container = setup()
     const before = await settled(container)
     await selectAll(container)
 
-    shortcut(flowEditor(container), 'x')
+    await userEvent.keyboard('{Control>}x{/Control}')
     await waitFor(() =>
       expect(structure(container)).toEqual(['text: p()']),
     )
-    // The blocks went to the clipboard inside the HTML, the only rich format
-    // the asynchronous clipboard carries.
-    expect(written).toHaveLength(1)
-    const html = await (await written[0]?.getType('text/html'))?.text()
-    expect(html).toContain('data-planrs-clipboard')
+    // The blocks are on the clipboard without any clipboard event.
+    expect(
+      parsePageClipboard(
+        clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
+      ),
+    ).toHaveLength(14)
 
-    const paragraph = flowEditor(container).querySelector('p')
-    if (!paragraph) throw new Error('paragraph missing')
-    const announced = new InputEvent('beforeinput', {
-      inputType: 'insertFromPaste',
-      bubbles: true,
-      cancelable: true,
-    })
-    paragraph.dispatchEvent(announced)
-    // The editor pastes; the browser's own insertion is called off.
+    // The browser announces its own paste; no paste event came before it.
+    const announced = announce(caretParagraph(container), 'insertFromPaste')
     expect(announced.defaultPrevented).toBe(true)
 
     await waitFor(() => expect(structure(container)).toEqual(before), {
@@ -401,34 +390,53 @@ describe('PageSections clipboard without clipboard events', () => {
   })
 
   // FR-SECTION-064
-  it('copies the whole page without changing it', async () => {
+  it('copies the whole page with the shortcut without changing it', async () => {
     const container = setup()
     const before = await settled(container)
     await selectAll(container)
 
-    shortcut(flowEditor(container), 'c')
-    await waitFor(() => expect(written).toHaveLength(1))
-    expect(await (await written[0]?.getType('text/html'))?.text()).toContain(
-      'data-planrs-clipboard',
-    )
+    await userEvent.keyboard('{Control>}c{/Control}')
+    await waitFor(() => expect(clipboard.written()).not.toBeNull())
+    expect(
+      parsePageClipboard(
+        clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
+      ),
+    ).toHaveLength(14)
     expect(structure(container)).toEqual(before)
   })
 
   // FR-SECTION-064
-  it('stays idle when the browser delivers the event', async () => {
+  it('takes over a cut the browser announces without a cut event', async () => {
     const container = setup()
     await settled(container)
     await selectAll(container)
-    const flow = flowEditor(container)
 
-    // A browser that delivers the cut event does so while it handles the key.
-    shortcut(flow, 'x')
-    flow.dispatchEvent(clipboardEvent('cut', new DataTransfer()))
-
+    const announced = announce(flowEditor(container), 'deleteByCut')
+    // The page removes its blocks itself; the browser's deletion is called off.
+    expect(announced.defaultPrevented).toBe(true)
     await waitFor(() =>
       expect(structure(container)).toEqual(['text: p()']),
     )
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(navigator.clipboard.write).not.toHaveBeenCalled()
+    expect(clipboard.written()?.getData('text/plain')).toContain(
+      'Local checklist',
+    )
+  })
+
+  // FR-SECTION-064
+  it('leaves the announced paste alone once a paste event was delivered', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+    const data = new DataTransfer()
+    flowEditor(container).dispatchEvent(clipboardEvent('copy', data))
+
+    const paragraph = caretParagraph(container)
+    await userEvent.click(paragraph)
+    // An empty paste event: nothing is inserted, but the browser delivers them.
+    paragraph.dispatchEvent(clipboardEvent('paste', new DataTransfer()))
+    const announced = announce(paragraph, 'insertFromPaste')
+
+    expect(announced.defaultPrevented).toBe(false)
+    expect(structure(container)).toEqual(before)
   })
 })
