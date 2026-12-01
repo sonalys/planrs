@@ -76,7 +76,7 @@ in DR-0038.
 | `PLANRS_OIDC_DEFAULT_ROLE` | `member` | The role for new accounts, and for accounts whose groups give no role. |
 | `PLANRS_OIDC_GROUP_SYNC` | `false` | Set each account's role from its groups at every sign-in. |
 | `PLANRS_OIDC_GROUPS_CLAIM` | `groups` | The claim holding the groups; a dotted path such as `realm_access.roles` reaches nested claims. |
-| `PLANRS_OIDC_ROLE_MAP` | empty | `Group=role` translations, separated by commas, semicolons, or newlines, for example `Admins=admin,Staff=member,Everyone=`. An empty role ignores the group. Unmapped groups whose names are valid role names (lowercase letters, digits, `-`, `_`) become roles of the same name, but never an administering one: only the map can make a group an administrator. |
+| `PLANRS_OIDC_ROLE_MAP` | empty | `Group=role` translations, separated by commas, semicolons, or newlines, for example `Admins=admin,Staff=member,Everyone=`. An empty role ignores the group. Unmapped groups whose names, ignoring case, are valid role names (letters, digits, `-`, `_`) become roles of the same name in lowercase, so `Engineering` syncs to `engineering` without a map entry, but never an administering one: only the map can make a group an administrator. Map entries match group names exactly. |
 | `PLANRS_OIDC_DISABLE_PASSWORD_LOGIN` | `false` | Allow only single sign-on. The first person to sign in on a fresh workspace becomes the administrator. |
 
 With group sync on, the first mapped group wins, except that a role that

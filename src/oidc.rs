@@ -197,7 +197,9 @@ impl OidcConfig {
 
     /// The roles the groups translate to, best first (`FR-OIDC-031`,
     /// `FR-OIDC-032`): mapped groups in role-map order, then unmapped groups
-    /// that are valid role names in claim order, without repeats.
+    /// whose lowercased names are valid role names in claim order, without
+    /// repeats. The map matches a group by its exact name; an unmapped group
+    /// matches its role ignoring case, so `Engineering` is `engineering`.
     pub fn candidate_roles(&self, groups: &[String]) -> Vec<Candidate> {
         let mut candidates = Vec::<Candidate>::new();
         let mut add = |role: &str, mapped: bool| {
@@ -217,8 +219,9 @@ impl OidcConfig {
         }
         for group in groups {
             let mapped = self.role_map.iter().any(|mapping| mapping.group == *group);
-            if !mapped && valid_role_name(group) {
-                add(group, false);
+            let role = group.to_ascii_lowercase();
+            if !mapped && valid_role_name(&role) {
+                add(&role, false);
             }
         }
         candidates
@@ -961,9 +964,15 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(roles(&["Admin"]), [("admin".to_string(), true)]);
-        // A mapped group with no role, and names that are not role names.
+        // A mapped group with no role, and names that are not role names in
+        // any case.
         let long = "a".repeat(MAX_ROLE_NAME_CHARS + 1);
-        assert!(roles(&["Everyone", "Engineering", "/eng", "public", "", &long]).is_empty());
+        assert!(
+            roles(&[
+                "Everyone", "Ops Team", "/eng", "public", "Public", "Ärzte", "", &long
+            ])
+            .is_empty()
+        );
         // The map wins over the group's own name.
         assert_eq!(roles(&["staff"]), [("member".to_string(), true)]);
         assert_eq!(
@@ -971,6 +980,35 @@ mod tests {
             [
                 ("engineering".to_string(), false),
                 ("design-team".to_string(), false)
+            ]
+        );
+    }
+
+    // FR-OIDC-031
+    #[test]
+    fn an_unmapped_group_matches_its_role_ignoring_case() {
+        let config = with(&[("PLANRS_OIDC_ROLE_MAP", "Staff=member")])
+            .unwrap()
+            .unwrap();
+        let groups: Vec<String> = [
+            "Engineering",
+            "engineering",
+            "Design-Team",
+            "STAFF",
+            "Staff",
+        ]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+        // The map matches `Staff` exactly; `STAFF` is not that group, so it
+        // matches the role `staff` by name like any other unmapped group.
+        assert_eq!(
+            config.candidate_roles(&groups),
+            [
+                candidate("member", true),
+                candidate("engineering", false),
+                candidate("design-team", false),
+                candidate("staff", false),
             ]
         );
     }
@@ -1021,6 +1059,15 @@ mod tests {
         let administers = |role: &str| role == "admin" || role == "steward";
         assert_eq!(choose_role(&candidates, administers), Some("engineering"));
         assert_eq!(choose_role(&[candidate("admin", false)], administers), None);
+        // Ignoring case does not open a way around the map.
+        let groups: Vec<String> = ["Admin", "STEWARD"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        assert_eq!(
+            choose_role(&config.candidate_roles(&groups), administers),
+            None
+        );
     }
 
     // FR-OIDC-030

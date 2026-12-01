@@ -1300,6 +1300,23 @@ async fn groups_choose_the_role_and_new_roles_are_created_without_admin_rights()
         .await
         .assert_signed_in();
     assert_eq!(harness.user("ada").await.unwrap().role, "engineering");
+    // An unmapped group matches its role ignoring case, still never an
+    // administering one: `Steward` is passed over, `Design` becomes `design`.
+    harness
+        .sign_in(json!({
+            "sub": "ada-1",
+            "preferred_username": "ada",
+            "groups": ["Steward", "Design"],
+        }))
+        .await
+        .assert_signed_in();
+    assert_eq!(harness.user("ada").await.unwrap().role, "design");
+    assert!(
+        harness
+            .roles()
+            .await
+            .contains(&("design".to_string(), false))
+    );
 
     // No usable group: the default role.
     harness

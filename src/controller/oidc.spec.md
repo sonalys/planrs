@@ -156,11 +156,13 @@ built this way is recorded in DR-0038.
   shall set the account's role from the groups in the groups claim
   (`PLANRS_OIDC_GROUPS_CLAIM`, default `groups`), and the account shall keep
   that role until its next single sign-on.
-- **FR-OIDC-031** A group listed in the role map shall translate to its mapped
-  role, and to no role when the mapped role is empty; a group not listed shall
-  become the role of the same name when its name is a valid role name (at
-  most 64 characters) and that role does not administer the workspace, and
-  no role otherwise, so only the role map can make a group an administrator.
+- **FR-OIDC-031** A group listed in the role map by its exact name shall
+  translate to its mapped role, and to no role when the mapped role is empty;
+  a group not listed shall become the role of the same name ignoring ASCII
+  case (`Engineering` becomes `engineering`) when its lowercased name is a
+  valid role name (at most 64 characters) and that role does not administer
+  the workspace, and no role otherwise, so only the role map can make a group
+  an administrator.
 - **FR-OIDC-032** When the groups translate to several roles, the account
   shall get the first one that administers the workspace, and otherwise the
   first one, ordering mapped groups by their place in the role map before
