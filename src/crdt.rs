@@ -10,11 +10,11 @@ use std::{collections::BTreeSet, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use yrs::types::Event;
 use yrs::{
-    Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, Observable, ReadTxn, StateVector,
-    Transact, Update,
-    types::{Event, ToJson},
-    updates::decoder::Decode,
+    Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, ReadTxn, StateVector, Transact,
+    Update, types::ToJson, updates::decoder::Decode,
 };
 
 const SHAPE_DEFINITION: &str = "definition";
@@ -34,6 +34,15 @@ pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "pare
 /// all just values in the same array. Block order is array order, so there is
 /// no separate section map or order index to keep in sync.
 pub const PAGE_BLOCKS_ROOT: &str = "page_blocks";
+
+/// Locks a mutex whose data stays consistent even if a holder panicked: the
+/// guarded sets are only ever inserted into or drained.
+#[cfg(not(target_arch = "wasm32"))]
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn validate_page_blocks(blocks: &[Value]) -> Result<(), CrdtError> {
     if blocks.iter().any(|block| !block.is_object()) {
@@ -379,26 +388,22 @@ impl CrdtDocument {
         let properties = doc.get_or_insert_map(PROPERTIES_SECTION);
         let page_blocks = doc.get_or_insert_array(PAGE_BLOCKS_ROOT);
         let structure_changed = Arc::new(AtomicBool::new(false));
-        let observed_structure = structure_changed.clone();
-        shape.observe_deep("shape_changes", move |_txn, events| {
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
+        // Any event below a structural root counts, whatever shared type
+        // raised it. A value in these roots may itself be a shared type, and
+        // an edit inside it changes the JSON the root projects to without
+        // raising an event on the root itself.
+        for (root, key) in [
+            (&shape, "shape_changes"),
+            (&sections, "section_structure"),
+            (&properties, "property_structure"),
+        ] {
+            let observed_structure = structure_changed.clone();
+            root.observe_deep(key, move |_txn, _events| {
                 observed_structure.store(true, Ordering::Relaxed);
-            }
-        });
+            });
+        }
         let observed_structure = structure_changed.clone();
-        sections.observe_deep("section_structure", move |_txn, events| {
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                observed_structure.store(true, Ordering::Relaxed);
-            }
-        });
-        let observed_structure = structure_changed.clone();
-        properties.observe_deep("property_structure", move |_txn, events| {
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                observed_structure.store(true, Ordering::Relaxed);
-            }
-        });
-        let observed_structure = structure_changed.clone();
-        page_blocks.observe("page_blocks_structure", move |_txn, _event| {
+        page_blocks.observe_deep("page_blocks_structure", move |_txn, _events| {
             observed_structure.store(true, Ordering::Relaxed);
         });
         #[cfg(not(target_arch = "wasm32"))]
@@ -407,7 +412,7 @@ impl CrdtDocument {
         let observed_section_changes = section_changes.clone();
         #[cfg(not(target_arch = "wasm32"))]
         sections.observe_deep("section_changes", move |txn, events| {
-            let mut section_changes = observed_section_changes.lock().unwrap();
+            let mut section_changes = lock(&observed_section_changes);
             for event in events.iter() {
                 let Event::Map(event) = event else {
                     continue;
@@ -422,10 +427,7 @@ impl CrdtDocument {
         #[cfg(not(target_arch = "wasm32"))]
         properties.observe_deep("property_changes", move |_txn, events| {
             if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                observed_property_changes
-                    .lock()
-                    .unwrap()
-                    .insert(PROPERTIES_SECTION.to_string());
+                lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
             }
         });
         Self {
@@ -545,7 +547,7 @@ impl CrdtDocument {
 
     /// Properties live in a reserved Yrs map outside the shaped sections so
     /// they can be edited per key and merged offline.
-    pub fn set_property(&mut self, name: &str, value: Value) -> Result<(), CrdtError> {
+    pub fn set_property(&mut self, name: &str, value: &Value) -> Result<(), CrdtError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(CrdtError::EmptyName("property name"));
@@ -622,8 +624,8 @@ impl CrdtDocument {
 
     /// Replaces one block in place. No id lookup and no separate order index:
     /// the array position is the block position.
-    pub fn set_page_block(&mut self, index: u32, value: Value) -> Result<(), CrdtError> {
-        let json = Self::encoded_page_block(&value)?;
+    pub fn set_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
+        let json = Self::encoded_page_block(value)?;
         let mut txn = self.doc.transact_mut();
         if index >= self.page_blocks.len(&txn) {
             return Err(CrdtError::InvalidSnapshot(format!(
@@ -636,8 +638,8 @@ impl CrdtDocument {
     }
 
     /// Inserts a block at the requested position.
-    pub fn insert_page_block(&mut self, index: u32, value: Value) -> Result<(), CrdtError> {
-        let json = Self::encoded_page_block(&value)?;
+    pub fn insert_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
+        let json = Self::encoded_page_block(value)?;
         let mut txn = self.doc.transact_mut();
         let len = self.page_blocks.len(&txn);
         self.page_blocks
@@ -663,7 +665,7 @@ impl CrdtDocument {
         not(target_arch = "wasm32"),
         tracing::instrument(name = "crdt.set_page_blocks", skip_all)
     )]
-    pub fn set_page_blocks(&mut self, blocks: Value) -> Result<(), CrdtError> {
+    pub fn set_page_blocks(&mut self, blocks: &Value) -> Result<(), CrdtError> {
         let blocks = blocks.as_array().cloned().ok_or_else(|| {
             CrdtError::InvalidSnapshot("page blocks must be an array".to_string())
         })?;
@@ -673,10 +675,9 @@ impl CrdtDocument {
         if len > 0 {
             self.page_blocks.remove_range(&mut txn, 0, len);
         }
-        for (index, block) in blocks.iter().enumerate() {
+        for (index, block) in (0u32..).zip(&blocks) {
             let json = Self::encoded_page_block(block)?;
-            self.page_blocks
-                .insert(&mut txn, index as u32, In::from(json));
+            self.page_blocks.insert(&mut txn, index, In::from(json));
         }
         Ok(())
     }
@@ -767,7 +768,7 @@ impl CrdtDocument {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_section_changes(&self) -> Vec<String> {
-        std::mem::take(&mut *self.section_changes.lock().unwrap())
+        std::mem::take(&mut *lock(&self.section_changes))
             .into_iter()
             .collect()
     }
@@ -785,8 +786,17 @@ impl CrdtDocument {
         self.take_section_changes();
         let before_shape = self.shape_snapshot()?;
         let before = self.state_vector();
+        let had_missing_updates = self.doc.transact().has_missing_updates();
         self.structure_changed.store(false, Ordering::Relaxed);
         self.apply_update_unchecked(update_bytes)?;
+        // An update that depends on changes this document has never seen
+        // cannot be integrated or validated. Yrs would park it and carry it
+        // in every later encoded state, so refuse it instead of storing it.
+        if !had_missing_updates && self.doc.transact().has_missing_updates() {
+            return Err(CrdtError::InvalidUpdate(
+                "update depends on changes the document does not have".to_string(),
+            ));
+        }
         // Rich-text fragments live in their own roots, so a typing update
         // leaves every structural root untouched. Skip the full JSON snapshot
         // and transition validation in that (dominant) case.
@@ -839,6 +849,13 @@ impl CrdtDocument {
         Ok(())
     }
 
+    // Yrs documents use interior mutability, so nothing here needs `&mut`.
+    // Exclusive access is still the contract: a second transaction on the
+    // same document would panic.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "exclusive access is the contract"
+    )]
     fn apply_update_unchecked(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
         let update = Update::decode_v1(update_bytes)
             .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
@@ -904,7 +921,7 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::{Array, CrdtDocument, Map, ReadTxn, SetSection, StateVector};
+    use super::{CrdtDocument, SetSection, StateVector};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
@@ -955,7 +972,7 @@ mod wasm {
         #[wasm_bindgen(js_name = setProperty)]
         pub fn set_property(&mut self, name: &str, value_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
-                .set_property(name, serde_json::from_str(value_json).map_err(js_error)?)
+                .set_property(name, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
@@ -969,7 +986,7 @@ mod wasm {
         #[wasm_bindgen(js_name = setPageBlocks)]
         pub fn set_page_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
-                .set_page_blocks(serde_json::from_str(blocks_json).map_err(js_error)?)
+                .set_page_blocks(&serde_json::from_str(blocks_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
@@ -977,7 +994,7 @@ mod wasm {
         #[wasm_bindgen(js_name = setPageBlock)]
         pub fn set_page_block(&mut self, index: u32, value_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
-                .set_page_block(index, serde_json::from_str(value_json).map_err(js_error)?)
+                .set_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
@@ -989,7 +1006,7 @@ mod wasm {
             value_json: &str,
         ) -> Result<Vec<u8>, JsValue> {
             self.document
-                .insert_page_block(index, serde_json::from_str(value_json).map_err(js_error)?)
+                .insert_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
             Ok(self.take_update())
         }
@@ -1001,15 +1018,15 @@ mod wasm {
         }
 
         #[wasm_bindgen(js_name = applyUpdate)]
-        pub fn apply_update(&mut self, update: Vec<u8>) -> Result<(), JsValue> {
-            self.document.apply_update(&update).map_err(js_error)?;
+        pub fn apply_update(&mut self, update: &[u8]) -> Result<(), JsValue> {
+            self.document.apply_update(update).map_err(js_error)?;
             self.update_cursor = self.document.state_vector();
             Ok(())
         }
 
         #[wasm_bindgen(js_name = loadSnapshot)]
-        pub fn load_snapshot(&mut self, snapshot: Vec<u8>) -> Result<(), JsValue> {
-            self.document.apply_update(&snapshot).map_err(js_error)?;
+        pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), JsValue> {
+            self.document.apply_update(snapshot).map_err(js_error)?;
             self.update_cursor = self.document.state_vector();
             Ok(())
         }
@@ -1128,14 +1145,14 @@ mod tests {
             )
             .unwrap();
         source
-            .set_page_blocks(Value::Array(vec![reference_section("Cached title")]))
+            .set_page_blocks(&Value::Array(vec![reference_section("Cached title")]))
             .unwrap();
 
         let mut upstream = CrdtDocument::new();
         upstream.apply_update(&source.encode_state()).unwrap();
 
         source
-            .set_page_block(0, reference_section("Resolved title"))
+            .set_page_block(0, &reference_section("Resolved title"))
             .unwrap();
 
         let snapshot = source.snapshot().unwrap();
@@ -1184,10 +1201,10 @@ mod tests {
     fn properties_are_not_shaped_sections_and_merge_per_key() {
         let mut left = CrdtDocument::new();
         let mut right = CrdtDocument::new();
-        left.set_property("status", serde_json::json!("Draft"))
+        left.set_property("status", &serde_json::json!("Draft"))
             .unwrap();
         right
-            .set_property("title", serde_json::json!("Notes"))
+            .set_property("title", &serde_json::json!("Notes"))
             .unwrap();
 
         let left_update = left.encode_state();
@@ -1226,7 +1243,7 @@ mod tests {
         let mut document = CrdtDocument::new();
         document.take_section_changes();
         document
-            .set_property("status", serde_json::json!("Draft"))
+            .set_property("status", &serde_json::json!("Draft"))
             .unwrap();
 
         assert_eq!(
@@ -1246,12 +1263,12 @@ mod tests {
     fn structural_properties_are_rejected_by_the_crdt() {
         let mut document = CrdtDocument::new();
         assert!(matches!(
-            document.set_property("   ", serde_json::json!("value")),
+            document.set_property("   ", &serde_json::json!("value")),
             Err(CrdtError::EmptyName(_))
         ));
         for key in STRUCTURAL_PROPERTY_KEYS {
             assert!(matches!(
-                document.set_property(key, serde_json::json!("value")),
+                document.set_property(key, &serde_json::json!("value")),
                 Err(CrdtError::StructuralProperty(_))
             ));
             assert!(matches!(
@@ -1404,6 +1421,79 @@ mod tests {
                 value: serde_json::json!([{"embedded": true}]),
             }),
             Err(CrdtError::InvalidValue { .. })
+        ));
+    }
+
+    /// A peer that writes Yrs directly, without the validating API.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn raw_peer(server: &CrdtDocument) -> (Doc, MapRef) {
+        let peer = Doc::new();
+        let sections = peer.get_or_insert_map("sections");
+        peer.transact_mut()
+            .apply_update(Update::decode_v1(&server.encode_state()).unwrap())
+            .unwrap();
+        (peer, sections)
+    }
+
+    // Requirement: every stored update keeps the document valid. A value in a
+    // structural root may be a shared type; an edit inside it changes the
+    // section's value without touching the root, and must still be validated.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn edits_inside_a_nested_shared_type_are_validated() {
+        let mut server = CrdtDocument::new();
+        server
+            .define_shape(
+                "table".into(),
+                BTreeMap::from([("refs".into(), SectionType::Array)]),
+            )
+            .unwrap();
+        let (peer, sections) = raw_peer(&server);
+
+        // An empty nested array is a valid value for an array section.
+        let before = peer.transact().state_vector();
+        let nested = sections.insert(
+            &mut peer.transact_mut(),
+            "refs",
+            yrs::ArrayPrelim::default(),
+        );
+        let insert = peer.transact().encode_state_as_update_v1(&before);
+        server.apply_update_and_encode_delta(&insert).unwrap();
+
+        // Pushing an embedded object into it is not, and raises no event on
+        // the `sections` map itself.
+        let before = peer.transact().state_vector();
+        nested.push_back(
+            &mut peer.transact_mut(),
+            Any::from_json(r#"{"embedded":true}"#).unwrap(),
+        );
+        let push = peer.transact().encode_state_as_update_v1(&before);
+        assert!(matches!(
+            server.apply_update_and_encode_delta(&push),
+            Err(CrdtError::InvalidValue { .. })
+        ));
+    }
+
+    // Requirement: the server stores only updates it can integrate. An update
+    // whose predecessors are missing would be parked by Yrs and carried,
+    // unvalidated, in every later state.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_with_missing_predecessors_is_refused() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+
+        text.push(&mut peer.transact_mut(), "first");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " second");
+        let gapped = peer.transact().encode_state_as_update_v1(&before);
+
+        assert!(matches!(
+            server.apply_update_and_encode_delta(&gapped),
+            Err(CrdtError::InvalidUpdate(_))
         ));
     }
 
@@ -1561,11 +1651,11 @@ mod tests {
     fn page_blocks_keep_array_order_and_allow_an_empty_page() {
         let mut document = CrdtDocument::new();
 
-        document.set_page_blocks(Value::Array(Vec::new())).unwrap();
+        document.set_page_blocks(&Value::Array(Vec::new())).unwrap();
         assert!(document.get_page_blocks().unwrap().is_empty());
 
         document
-            .set_page_blocks(json!([
+            .set_page_blocks(&json!([
                 { "id": "a", "type": "text", "value": "first" },
                 { "id": "b", "type": "checklist" }
             ]))
@@ -1574,10 +1664,10 @@ mod tests {
 
         document.remove_page_block(1).unwrap();
         document
-            .insert_page_block(1, json!({ "id": "c", "type": "text", "value": "third" }))
+            .insert_page_block(1, &json!({ "id": "c", "type": "text", "value": "third" }))
             .unwrap();
         document
-            .set_page_block(0, json!({ "id": "a", "type": "text", "value": "edited" }))
+            .set_page_block(0, &json!({ "id": "a", "type": "text", "value": "edited" }))
             .unwrap();
 
         let blocks = document.get_page_blocks().unwrap();

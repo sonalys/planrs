@@ -171,13 +171,13 @@ where
         if visitor.rows_returned > 0 {
             attributes.push(KeyValue::new(
                 "db.response.returned_rows",
-                visitor.rows_returned as i64,
+                i64::try_from(visitor.rows_returned).unwrap_or(i64::MAX),
             ));
         }
         if visitor.rows_affected > 0 {
             attributes.push(KeyValue::new(
                 "db.rows_affected",
-                visitor.rows_affected as i64,
+                i64::try_from(visitor.rows_affected).unwrap_or(i64::MAX),
             ));
         }
 
@@ -250,12 +250,15 @@ impl Visit for SqlxEventVisitor {
 /// `traceparent`, and records the HTTP semantic-convention attributes.
 pub async fn trace_http(request: Request, next: Next) -> Response {
     let method = request.method().clone();
-    let path = request.uri().path().to_string();
     let query = request.uri().query().unwrap_or("").to_string();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or_else(|| path.clone(), |matched| matched.as_str().to_string());
+    // A matched route is recorded by its template. Path parameters can be
+    // credentials (an invitation code is one), so their values stay out of
+    // spans and logs. Unmatched paths are static assets and client routes.
+    let route = request.extensions().get::<MatchedPath>().map_or_else(
+        || request.uri().path().to_string(),
+        |matched| matched.as_str().to_string(),
+    );
+    let path = route.clone();
     let user_agent = request
         .headers()
         .get(USER_AGENT)
@@ -356,13 +359,13 @@ mod tests {
     //! - Every HTTP request is a server span, incoming W3C `traceparent`
     //!   headers continue an upstream trace, and onboarding/maintenance jobs run
     //!   in named spans. Console logs carry the active `trace_id`/`span_id`.
-    //! - SQLx queries produce `db.query` client spans with execution duration,
+    //! - `sqlx` queries produce `db.query` client spans with execution duration,
     //!   query summary, statement, and row counts. Logs include `elapsed` and
     //!   `elapsed_secs`, and the default filter enables `sqlx::query=debug`.
     //!   Slow statements are logged at warn level.
     //! - Repository, access-check, GraphQL, handler, onboarding, seeding, and
     //!   maintenance work is nested below the request span. CRDT work emits
-    //!   `crdt.*` spans; ReBAC emits `rebac.*`, `authz.check`,
+    //!   `crdt.*` spans; the access model emits `rebac.*`, `authz.check`,
     //!   `authz.list_objects`, and `authz.list_subjects` spans.
     //! - WebSocket traffic is traced per operation (`ws.message` and `ws.event`
     //!   are roots, awareness frames stay on the session span, and

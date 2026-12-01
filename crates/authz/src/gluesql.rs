@@ -181,7 +181,6 @@ fn text(value: &Value) -> Option<String> {
     match value {
         Value::Str(value) => Some(value.clone()),
         Value::I64(value) => Some(value.to_string()),
-        Value::Null => None,
         _ => None,
     }
 }

@@ -3,6 +3,13 @@
 //! These cover cases that are easy to lose when an engine assumes the subject
 //! is a user: other object types as subjects, usersets on any type, wildcards,
 //! and model JSON round-trips.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 
 use authz::{Engine, Error, MemoryStore, Model, Object, RelationshipTuple, Subject};
 
@@ -276,4 +283,38 @@ type group
         )
         .unwrap_err();
     assert_eq!(error.code(), Some(2002));
+}
+
+// Stored tuples are not validated against the model's direct types. A userset
+// cycle on a relation that declares no userset is one the model analysis does
+// not expect, so no resolution step is recorded for it; the check has to end
+// in an error instead of exhausting the stack.
+#[test]
+fn a_userset_cycle_outside_the_model_ends_in_an_error() {
+    let model = Model::parse(
+        r"
+model
+  schema 1.1
+
+type user
+
+type group
+  relations
+    define member: [user]
+",
+    )
+    .unwrap();
+    let mut store = MemoryStore::new();
+    store.add("group:a#member", "member", "group:b").unwrap();
+    store.add("group:b#member", "member", "group:a").unwrap();
+    let engine = Engine::from_memory(model, store).unwrap();
+
+    assert_eq!(
+        engine.check(
+            &Subject::parse("user:alice").unwrap(),
+            "member",
+            &Object::parse("group:a").unwrap(),
+        ),
+        Err(Error::ResolutionTooComplex)
+    );
 }

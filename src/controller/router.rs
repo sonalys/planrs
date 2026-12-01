@@ -34,7 +34,7 @@ use crate::{
     crdt::{CrdtDocument, PROPERTIES_SECTION, SectionType, SetSection},
     ports::repository::{
         DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, InvitationId,
-        SubjectId, UserId,
+        RepositoryError, RepositoryResult, SubjectId, UserId,
     },
     ports::{self, repository::UserSummary},
     seed::WORKSPACE_FOLDER,
@@ -315,7 +315,7 @@ struct AccessPrincipal {
 }
 
 impl AccessPrincipal {
-    fn from_extension(user: &Option<Extension<AuthenticatedUser>>) -> Self {
+    fn from_extension(user: Option<&Extension<AuthenticatedUser>>) -> Self {
         match user {
             Some(Extension(user)) => Self::from_user(user),
             None => Self {
@@ -367,7 +367,10 @@ async fn list_users(
     match state.dependencies.user_repository.list_users().await {
         Ok(users) => Json(users).into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to list users");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to list users"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -389,7 +392,10 @@ async fn list_roles(
     match state.dependencies.user_repository.list_roles().await {
         Ok(roles) => Json(roles).into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to list roles");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to list roles"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -425,13 +431,16 @@ async fn create_user(
         Ok(true) => {}
         Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to validate user role");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to validate user role"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
     let user = ports::repository::User::builder()
         .username(username.clone())
-        .password(payload.password)
+        .password(&payload.password)
         .build()
         .with_role(&role);
     let id = user.id;
@@ -452,7 +461,7 @@ async fn create_user(
                     object_type = "folder",
                     object_id = WORKSPACE_FOLDER,
                     relation = "viewer",
-                    %error,
+                    error = &error as &dyn std::error::Error,
                     "Failed to grant the new user workspace access"
                 );
             } else {
@@ -483,11 +492,14 @@ async fn create_user(
             )
                 .into_response()
         }
-        Err(error) if error == "Username already exists" => {
-            (StatusCode::CONFLICT, error).into_response()
+        Err(error) if matches!(error, RepositoryError::UsernameTaken) => {
+            (StatusCode::CONFLICT, error.to_string()).into_response()
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to create user");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to create user"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -524,7 +536,10 @@ async fn update_user(
         Ok(Some(user)) => user,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to load user");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to load user"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -563,7 +578,10 @@ async fn update_user(
                 Ok(true) => {}
                 Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
                 Err(error) => {
-                    tracing::error!(%error, "Failed to validate user role");
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to validate user role"
+                    );
                     return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
@@ -575,7 +593,10 @@ async fn update_user(
                     }
                     Ok(_) => {}
                     Err(error) => {
-                        tracing::error!(%error, "Failed to list users");
+                        tracing::error!(
+                            error = &error as &dyn std::error::Error,
+                            "Failed to list users"
+                        );
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     }
                 }
@@ -618,11 +639,14 @@ async fn update_user(
             })
             .into_response()
         }
-        Err(error) if error == "Username already exists" => {
-            (StatusCode::CONFLICT, error).into_response()
+        Err(error) if matches!(error, RepositoryError::UsernameTaken) => {
+            (StatusCode::CONFLICT, error.to_string()).into_response()
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to update user");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to update user"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -649,7 +673,10 @@ async fn delete_user(
     let users = match state.dependencies.user_repository.list_users().await {
         Ok(users) => users,
         Err(error) => {
-            tracing::error!(%error, "Failed to list users");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to list users"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -698,7 +725,13 @@ async fn delete_user(
                         "Auth sessions closed"
                     );
                 }
-                Err(error) => tracing::error!(%error, %user_id, "Failed to invalidate sessions"),
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        %user_id,
+                        "Failed to invalidate sessions"
+                    );
+                }
             }
             tracing::info!(
                 target: "audit",
@@ -712,7 +745,10 @@ async fn delete_user(
         }
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to soft-delete user");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to soft-delete user"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -746,7 +782,10 @@ async fn setup_status(State(state): State<Arc<AppState>>) -> Response {
         })
         .into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to read setup status");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to read setup status"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -777,13 +816,16 @@ async fn create_initial_admin(
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
     if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
-        tracing::error!(%error, "Failed to seed roles during setup");
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            "Failed to seed roles during setup"
+        );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
     let user = ports::repository::User::builder()
         .username(username.clone())
-        .password(payload.password)
+        .password(&payload.password)
         .build()
         .with_role("admin");
     let user_id = user.id;
@@ -797,11 +839,14 @@ async fn create_initial_admin(
         Ok(false) => {
             return (StatusCode::CONFLICT, "Setup is already complete").into_response();
         }
-        Err(error) if error == "Username already exists" => {
-            return (StatusCode::CONFLICT, error).into_response();
+        Err(error) if matches!(error, RepositoryError::UsernameTaken) => {
+            return (StatusCode::CONFLICT, error.to_string()).into_response();
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to create the workspace administrator");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to create the workspace administrator"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
@@ -821,7 +866,7 @@ async fn create_initial_admin(
             object_type = "folder",
             object_id = WORKSPACE_FOLDER,
             relation = "viewer",
-            %error,
+            error = &error as &dyn std::error::Error,
             "Failed to grant the setup administrator workspace access"
         );
     }
@@ -834,7 +879,10 @@ async fn create_initial_admin(
     )
     .await
     {
-        tracing::error!(%error, "Failed to seed the starter workspace during setup");
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            "Failed to seed the starter workspace during setup"
+        );
     } else {
         tracing::info!(
             target: "audit",
@@ -858,7 +906,10 @@ async fn create_initial_admin(
     let cookie = match issue_session_cookie(&state, user_id).await {
         Ok(cookie) => cookie,
         Err(error) => {
-            tracing::error!(%error, "Failed to open the setup session");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to open the setup session"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -890,7 +941,7 @@ struct CreatedInvitation {
     code: String,
 }
 
-async fn workspace_role_exists(state: &AppState, role: &str) -> Result<bool, String> {
+async fn workspace_role_exists(state: &AppState, role: &str) -> RepositoryResult<bool> {
     if role == "admin" || role == "member" {
         return Ok(true);
     }
@@ -918,7 +969,10 @@ async fn create_invitation(
         Err(response) => return *response,
     }
     if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
-        tracing::error!(%error, "Failed to seed roles before creating an invitation");
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            "Failed to seed roles before creating an invitation"
+        );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let role = payload.role.trim().to_string();
@@ -926,7 +980,10 @@ async fn create_invitation(
         Ok(true) => {}
         Ok(false) => return (StatusCode::BAD_REQUEST, "Unknown role").into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to validate invitation role");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to validate invitation role"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
@@ -962,7 +1019,10 @@ async fn create_invitation(
     {
         Ok(invitation) => invitation,
         Err(error) => {
-            tracing::error!(%error, "Failed to create invitation");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to create invitation"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -1005,7 +1065,10 @@ async fn list_invitations(
     {
         Ok(invitations) => Json(invitations).into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to list invitations");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to list invitations"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -1043,7 +1106,10 @@ async fn revoke_invitation(
         }
         Ok(false) => (StatusCode::CONFLICT, "Invitation is no longer active").into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to cancel invitation");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to cancel invitation"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -1081,7 +1147,10 @@ async fn archive_invitation(
         }
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
-            tracing::error!(%error, "Failed to archive invitation");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to archive invitation"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -1100,7 +1169,10 @@ async fn get_invitation(State(state): State<Arc<AppState>>, Path(code): Path<Str
             return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to load invitation");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to load invitation"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -1140,7 +1212,10 @@ async fn accept_invitation(
             return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to load invitation");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to load invitation"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -1159,7 +1234,7 @@ async fn accept_invitation(
 
     let user = ports::repository::User::builder()
         .username(username.clone())
-        .password(payload.password)
+        .password(&payload.password)
         .build()
         .with_role(&invitation.role);
     let user_id = user.id;
@@ -1168,11 +1243,14 @@ async fn accept_invitation(
     // losing account again and surface the invitation as unavailable.
     match state.dependencies.user_repository.create_user(&user).await {
         Ok(()) => {}
-        Err(error) if error == "Username already exists" => {
-            return (StatusCode::CONFLICT, error).into_response();
+        Err(error) if matches!(error, RepositoryError::UsernameTaken) => {
+            return (StatusCode::CONFLICT, error.to_string()).into_response();
         }
         Err(error) => {
-            tracing::error!(%error, "Failed to create invited user");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to create invited user"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
@@ -1191,7 +1269,10 @@ async fn accept_invitation(
                 .soft_delete_user(user_id, user_id)
                 .await
             {
-                tracing::error!(%error, "Failed to roll back duplicate invitation account");
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to roll back duplicate invitation account"
+                );
             }
             return (StatusCode::NOT_FOUND, "Invitation is invalid or expired").into_response();
         }
@@ -1202,9 +1283,15 @@ async fn accept_invitation(
                 .soft_delete_user(user_id, user_id)
                 .await
             {
-                tracing::error!(%cleanup_error, "Failed to roll back invitation account");
+                tracing::error!(
+                    error = &cleanup_error as &dyn std::error::Error,
+                    "Failed to roll back invitation account"
+                );
             }
-            tracing::error!(%error, "Failed to consume invitation");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to consume invitation"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
@@ -1224,7 +1311,7 @@ async fn accept_invitation(
             object_type = "folder",
             object_id = WORKSPACE_FOLDER,
             relation = "viewer",
-            %error,
+            error = &error as &dyn std::error::Error,
             "Failed to grant invited user workspace access"
         );
     } else {
@@ -1261,7 +1348,10 @@ async fn accept_invitation(
     let cookie = match issue_session_cookie(&state, user_id).await {
         Ok(cookie) => cookie,
         Err(error) => {
-            tracing::error!(%error, "Failed to open the invitation session");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to open the invitation session"
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
@@ -1320,7 +1410,7 @@ fn can_create_in_folder(
 async fn principal_control(
     state: &AppState,
     principal: &AccessPrincipal,
-) -> Result<AccessControl, String> {
+) -> RepositoryResult<AccessControl> {
     let relations = effective_relations(state, principal).await?;
     Ok(AccessControl::new(principal.role, relations, []))
 }
@@ -1328,7 +1418,7 @@ async fn principal_control(
 async fn can_manage_workspace(
     state: &AppState,
     principal: &AccessPrincipal,
-) -> Result<bool, String> {
+) -> RepositoryResult<bool> {
     Ok(principal_control(state, principal)
         .await?
         .can_manage_folders())
@@ -1342,13 +1432,16 @@ async fn workspace_admin_capability(
     can_manage_workspace(state, &principal)
         .await
         .map_err(|error| {
-            tracing::error!(%error, "Failed to evaluate workspace capability");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to evaluate workspace capability"
+            );
             Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())
         })
 }
 
 /// Every role that administers the workspace, as relation subjects.
-async fn admin_role_subjects(state: &AppState) -> Result<Vec<SubjectId>, String> {
+async fn admin_role_subjects(state: &AppState) -> RepositoryResult<Vec<SubjectId>> {
     let mut subjects = vec![SubjectId::role("admin")];
     for role in state
         .dependencies
@@ -1368,7 +1461,7 @@ async fn grant_admin_editor(
     state: &AppState,
     object_type: &str,
     object_id: &str,
-) -> Result<(), String> {
+) -> Result<(), HandlerError> {
     for subject in admin_role_subjects(state).await? {
         state
             .dependencies
@@ -1387,7 +1480,7 @@ async fn can_manage_relations(
     principal: &AccessPrincipal,
     object_type: &str,
     object_id: &str,
-) -> Result<bool, String> {
+) -> RepositoryResult<bool> {
     if principal.role.is_public() {
         return Ok(false);
     }
@@ -1409,7 +1502,7 @@ async fn effective_relations_for(
     subject_id: &SubjectId,
     role: Role,
     role_name: &str,
-) -> Result<Vec<crate::auth::AccessRelation>, String> {
+) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
     let mut relations = state
         .dependencies
         .access_repository
@@ -1430,7 +1523,7 @@ async fn effective_relations_for(
 async fn effective_relations(
     state: &AppState,
     principal: &AccessPrincipal,
-) -> Result<Vec<crate::auth::AccessRelation>, String> {
+) -> RepositoryResult<Vec<crate::auth::AccessRelation>> {
     effective_relations_for(
         state,
         &principal.subject_id,
@@ -1452,7 +1545,7 @@ async fn document_access_context(
     state: &AppState,
     principal: &AccessPrincipal,
     document: &DocumentSummary,
-) -> Result<(AccessControl, Vec<DocumentMeta>), String> {
+) -> RepositoryResult<(AccessControl, Vec<DocumentMeta>)> {
     let document_meta = DocumentMeta::from_properties(document.id, &document.properties);
     let relations = effective_relations(state, principal).await?;
     let mut documents = vec![document_meta];
@@ -1460,7 +1553,7 @@ async fn document_access_context(
     visited.insert(document.id);
     let mut parent = documents[0].parent.clone();
     let mut depth = 0;
-    while let Some(parent_id) = parent {
+    while let Some(parent_id) = parent.take() {
         if depth >= 16 {
             break;
         }
@@ -1479,7 +1572,7 @@ async fn document_access_context(
             break;
         };
         let meta = DocumentMeta::from_properties(parent_document.id, &parent_document.properties);
-        parent = meta.parent.clone();
+        parent.clone_from(&meta.parent);
         documents.push(meta);
         depth += 1;
     }
@@ -1492,7 +1585,7 @@ async fn document_access_control(
     state: &AppState,
     principal: &AccessPrincipal,
     document: &DocumentSummary,
-) -> Result<AccessControl, String> {
+) -> RepositoryResult<AccessControl> {
     Ok(document_access_context(state, principal, document).await?.0)
 }
 
@@ -1501,7 +1594,7 @@ async fn document_access(
     state: &AppState,
     principal: &AccessPrincipal,
     document: &DocumentSummary,
-) -> Result<AccessLevel, String> {
+) -> RepositoryResult<AccessLevel> {
     let control = document_access_control(state, principal, document).await?;
     let access = control.document_access(&DocumentMeta::from_properties(
         document.id,
@@ -1538,7 +1631,7 @@ async fn document_access_by_id(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
-) -> Result<Option<AccessLevel>, String> {
+) -> RepositoryResult<Option<AccessLevel>> {
     let Some(document) = state
         .dependencies
         .document_repository
@@ -1572,6 +1665,51 @@ async fn resolve_activity_person(state: &AppState, id: Option<UserId>) -> Option
     })
 }
 
+/// What a client is told when a request fails for a reason that is not
+/// theirs. The cause goes to the log, never to the response.
+const INTERNAL_ERROR_MESSAGE: &str = "Internal server error";
+
+/// Why a controller helper failed.
+#[derive(Debug, thiserror::Error)]
+enum HandlerError {
+    /// Text written for the client: a validation message, a refusal, or a
+    /// transport failure of their own connection.
+    #[error("{0}")]
+    Message(String),
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+}
+
+impl From<String> for HandlerError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl HandlerError {
+    /// The one rule for showing a failure to a client: an error the caller
+    /// caused is shown as it reads; any other repository error is logged once
+    /// and replaced by a generic message.
+    fn into_client_message(self) -> String {
+        match self {
+            Self::Message(message) => message,
+            Self::Repository(error) if error.is_caller_error() => error.to_string(),
+            Self::Repository(error) => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Repository request failed"
+                );
+                INTERNAL_ERROR_MESSAGE.to_string()
+            }
+        }
+    }
+}
+
+/// [`HandlerError::into_client_message`] for anything that converts to one.
+fn client_message(error: impl Into<HandlerError>) -> String {
+    error.into().into_client_message()
+}
+
 #[derive(Debug)]
 enum ServiceError {
     BadRequest(String),
@@ -1581,9 +1719,9 @@ enum ServiceError {
 }
 
 impl ServiceError {
-    fn message(&self) -> String {
+    fn message(self) -> String {
         match self {
-            Self::BadRequest(message) => message.clone(),
+            Self::BadRequest(message) => message,
             Self::Forbidden => "Forbidden".to_string(),
             Self::NotFound => "Not found".to_string(),
             Self::Backend => "Internal error".to_string(),
@@ -1595,9 +1733,31 @@ fn graphql_service_error(error: ServiceError) -> juniper::FieldError {
     juniper::FieldError::new(error.message(), juniper::Value::null())
 }
 
-fn service_backend(error: String) -> ServiceError {
-    tracing::error!(%error, "Workspace service failed");
-    ServiceError::Backend
+/// A failed dependency of a workspace service. An error the caller caused
+/// keeps its text; anything else is logged and reported as a backend failure.
+fn service_backend(error: impl Into<HandlerError>) -> ServiceError {
+    match error.into() {
+        HandlerError::Repository(error) if error.is_caller_error() => {
+            ServiceError::BadRequest(error.to_string())
+        }
+        error => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Workspace service failed"
+            );
+            ServiceError::Backend
+        }
+    }
+}
+
+/// `service_backend` for writing a document under a caller-chosen id. An id
+/// taken since it was checked is someone else's document or a concurrent
+/// request: do not say more than "no".
+fn document_write_error(error: RepositoryError) -> ServiceError {
+    match error {
+        RepositoryError::DocumentIdTaken(_) => ServiceError::Forbidden,
+        error => service_backend(error),
+    }
 }
 
 /// Validate that the principal may place a new document at the requested
@@ -1768,7 +1928,7 @@ async fn create_document_with_id_service(
         .document_repository
         .create_document_with_id(requested_id.unwrap_or_default(), &properties)
         .await
-        .map_err(service_backend)?;
+        .map_err(document_write_error)?;
     // Record ownership for authenticated creators. Ownership is a relation
     // grant: it always allows access and lets authors manage sharing.
     if principal.subject_id.user_id().is_some() {
@@ -1880,7 +2040,7 @@ async fn clone_document_with_id_service(
         .document_repository
         .clone_document_with_id(source_id, requested_id.unwrap_or_default(), &properties)
         .await
-        .map_err(service_backend)?
+        .map_err(document_write_error)?
         .ok_or(ServiceError::NotFound)?;
     // Mirror direct grants so the clone is accessible to exactly the people
     // who could already access the source. Folder-derived grants still apply
@@ -1940,7 +2100,7 @@ async fn is_document_owner(
     state: &AppState,
     principal: &AccessPrincipal,
     document_id: DocumentId,
-) -> Result<bool, String> {
+) -> RepositoryResult<bool> {
     Ok(state
         .dependencies
         .access_repository
@@ -2145,7 +2305,7 @@ async fn apply_document_batch_service(
         if notified.insert(subject_id.clone())
             && let Err(error) = publish_subject_relations(state, subject_id).await
         {
-            tracing::error!(%error, subject_id = %subject_id, "Failed to publish batch relations");
+            tracing::error!(error = &error as &dyn std::error::Error, subject_id = %subject_id, "Failed to publish batch relations");
         }
     }
     let batch_size = entries.len();
@@ -2367,7 +2527,7 @@ async fn filter_readable_documents(
     state: &AppState,
     principal: &AccessPrincipal,
     mut documents: Vec<DocumentSummary>,
-) -> Result<Vec<DocumentSummary>, String> {
+) -> RepositoryResult<Vec<DocumentSummary>> {
     let relations = effective_relations(state, principal).await?;
     let control = AccessControl::new(
         principal.role,
@@ -2405,8 +2565,10 @@ fn api_relation(relation: crate::auth::AccessRelation) -> ApiAccessRelation {
     }
 }
 
-fn workspace_backend_error(error: String) -> WorkspaceError {
-    WorkspaceError::Backend { message: error }
+fn workspace_backend_error(error: impl Into<HandlerError>) -> WorkspaceError {
+    WorkspaceError::Backend {
+        message: client_message(error),
+    }
 }
 
 fn workspace_invalid(message: &str) -> WorkspaceError {
@@ -2908,12 +3070,20 @@ fn graphql_backend(context: &GraphqlContext) -> ServerWorkspaceBackend<'_> {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed to `map_err`, which hands over the error by value"
+)]
 fn graphql_error(error: WorkspaceError) -> juniper::FieldError {
     juniper::FieldError::new(error.message(), juniper::Value::null())
 }
 
 fn graphql_message(message: impl std::fmt::Display) -> juniper::FieldError {
     juniper::FieldError::new(message.to_string(), juniper::Value::null())
+}
+
+fn graphql_repository_error(error: RepositoryError) -> juniper::FieldError {
+    graphql_message(client_message(error))
 }
 
 fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Document {
@@ -2927,6 +3097,10 @@ fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Docum
     )
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed to `map`, which hands over the summary by value"
+)]
 fn graphql_summary_document(document: DocumentSummary) -> crate::local_graphql::Document {
     crate::local_graphql::Document::from_parts(
         document.id.to_string(),
@@ -2986,14 +3160,14 @@ impl GraphqlQuery {
             .user_repository
             .list_users()
             .await
-            .map_err(graphql_message)?;
+            .map_err(graphql_repository_error)?;
         let member_ids = context
             .state
             .dependencies
             .access_repository
             .list_workspace_member_ids(WORKSPACE_FOLDER)
             .await
-            .map_err(graphql_message)?
+            .map_err(graphql_repository_error)?
             .into_iter()
             .collect::<HashSet<_>>();
         Ok(users
@@ -3019,7 +3193,7 @@ impl GraphqlQuery {
             .documents(DocumentsQuery {
                 filter: DocumentFilter(filter),
                 before,
-                limit: Some(limit.unwrap_or(100).clamp(1, 1000) as u32),
+                limit: Some(graphql_limit(limit.unwrap_or(100))),
                 trashed: trashed.unwrap_or(false),
             })
             .await
@@ -3100,7 +3274,7 @@ impl GraphqlQuery {
             .user_activity(UserPageQuery {
                 user_id,
                 before,
-                limit: Some(limit.unwrap_or(20).clamp(1, 1000) as u32),
+                limit: Some(graphql_limit(limit.unwrap_or(20))),
             })
             .await
             .map_err(graphql_error)?;
@@ -3111,7 +3285,8 @@ impl GraphqlQuery {
                 .map(|entry| GraphqlUserActivityEntry {
                     document: graphql_document(entry.document),
                     last_activity_at: entry.last_activity_at,
-                    activity_count: entry.activity_count.clamp(0, i64::from(i32::MAX)) as i32,
+                    // GraphQL `Int` is 32 bits; a larger count reads as the maximum.
+                    activity_count: i32::try_from(entry.activity_count.max(0)).unwrap_or(i32::MAX),
                 })
                 .collect(),
             next_cursor: page.next_cursor,
@@ -3129,7 +3304,7 @@ impl GraphqlQuery {
             .user_documents(UserPageQuery {
                 user_id,
                 before,
-                limit: Some(limit.unwrap_or(20).clamp(1, 1000) as u32),
+                limit: Some(graphql_limit(limit.unwrap_or(20))),
             })
             .await
             .map_err(graphql_error)?;
@@ -3144,7 +3319,7 @@ impl GraphqlQuery {
         match document_access_by_id(&context.state, &context.principal, document_id).await {
             Ok(Some(access)) if access.can_read() => {}
             Ok(Some(_) | None) => return Err(graphql_message("Not found")),
-            Err(error) => return Err(graphql_message(error)),
+            Err(error) => return Err(graphql_repository_error(error)),
         }
         let summary = context
             .state
@@ -3152,7 +3327,7 @@ impl GraphqlQuery {
             .document_repository
             .get_document_summary(document_id)
             .await
-            .map_err(graphql_message)?
+            .map_err(graphql_repository_error)?
             .ok_or_else(|| graphql_message("Not found"))?;
         let activity = context
             .state
@@ -3160,7 +3335,7 @@ impl GraphqlQuery {
             .document_repository
             .get_document_activity(document_id)
             .await
-            .map_err(graphql_message)?
+            .map_err(graphql_repository_error)?
             .ok_or_else(|| graphql_message("Not found"))?;
         let person = |person: Option<ActivityPerson>| {
             person.map(|person| GraphqlActivityPerson {
@@ -3190,21 +3365,21 @@ impl GraphqlQuery {
         match document_access_by_id(&context.state, &context.principal, document_id).await {
             Ok(Some(access)) if access.can_read() => {}
             Ok(Some(_) | None) => return Err(graphql_message("Not found")),
-            Err(error) => return Err(graphql_message(error)),
+            Err(error) => return Err(graphql_repository_error(error)),
         }
         let before = before
             .as_deref()
             .map(str::parse::<i64>)
             .transpose()
             .map_err(|_| graphql_message("Invalid event cursor"))?;
-        let limit = page_size(limit.map(|value| value.clamp(1, 1000) as u32));
+        let limit = page_size(limit.map(graphql_limit));
         let mut events = context
             .state
             .dependencies
             .document_repository
             .list_updates(document_id, before, i64::from(limit) + 1)
             .await
-            .map_err(graphql_message)?
+            .map_err(graphql_repository_error)?
             .ok_or_else(|| graphql_message("Not found"))?;
         let has_more = events.len() > limit as usize;
         events.truncate(limit as usize);
@@ -3470,7 +3645,7 @@ async fn execute_graphql(
     user: Option<Extension<AuthenticatedUser>>,
     Json(request): Json<GraphqlRequest>,
 ) -> Response {
-    let principal = AccessPrincipal::from_extension(&user);
+    let principal = AccessPrincipal::from_extension(user.as_ref());
     let user = user.map(|Extension(user)| user);
     let context = GraphqlContext {
         state,
@@ -3516,6 +3691,11 @@ async fn execute_graphql(
         )
             .into_response(),
     }
+}
+
+/// A GraphQL `limit` argument as a row count: at least 1, at most 1000.
+fn graphql_limit(requested: i32) -> u32 {
+    u32::try_from(requested.clamp(1, 1000)).unwrap_or(1)
 }
 
 fn page_size(requested: Option<u32>) -> u32 {
@@ -3578,7 +3758,7 @@ async fn websocket(
     user: Option<Extension<AuthenticatedUser>>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let principal = AccessPrincipal::from_extension(&user);
+    let principal = AccessPrincipal::from_extension(user.as_ref());
     let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
     ws.max_message_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
         .max_frame_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
@@ -3611,7 +3791,7 @@ async fn websocket_session(
     );
     let result =
         run_websocket_session(socket, state, principal.clone(), actor_id, &session_id).await;
-    let duration_ms = started.elapsed().as_millis() as u64;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match result {
         Ok(()) => tracing::info!(
             target: "session",
@@ -3631,7 +3811,7 @@ async fn websocket_session(
             actor_id = ?actor_id,
             subject_id = %principal.subject_id,
             duration_ms,
-            %error,
+            error = &error as &dyn std::error::Error,
             "WebSocket session closed with error"
         ),
     }
@@ -3643,7 +3823,7 @@ async fn run_websocket_session(
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
     session_id: &str,
-) -> Result<(), String> {
+) -> Result<(), HandlerError> {
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
     let mut subscriptions: HashMap<(DocumentId, WsSubscriptionMode), Subscription> = HashMap::new();
     let mut assemblers: HashMap<DocumentId, UpdateAssembler> = HashMap::new();
@@ -3655,12 +3835,14 @@ async fn run_websocket_session(
         match subscribe_access_events(&state, access_subject_key(&principal.subject_id)) {
             Ok(receiver) => receiver,
             Err(error) => {
-                return Err(format!("Failed to subscribe to access changes: {error}"));
+                return Err(HandlerError::Message(format!(
+                    "Failed to subscribe to access changes: {error}"
+                )));
             }
         };
     let initial_relations = match effective_relations(&state, &principal).await {
         Ok(relations) => relations,
-        Err(error) => return Err(format!("Failed to load access relations: {error}")),
+        Err(error) => return Err(error.into()),
     };
     send_ws_message(
         &mut socket,
@@ -3715,7 +3897,7 @@ async fn run_websocket_session(
         }
     });
 
-    let result: Result<(), String> = loop {
+    let result: Result<(), HandlerError> = loop {
         tokio::select! {
             incoming = socket.recv() => {
                 let Some(incoming) = incoming else { break Ok(()) };
@@ -3881,7 +4063,9 @@ impl WsSession<'_> {
                     mode,
                 )
                 .await
-                    && send_error(socket, Some(document_id), error).await.is_err()
+                    && send_error(socket, Some(document_id), error.into_client_message())
+                        .await
+                        .is_err()
                 {
                     return false;
                 }
@@ -3909,7 +4093,7 @@ impl WsSession<'_> {
                     command,
                 )
                 .await
-                    && send_error(socket, command_document_id, error)
+                    && send_error(socket, command_document_id, error.into_client_message())
                         .await
                         .is_err()
                 {
@@ -3966,7 +4150,10 @@ impl WsSession<'_> {
                 return true;
             }
             Err(error) => {
-                if send_error(socket, Some(document_id), error).await.is_err() {
+                if send_error(socket, Some(document_id), client_message(error))
+                    .await
+                    .is_err()
+                {
                     return false;
                 }
                 self.assemblers.remove(&document_id);
@@ -4003,8 +4190,10 @@ impl WsSession<'_> {
                         .is_ok();
                     }
                     Ok(None) => {}
-                    Err(message) => {
-                        return send_error(socket, Some(document_id), message).await.is_ok();
+                    Err(error) => {
+                        return send_error(socket, Some(document_id), error.into_client_message())
+                            .await
+                            .is_ok();
                     }
                 }
             }
@@ -4031,7 +4220,10 @@ impl WsSession<'_> {
                 )
                 .await
                 {
-                    tracing::debug!(%error, "Document access revalidation failed");
+                    tracing::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "Document access revalidation failed"
+                    );
                     return false;
                 }
                 true
@@ -4052,7 +4244,10 @@ impl WsSession<'_> {
             HubEvent::AccessChanged { .. } => true,
             event => {
                 if let Err(error) = deliver_hub_event(self.state, socket, event).await {
-                    tracing::debug!(%error, "WebSocket send failed");
+                    tracing::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "WebSocket send failed"
+                    );
                     return false;
                 }
                 true
@@ -4069,13 +4264,13 @@ async fn activate_subscription(
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     document_id: DocumentId,
     mode: WsSubscriptionMode,
-) -> Result<(), String> {
+) -> Result<(), HandlerError> {
     if let WsSubscriptionMode::Sections { sections } = &mode {
         if sections.is_empty() {
-            return Err("At least one section is required".to_string());
+            return Err("At least one section is required".to_string().into());
         }
         if sections.iter().any(|section| section.trim().is_empty()) {
-            return Err("Section name must not be empty".to_string());
+            return Err("Section name must not be empty".to_string().into());
         }
     }
     let key = (document_id, mode.clone());
@@ -4094,7 +4289,7 @@ async fn activate_subscription(
     let (control, metas) = document_access_context(state, principal, &summary).await?;
     let access = effective_access(control.document_access(&metas[0]), deleted);
     if !access.can_read() {
-        return Err("Document not found".to_string());
+        return Err("Document not found".to_string().into());
     }
     let loaded = state
         .dependencies
@@ -4240,14 +4435,16 @@ async fn deliver_hub_event(
     state: &AppState,
     socket: &mut WebSocket,
     event: HubEvent,
-) -> Result<(), String> {
+) -> Result<(), HandlerError> {
     match event {
         HubEvent::Update {
             document_id,
             mode,
             event,
         } => match mode {
-            WsSubscriptionMode::Stream => send_doc_update(socket, document_id, &event.update).await,
+            WsSubscriptionMode::Stream => {
+                Ok(send_doc_update(socket, document_id, &event.update).await?)
+            }
             WsSubscriptionMode::Document => {
                 send_ws_message(
                     socket,
@@ -4260,7 +4457,7 @@ async fn deliver_hub_event(
                     },
                 )
                 .await?;
-                send_doc_update(socket, document_id, &event.update).await
+                Ok(send_doc_update(socket, document_id, &event.update).await?)
             }
             WsSubscriptionMode::Sections { sections } => {
                 for change in event
@@ -4282,11 +4479,14 @@ async fn deliver_hub_event(
                         update,
                     },
                 )
-                .await
+                .await?;
+                Ok(())
             }
-            AwarenessEvent::Request => {
-                send_ws_message(socket, &WsServerMessage::AwarenessRequest { document_id }).await
-            }
+            AwarenessEvent::Request => Ok(send_ws_message(
+                socket,
+                &WsServerMessage::AwarenessRequest { document_id },
+            )
+            .await?),
         },
         HubEvent::Resync { document_id, mode } => {
             let loaded = state
@@ -4297,7 +4497,10 @@ async fn deliver_hub_event(
                 .ok_or_else(|| "Document not found".to_string())?;
             match mode {
                 WsSubscriptionMode::Stream => {
-                    send_doc_update(socket, document_id, &loaded.document.encode_state()).await
+                    Ok(
+                        send_doc_update(socket, document_id, &loaded.document.encode_state())
+                            .await?,
+                    )
                 }
                 WsSubscriptionMode::Document => {
                     send_ws_message(
@@ -4311,7 +4514,10 @@ async fn deliver_hub_event(
                         },
                     )
                     .await?;
-                    send_doc_update(socket, document_id, &loaded.document.encode_state()).await
+                    Ok(
+                        send_doc_update(socket, document_id, &loaded.document.encode_state())
+                            .await?,
+                    )
                 }
                 WsSubscriptionMode::Sections { sections } => {
                     for change in initial_section_values(&loaded.document, &sections)? {
@@ -4338,7 +4544,7 @@ async fn handle_ws_command(
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     actor_id: Option<UserId>,
     message: WsClientMessage,
-) -> Result<(), String> {
+) -> Result<(), HandlerError> {
     let document_id = message
         .document_id()
         .ok_or_else(|| "Message is missing document_id".to_string())?;
@@ -4346,17 +4552,19 @@ async fn handle_ws_command(
         .values()
         .any(|subscription| subscription.document_id == document_id)
     {
-        return Err("Subscribe to the document before sending commands".to_string());
+        return Err("Subscribe to the document before sending commands"
+            .to_string()
+            .into());
     }
     let is_write = matches!(
         message,
         WsClientMessage::DefineShape { .. } | WsClientMessage::SetSection { .. }
     );
     if is_write && !revalidate_write_access(state, principal, document_id, subscriptions).await? {
-        return Err("Forbidden".to_string());
+        return Err("Forbidden".to_string().into());
     }
     match process_ws_message(state, document_id, message, actor_id, is_write).await? {
-        WsReply::Direct(message) => send_ws_message(socket, &message).await,
+        WsReply::Direct(message) => Ok(send_ws_message(socket, &message).await?),
         WsReply::BroadcastUpdate | WsReply::NoChange => Ok(()),
     }
 }
@@ -4366,7 +4574,7 @@ async fn revalidate_write_access(
     principal: &AccessPrincipal,
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
-) -> Result<bool, String> {
+) -> RepositoryResult<bool> {
     let window = Duration::from_secs(2);
     {
         let writable = subscriptions
@@ -4448,7 +4656,7 @@ async fn revalidate_document_access(
     principal: &AccessPrincipal,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     document_id: DocumentId,
-) -> Result<(), String> {
+) -> Result<(), HandlerError> {
     let keys = subscriptions
         .iter()
         .filter(|(_, subscription)| subscription.document_id == document_id)
@@ -4485,7 +4693,7 @@ async fn revalidate_document_access(
     }
     for key in keys {
         if let Some(subscription) = subscriptions.get_mut(&key) {
-            subscription.metas = metas.clone();
+            subscription.metas.clone_from(&metas);
             subscription.can_write = access.can_write();
             subscription.deleted = deleted;
             subscription.last_access_check = Instant::now();
@@ -4537,14 +4745,14 @@ async fn process_ws_message(
     message: WsClientMessage,
     actor_id: Option<UserId>,
     can_write: bool,
-) -> Result<WsReply, String> {
+) -> Result<WsReply, HandlerError> {
     if !can_write
         && matches!(
             &message,
             WsClientMessage::DefineShape { .. } | WsClientMessage::SetSection { .. }
         )
     {
-        return Err("Forbidden".to_string());
+        return Err("Forbidden".to_string().into());
     }
     if let WsClientMessage::Awareness { update, .. } = &message {
         publish_awareness(state, document_id, update.clone())?;
@@ -4558,7 +4766,7 @@ async fn process_ws_message(
         &message,
         WsClientMessage::Subscribe { .. } | WsClientMessage::Unsubscribe { .. }
     ) {
-        return Err("Invalid subscription command".to_string());
+        return Err("Invalid subscription command".to_string().into());
     }
 
     let mut loaded = state
@@ -4601,10 +4809,10 @@ async fn process_ws_message(
             }));
         }
         WsClientMessage::Subscribe { .. } | WsClientMessage::Unsubscribe { .. } => {
-            return Err("Invalid subscription command".to_string());
+            return Err("Invalid subscription command".to_string().into());
         }
         WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest { .. } => {
-            return Err("Invalid awareness command".to_string());
+            return Err("Invalid awareness command".to_string().into());
         }
     }
 
@@ -4632,7 +4840,7 @@ async fn persist_update(
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
-) -> Result<Option<DocumentUpdate>, String> {
+) -> Result<Option<DocumentUpdate>, HandlerError> {
     let event = state
         .dependencies
         .document_repository
@@ -4734,7 +4942,10 @@ fn publish_access_event(state: &AppState, key: String, event: AccessEvent) -> Re
     Ok(())
 }
 
-async fn publish_subject_relations(state: &AppState, subject_id: &SubjectId) -> Result<(), String> {
+async fn publish_subject_relations(
+    state: &AppState,
+    subject_id: &SubjectId,
+) -> Result<(), HandlerError> {
     // A role grant changes access for every user with that role, so fan the
     // effective snapshot out to each affected user channel.
     if let Some(role_name) = subject_id.role_name() {
@@ -4771,7 +4982,8 @@ async fn publish_subject_relations(state: &AppState, subject_id: &SubjectId) -> 
         state,
         access_subject_key(subject_id),
         AccessEvent::Relations(relations),
-    )
+    )?;
+    Ok(())
 }
 
 fn publish_document_access_change(state: &AppState, document_id: DocumentId) -> Result<(), String> {
@@ -4893,24 +5105,22 @@ impl UpdateAssembler {
     }
 
     fn push_chunk(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
-        if !frame.starts_with(WS_CHUNK_MAGIC) {
+        let Some(chunk) = frame.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
             if self.pending.is_some() {
                 return Err("Received an unchunked update during a chunked transfer".to_string());
             }
             return Ok(Some(frame.to_vec()));
-        }
-        if frame.len() < WS_CHUNK_HEADER_SIZE {
+        };
+        let Some((header, payload)) = ChunkHeader::split(chunk) else {
             return Err("Incomplete Yrs chunk header".to_string());
-        }
-
-        let id = Uuid::from_slice(&frame[8..24])
-            .map(DocumentId::from)
-            .map_err(|error| error.to_string())?;
-        let index = u32::from_be_bytes(frame[24..28].try_into().unwrap());
-        let chunk_count = u32::from_be_bytes(frame[28..32].try_into().unwrap());
-        let total_len = u64::from_be_bytes(frame[32..40].try_into().unwrap());
+        };
+        let ChunkHeader {
+            id,
+            index,
+            chunk_count,
+            total_len,
+        } = header;
         let total_len = usize::try_from(total_len).map_err(|error| error.to_string())?;
-        let payload = &frame[WS_CHUNK_HEADER_SIZE..];
         if total_len == 0
             || total_len > MAX_WS_UPDATE_SIZE
             || chunk_count == 0
@@ -4928,38 +5138,68 @@ impl UpdateAssembler {
             return Err("Invalid Yrs chunk size".to_string());
         }
 
-        if self.pending.is_none() {
+        // The transfer is taken out while this chunk is added and put back
+        // only if more chunks follow, so an error leaves no partial transfer.
+        let mut pending = if let Some(pending) = self.pending.take() {
+            pending
+        } else {
             if index != 0 {
                 return Err("Yrs transfer did not start with the first chunk".to_string());
             }
-            self.pending = Some(PendingUpdate {
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(total_len)
+                .map_err(|error| format!("Cannot allocate Yrs update buffer: {error}"))?;
+            PendingUpdate {
                 id,
                 next_chunk: 0,
                 chunk_count,
                 total_len,
-                bytes: {
-                    let mut bytes = Vec::new();
-                    bytes
-                        .try_reserve_exact(total_len)
-                        .map_err(|error| format!("Cannot allocate Yrs update buffer: {error}"))?;
-                    bytes
-                },
-            });
-        }
-        let pending = self.pending.as_mut().expect("pending transfer initialized");
+                bytes,
+            }
+        };
         if pending.id != id || pending.next_chunk != index || pending.chunk_count != chunk_count {
             return Err("Yrs chunks arrived out of order".to_string());
         }
         pending.bytes.extend_from_slice(payload);
         pending.next_chunk += 1;
-        if pending.next_chunk == pending.chunk_count {
-            let pending = self.pending.take().expect("completed transfer exists");
-            if pending.bytes.len() != pending.total_len {
-                return Err("Yrs transfer length did not match its header".to_string());
-            }
-            return Ok(Some(pending.bytes));
+        if pending.next_chunk < pending.chunk_count {
+            self.pending = Some(pending);
+            return Ok(None);
         }
-        Ok(None)
+        if pending.bytes.len() != pending.total_len {
+            return Err("Yrs transfer length did not match its header".to_string());
+        }
+        Ok(Some(pending.bytes))
+    }
+}
+
+/// The fields of a chunk frame between the magic and the payload: transfer
+/// id, chunk index, chunk count, and total length, big-endian.
+struct ChunkHeader {
+    id: DocumentId,
+    index: u32,
+    chunk_count: u32,
+    total_len: u64,
+}
+
+impl ChunkHeader {
+    /// Splits the bytes after the magic into the header and the payload.
+    /// `None` when they are too short to hold a header.
+    fn split(chunk: &[u8]) -> Option<(Self, &[u8])> {
+        let (id, rest) = chunk.split_first_chunk::<16>()?;
+        let (index, rest) = rest.split_first_chunk::<4>()?;
+        let (chunk_count, rest) = rest.split_first_chunk::<4>()?;
+        let (total_len, payload) = rest.split_first_chunk::<8>()?;
+        Some((
+            Self {
+                id: DocumentId::from(Uuid::from_bytes(*id)),
+                index: u32::from_be_bytes(*index),
+                chunk_count: u32::from_be_bytes(*chunk_count),
+                total_len: u64::from_be_bytes(*total_len),
+            },
+            payload,
+        ))
     }
 }
 
@@ -5011,7 +5251,10 @@ async fn recover_session(
         {
             Ok(user_id) => user_id,
             Err(error) => {
-                tracing::error!(%error, "Failed to recover session");
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to recover session"
+                );
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
         };
@@ -5031,7 +5274,10 @@ async fn recover_session(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::error!(%error, "Failed to load session user");
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to load session user"
+                    );
                     return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
@@ -5046,7 +5292,10 @@ fn hash_session_token(session_id: &str) -> String {
 }
 
 /// Persists a new auth session and returns the cookie header that activates it.
-async fn issue_session_cookie(state: &AppState, user_id: UserId) -> Result<HeaderValue, String> {
+async fn issue_session_cookie(
+    state: &AppState,
+    user_id: UserId,
+) -> Result<HeaderValue, HandlerError> {
     let session_id = Alphanumeric.sample_string(&mut rand::rng(), 32);
     state
         .dependencies
@@ -5061,7 +5310,7 @@ async fn issue_session_cookie(state: &AppState, user_id: UserId) -> Result<Heade
     HeaderValue::from_str(&format!(
         "session={session_id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}"
     ))
-    .map_err(|error| format!("Failed to build session cookie: {error}"))
+    .map_err(|error| HandlerError::Message(format!("Failed to build session cookie: {error}")))
 }
 
 /// Browsers drop `Secure` cookies sent over plain HTTP unless the host is
@@ -5092,12 +5341,7 @@ async fn login(
         .user_repository
         .get_user_by_username(&payload.username)
         .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get user: {error}"),
-            )
-        })?
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, client_message(error)))?
         .ok_or_else(|| {
             tracing::warn!(
                 target: "audit",
@@ -5129,12 +5373,7 @@ async fn login(
 
     let cookie = issue_session_cookie(&state, user.id)
         .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create session: {error}"),
-            )
-        })?;
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, client_message(error)))?;
     tracing::info!(
         target: "session",
         event = "session.opened",
@@ -5169,7 +5408,7 @@ mod tests {
     //!   Invitations are single-use, expire, carry an administrator-chosen
     //!   role, and can be cancelled before use. Login sets the session cookie
     //!   only after password verification. Passwords are bcrypt-hashed and
-    //!   never returned; user ids are UUIDv7. User deletion is soft: the row,
+    //!   never returned; user ids are `UUIDv7`. User deletion is soft: the row,
     //!   grants, document ownership, and activity are retained, sessions are
     //!   invalidated, and the user disappears from listings and login. A
     //!   deleted username may be reused. A user cannot remove itself and the
@@ -5241,7 +5480,7 @@ mod tests {
 
     use crate::crdt::{CrdtDocument, SetSection};
     use crate::{
-        adapters::repository::{
+        adapters::memory::{
             InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
             InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
             InMemoryUserRepository,
@@ -5459,8 +5698,10 @@ mod tests {
                         break;
                     }
                 }
-                ClientMessage::Binary(_) => {}
-                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                ClientMessage::Binary(_)
+                | ClientMessage::Ping(_)
+                | ClientMessage::Pong(_)
+                | ClientMessage::Frame(_) => {}
                 ClientMessage::Close(_) => panic!("websocket closed before subscription"),
             }
         }
@@ -5618,7 +5859,7 @@ mod tests {
         async fn session(&self, username: &str, role: &str) -> (UserId, String) {
             let user = User::builder()
                 .username(username.to_string())
-                .password(format!("{username}-password"))
+                .password(&format!("{username}-password"))
                 .build()
                 .with_role(role);
             self.state
@@ -5640,7 +5881,7 @@ mod tests {
             (user.id, token)
         }
 
-        async fn document(&self, properties: Value) -> crate::ports::repository::DocumentSummary {
+        async fn document(&self, properties: Value) -> DocumentSummary {
             self.state
                 .dependencies
                 .document_repository
@@ -5706,6 +5947,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "handlers take the session user as an `Option` extension"
+    )]
     fn authenticated(
         user_id: UserId,
         username: &str,
@@ -5722,8 +5967,10 @@ mod tests {
         loop {
             match next_message(socket).await {
                 ClientMessage::Text(text) => return serde_json::from_str(&text).unwrap(),
-                ClientMessage::Binary(_) => {}
-                ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+                ClientMessage::Binary(_)
+                | ClientMessage::Ping(_)
+                | ClientMessage::Pong(_)
+                | ClientMessage::Frame(_) => {}
                 ClientMessage::Close(_) => panic!("websocket closed before text message"),
             }
         }
@@ -5826,7 +6073,7 @@ mod tests {
         let session_repository = Arc::new(InMemorySessionRepository::default());
         let user = User::builder()
             .username("alice".to_string())
-            .password("correct-password".to_string())
+            .password("correct-password")
             .build();
         let user_id = user.id;
         user_repository.create_user(&user).await.unwrap();
@@ -6018,7 +6265,7 @@ mod tests {
         grant_admin_relations(&state).await;
         let admin = User::builder()
             .username("admin".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build()
             .with_role("admin");
         let admin_id = admin.id;
@@ -6241,7 +6488,7 @@ mod tests {
         // Members cannot create invitations.
         let member = User::builder()
             .username("member".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build();
         let member_id = member.id;
         state
@@ -6274,7 +6521,7 @@ mod tests {
         grant_admin_relations(&state).await;
         let alice = User::builder()
             .username("alice".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build()
             .with_role("admin");
         let alice_id = alice.id;
@@ -6346,13 +6593,13 @@ mod tests {
         grant_admin_relations(&state).await;
         let alice = User::builder()
             .username("alice".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build()
             .with_role("admin");
         let alice_id = alice.id;
         let bob = User::builder()
             .username("bob".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build();
         let bob_id = bob.id;
         for user in [&alice, &bob] {
@@ -6467,7 +6714,7 @@ mod tests {
         // A deleted username can be reused; the old row stays as history.
         let replacement = User::builder()
             .username("bob".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build();
         state
             .dependencies
@@ -7070,7 +7317,7 @@ mod tests {
         document
             .define_shape("page".into(), BTreeMap::new())
             .unwrap();
-        document.set_property("title", json!(title)).unwrap();
+        document.set_property("title", &json!(title)).unwrap();
         document.encode_state()
     }
 
@@ -7409,18 +7656,18 @@ mod tests {
 
         let list_id = DocumentId::new();
         let clone_id = DocumentId::new();
-        let last_id = DocumentId::new();
+        let tail_id = DocumentId::new();
         let refused = [
             // The clone source is unreadable.
             (
-                batch_clone(last_id, hidden.id, json!({ "parent": list_id.to_string() })),
+                batch_clone(tail_id, hidden.id, json!({ "parent": list_id.to_string() })),
                 "Not found",
             ),
             // The parent is a clone of a read-only source, so it is not
             // writable by the caller.
             (
                 batch_create(
-                    last_id,
+                    tail_id,
                     json!({ "content_type": "checklist-item", "parent": clone_id.to_string() }),
                 ),
                 "Forbidden",
@@ -7428,7 +7675,7 @@ mod tests {
             // The caller cannot create in the folder.
             (
                 batch_create(
-                    last_id,
+                    tail_id,
                     json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
                 ),
                 "Forbidden",
@@ -7436,7 +7683,7 @@ mod tests {
             // The last update does not decode.
             (
                 DocumentBatchOperation {
-                    id: last_id,
+                    id: tail_id,
                     source_id: None,
                     properties: json!({
                         "content_type": "checklist-item",
@@ -7453,7 +7700,7 @@ mod tests {
                 json!({ "content_type": "checklist", "parent": page.id.to_string() }),
             );
             list.update = Some(titled_update("Groceries"));
-            let error = apply_document_batch_service(
+            let message = apply_document_batch_service(
                 &state,
                 &caller,
                 vec![
@@ -7467,14 +7714,14 @@ mod tests {
                 ],
             )
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .message();
             assert!(
-                error.message().starts_with(expected),
-                "expected {expected}, got {}",
-                error.message()
+                message.starts_with(expected),
+                "expected {expected}, got {message}"
             );
 
-            for id in [list_id, clone_id, last_id] {
+            for id in [list_id, clone_id, tail_id] {
                 assert!(
                     state
                         .dependencies
@@ -7513,7 +7760,7 @@ mod tests {
             .unwrap()
             .document;
         let before = document.state_vector();
-        document.set_property(name, value).unwrap();
+        document.set_property(name, &value).unwrap();
         document.encode_state_since(&before)
     }
 
@@ -7886,6 +8133,25 @@ mod tests {
     // FR-SYNC-017
     #[tokio::test]
     async fn replaying_a_document_batch_returns_the_stored_documents() {
+        async fn stored_event_count(state: &AppState, id: DocumentId) -> usize {
+            state
+                .dependencies
+                .document_repository
+                .list_updates(id, None, 100)
+                .await
+                .unwrap()
+                .unwrap()
+                .len()
+        }
+        async fn relation_count(state: &AppState, user_id: UserId) -> usize {
+            state
+                .dependencies
+                .access_repository
+                .list_subject_relations(&SubjectId::user(user_id))
+                .await
+                .unwrap()
+                .len()
+        }
         let state = test_state();
         let author_id = UserId::new();
         let caller_id = UserId::new();
@@ -7913,25 +8179,6 @@ mod tests {
             .await
             .unwrap();
 
-        async fn stored_event_count(state: &AppState, id: DocumentId) -> usize {
-            state
-                .dependencies
-                .document_repository
-                .list_updates(id, None, 100)
-                .await
-                .unwrap()
-                .unwrap()
-                .len()
-        }
-        async fn relation_count(state: &AppState, user_id: UserId) -> usize {
-            state
-                .dependencies
-                .access_repository
-                .list_subject_relations(&SubjectId::user(user_id))
-                .await
-                .unwrap()
-                .len()
-        }
         let documents_before = stored_document_count(&state).await;
         let events_before = [
             stored_event_count(&state, list_id).await,
@@ -8028,7 +8275,7 @@ mod tests {
                 .is_empty()
         );
 
-        let public = AccessPrincipal::from_extension(&None);
+        let public = AccessPrincipal::from_extension(None);
         assert!(matches!(
             apply_document_batch_service(
                 &state,
@@ -8368,7 +8615,7 @@ mod tests {
             }))
             .await
             .unwrap();
-        let anonymous = AccessPrincipal::from_extension(&None);
+        let anonymous = AccessPrincipal::from_extension(None);
 
         assert_eq!(
             document_access(&state, &anonymous, &page).await.unwrap(),
@@ -8605,7 +8852,7 @@ mod tests {
             role: "member".to_string(),
         }));
 
-        let principal = AccessPrincipal::from_extension(&member);
+        let principal = AccessPrincipal::from_extension(member.as_ref());
         assert!(matches!(
             document_access_by_id(&state, &principal, page.id)
                 .await
@@ -8989,11 +9236,11 @@ mod tests {
 
         let alice = User::builder()
             .username("alice".to_string())
-            .password("alice-password".to_string())
+            .password("alice-password")
             .build();
         let bob = User::builder()
             .username("bob".to_string())
-            .password("bob-password".to_string())
+            .password("bob-password")
             .build();
         for user in [&alice, &bob] {
             users.create_user(user).await.unwrap();
@@ -9040,7 +9287,7 @@ mod tests {
             )
             .unwrap();
         initial
-            .set_page_blocks(json!([text_with_reference(
+            .set_page_blocks(&json!([text_with_reference(
                 &section_id,
                 &reference_target,
                 "Cached title"
@@ -9091,7 +9338,7 @@ mod tests {
         alice_document
             .set_page_block(
                 0,
-                text_with_reference(&section_id, &reference_target, "Resolved title"),
+                &text_with_reference(&section_id, &reference_target, "Resolved title"),
             )
             .unwrap();
         let update = alice_document.encode_state_since(&initial_state_vector);
@@ -9179,7 +9426,7 @@ mod tests {
             let mut frame = Vec::new();
             frame.extend_from_slice(WS_CHUNK_MAGIC);
             frame.extend_from_slice(transfer_id.as_bytes());
-            frame.extend_from_slice(&(index as u32).to_be_bytes());
+            frame.extend_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
             frame.extend_from_slice(&chunk_count.to_be_bytes());
             frame.extend_from_slice(&(update.len() as u64).to_be_bytes());
             frame.extend_from_slice(chunk);
@@ -10441,7 +10688,7 @@ mod tests {
         let admin = admin_principal(UserId::new());
         let user = User::builder()
             .username("new-owner".to_string())
-            .password("new-owner-password".to_string())
+            .password("new-owner-password")
             .build();
         state
             .dependencies
@@ -10753,12 +11000,12 @@ mod tests {
         grant_admin_relations(&state).await;
         let admin = User::builder()
             .username("admin".to_string())
-            .password("admin-password".to_string())
+            .password("admin-password")
             .build()
             .with_role("admin");
         let member = User::builder()
             .username("bob".to_string())
-            .password("bob-password".to_string())
+            .password("bob-password")
             .build()
             .with_role("member");
         for user in [&admin, &member] {
@@ -10911,8 +11158,7 @@ mod tests {
             &state,
             member_caller.clone(),
             format!(
-                "{{ objectRelations(objectType: \"folder\", objectId: \"{}\") {{ relation }} }}",
-                WORKSPACE_FOLDER
+                "{{ objectRelations(objectType: \"folder\", objectId: \"{WORKSPACE_FOLDER}\") {{ relation }} }}"
             ),
         )
         .await;
@@ -10937,8 +11183,7 @@ mod tests {
             &state,
             admin_caller,
             format!(
-                "{{ objectRelations(objectType: \"folder\", objectId: \"{}\") {{ relation }} }}",
-                HIDDEN_FOLDER
+                "{{ objectRelations(objectType: \"folder\", objectId: \"{HIDDEN_FOLDER}\") {{ relation }} }}"
             ),
         )
         .await;

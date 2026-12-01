@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 #![allow(dead_code)]
 
 //! Shared conformance-suite runner.

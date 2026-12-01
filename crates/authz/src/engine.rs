@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
@@ -199,6 +200,7 @@ impl Engine {
             context: &context,
             limits,
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         resolver.check_at(subject, relation, object, &[])
     }
@@ -254,6 +256,7 @@ impl Engine {
             context: &context,
             limits: Limits::LIST,
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         resolver.list_objects(subject, relation, object_type, None)
     }
@@ -302,9 +305,10 @@ impl Engine {
             context: &context,
             limits: Limits::LIST,
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         let all = resolver.list_objects(subject, relation, object_type, after)?;
-        Ok(paginate_objects(all, limit))
+        Ok(paginate_objects(&all, limit))
     }
 
     /// List every subject that can reach a relation on an object.
@@ -348,6 +352,7 @@ impl Engine {
             context: &context,
             limits: Limits::LIST,
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         resolver.list_subjects(object, relation, &filters, None)
     }
@@ -395,9 +400,10 @@ impl Engine {
             context: &context,
             limits: Limits::LIST,
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         let all = resolver.list_subjects(object, relation, &filters, after)?;
-        Ok(paginate_subjects(all, limit))
+        Ok(paginate_subjects(&all, limit))
     }
 
     // ------------------------------------------------------------------
@@ -429,6 +435,7 @@ impl Engine {
             context: &context,
             limits: Limits::default(),
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         let allowed = resolver.check_at(subject, relation, object, &[])?;
         let mut budget = max_nodes.unwrap_or(100).max(1);
@@ -460,6 +467,7 @@ impl Engine {
             context: &context,
             limits: Limits::default(),
             count_terminal_userset: false,
+            frames: Cell::new(0),
         };
         Ok(resolver.expand(object, relation, subject_type, max_leaf))
     }
@@ -519,11 +527,11 @@ fn parse_context(contextual: &[RelationshipTuple]) -> Result<Vec<Tuple>> {
         .collect::<Result<Vec<_>>>()
 }
 
-fn paginate_objects(all: Vec<String>, limit: Option<usize>) -> Vec<AccessibleObjectRow> {
+fn paginate_objects(all: &[String], limit: Option<usize>) -> Vec<AccessibleObjectRow> {
     let limit = limit.filter(|limit| *limit > 0);
     let (page, has_more) = match limit {
         Some(limit) if all.len() > limit => (&all[..limit], true),
-        _ => (&all[..], false),
+        _ => (all, false),
     };
     let cursor = if has_more { page.last().cloned() } else { None };
     page.iter()
@@ -534,14 +542,14 @@ fn paginate_objects(all: Vec<String>, limit: Option<usize>) -> Vec<AccessibleObj
         .collect()
 }
 
-fn paginate_subjects(all: Vec<Subject>, limit: Option<usize>) -> Vec<AccessibleSubjectRow> {
+fn paginate_subjects(all: &[Subject], limit: Option<usize>) -> Vec<AccessibleSubjectRow> {
     let limit = limit.filter(|limit| *limit > 0);
     let (page, has_more) = match limit {
         Some(limit) if all.len() > limit => (&all[..limit], true),
-        _ => (&all[..], false),
+        _ => (all, false),
     };
     let cursor = if has_more {
-        page.last().map(super::types::Subject::to_string_form)
+        page.last().map(Subject::to_string_form)
     } else {
         None
     };
@@ -584,10 +592,38 @@ struct Resolver<'a> {
     /// List-subject walks count the final userset grant as a step, unlike
     /// checks and list-object walks.
     count_terminal_userset: bool,
+    /// Nested `check_at` calls in progress. See [`MAX_CHECK_FRAMES`].
+    frames: Cell<usize>,
 }
+
+/// Hard bound on nested checks, whatever the model analysis says about a
+/// relation. `Limits` counts resolution steps the way the reference
+/// implementation does, and a step is only recorded for relations the model
+/// marks as recursive. Tuples that do not conform to the model (a userset
+/// stored on a relation that declares none) recurse without recording steps;
+/// this bound turns that into `ResolutionTooComplex` instead of a stack
+/// overflow. It is far above what a conforming resolution needs.
+const MAX_CHECK_FRAMES: usize = 512;
 
 impl Resolver<'_> {
     fn check_at(
+        &self,
+        subject: &Subject,
+        relation: &str,
+        object: &Object,
+        visited: &[String],
+    ) -> Result<bool> {
+        let frames = self.frames.get();
+        if frames >= MAX_CHECK_FRAMES {
+            return Err(Error::ResolutionTooComplex);
+        }
+        self.frames.set(frames + 1);
+        let result = self.check_frame(subject, relation, object, visited);
+        self.frames.set(frames);
+        result
+    }
+
+    fn check_frame(
         &self,
         subject: &Subject,
         relation: &str,
@@ -765,7 +801,7 @@ impl Resolver<'_> {
                 let compatible = self
                     .engine
                     .info(&target.type_name, target_relation)
-                    .map_or(true, |info| info.closure_compatible);
+                    .is_none_or(|info| info.closure_compatible);
                 let target_visited = if compatible {
                     visited.to_vec()
                 } else {
@@ -816,14 +852,13 @@ impl Resolver<'_> {
         visiting: &mut HashSet<(String, String)>,
     ) -> bool {
         match rewrite {
-            // The relation itself is always satisfied by its own userset; any
-            // other relation name is not a direct match.
-            Rewrite::This => false,
             Rewrite::Computed { relation } => {
                 self.userset_implies(type_name, subject_relation, relation, visiting)
             }
-            // A userset subject does not inherit through a parent link.
-            Rewrite::TupleToUserset { .. } => false,
+            // The relation itself is always satisfied by its own userset; any
+            // other relation name is not a direct match. A userset subject
+            // does not inherit through a parent link either.
+            Rewrite::This | Rewrite::TupleToUserset { .. } => false,
             Rewrite::Union { children } => children.iter().any(|child| {
                 self.userset_rewrite_implies(type_name, subject_relation, child, visiting)
             }),
@@ -853,7 +888,7 @@ impl Resolver<'_> {
                     .is_some_and(|target_relation| {
                         self.engine
                             .info(tuple.subject.type_name(), target_relation)
-                            .map_or(true, |info| info.closure_compatible)
+                            .is_none_or(|info| info.closure_compatible)
                     })
             })
     }
@@ -956,6 +991,7 @@ impl Resolver<'_> {
             context: self.context,
             limits: self.limits,
             count_terminal_userset: true,
+            frames: Cell::new(0),
         };
         let reachable = self.reachable_relations(&object.type_name, relation);
 

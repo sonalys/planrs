@@ -290,7 +290,7 @@ mod tests {
 
     fn engine() -> Engine {
         let model = Model::parse(
-            r#"
+            r"
 model
   schema 1.1
 type user
@@ -303,7 +303,7 @@ type document
     define editor: [user]
     define can_read: viewer but not blocked
     define blocked: [user]
-"#,
+",
         )
         .unwrap();
         let mut store = MemoryStore::new();

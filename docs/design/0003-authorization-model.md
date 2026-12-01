@@ -27,8 +27,9 @@ answers read/write questions through the same engine on the server and in WASM.
   ownership is transferred rather than removed.
 - Administrators receive ordinary relations: workspace `admin`, editor on the
   workspace tree, and editor on the workspace index. The workspace index is
-  readable by every authenticated user but never inherits folder access or
-  becomes public.
+  readable by every authenticated user but never inherits folder or parent
+  access or becomes public, and it passes no access on: a document that names
+  the index as its parent inherits nothing from it (`FR-ACCESS-009`).
 - Public principals use the `public` role and are capped at read even if an
   `editor` grant exists. Relation mutations accept only the public `viewer`
   grant, and the server and WASM client share the same cap.
@@ -68,8 +69,7 @@ unavailable actions and to work offline.
 - `crates/planrs-auth/src/lib.rs` — planrs roles, folder-chain tuples,
   workspace-index rules, WASM `AccessControl`.
 - `src/controller/router.rs` — server enforcement and access-change broadcasts.
-- `migrations/202611270003_relation_grants.sql`,
-  `202611270004_relations_only_documents.sql` — relation vocabulary, admin
-  relations, single-owner index.
+- `migrations/202612010001_baseline.sql` — relation vocabulary and the
+  single-owner index.
 - `crates/planrs-auth/tests/rebac.rs`,
   `crates/authz/tests/semantics.rs` — authorization evidence.

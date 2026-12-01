@@ -76,7 +76,7 @@ logging but does not try to reach a collector.
   in `crates/authz`.
 - **Unified WASM core** — `src/workspace_core.rs` composes Yrs, the GlueSQL
   portable projection, the ReBAC model, and the local Juniper schema. The
-  browser persists one bincode snapshot (SQL projection + CRDT states + access
+  browser persists one binary snapshot (SQL projection + CRDT states + access
   state) in IndexedDB.
 - **Web client** — `web/` is a Vite + Svelte 5 + TypeScript workspace. It opens
   one multiplexed WebSocket, caches documents in IndexedDB, and keeps editing
@@ -153,7 +153,7 @@ The test suites remain the executable record of current behavior:
 
 - [Rust server tests](src/controller/router.rs) — login, users, GraphQL,
   ReBAC enforcement, trash, document mutations, and the WebSocket protocol.
-- [Repository tests](src/adapters/repository.rs) — update snapshots, property
+- [Repository tests](src/adapters/memory.rs) — update snapshots, property
   projection and filters, trash/purge, and update-log compaction.
 - [CRDT tests](tests/crdt_conflicts.rs) and [unit tests](src/crdt.rs) —
   concurrent merge behavior, section types, references, and structural rules.

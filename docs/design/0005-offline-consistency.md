@@ -12,7 +12,7 @@ and it must not resurrect writes after access is revoked.
 ## Decision
 
 The browser maintains a bounded offline set in IndexedDB (`planrs-offline`):
-cached documents, pending CRDT updates, and the bincode workspace snapshot used
+cached documents, pending CRDT updates, and the binary workspace snapshot used
 by the WASM core. Documents enter the set by recency, can be pinned or excluded,
 and linked dependencies (references, checklist items, view sources, table cells)
 are retained with their source. A service worker precaches the shell and lazy

@@ -140,7 +140,8 @@ The SQL contract, depth limits, and model round-trips are encoded in the test
 suite rather than this README:
 
 - [Semantics tests](tests/semantics.rs) — subject/relation/resource checks,
-  usersets, wildcards, contextual tuples, depth limits, and model JSON
+  usersets, wildcards, contextual tuples, depth limits, the hard recursion
+  bound for stored tuples the model does not allow, and model JSON
   round-trips.
 - [Conformance fixtures](tests/fixtures) — shared cases run against the
   in-memory, GlueSQL, and PostgreSQL stores.

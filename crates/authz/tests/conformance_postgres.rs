@@ -4,7 +4,13 @@
 //! a PostgreSQL database. It creates a throwaway schema, loads the same
 //! fixtures used by the in-memory and gluesql tests, and drops the schema at
 //! the end.
-
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 #![cfg(feature = "postgres")]
 
 mod common;

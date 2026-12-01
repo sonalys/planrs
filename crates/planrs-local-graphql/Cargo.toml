@@ -6,9 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-bincode.workspace = true
 gluesql.workspace = true
 juniper = { workspace = true, features = ["schema-language"] }
+postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

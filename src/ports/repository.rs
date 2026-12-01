@@ -8,19 +8,20 @@ pub struct RoleSummary {
 
 #[async_trait::async_trait]
 pub trait UserRepository: Sync + Send {
-    async fn create_user(&self, user: &User) -> Result<(), String>;
+    async fn create_user(&self, user: &User) -> RepositoryResult<()>;
     /// Idempotently make a workspace role available for assignment.
-    async fn ensure_role(&self, name: &str, is_admin: bool) -> Result<(), String>;
-    async fn list_roles(&self) -> Result<Vec<RoleSummary>, String>;
-    async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String>;
-    async fn get_user_by_id(&self, id: UserId) -> Result<Option<User>, String>;
-    async fn list_users(&self) -> Result<Vec<UserSummary>, String>;
-    async fn update_user(&self, user: &User) -> Result<(), String>;
+    async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()>;
+    async fn list_roles(&self) -> RepositoryResult<Vec<RoleSummary>>;
+    async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>>;
+    async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>>;
+    async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
+    async fn update_user(&self, user: &User) -> RepositoryResult<()>;
     /// Soft-deletes a user. The row, its relations, and document references are
     /// retained; only lookup, login, and listing treat the account as gone.
-    async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> Result<bool, String>;
+    async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;
 }
 
+pub use super::error::{BoxError, RepositoryError, RepositoryResult};
 pub use crate::auth::AccessRelation;
 pub use planrs_api::{DocumentId, InvitationId, ObjectId, SubjectId, UserId};
 
@@ -30,7 +31,7 @@ pub trait AccessRepository: Sync + Send {
         &self,
         object_type: &str,
         object_id: &str,
-    ) -> Result<Vec<AccessRelation>, String>;
+    ) -> RepositoryResult<Vec<AccessRelation>>;
     /// Relations for several objects of the same type. The default keeps
     /// in-memory/test repositories simple; SQL repositories should override it
     /// with one query so share dialogs do not fan out per ancestor folder.
@@ -38,7 +39,7 @@ pub trait AccessRepository: Sync + Send {
         &self,
         object_type: &str,
         object_ids: &[String],
-    ) -> Result<Vec<AccessRelation>, String> {
+    ) -> RepositoryResult<Vec<AccessRelation>> {
         let mut relations = Vec::new();
         for object_id in object_ids {
             relations.extend(self.list_object_relations(object_type, object_id).await?);
@@ -48,27 +49,27 @@ pub trait AccessRepository: Sync + Send {
     async fn list_subject_relations(
         &self,
         subject_id: &SubjectId,
-    ) -> Result<Vec<AccessRelation>, String>;
+    ) -> RepositoryResult<Vec<AccessRelation>>;
     /// The relation a subject holds directly on one object, if any.
     async fn get_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
-    ) -> Result<Option<String>, String>;
+    ) -> RepositoryResult<Option<String>>;
     /// Subject ids that can access the workspace folder or any folder nested
     /// beneath it. Public subjects are excluded.
     async fn list_workspace_member_ids(
         &self,
         workspace_folder: &str,
-    ) -> Result<Vec<UserId>, String>;
+    ) -> RepositoryResult<Vec<UserId>>;
     async fn set_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
         relation: &str,
-    ) -> Result<(), String>;
+    ) -> RepositoryResult<()>;
     /// Makes `subject_id` the only owner of an object. Reassignment is
     /// atomic so a document never loses its owner mid-transfer.
     async fn transfer_owner(
@@ -76,23 +77,23 @@ pub trait AccessRepository: Sync + Send {
         object_type: &str,
         object_id: &str,
         subject_id: &SubjectId,
-    ) -> Result<(), String>;
+    ) -> RepositoryResult<()>;
     async fn delete_relation(
         &self,
         subject_id: &SubjectId,
         object_type: &str,
         object_id: &str,
-    ) -> Result<bool, String>;
+    ) -> RepositoryResult<bool>;
 }
 
 #[async_trait::async_trait]
 pub trait OnboardingRepository: Sync + Send {
-    async fn is_onboarding_complete(&self) -> Result<bool, String>;
+    async fn is_onboarding_complete(&self) -> RepositoryResult<bool>;
     /// Creates the first workspace account only while the workspace has never
     /// had a user. Returns `false` when setup already completed, so concurrent
     /// setup requests cannot both become the administrator and a workspace
     /// whose accounts were deleted cannot be claimed anonymously.
-    async fn create_initial_admin(&self, user: &User) -> Result<bool, String>;
+    async fn create_initial_admin(&self, user: &User) -> RepositoryResult<bool>;
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -130,34 +131,37 @@ pub trait InvitationRepository: Sync + Send {
         username_pinned: bool,
         created_by: UserId,
         expires_at: DateTime<Utc>,
-    ) -> Result<Invitation, String>;
-    async fn list_invitations(&self) -> Result<Vec<Invitation>, String>;
-    async fn find_invitation_by_code(&self, code_hash: &str) -> Result<Option<Invitation>, String>;
+    ) -> RepositoryResult<Invitation>;
+    async fn list_invitations(&self) -> RepositoryResult<Vec<Invitation>>;
+    async fn find_invitation_by_code(
+        &self,
+        code_hash: &str,
+    ) -> RepositoryResult<Option<Invitation>>;
     /// Atomically marks an invite as used by the pending user id. Returns
     /// `None` when the invite is already used, cancelled, or expired.
     async fn consume_invitation(
         &self,
         code_hash: &str,
         user_id: UserId,
-    ) -> Result<Option<Invitation>, String>;
+    ) -> RepositoryResult<Option<Invitation>>;
     /// Cancels an active invite. Used or expired invites cannot be revoked.
-    async fn revoke_invitation(&self, id: InvitationId) -> Result<bool, String>;
+    async fn revoke_invitation(&self, id: InvitationId) -> RepositoryResult<bool>;
     /// Hides an invitation from the admin list without deleting its history.
-    async fn archive_invitation(&self, id: InvitationId) -> Result<bool, String>;
+    async fn archive_invitation(&self, id: InvitationId) -> RepositoryResult<bool>;
 }
 
 #[async_trait::async_trait]
 pub trait SessionRepository: Sync + Send {
-    async fn create_session(&self, token_hash: &str, user_id: UserId) -> Result<(), String>;
-    async fn get_user_id(&self, token_hash: &str) -> Result<Option<UserId>, String>;
+    async fn create_session(&self, token_hash: &str, user_id: UserId) -> RepositoryResult<()>;
+    async fn get_user_id(&self, token_hash: &str) -> RepositoryResult<Option<UserId>>;
     /// Invalidates every session for a user, for example when the account is
     /// soft-deleted.
-    async fn delete_user_sessions(&self, user_id: UserId) -> Result<u64, String>;
+    async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64>;
 }
 
 #[async_trait::async_trait]
 pub trait DocumentRepository: Sync + Send {
-    async fn create_document(&self, properties: &Value) -> Result<DocumentSummary, String> {
+    async fn create_document(&self, properties: &Value) -> RepositoryResult<DocumentSummary> {
         self.create_document_with_id(DocumentId::new(), properties)
             .await
     }
@@ -168,7 +172,7 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         id: DocumentId,
         properties: &Value,
-    ) -> Result<DocumentSummary, String>;
+    ) -> RepositoryResult<DocumentSummary>;
     /// Copy a document's CRDT state under a new id without changing who
     /// authored it. The first stored event belongs to the source author, so
     /// `created by` and `updated by` stay with the original author instead of
@@ -178,7 +182,7 @@ pub trait DocumentRepository: Sync + Send {
         &self,
         source: DocumentId,
         properties: &Value,
-    ) -> Result<Option<DocumentSummary>, String> {
+    ) -> RepositoryResult<Option<DocumentSummary>> {
         self.clone_document_with_id(source, DocumentId::new(), properties)
             .await
     }
@@ -188,62 +192,64 @@ pub trait DocumentRepository: Sync + Send {
         source: DocumentId,
         id: DocumentId,
         properties: &Value,
-    ) -> Result<Option<DocumentSummary>, String>;
+    ) -> RepositoryResult<Option<DocumentSummary>>;
     async fn list_documents(
         &self,
         before: Option<DocumentId>,
         limit: i64,
         properties: &BTreeMap<String, String>,
         trashed: bool,
-    ) -> Result<Vec<DocumentSummary>, String>;
-    async fn load_document(&self, id: DocumentId) -> Result<Option<LoadedDocument>, String>;
-    async fn get_document_summary(&self, id: DocumentId)
-    -> Result<Option<DocumentSummary>, String>;
+    ) -> RepositoryResult<Vec<DocumentSummary>>;
+    async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
+    async fn get_document_summary(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Option<DocumentSummary>>;
     async fn append_update(
         &self,
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> Result<Option<DocumentUpdate>, String>;
+    ) -> RepositoryResult<Option<DocumentUpdate>>;
     async fn list_updates(
         &self,
         id: DocumentId,
         before: Option<i64>,
         limit: i64,
-    ) -> Result<Option<Vec<DocumentUpdate>>, String>;
+    ) -> RepositoryResult<Option<Vec<DocumentUpdate>>>;
     async fn get_document_activity(
         &self,
         id: DocumentId,
-    ) -> Result<Option<DocumentActivity>, String>;
+    ) -> RepositoryResult<Option<DocumentActivity>>;
     async fn list_user_activity(
         &self,
         actor_id: UserId,
         before: Option<i64>,
         limit: i64,
-    ) -> Result<Vec<UserDocumentActivity>, String>;
+    ) -> RepositoryResult<Vec<UserDocumentActivity>>;
     async fn list_documents_created_by(
         &self,
         actor_id: UserId,
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
-    ) -> Result<Vec<DocumentSummary>, String>;
+    ) -> RepositoryResult<Vec<DocumentSummary>>;
     async fn update_document_properties(
         &self,
         id: DocumentId,
         properties: &Value,
-    ) -> Result<Option<DocumentSummary>, String>;
-    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> Result<bool, String>;
-    async fn restore_document(&self, id: DocumentId) -> Result<Option<DocumentSummary>, String>;
+    ) -> RepositoryResult<Option<DocumentSummary>>;
+    async fn delete_document(&self, id: DocumentId, actor_id: UserId) -> RepositoryResult<bool>;
+    async fn restore_document(&self, id: DocumentId) -> RepositoryResult<Option<DocumentSummary>>;
     /// All documents whose `parent` chain leads to `id`, including trashed
     /// descendants. Used to notify live subscriptions when a subtree moves to
     /// or out of the trash.
-    async fn list_descendant_ids(&self, id: DocumentId) -> Result<Vec<DocumentId>, String>;
+    async fn list_descendant_ids(&self, id: DocumentId) -> RepositoryResult<Vec<DocumentId>>;
     async fn compact_document_updates(
         &self,
         before: DateTime<Utc>,
         keep_per_document: i64,
-    ) -> Result<u64, String>;
-    async fn purge_trashed_before(&self, before: DateTime<Utc>) -> Result<u64, String>;
+    ) -> RepositoryResult<u64>;
+    async fn purge_trashed_before(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
 }
 
 /// One document of a batch, already authorized and resolved by the caller.
@@ -263,18 +269,19 @@ pub struct DocumentBatchEntry {
     pub relations: Vec<(SubjectId, String)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum DocumentBatchError {
     /// The update of the entry at `index` does not decode or apply.
-    InvalidUpdate {
-        index: usize,
-        message: String,
-    },
+    #[error("Invalid update for operation {index}: {message}")]
+    InvalidUpdate { index: usize, message: String },
     /// An entry's id already names a document.
+    #[error("Document id {0} is already in use")]
     IdTaken(DocumentId),
     /// A clone source is neither stored nor an earlier entry.
+    #[error("Clone source {0} does not exist")]
     SourceMissing(DocumentId),
-    Storage(String),
+    #[error(transparent)]
+    Storage(#[from] RepositoryError),
 }
 
 /// Unit of work for documents that must exist together or not at all: their
@@ -376,9 +383,8 @@ pub fn plan_batch_document(
     let Some(update) = &entry.update else {
         return Ok(planned);
     };
-    let mut document = CrdtDocument::restore(&planned.state, &[]).map_err(|error| {
-        DocumentBatchError::Storage(format!("Stored document is invalid: {error}"))
-    })?;
+    let mut document = CrdtDocument::restore(&planned.state, &[])
+        .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     let delta = document
         .apply_update_and_encode_delta(update)
         .map_err(|error| DocumentBatchError::InvalidUpdate {
@@ -471,15 +477,16 @@ pub struct UserSummary {
 #[bon::bon]
 impl User {
     #[builder]
-    pub fn new(username: String, password: String) -> Self {
+    pub fn new(username: String, password: &str) -> Self {
         Self {
             id: UserId::new(),
             username,
-            password_hash: Self::compute_password_hash(&password),
+            password_hash: Self::compute_password_hash(password),
             role: "member".to_string(),
         }
     }
 
+    #[must_use]
     pub fn with_role(mut self, role: &str) -> Self {
         self.role = role.to_string();
         self
@@ -491,9 +498,10 @@ impl User {
 
     // Computes a hash of the password using bcrypt.
     fn compute_password_hash(password: &str) -> String {
-        bcrypt::hash(password, bcrypt::DEFAULT_COST).unwrap_or_else(|_| {
-            panic!("Failed to hash password: {password}");
-        })
+        // The default cost is valid, so this fails only if the system has no
+        // randomness for the salt. The password stays out of the message.
+        bcrypt::hash(password, bcrypt::DEFAULT_COST)
+            .unwrap_or_else(|error| panic!("Failed to hash password: {error}"))
     }
 
     pub fn verify_password(&self, password: &str) -> bool {

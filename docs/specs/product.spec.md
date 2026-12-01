@@ -190,6 +190,9 @@ members or public links.
 - **FR-ACCESS-008** A cloned document shall keep the source author as its
   creator and updated-by author at creation, and shall copy the source's direct
   access relations; the cloning user shall not become its owner.
+- **FR-ACCESS-009** The workspace index shall not inherit access from a folder
+  or a parent document, and a document whose parent is the workspace index
+  shall not inherit access from it.
 
 ## Real-time collaboration
 
@@ -328,6 +331,8 @@ members or public links.
   update, the server shall apply it whether or not the caller can write the
   source or the copy, and the copy's owner and direct grants shall still be
   those of its source.
+- **FR-SYNC-033** The offline workspace shall load for a user whose grants
+  include a relation the client does not recognise.
 
 ## API and deployment
 
@@ -347,9 +352,15 @@ members or public links.
 - **NFR-RELIABILITY-001** A CRDT update shall be durably persisted before it is
   acknowledged; after restart the server shall rebuild state from the latest
   snapshot plus the retained update tail.
+- **NFR-RELIABILITY-002** The server shall refuse a document update that would
+  leave the document's structure invalid, including a change made inside a
+  nested value, or that depends on changes the server does not hold, and shall
+  store nothing for it.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
+- **NFR-OBS-002** Traces and logs shall identify a request by its route
+  template and shall not record the values of path parameters.
 - **NFR-COMPAT-001** The remote and local transports shall expose the same
   operation set, and server schema changes shall keep existing client
   selections working when the specification allows it.
@@ -362,7 +373,7 @@ evidence is concentrated in these suites:
 | Area | Evidence |
 | --- | --- |
 | Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests |
-| Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/repository.rs`](../../src/adapters/repository.rs) tests |
+| Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
@@ -371,7 +382,7 @@ evidence is concentrated in these suites:
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
 | Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/router.rs`](../../src/controller/router.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
-| Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
+| Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

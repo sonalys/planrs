@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
-use tracing::{debug, error, info};
+use tracing::{debug, info};
 
-use crate::{ports, seed};
+use crate::{
+    ports::{self, repository::RepositoryResult},
+    seed,
+};
 
 /// Startup preparation for a workspace that has not been set up yet.
 ///
@@ -28,29 +31,18 @@ impl Onboarding {
         }
     }
 
-    #[tracing::instrument(name = "onboarding", skip(self))]
     /// Seeds the baseline roles and returns `true` when the first visitor must
     /// still create the administrator account.
-    pub async fn run(&self) -> Result<bool, String> {
-        if let Err(error) = seed::seed_roles(self.user_repository.as_ref()).await {
-            error!("Failed to seed workspace roles: {}", error);
-            return Err(format!("Failed to seed workspace roles: {error}"));
+    #[tracing::instrument(name = "onboarding", skip(self))]
+    pub async fn run(&self) -> RepositoryResult<bool> {
+        seed::seed_roles(self.user_repository.as_ref()).await?;
+        let complete = self.onboarding_repository.is_onboarding_complete().await?;
+        if complete {
+            debug!("Onboarding is already complete");
+        } else {
+            info!("Onboarding is not complete; waiting for the first administrator");
         }
-
-        match self.onboarding_repository.is_onboarding_complete().await {
-            Ok(true) => {
-                debug!("Onboarding is already complete");
-                Ok(false)
-            }
-            Ok(false) => {
-                info!("Onboarding is not complete; waiting for the first administrator");
-                Ok(true)
-            }
-            Err(error) => {
-                error!("Error checking onboarding status: {}", error);
-                Err(format!("Error checking onboarding status: {error}"))
-            }
-        }
+        Ok(!complete)
     }
 }
 
@@ -60,7 +52,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        adapters::repository::{InMemoryOnboardingRepository, InMemoryUserRepository},
+        adapters::memory::{InMemoryOnboardingRepository, InMemoryUserRepository},
         ports::repository::{OnboardingRepository, UserRepository},
     };
 
@@ -85,7 +77,7 @@ mod tests {
 
         let admin = ports::repository::User::builder()
             .username("admin".to_string())
-            .password("secret".to_string())
+            .password("secret")
             .build()
             .with_role("admin");
         assert!(

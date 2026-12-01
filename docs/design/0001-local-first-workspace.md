@@ -16,7 +16,7 @@ The document model, access model, and a local GraphQL schema live in Rust. The
 workspace crates compile for native server use and for
 `wasm32-unknown-unknown`; `src/workspace_core.rs` composes Yrs, the GlueSQL
 projection, `planrs-auth`, and the Juniper local schema. The browser loads the
-WASM module, persists one bincode workspace snapshot (SQL projection, CRDT
+WASM module, persists one binary workspace snapshot (SQL projection, CRDT
 states, access state) in IndexedDB, and executes supported reads and relation
 edits locally through `WorkspaceCore`.
 

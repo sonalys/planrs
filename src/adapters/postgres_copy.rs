@@ -21,6 +21,11 @@ const POSTGRES_EPOCH_UNIX_SECONDS: i64 = 946_684_800;
 /// The only version of the `jsonb` binary encoding; the JSON text follows.
 const JSONB_VERSION: u8 = 1;
 
+/// A row or field that does not fit the `COPY` it is written to.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct CopyError(String);
+
 /// The rows of one binary `COPY`, all with the same number of columns. Fields
 /// are appended in column order after `row`.
 pub(super) struct BinaryCopy {
@@ -52,7 +57,7 @@ impl BinaryCopy {
 
     /// Starts a row. The previous one must have all its fields: a short row
     /// would make the server read the next row's bytes as this one's.
-    pub(super) fn row(&mut self) -> Result<&mut Self, String> {
+    pub(super) fn row(&mut self) -> Result<&mut Self, CopyError> {
         self.complete()?;
         self.data.extend_from_slice(&self.columns.to_be_bytes());
         self.missing = self.columns;
@@ -60,60 +65,60 @@ impl BinaryCopy {
         Ok(self)
     }
 
-    pub(super) fn null(&mut self) -> Result<&mut Self, String> {
+    pub(super) fn null(&mut self) -> Result<&mut Self, CopyError> {
         self.claim()?;
         self.data.extend_from_slice(&(-1_i32).to_be_bytes());
         Ok(self)
     }
 
-    pub(super) fn bool(&mut self, value: bool) -> Result<&mut Self, String> {
+    pub(super) fn bool(&mut self, value: bool) -> Result<&mut Self, CopyError> {
         self.field(&[u8::from(value)])
     }
 
-    pub(super) fn int8(&mut self, value: i64) -> Result<&mut Self, String> {
+    pub(super) fn int8(&mut self, value: i64) -> Result<&mut Self, CopyError> {
         self.field(&value.to_be_bytes())
     }
 
-    pub(super) fn uuid(&mut self, value: Uuid) -> Result<&mut Self, String> {
+    pub(super) fn uuid(&mut self, value: Uuid) -> Result<&mut Self, CopyError> {
         self.field(value.as_bytes())
     }
 
-    pub(super) fn timestamptz(&mut self, value: DateTime<Utc>) -> Result<&mut Self, String> {
+    pub(super) fn timestamptz(&mut self, value: DateTime<Utc>) -> Result<&mut Self, CopyError> {
         // Every `DateTime` is within 2^63 microseconds of the epoch, so this
         // cannot overflow.
         let seconds = value.timestamp() - POSTGRES_EPOCH_UNIX_SECONDS;
         self.int8(seconds * 1_000_000 + i64::from(value.timestamp_subsec_micros()))
     }
 
-    pub(super) fn text(&mut self, value: &str) -> Result<&mut Self, String> {
+    pub(super) fn text(&mut self, value: &str) -> Result<&mut Self, CopyError> {
         self.field(value.as_bytes())
     }
 
-    pub(super) fn bytea(&mut self, value: &[u8]) -> Result<&mut Self, String> {
+    pub(super) fn bytea(&mut self, value: &[u8]) -> Result<&mut Self, CopyError> {
         self.field(value)
     }
 
-    pub(super) fn jsonb(&mut self, value: &Value) -> Result<&mut Self, String> {
+    pub(super) fn jsonb(&mut self, value: &Value) -> Result<&mut Self, CopyError> {
         self.claim()?;
         // The length is known only once the JSON is written.
         let length_at = self.data.len();
         self.data.extend_from_slice(&[0; 4]);
         self.data.push(JSONB_VERSION);
         serde_json::to_writer(&mut self.data, value)
-            .map_err(|error| format!("Failed to encode JSON for COPY: {error}"))?;
+            .map_err(|error| CopyError(format!("Failed to encode JSON for COPY: {error}")))?;
         let length = field_length(self.data.len() - length_at - 4)?;
         self.data[length_at..length_at + 4].copy_from_slice(&length.to_be_bytes());
         Ok(self)
     }
 
     /// The complete `COPY` data: header, rows, and trailer.
-    pub(super) fn finish(mut self) -> Result<Vec<u8>, String> {
+    pub(super) fn finish(mut self) -> Result<Vec<u8>, CopyError> {
         self.complete()?;
         self.data.extend_from_slice(&(-1_i16).to_be_bytes());
         Ok(self.data)
     }
 
-    fn field(&mut self, value: &[u8]) -> Result<&mut Self, String> {
+    fn field(&mut self, value: &[u8]) -> Result<&mut Self, CopyError> {
         self.claim()?;
         let length = field_length(value.len())?;
         self.data.extend_from_slice(&length.to_be_bytes());
@@ -121,31 +126,32 @@ impl BinaryCopy {
         Ok(self)
     }
 
-    fn claim(&mut self) -> Result<(), String> {
+    fn claim(&mut self) -> Result<(), CopyError> {
         if self.missing == 0 {
-            return Err(format!(
+            return Err(CopyError(format!(
                 "A COPY row has more than its {} columns",
                 self.columns
-            ));
+            )));
         }
         self.missing -= 1;
         Ok(())
     }
 
-    fn complete(&self) -> Result<(), String> {
+    fn complete(&self) -> Result<(), CopyError> {
         if self.missing == 0 {
             Ok(())
         } else {
-            Err(format!(
+            Err(CopyError(format!(
                 "A COPY row is missing {} of its {} columns",
                 self.missing, self.columns
-            ))
+            )))
         }
     }
 }
 
-fn field_length(bytes: usize) -> Result<i32, String> {
-    i32::try_from(bytes).map_err(|_| format!("A COPY field of {bytes} bytes is too large"))
+fn field_length(bytes: usize) -> Result<i32, CopyError> {
+    i32::try_from(bytes)
+        .map_err(|_| CopyError(format!("A COPY field of {bytes} bytes is too large")))
 }
 
 /// Reads `COPY` data back into rows of optional field values, checking the
@@ -170,7 +176,12 @@ pub(super) fn decode(data: &[u8]) -> Vec<Vec<Option<Vec<u8>>>> {
         let mut row = Vec::new();
         for _ in 0..fields {
             let length = i32::from_be_bytes(take(&mut rest, 4).try_into().unwrap());
-            row.push((length >= 0).then(|| take(&mut rest, length as usize).to_vec()));
+            // A negative length is NULL.
+            row.push(
+                usize::try_from(length)
+                    .ok()
+                    .map(|length| take(&mut rest, length).to_vec()),
+            );
         }
         rows.push(row);
     }
@@ -198,7 +209,7 @@ mod tests {
     }
 
     fn one_field(
-        write: impl FnOnce(&mut BinaryCopy) -> Result<&mut BinaryCopy, String>,
+        write: impl FnOnce(&mut BinaryCopy) -> Result<&mut BinaryCopy, CopyError>,
     ) -> Vec<u8> {
         let mut copy = BinaryCopy::new(1);
         write(copy.row().unwrap()).unwrap();

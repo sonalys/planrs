@@ -114,18 +114,16 @@ pub enum Rewrite {
 
 impl Rewrite {
     pub fn union(children: Vec<Self>) -> Self {
-        match children.len() {
-            0 => Self::Union { children },
-            1 => children.into_iter().next().expect("length checked"),
-            _ => Self::Union { children },
+        match <[Self; 1]>::try_from(children) {
+            Ok([only]) => only,
+            Err(children) => Self::Union { children },
         }
     }
 
     pub fn intersection(children: Vec<Self>) -> Self {
-        match children.len() {
-            0 => Self::Intersection { children },
-            1 => children.into_iter().next().expect("length checked"),
-            _ => Self::Intersection { children },
+        match <[Self; 1]>::try_from(children) {
+            Ok([only]) => only,
+            Err(children) => Self::Intersection { children },
         }
     }
 
@@ -218,10 +216,18 @@ impl Model {
         Ok(model)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the model holds only strings, lists, and string-keyed maps"
+    )]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::to_value(self).expect("model is always JSON-serializable")
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the model holds only strings, lists, and string-keyed maps"
+    )]
     pub fn to_json_string(&self) -> String {
         serde_json::to_string(self).expect("model is always JSON-serializable")
     }
@@ -437,34 +443,10 @@ impl Model {
                 graph.insert(relation.name.clone(), edges);
             }
 
-            fn visit(
-                node: &str,
-                graph: &BTreeMap<String, Vec<String>>,
-                visiting: &mut HashSet<String>,
-                done: &mut HashSet<String>,
-            ) -> bool {
-                if done.contains(node) {
-                    return false;
-                }
-                if !visiting.insert(node.to_string()) {
-                    return true;
-                }
-                if let Some(edges) = graph.get(node) {
-                    for edge in edges {
-                        if visit(edge, graph, visiting, done) {
-                            return true;
-                        }
-                    }
-                }
-                visiting.remove(node);
-                done.insert(node.to_string());
-                false
-            }
-
             let mut done = HashSet::new();
             for relation in &definition.relations {
                 let mut visiting = HashSet::new();
-                if visit(&relation.name, &graph, &mut visiting, &mut done) {
+                if computed_cycle(&relation.name, &graph, &mut visiting, &mut done) {
                     return Err(Error::invalid_model(format!(
                         "cyclic computed relation in type `{}`",
                         definition.name
@@ -500,4 +482,30 @@ impl std::str::FromStr for Model {
     fn from_str(input: &str) -> Result<Self> {
         Self::parse(input)
     }
+}
+
+/// Whether following computed relations from `node` returns to a relation
+/// that is still being visited.
+fn computed_cycle(
+    node: &str,
+    graph: &BTreeMap<String, Vec<String>>,
+    visiting: &mut HashSet<String>,
+    done: &mut HashSet<String>,
+) -> bool {
+    if done.contains(node) {
+        return false;
+    }
+    if !visiting.insert(node.to_string()) {
+        return true;
+    }
+    if let Some(edges) = graph.get(node) {
+        for edge in edges {
+            if computed_cycle(edge, graph, visiting, done) {
+                return true;
+            }
+        }
+    }
+    visiting.remove(node);
+    done.insert(node.to_string());
+    false
 }

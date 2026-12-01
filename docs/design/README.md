@@ -1,6 +1,6 @@
 # Design records
 
-Status: maintained (2026-11-28)
+Status: maintained (2026-12-01)
 
 Design records explain **why** planrs works the way it does and what a change
 would cost. They are not requirement lists; behavior lives in the specs. Read
@@ -47,6 +47,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0029](0029-canvas-objects-are-documents.md) | A canvas block lists its objects; each object is a document holding its own position and looks, and any of those properties may be a reference to a property of another document | `FR-CANVAS`, `FR-DOC`, `FR-PROP`, `FR-PRESENCE` |
 | [DR-0031](0031-canvas-list-entries.md) | The objects a canvas lists, their order, and its height are entries of the page document, one per object, so concurrent changes merge (supersedes the list of DR-0029) | `FR-CANVAS`, `FR-SYNC`, `FR-COLLAB` |
 | [DR-0030](0030-canvas-arrows-and-looks.md) | A canvas arrow is an object naming its two ends and its path dots; looks are more properties; the dark sheet filters instead of recolouring; a deleted link becomes its last value | `FR-CANVAS`, `FR-PROP` |
+| [DR-0032](0032-workspace-snapshot-codec.md) | The browser workspace snapshot is postcard behind a magic prefix; older snapshots are discarded, not migrated | `FR-SYNC` |
 
 ## Conventions
 

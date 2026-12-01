@@ -217,7 +217,7 @@ the CRDT updates in either version.
   and its tests.
 - `tests/postgres_document_batch.rs` — the PostgreSQL writer against a real
   database; skipped unless `PLANRS_TEST_DATABASE_URL` is set.
-- `src/adapters/repository.rs` — `InMemoryDocumentBatchWriter`.
+- `src/adapters/memory.rs` — `InMemoryDocumentBatchWriter`.
 - `web/src/lib/api/offline.ts` — the creation queue and the unsynced set.
 - `web/src/lib/api/workspaceSocket.ts` — local create and clone, replay.
 - `web/src/lib/api/socket.ts` — local-only sockets for unsynced documents.

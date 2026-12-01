@@ -46,7 +46,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match maintenance_repository.purge_trashed_before(before).await {
                     Ok(0) => {}
                     Ok(count) => info!(count, "Purged documents from the trash"),
-                    Err(error) => error!(%error, "Failed to purge documents from the trash"),
+                    Err(error) => error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to purge documents from the trash"
+                    ),
                 }
                 let compact_before = Utc::now() - ChronoDuration::days(UPDATE_RETENTION_DAYS);
                 match maintenance_repository
@@ -55,7 +58,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     Ok(0) => {}
                     Ok(count) => info!(count, "Compacted historical CRDT updates"),
-                    Err(error) => error!(%error, "Failed to compact CRDT updates"),
+                    Err(error) => error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to compact CRDT updates"
+                    ),
                 }
             }
             .instrument(tick)
@@ -68,10 +74,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .onboarding_repository(onboarding_repository.clone())
         .build();
 
+    // A store that cannot answer this cannot serve requests either.
     match onboarding.run().await {
         Ok(false) => {}
         Ok(true) => info!("Workspace setup is waiting for the first administrator"),
-        Err(e) => eprintln!("Onboarding error: {e}"),
+        Err(error) => {
+            error!(
+                error = &error as &dyn std::error::Error,
+                "Onboarding failed; aborting startup"
+            );
+            return Err(error.into());
+        }
     }
 
     let router = router::router(Dependencies {
@@ -96,18 +109,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Waits for Ctrl+C or, in containers, the SIGTERM sent by `docker stop`.
 async fn shutdown_signal() {
+    // A signal that cannot be listened for never arrives: the server keeps
+    // running and the other signal still stops it.
     let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to listen for Ctrl+C");
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            error!(%error, "Failed to listen for Ctrl+C");
+            std::future::pending::<()>().await;
+        }
     };
 
     #[cfg(unix)]
     let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to listen for SIGTERM")
-            .recv()
-            .await;
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                error!(%error, "Failed to listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
     };
 
     #[cfg(not(unix))]

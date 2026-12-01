@@ -1,0 +1,116 @@
+//! The error every repository port returns.
+//!
+//! Adapters keep their own error types (a database driver's, a decoder's) out
+//! of the port signatures: the cause travels as a boxed `source`, and callers
+//! branch on the variant instead of on message text.
+
+use planrs_api::DocumentId;
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+pub type RepositoryResult<T> = Result<T, RepositoryError>;
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum RepositoryError {
+    #[error("Username already exists")]
+    UsernameTaken,
+    #[error("Document id {0} is already in use")]
+    DocumentIdTaken(DocumentId),
+    #[error("Document is in the trash")]
+    DocumentTrashed,
+    /// A client-supplied CRDT update does not decode or apply.
+    #[error("Invalid document update: {0}")]
+    InvalidUpdate(String),
+    /// Stored data failed to decode; a bug or corruption, never the caller's
+    /// fault.
+    #[error("{context}")]
+    Corrupt {
+        context: &'static str,
+        #[source]
+        source: BoxError,
+    },
+    /// The backing store failed.
+    #[error("{context}")]
+    Storage {
+        context: &'static str,
+        #[source]
+        source: BoxError,
+    },
+}
+
+impl RepositoryError {
+    /// Wraps a backing-store failure, for `map_err`:
+    /// `.map_err(RepositoryError::storage("Failed to lock document"))`.
+    pub fn storage<E: Into<BoxError>>(context: &'static str) -> impl FnOnce(E) -> Self {
+        move |source| Self::Storage {
+            context,
+            source: source.into(),
+        }
+    }
+
+    /// Wraps a failure to decode stored data, for `map_err`.
+    pub fn corrupt<E: Into<BoxError>>(context: &'static str) -> impl FnOnce(E) -> Self {
+        move |source| Self::Corrupt {
+            context,
+            source: source.into(),
+        }
+    }
+
+    /// True when the caller caused the error and its `Display` text is safe
+    /// to show them. Everything else may describe the store's internals.
+    pub fn is_caller_error(&self) -> bool {
+        matches!(
+            self,
+            Self::UsernameTaken
+                | Self::DocumentIdTaken(_)
+                | Self::DocumentTrashed
+                | Self::InvalidUpdate(_)
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    #[test]
+    fn storage_and_corrupt_keep_the_cause_out_of_the_message() {
+        let storage = RepositoryError::storage::<String>("Failed to lock document")(
+            "connection reset".to_string(),
+        );
+        assert_eq!(storage.to_string(), "Failed to lock document");
+        assert_eq!(
+            storage.source().map(ToString::to_string).as_deref(),
+            Some("connection reset")
+        );
+        assert!(!storage.is_caller_error());
+
+        let corrupt =
+            RepositoryError::corrupt::<String>("Stored document is invalid")("bad".to_string());
+        assert_eq!(corrupt.to_string(), "Stored document is invalid");
+        assert!(corrupt.source().is_some());
+        assert!(!corrupt.is_caller_error());
+    }
+
+    #[test]
+    fn caller_errors_keep_their_client_facing_text() {
+        assert_eq!(
+            RepositoryError::UsernameTaken.to_string(),
+            "Username already exists"
+        );
+        assert_eq!(
+            RepositoryError::DocumentTrashed.to_string(),
+            "Document is in the trash"
+        );
+        for error in [
+            RepositoryError::UsernameTaken,
+            RepositoryError::DocumentIdTaken(DocumentId::new()),
+            RepositoryError::DocumentTrashed,
+            RepositoryError::InvalidUpdate("truncated".to_string()),
+        ] {
+            assert!(error.is_caller_error());
+        }
+    }
+}

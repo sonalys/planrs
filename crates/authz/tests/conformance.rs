@@ -2,6 +2,13 @@
 //!
 //! The same fixtures and assertions are also run against PostgreSQL in
 //! `conformance_postgres.rs`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 
 mod common;
 

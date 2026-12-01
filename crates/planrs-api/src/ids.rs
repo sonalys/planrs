@@ -11,7 +11,7 @@ macro_rules! uuid_id {
         pub struct $name(Uuid);
 
         impl $name {
-            /// Generate a new time-ordered UUIDv7.
+            /// Generate a new time-ordered UUID (version 7).
             pub fn new() -> Self {
                 Self(Uuid::now_v7())
             }

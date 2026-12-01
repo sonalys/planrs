@@ -20,6 +20,13 @@
 //! from a cell's link panel. Each cell independently links the attribute it
 //! displays, so one row can surface properties from several documents. There is
 //! no implicit row-title column.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 
 use std::collections::BTreeMap;
 
@@ -75,16 +82,16 @@ fn set_checklist(document: &mut CrdtDocument, items: &[&str]) {
 
 fn item_document(title: &str, done: bool) -> CrdtDocument {
     let mut document = CrdtDocument::new();
-    document.set_property("title", json!(title)).unwrap();
-    document.set_property("done", json!(done)).unwrap();
+    document.set_property("title", &json!(title)).unwrap();
+    document.set_property("done", &json!(done)).unwrap();
     document
 }
 
 fn row_document(title: &str, status: &str, owner: &str) -> CrdtDocument {
     let mut document = CrdtDocument::new();
-    document.set_property("title", json!(title)).unwrap();
-    document.set_property("Status", json!(status)).unwrap();
-    document.set_property("Owner", json!(owner)).unwrap();
+    document.set_property("title", &json!(title)).unwrap();
+    document.set_property("Status", &json!(status)).unwrap();
+    document.set_property("Owner", &json!(owner)).unwrap();
     document
 }
 
@@ -116,6 +123,10 @@ fn table_rows(rows: &[&str]) -> Value {
     Value::Array(rows.iter().map(|row| json!({ "$ref": row })).collect())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "call sites pass `json!` literals"
+)]
 fn table_section(rows: Value, columns: Value, cells: Value) -> Value {
     json!({
         "id": TABLE_SECTION,
@@ -131,7 +142,7 @@ fn table_section(rows: Value, columns: Value, cells: Value) -> Value {
 fn table_page(rows: &[&str], columns: &[(&str, &str)], cells: Value) -> CrdtDocument {
     let mut document = CrdtDocument::new();
     document
-        .set_page_blocks(Value::Array(vec![table_section(
+        .set_page_blocks(&Value::Array(vec![table_section(
             table_rows(rows),
             table_columns(columns),
             cells,
@@ -251,7 +262,7 @@ fn checking_a_checklist_item_while_another_replica_reorders_it_keeps_both_change
     let mut reordering_item = clone_document(&item);
 
     // Offline client 1 marks the second checkbox.
-    checking_item.set_property("done", json!(true)).unwrap();
+    checking_item.set_property("done", &json!(true)).unwrap();
 
     // Offline client 2 drags that same entry to the first position.
     set_checklist(&mut reordering_page, &[ITEM_B, ITEM_A, ITEM_C]);
@@ -281,7 +292,7 @@ fn offline_incremental_updates_merge_without_full_state_transfer() {
     let mut moving_page = clone_document(&page);
     let mut moving_item = clone_document(&item);
 
-    checking_item.set_property("done", json!(true)).unwrap();
+    checking_item.set_property("done", &json!(true)).unwrap();
     set_checklist(&mut moving_page, &[ITEM_B, ITEM_A, ITEM_C]);
 
     let item_update = checking_item.encode_state_since(&item_state);
@@ -310,7 +321,7 @@ fn checking_a_checklist_item_and_deleting_it_keeps_the_deletion_and_does_not_res
     let mut deleting_page = clone_document(&page);
 
     // One replica marks the second entry complete.
-    checking_item.set_property("done", json!(true)).unwrap();
+    checking_item.set_property("done", &json!(true)).unwrap();
 
     // The other replica removes the entry from the list while offline.
     set_checklist(&mut deleting_page, &[ITEM_A, ITEM_C]);
@@ -349,7 +360,7 @@ fn checking_a_linked_checklist_item_while_reordering_the_source_keeps_both_chang
     let mut reordering_source = clone_document(&source);
     let mut reordering_item = clone_document(&item);
 
-    checking_item.set_property("done", json!(true)).unwrap();
+    checking_item.set_property("done", &json!(true)).unwrap();
     set_checklist(&mut reordering_source, &[ITEM_B, ITEM_A, ITEM_C]);
 
     sync(&mut checking_source, &mut reordering_source);
@@ -367,8 +378,8 @@ fn concurrent_label_and_checked_edits_on_the_same_item_merge_per_property() {
     let mut left = clone_document(&item);
     let mut right = clone_document(&item);
 
-    left.set_property("done", json!(true)).unwrap();
-    right.set_property("title", json!("Buy oat milk")).unwrap();
+    left.set_property("done", &json!(true)).unwrap();
+    right.set_property("title", &json!("Buy oat milk")).unwrap();
 
     sync(&mut left, &mut right);
 
@@ -385,8 +396,8 @@ fn concurrent_checked_edits_on_the_same_item_converge_regardless_of_update_order
     let mut left = clone_document(&item);
     let mut right = clone_document(&item);
 
-    left.set_property("done", json!(true)).unwrap();
-    right.set_property("done", json!(false)).unwrap();
+    left.set_property("done", &json!(true)).unwrap();
+    right.set_property("done", &json!(false)).unwrap();
 
     let left_update = left.encode_state();
     let right_update = right.encode_state();
@@ -427,12 +438,12 @@ fn changing_a_table_cell_while_reordering_rows_keeps_both_changes() {
 
     // Client 1 edits the linked row document.
     changing_cell
-        .set_property("Status", json!("In progress"))
+        .set_property("Status", &json!("In progress"))
         .unwrap();
 
     // Client 2 reorders rows in the table configuration on the page document.
     let reordered = table_section_with_rows(&reordering_page, &[ITEM_B, ITEM_A, ITEM_C]);
-    reordering_page.set_page_block(0, reordered).unwrap();
+    reordering_page.set_page_block(0, &reordered).unwrap();
 
     sync(&mut changing_page, &mut reordering_page);
     sync(&mut changing_cell, &mut reordering_row);
@@ -473,13 +484,15 @@ fn changing_a_table_cell_while_reordering_columns_keeps_both_changes() {
     let mut reordering_page = clone_document(&page);
     let mut reordering_row = clone_document(&row);
 
-    changing_cell.set_property("Owner", json!("Grace")).unwrap();
+    changing_cell
+        .set_property("Owner", &json!("Grace"))
+        .unwrap();
 
     let reordered = table_section_with_columns(
         &reordering_page,
         &[(OWNER_COLUMN, "Owner"), (STATUS_COLUMN, "Status")],
     );
-    reordering_page.set_page_block(0, reordered).unwrap();
+    reordering_page.set_page_block(0, &reordered).unwrap();
 
     sync(&mut changing_page, &mut reordering_page);
     sync(&mut changing_cell, &mut reordering_row);
@@ -518,9 +531,9 @@ fn concurrent_edits_to_different_table_cells_merge() {
     let mut left_row_b = clone_document(&row_b);
     let mut right_row_b = clone_document(&row_b);
 
-    left_row_a.set_property("Status", json!("Done")).unwrap();
+    left_row_a.set_property("Status", &json!("Done")).unwrap();
     right_row_b
-        .set_property("Status", json!("Blocked"))
+        .set_property("Status", &json!("Blocked"))
         .unwrap();
 
     sync(&mut left_row_a, &mut right_row_a);
@@ -557,10 +570,10 @@ fn removing_a_table_row_while_editing_its_cell_keeps_the_row_removed() {
 
     // One replica removes Beta from the table.
     let without_beta = table_section_with_rows(&removing_page, &[ITEM_A]);
-    removing_page.set_page_block(0, without_beta).unwrap();
+    removing_page.set_page_block(0, &without_beta).unwrap();
 
     // The other replica edits Beta's cell while offline.
-    editing_row.set_property("Status", json!("Done")).unwrap();
+    editing_row.set_property("Status", &json!("Done")).unwrap();
 
     let page_update = removing_page.encode_state();
     editing_page.apply_update(&page_update).unwrap();
@@ -578,7 +591,7 @@ fn removing_a_table_row_while_editing_its_cell_keeps_the_row_removed() {
 #[test]
 fn editing_a_page_block_keeps_other_blocks_intact() {
     let mut page = CrdtDocument::new();
-    page.set_page_blocks(json!([
+    page.set_page_blocks(&json!([
         text_section(TEXT_SECTION, "First"),
         text_section(TABLE_SECTION, "Second"),
         text_section(SECOND_TEXT_SECTION, "Third"),
@@ -589,10 +602,10 @@ fn editing_a_page_block_keeps_other_blocks_intact() {
     let mut editing_last = clone_document(&page);
 
     editing_first
-        .set_page_block(0, text_section(TEXT_SECTION, "Edited first"))
+        .set_page_block(0, &text_section(TEXT_SECTION, "Edited first"))
         .unwrap();
     editing_last
-        .set_page_block(2, text_section(SECOND_TEXT_SECTION, "Edited third"))
+        .set_page_block(2, &text_section(SECOND_TEXT_SECTION, "Edited third"))
         .unwrap();
 
     sync(&mut editing_first, &mut editing_last);
@@ -611,7 +624,7 @@ fn editing_a_page_block_keeps_other_blocks_intact() {
 #[test]
 fn concurrent_page_block_insertions_keep_both_blocks_and_converge() {
     let mut page = CrdtDocument::new();
-    page.set_page_blocks(json!([
+    page.set_page_blocks(&json!([
         text_section(TEXT_SECTION, "First"),
         text_section(TABLE_SECTION, "Second"),
     ]))
@@ -620,10 +633,10 @@ fn concurrent_page_block_insertions_keep_both_blocks_and_converge() {
     let mut left = clone_document(&page);
     let mut right = clone_document(&page);
 
-    left.insert_page_block(1, text_section(SECOND_TEXT_SECTION, "Inserted by left"))
+    left.insert_page_block(1, &text_section(SECOND_TEXT_SECTION, "Inserted by left"))
         .unwrap();
     right
-        .insert_page_block(1, text_section(THIRD_TEXT_SECTION, "Inserted by right"))
+        .insert_page_block(1, &text_section(THIRD_TEXT_SECTION, "Inserted by right"))
         .unwrap();
 
     sync(&mut left, &mut right);
@@ -656,7 +669,7 @@ fn concurrent_page_block_insertions_keep_both_blocks_and_converge() {
 #[test]
 fn removing_a_page_block_keeps_the_remaining_blocks() {
     let mut page = CrdtDocument::new();
-    page.set_page_blocks(json!([
+    page.set_page_blocks(&json!([
         text_section(TEXT_SECTION, "First"),
         text_section(TABLE_SECTION, "Second"),
         text_section(SECOND_TEXT_SECTION, "Third"),
@@ -668,7 +681,7 @@ fn removing_a_page_block_keeps_the_remaining_blocks() {
 
     removing_page.remove_page_block(2).unwrap();
     editing_page
-        .set_page_block(0, text_section(TEXT_SECTION, "Edited"))
+        .set_page_block(0, &text_section(TEXT_SECTION, "Edited"))
         .unwrap();
 
     sync(&mut removing_page, &mut editing_page);
@@ -714,10 +727,10 @@ fn three_replicas_with_check_reorder_and_rename_converge_in_any_order() {
     let mut second_page = clone_document(&page);
     let mut third_item = clone_document(&item);
 
-    first_item.set_property("done", json!(true)).unwrap();
+    first_item.set_property("done", &json!(true)).unwrap();
     set_checklist(&mut second_page, &[ITEM_B, ITEM_A, ITEM_C]);
     third_item
-        .set_property("title", json!("Buy oat milk"))
+        .set_property("title", &json!("Buy oat milk"))
         .unwrap();
 
     let item_updates = [first_item.encode_state(), third_item.encode_state()];
@@ -765,14 +778,14 @@ fn three_replicas_editing_cells_rows_and_columns_converge_in_any_order() {
     let mut row_mover = clone_document(&page);
     let mut column_mover = clone_document(&page);
 
-    cell_editor.set_property("Status", json!("Done")).unwrap();
+    cell_editor.set_property("Status", &json!("Done")).unwrap();
     let moved_rows = table_section_with_rows(&row_mover, &[ITEM_B, ITEM_A, ITEM_C]);
-    row_mover.set_page_block(0, moved_rows).unwrap();
+    row_mover.set_page_block(0, &moved_rows).unwrap();
     let moved_columns = table_section_with_columns(
         &column_mover,
         &[(OWNER_COLUMN, "Owner"), (STATUS_COLUMN, "Status")],
     );
-    column_mover.set_page_block(0, moved_columns).unwrap();
+    column_mover.set_page_block(0, &moved_columns).unwrap();
 
     // Row order and column order both rewrite the same page section, so apply
     // them in two orders to prove the result is deterministic even though the
@@ -828,8 +841,8 @@ fn same_table_property_concurrent_edits_converge_from_any_delivery_order() {
     let mut left = clone_document(&row);
     let mut right = clone_document(&row);
 
-    left.set_property("Status", json!("Done")).unwrap();
-    right.set_property("Status", json!("Blocked")).unwrap();
+    left.set_property("Status", &json!("Done")).unwrap();
+    right.set_property("Status", &json!("Blocked")).unwrap();
 
     let left_update = left.encode_state();
     let right_update = right.encode_state();
@@ -884,7 +897,7 @@ fn checking_a_checklist_item_does_not_change_list_membership_from_another_replic
     let mut page_replica = clone_document(&page);
     let mut item_replica = clone_document(&item);
 
-    item_replica.set_property("done", json!(true)).unwrap();
+    item_replica.set_property("done", &json!(true)).unwrap();
     page_replica
         .apply_update(&item_replica.encode_state())
         .unwrap();
@@ -901,7 +914,7 @@ fn an_unchecked_item_update_does_not_reintroduce_a_removed_reference() {
 
     set_checklist(&mut removing_page, &[ITEM_A, ITEM_C]);
     // A late offline update changes the detached item's checked state.
-    stale_item.set_property("done", json!(false)).unwrap();
+    stale_item.set_property("done", &json!(false)).unwrap();
 
     removing_page
         .apply_update(&stale_item.encode_state())
@@ -926,7 +939,7 @@ fn adding_a_checklist_entry_while_checking_another_one_keeps_both_changes() {
 
     // Client 2 checks the third item. The new entry and the check target
     // different documents, so both survive.
-    checking_item.set_property("done", json!(true)).unwrap();
+    checking_item.set_property("done", &json!(true)).unwrap();
 
     sync(&mut adding_page, &mut checking_page);
     sync(&mut adding_item, &mut checking_item);
@@ -962,7 +975,7 @@ fn concurrent_table_configuration_rewrites_resolve_to_one_consistent_configurati
     let mut renaming_page = clone_document(&page);
 
     let without_beta = table_section_with_rows(&removing_page, &[ITEM_A]);
-    removing_page.set_page_block(0, without_beta).unwrap();
+    removing_page.set_page_block(0, &without_beta).unwrap();
 
     let renamed_columns = table_section_with_columns(
         &renaming_page,
@@ -972,7 +985,7 @@ fn concurrent_table_configuration_rewrites_resolve_to_one_consistent_configurati
             (DUE_COLUMN, "Due"),
         ],
     );
-    renaming_page.set_page_block(0, renamed_columns).unwrap();
+    renaming_page.set_page_block(0, &renamed_columns).unwrap();
 
     sync(&mut removing_page, &mut renaming_page);
 

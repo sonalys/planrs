@@ -37,6 +37,13 @@
 //!
 //! Lists and page filtering use this same engine offline and online; the server
 //! remains authoritative and reloads the tuples from PostgreSQL.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "test support code reports and fails loudly"
+)]
 
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{
@@ -320,6 +327,39 @@ fn index_and_legacy_checklist_rules_are_preserved() {
     );
     assert_eq!(public.document_access(&index), AccessLevel::None);
     assert_eq!(public.document_access(&legacy_item), AccessLevel::None);
+}
+
+// FR-ACCESS-009
+#[test]
+fn the_index_neither_inherits_access_nor_passes_it_on() {
+    let folder = ROOT_FOLDER;
+    let index_id = DocumentId::new();
+    // An index that carries placement properties still ignores them.
+    let index = document(index_id, "workspace-index", Some(folder), None);
+    let child = document(DocumentId::new(), "page", None, Some(index_id));
+
+    let editor = member(
+        vec![relation("editor", "folder", folder)],
+        vec![index.clone(), child.clone()],
+    );
+    assert_eq!(editor.document_access(&index), AccessLevel::Read);
+
+    // Every member reads the index; that is not a grant a child inherits.
+    let outsider = member(vec![], vec![index.clone(), child.clone()]);
+    assert_eq!(outsider.document_access(&index), AccessLevel::Read);
+    assert_eq!(outsider.document_access(&child), AccessLevel::None);
+
+    let public = AccessControl::new(
+        Role::Public,
+        vec![AccessRelation {
+            subject_id: SubjectId::public(),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::from(folder),
+            relation: "viewer".to_string(),
+        }],
+        vec![index.clone()],
+    );
+    assert_eq!(public.document_access(&index), AccessLevel::None);
 }
 
 #[test]
