@@ -2488,6 +2488,7 @@
             users={values.users}
             showType={false}
             commitInPlace
+            colorInline
             loadReferenceTarget={values.loadReferenceTarget}
             ondone={closeValueEditor}
             onchange={(next) => onvalue?.(object.id, next)}

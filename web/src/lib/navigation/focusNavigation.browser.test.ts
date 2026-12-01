@@ -254,6 +254,23 @@ describe('table cell editor focus', () => {
     expect(document.activeElement).toBe(newKey)
   })
 
+  // FR-PROP-063
+  it('starts a colour picker in its hex field, past the hue slider', () => {
+    const picker = document.createElement('div')
+    picker.className = 'color-picker expanded'
+    const hue = document.createElement('input')
+    hue.type = 'range'
+    const hex = document.createElement('input')
+    hex.type = 'text'
+    hex.value = '#e03131'
+    hex.dataset.editorStart = ''
+    picker.append(hue, hex)
+    focusTableCellEditorOnMount(editorWithField(picker))
+
+    expect(document.activeElement).toBe(hex)
+    expect(hex.selectionStart).toBe(7)
+  })
+
   // FR-TABLE-013
   it('focuses a field that has no caret without failing', () => {
     const field = document.createElement('input')

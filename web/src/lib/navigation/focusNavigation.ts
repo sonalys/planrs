@@ -238,12 +238,15 @@ const COMPOUND_EDITOR = '.list-editor, .dict-editor'
 export function focusTableCellEditorOnMount(editor: HTMLElement): void {
   // A list or dictionary editor names the field a writer starts in: the one
   // that adds the next item or entry. A list nested in a dictionary names one
-  // too, so only the outermost editor's field counts. Any other editor starts
-  // in its first field.
+  // too, so only the outermost editor's field counts. Another editor may name
+  // one as well, as the colour picker does its hex field; failing that, an
+  // editor starts in its first field.
   const compound = editor.querySelector<HTMLElement>(COMPOUND_EDITOR)
-  const start = [
-    ...(compound?.querySelectorAll<HTMLElement>('[data-editor-start]') ?? []),
-  ].find((candidate) => candidate.closest(COMPOUND_EDITOR) === compound)
+  const start = compound
+    ? [...compound.querySelectorAll<HTMLElement>('[data-editor-start]')].find(
+        (candidate) => candidate.closest(COMPOUND_EDITOR) === compound,
+      )
+    : editor.querySelector<HTMLElement>('[data-editor-start]')
   const field =
     start ??
     editor.querySelector<HTMLElement>(

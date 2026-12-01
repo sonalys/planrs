@@ -3,6 +3,7 @@
   import ListValueEditor from './ListValueEditor.svelte'
   import ReferenceValuePicker from './ReferenceValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import ColorField from '@/lib/forms/ColorField.svelte'
   import ColorPicker from '@/lib/forms/ColorPicker.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
@@ -47,6 +48,12 @@
     ondone?: () => void
     /** Called with the field whose draft could not be saved. */
     oninvalid?: (field: HTMLElement, message: string) => void
+    /**
+     * Show the whole colour picker in place of a colour circle that opens it
+     * in a popup, for a surface that is already one, such as the table cell
+     * editor (FR-PROP-063).
+     */
+    colorInline?: boolean
     loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>
     onchange: (value: unknown) => void
   }
@@ -62,6 +69,7 @@
     commitInPlace = false,
     ondone,
     oninvalid,
+    colorInline = false,
     loadReferenceTarget,
     onchange,
   }: Props = $props()
@@ -243,8 +251,9 @@
   }
 
   /**
-   * Check the hex text of a colour. The picker saves a colour by itself and
-   * keeps text that is not one, so only the reason is reported here.
+   * Check the hex text of a colour picker shown in place. The picker saves a
+   * colour by itself and keeps text that is not one, so only the reason is
+   * reported here.
    */
   function checkColorText(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLInputElement) || target.type !== 'text') {
@@ -380,7 +389,7 @@
       onblur={(event) => commitRoot(event.currentTarget)}
       onkeydown={handleTextKeydown}
     />
-  {:else if entry.type === 'color'}
+  {:else if entry.type === 'color' && colorInline}
     <!-- The picker's own controls take the keys; this only reads them. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
@@ -392,12 +401,26 @@
         value={rootText()}
         ariaLabel="Property value"
         disabled={readOnly}
+        expanded
         onchange={(next) => {
           clearError()
           emit('color', next)
         }}
       />
     </div>
+  {:else if entry.type === 'color'}
+    <!-- The popup checks typed colours and gives the reason itself; Enter
+         that saves one finishes the edit like Enter in a text value. -->
+    <ColorField
+      value={rootText()}
+      ariaLabel="Property value"
+      disabled={readOnly}
+      onchange={(next) => {
+        clearError()
+        emit('color', next)
+      }}
+      ondone={commitInPlace ? ondone : undefined}
+    />
   {:else if entry.type === 'date'}
     <div class="property-date-editor">
       <input

@@ -1758,9 +1758,14 @@ button.folder-icon {
   outline: none;
 }
 
+/* The fields stay borderless when focused, so keyboard focus gets a ring of
+   its own. It sits in the cell padding: the name and type fields have no
+   inset of their own for it to cover (FR-PROP-056). */
 .page-properties input:focus-visible,
-.page-properties select:focus-visible {
-  outline: none;
+.page-properties select:focus-visible,
+.page-properties .reference-value-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .page-properties input[readonly],
@@ -8643,7 +8648,10 @@ th {
 }
 
 .canvas-panel .color-picker-swatch,
-.canvas-panel .color-picker-custom {
+.canvas-panel .color-picker-custom,
+.canvas-panel .color-picker-area,
+.canvas-panel .color-picker-hue,
+.canvas-panel .color-picker-preview {
   filter: var(--canvas-object-filter);
 }
 
@@ -9035,6 +9043,295 @@ th {
     width: 28px;
     height: 28px;
   }
+}
+
+/* A colour value being edited: a circle of the colour and a button that opens
+   the picker in a popup (FR-PROP-052). */
+.color-field {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.color-field-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 24px;
+  padding: 0 6px 0 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.color-field-trigger:hover:not(:disabled),
+.color-field:has(.color-field-popup:popover-open) .color-field-trigger {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.color-field-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.color-field-trigger:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .color-field-trigger {
+    transition: background-color 120ms ease-out, scale 120ms ease-out;
+  }
+
+  .color-field-trigger:active:not(:disabled) {
+    scale: 0.96;
+  }
+}
+
+.color-field .color-field-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+
+/* No colour is an empty ring, apart from the checkerboard of transparent. */
+.color-field .color-field-swatch.none {
+  /* The ring is the only sign of the control, so it keeps 3:1 contrast. */
+  border-style: dashed;
+  border-color: var(--muted);
+  background: transparent;
+}
+
+.color-field-icon {
+  flex: none;
+}
+
+/* A cell editor is already a popup, so it holds the whole colour picker
+   (FR-PROP-063). */
+.table-cell-editor .property-value-editor > .property-color-editor {
+  padding: 8px;
+}
+
+/* Popover defaults centre the popup in the viewport. Where the browser can
+   tether it to its button, it opens below and flips at the viewport's edges;
+   elsewhere script places it the same way (positionFloatingPanel). */
+.color-field-popup {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  overflow: visible;
+}
+
+@supports (position-area: block-end) {
+  .color-field-popup {
+    inset: auto;
+    margin: 6px 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .color-field-popup:popover-open {
+    animation: color-field-in 120ms ease-out;
+  }
+}
+
+@keyframes color-field-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.color-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.color-field-popup button.color-field-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.color-field-popup button.color-field-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Eight swatches to a row, the colour area and hue slider, then the hex
+   field with a preview of the colour. */
+.color-picker.expanded {
+  width: 188px;
+}
+
+.color-picker-spectrum {
+  display: grid;
+  flex-basis: 100%;
+  gap: 8px;
+  margin-block: 2px;
+}
+
+/* Saturation runs across and brightness down, for the hue the slider is on.
+   Both gradients interpolate in sRGB, the space HSV is defined in, which is
+   the default for these colour forms. */
+.color-picker-area {
+  position: relative;
+  block-size: 112px;
+  border-radius: 4px;
+  background:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
+  cursor: crosshair;
+  /* Every touch movement here picks a colour; nothing else should scroll. */
+  touch-action: none;
+}
+
+.color-picker-area.disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.color-picker-area-thumb {
+  position: absolute;
+  inline-size: 14px;
+  block-size: 14px;
+  box-sizing: border-box;
+  translate: -50% -50%;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--swatch, transparent);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+
+.color-picker-area-thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The page properties table and the cell editor size every input they hold;
+   the slider keeps its own box. */
+.color-picker.expanded input.color-picker-hue {
+  --slider-track-size: 10px;
+  --slider-thumb-size: 14px;
+  appearance: none;
+  inline-size: 100%;
+  block-size: 20px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.color-picker.expanded input.color-picker-hue::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+
+.color-picker.expanded input.color-picker-hue::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: hsl(var(--hue) 100% 50%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+
+.color-picker.expanded input.color-picker-hue::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+
+.color-picker.expanded input.color-picker-hue::-moz-range-thumb {
+  box-sizing: border-box;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: hsl(var(--hue) 100% 50%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+
+.color-picker.expanded input.color-picker-hue:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.color-picker .color-picker-preview {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+
+.color-picker .color-picker-preview.none {
+  border-style: dashed;
+  border-color: var(--muted);
+  background: transparent;
+}
+
+/* The page properties table and the table cell editor restyle every field
+   inside them, including the colour popup's, which is inside them in the
+   document even though it is drawn above them. */
+.color-picker.expanded input.color-picker-hex {
+  min-height: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.color-picker.expanded input.color-picker-hex[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.color-field-popup .color-field-problem {
+  max-width: 188px;
+  margin: 6px 0 0;
+  padding: 4px 8px;
+}
+
+/* Kept mounted so a reason changes its text rather than appearing with it. */
+.color-field-popup .color-field-problem:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 /* View source picker (FR-SECTION-078) */

@@ -15,6 +15,10 @@ describe('cell editor surface', () => {
       cellEditorMinWidth('date'),
     )
     expect(cellEditorMinWidth('unknown')).toBe(cellEditorMinWidth('string'))
+    // FR-PROP-063: a colour cell editor holds the whole colour picker.
+    expect(cellEditorMinWidth('color')).toBeGreaterThan(
+      cellEditorMinWidth('string'),
+    )
   })
 
   // FR-TABLE-033
