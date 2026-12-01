@@ -107,18 +107,26 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
    `scripts/session-build.sh wasm`. Do not run `wasm-bindgen` on the shared
    `release/planrs.wasm` by hand: another worktree's build may be in it.
 
-5. **Vite on a session port.**
+5. **Vite on a session host and port.** Browsers keep cookies per host, not
+   per port, and every session's browser tabs share one cookie jar. Two
+   previews on `127.0.0.1` therefore share the session cookie: signing in or
+   out of one signs the other in or out. Give the preview a loopback address
+   of its own (Linux routes all of `127.0.0.0/8` to loopback, and browsers
+   treat it as a secure origin), derived from the same slug as the ports:
 
    ```sh
+   WEB_HOST=127.0.$((slug / 256)).$((slug % 256 + 2))   # never 127.0.0.1
    PLANRS_API_TARGET=http://127.0.0.1:<backend-port> \
-   bun run --cwd web dev --host 127.0.0.1 --port <port> --strictPort
+   bun run --cwd web dev --host "$WEB_HOST" --port <port> --strictPort
    ```
 
-   Omit `PLANRS_API_TARGET` when the backend listens on 3000.
+   Only the address the browser opens needs to differ; the backend may stay
+   on `127.0.0.1`, since Vite proxies `/api` to it.
 
-   Record the PID and log path under `/tmp/opencode/deployments/`. Open
-   `http://127.0.0.1:<port>/`. Use the same host (`127.0.0.1`, not
-   `localhost`) for the app and Playwright so the session cookie matches.
+   Record `WEB_HOST`, the PID, and the log path under
+   `/tmp/opencode/deployments/`. Open `http://$WEB_HOST:<port>/`, and use that
+   same host, not `127.0.0.1` or `localhost`, for the app and Playwright so the
+   session cookie matches.
 
 6. **First visitor creates the admin.** The setup screen calls `POST /api/setup`;
    the workspace starts empty. To get the demo pages, click **Add demo content**
@@ -174,7 +182,7 @@ attribute**. `input[type="text"]` matches nothing even though `el.type` reports
 `"text"` in the DOM. Use:
 
 ```js
-await page.goto('http://127.0.0.1:<port>/')
+await page.goto('http://<web-host>:<port>/')
 await page.locator('input[autocomplete="username"]').fill('admin')
 await page.locator('input[type="password"]').fill('<password>')
 await page.getByRole('button', { name: 'Continue' }).click()
@@ -186,7 +194,7 @@ On a fresh database, fill the setup form instead (`Username`,
 Then navigate by hash URL and wait for a real sentinel, not a sleep:
 
 ```js
-await page.goto('http://127.0.0.1:<port>/#/w/<folder>/p/<page>')
+await page.goto('http://<web-host>:<port>/#/w/<folder>/p/<page>')
 await page.waitForSelector('.check-row .rich-text-content', { timeout: 20000 })
 ```
 
@@ -354,7 +362,8 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
 | Symptom | Cause / fix |
 | --- | --- |
 | `input[type="text"]` waits forever | Username input has no `type` attribute; use `input[autocomplete="username"]` |
-| Login works once, second navigation fails | Cookie/host mismatch; use the same `127.0.0.1` host and wait for the form |
+| Login works once, second navigation fails | Cookie/host mismatch; use the session's own `WEB_HOST` everywhere and wait for the form |
+| Signed out for no reason, or signed in as someone else | Another session's preview shares your host; move yours to its own `WEB_HOST` (step 5 of "Run the real app") |
 | Click test passes but users see a jump | `click()` releases before measuring; hold the mouse button |
 | Drag selects a whole widget instead of text | Synthetic events or a path that never crosses an editor boundary; use real mouse moves in steps |
 | Toolbar looks below the selection | Check the centered editor's toolbar, not every `.rich-text-toolbar`; filter `parentElement === document.body` |

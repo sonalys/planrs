@@ -231,6 +231,10 @@ unless it is kept apart.
   create a database, role, or table in a container another session started,
   even when its port answers; use a shared server only when the user names
   one.
+- **Browser origins.** Cookies are kept per host, not per port, and every
+  session's browser shares one cookie jar, so previews on `127.0.0.1` sign
+  each other in and out. Serve your preview on a loopback address of your
+  own (`127.0.x.y`, never `127.0.0.1`) and open it by that address.
 - **Ports and processes.** Pick free ports with `ss -ltn`, record every PID,
   container, and port in `/tmp/opencode/deployments/<worktree>.env`, and stop
   only those. Report a server or container that no env file claims instead
