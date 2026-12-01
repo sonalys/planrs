@@ -230,6 +230,13 @@ action that changes text and blocks is recorded.
   the block's text it shall place them before the block, and with the caret
   at its end, after it. One undo shall take the pasted blocks away and join
   the two parts again.
+- **FR-SECTION-076** When a writer adds a checklist, a table, or a view with
+  a command typed in the text of a block, the system shall place the new
+  block where the command was typed, as `FR-SECTION-075` places a pasted
+  block: between the text before it and the text after it, before the block
+  when nothing precedes the command, after it when nothing follows, and in
+  place of the block when the command was all it held. One undo shall take
+  the new block away and join the text again.
 - **FR-SECTION-063** When a paste carries blocks or checklist entries in the
   app's own clipboard formats, the system shall store from their HTML only
   what the page editor itself can produce: its text structure, formatting,
@@ -555,7 +562,16 @@ action that changes text and blocks is recorded.
   copied inside a checklist, and text with entries copied across blocks,
   pasted in the middle of a paragraph divide it at the caret, entries pasted
   at the end of a heading go after it, and one undo restores each
-  (`insertPageSections` in `RichTextEditor.svelte`).
+  (`insertPageSections` in `RichTextEditor.svelte`). The same test file
+  pastes a table and a view inside the paragraph and asserts the same
+  division and the same undo.
+- `FR-SECTION-076` — verified in Firefox 161 against the running app on the
+  seeded "Welcome to planrs" page: `/table`, `/checklist`, and `/view` typed
+  in the middle of a paragraph each leave the first part of the paragraph,
+  the new block, and the rest of the paragraph, with the caret in the table
+  for a table, and one undo restores the paragraph
+  (`applyTextSectionCommand` and `builtInBlock` in `App.svelte`, through the
+  insert that `chooseSectionCommand` in `RichTextEditor.svelte` hands over).
 - `FR-SECTION-065` — `PageSections.structure.browser.test.ts` selects all,
   presses Backspace, then undo, redo, and undo, asserting the original
   structure, the one empty paragraph, and the original structure again; and

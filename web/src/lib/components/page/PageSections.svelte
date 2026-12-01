@@ -192,6 +192,11 @@
       sectionId: string,
       commandId: SectionCommandId,
       html: string,
+      /** Add blocks at the caret through the page editor (FR-SECTION-075). */
+      insert?: (
+        sections: PageSectionEntry[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
     ) => (() => void) | undefined
     beginChecklistDrag: (
       event: DragEvent,
@@ -1834,9 +1839,22 @@
     commandId: SectionCommandId,
     html: string,
     sectionId?: string,
+    insert?: (
+      sections: FlowSectionInput[],
+      blocks: readonly object[],
+      replaceEmpty: boolean,
+    ) => { replaced: boolean } | null,
   ): (() => void) | undefined {
     if (!sectionId) return
-    return applyTextSectionCommand(sectionId, commandId, html)
+    return applyTextSectionCommand(
+      sectionId,
+      commandId,
+      html,
+      insert
+        ? (sections, replaceEmpty) =>
+            insert(sections.map(sectionFlowInput), sections, replaceEmpty)
+        : undefined,
+    )
   }
 
   function handleFlowEnter(sectionId?: string): void {

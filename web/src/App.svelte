@@ -9501,55 +9501,72 @@
       await addSectionAfter(afterKey)
       return
     }
-    if (command.type === 'view') {
-      const index = pageSectionIndex(afterKey)
-      const sectionId = newSectionId()
-      const saved = await insertPageSection(
-        index >= 0 ? index + 1 : pageSections.length,
-        { id: sectionId, type: 'view', draft: true },
-      )
-      if (!saved) return
-      viewDraftSection = sectionId
-      await tick()
-      // Skip the extra click: open the source picker straight away.
-      openViewSourceEditor(sectionId)
-      return
-    }
+    const made = builtInBlock(command.type)
     const index = pageSectionIndex(afterKey)
-    const sectionId = newSectionId()
-    const firstColumnId = newColumnId()
-    const firstRowRef = newLocalRowId()
-    await insertPageSection(
+    const saved = await insertPageSection(
       index >= 0 ? index + 1 : pageSections.length,
-      command.type === 'table'
-        ? {
-            id: sectionId,
-            type: command.type,
-            table: {
-              columns: [{ id: firstColumnId, name: 'Name', type: 'string' }],
-              rows: [{ $ref: firstRowRef }],
-              cells: {},
-            },
-          }
-        : { id: sectionId, type: command.type },
+      made.block,
     )
-    if (command.type === 'table') {
-      // FR-SECTION-024: a new table takes the caret, so typing does not continue in
-      // the text above it. The cell mounts a moment after the section.
-      let attempts = 180
-      const focusFirstCell = () => {
-        if (focusTableCell(firstRowRef, firstColumnId)) return
-        attempts -= 1
-        if (attempts > 0) requestAnimationFrame(focusFirstCell)
+    if (saved) await made.settle()
+  }
+
+  /**
+   * A new checklist, table, or view block, and what the page does once it is
+   * on the page: a view opens its source picker, a table and a checklist
+   * take the caret (FR-SECTION-024, FR-CHECK-026).
+   */
+  function builtInBlock(type: 'checklist' | 'table' | 'view'): {
+    block: PageSectionEntry
+    settle: () => Promise<void>
+  } {
+    const sectionId = newSectionId()
+    if (type === 'view') {
+      return {
+        block: { id: sectionId, type: 'view', draft: true },
+        settle: async () => {
+          viewDraftSection = sectionId
+          await tick()
+          // Skip the extra click: open the source picker straight away.
+          openViewSourceEditor(sectionId)
+        },
       }
-      await tick()
-      focusFirstCell()
     }
-    if (command.type === 'checklist') {
-      // FR-CHECK-026: an empty checklist has no row to type in, so open its
-      // first entry instead of leaving the caret in the text above it.
-      await tick()
-      beginChecklistDraft(null, sectionId)
+    if (type === 'table') {
+      const firstColumnId = newColumnId()
+      const firstRowRef = newLocalRowId()
+      return {
+        block: {
+          id: sectionId,
+          type,
+          table: {
+            columns: [{ id: firstColumnId, name: 'Name', type: 'string' }],
+            rows: [{ $ref: firstRowRef }],
+            cells: {},
+          },
+        },
+        settle: async () => {
+          // FR-SECTION-024: a new table takes the caret, so typing does not
+          // continue in the text above it. The cell mounts a moment after
+          // the section.
+          let attempts = 180
+          const focusFirstCell = () => {
+            if (focusTableCell(firstRowRef, firstColumnId)) return
+            attempts -= 1
+            if (attempts > 0) requestAnimationFrame(focusFirstCell)
+          }
+          await tick()
+          focusFirstCell()
+        },
+      }
+    }
+    return {
+      block: { id: sectionId, type },
+      settle: async () => {
+        // FR-CHECK-026: an empty checklist has no row to type in, so open
+        // its first entry instead of leaving the caret in the text above it.
+        await tick()
+        beginChecklistDraft(null, sectionId)
+      },
     }
   }
 
@@ -9568,6 +9585,10 @@
     sectionId: PageSectionKey,
     commandId: SectionCommandId,
     html: string,
+    insert?: (
+      sections: PageSectionEntry[],
+      replaceEmpty: boolean,
+    ) => { replaced: boolean } | null,
   ): (() => void) | undefined {
     if (!requirePageWrite()) return
     pendingChecklistPasteUndo = null
@@ -9575,6 +9596,21 @@
       (entry) => entry.command === commandId,
     )
     if (!command || command.type === 'text') return
+    if (insert) {
+      // FR-SECTION-075: the block goes where the command was typed, dividing
+      // the text around it, as one step of the page editor's history. Undo
+      // and redo are the editor's own, so nothing is handed back to take the
+      // command back with.
+      const made = builtInBlock(command.type)
+      const source = findPageSection(sectionId)
+      const placed = insert([made.block], isRichTextEmpty(html))
+      if (placed) {
+        if (placed.replaced && source) forgetSectionState(source)
+        touchSelectedDocument()
+        void made.settle()
+        return
+      }
+    }
     const pageId = selectedDocument?.id ?? null
     const before = pageSections.map((section) => ({ ...section }))
     const beforeIds = new Set(before.map((section) => section.id))
