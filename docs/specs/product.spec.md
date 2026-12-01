@@ -123,6 +123,9 @@ members or public links.
 - **FR-AUTH-014** A session shall be refused once its account's password has
   changed after the session was made, including a session made by a login
   whose password check was still running when the password changed.
+- **FR-AUTH-015** A logout request shall end the open connections made with
+  the session it invalidates, and shall leave the account's connections made
+  with other sessions open.
 
 ## Membership and roles
 

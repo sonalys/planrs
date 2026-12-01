@@ -64,8 +64,9 @@ use super::documents::{
 };
 use super::error::ServiceError;
 use super::events::{
-    AwarenessEvent, HubEvent, access_document_key, publish_subject_relations, publish_update,
-    subscribe_access_events, subscribe_awareness, subscribe_updates,
+    AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
+    publish_subject_relations, publish_update, subscribe_access_events, subscribe_awareness,
+    subscribe_updates,
 };
 use super::graphql::{GraphqlRequest, execute_graphql};
 use super::invitations::{
@@ -1353,7 +1354,7 @@ fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
     assert!(next.is_some());
 }
 
-// FR-AUTH-012
+// FR-AUTH-012, FR-AUTH-015
 #[tokio::test]
 async fn logout_ends_the_session_and_clears_the_cookie() {
     let state = test_state();
@@ -1379,10 +1380,18 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
             .is_some()
     };
 
+    let mut connections =
+        subscribe_access_events(&state, access_subject_key(&SubjectId::user(user.id)));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(COOKIE, "theme=dark; session=this-device".parse().unwrap());
     let response = logout(State(state.clone()), headers).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    // Only the connections opened with the signed-out session end.
+    assert!(matches!(
+        connections.try_recv(),
+        Ok(AccessEvent::SessionEnded { session }) if session == hash_session_token("this-device")
+    ));
+    assert!(connections.try_recv().is_err());
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("session=;"), "{cookie}");
     assert!(cookie.contains("Max-Age=0"), "{cookie}");

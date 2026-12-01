@@ -2,6 +2,7 @@
 //! that turns a cookie into the request's user.
 
 use super::error::{HandlerError, client_message};
+use super::events::end_session_connections;
 use super::password;
 use super::router::AppState;
 use crate::ports::repository::{User, UserId};
@@ -38,9 +39,10 @@ pub(super) fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
         })
 }
 
-/// Ends the session the request was made with and clears its cookie. The
-/// cookie is `HttpOnly`, so only the server can end a session; without this
-/// a stored token stays valid for its whole lifetime. A request without a
+/// Ends the session the request was made with, and the connections opened
+/// with it, and clears its cookie (`FR-AUTH-012`, `FR-AUTH-015`). The cookie
+/// is `HttpOnly`, so only the server can end a session; without this a
+/// stored token stays valid for its whole lifetime. A request without a
 /// session is answered the same way.
 #[tracing::instrument(name = "http.logout", skip_all)]
 pub(super) async fn logout(
@@ -48,19 +50,29 @@ pub(super) async fn logout(
     headers: axum::http::HeaderMap,
 ) -> Response {
     if let Some(token) = session_token(&headers) {
-        match state
-            .dependencies
-            .session_repository
-            .delete_session(&hash_session_token(token))
+        let hash = hash_session_token(token);
+        let sessions = &state.dependencies.session_repository;
+        // Whose connections to end; a session that no longer resolves has
+        // none worth finding, so a failed lookup only skips that step.
+        let owner = sessions
+            .get_session_user(&hash)
             .await
-        {
-            Ok(true) => tracing::info!(
-                target: "session",
-                event = "session.closed",
-                kind = "auth",
-                reason = "logout",
-                "Auth session closed"
-            ),
+            .ok()
+            .flatten()
+            .map(|user| user.id);
+        match sessions.delete_session(&hash).await {
+            Ok(true) => {
+                tracing::info!(
+                    target: "session",
+                    event = "session.closed",
+                    kind = "auth",
+                    reason = "logout",
+                    "Auth session closed"
+                );
+                if let Some(user_id) = owner {
+                    end_session_connections(&state, user_id, &hash);
+                }
+            }
             Ok(false) => {}
             Err(error) => {
                 tracing::error!(

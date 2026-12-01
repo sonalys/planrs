@@ -214,7 +214,12 @@ async fn run_websocket_session(
                     if keep_session.is_some()
                         && keep_session.as_deref()
                             == session.as_ref().map(|SessionHash(hash)| hash.as_str()) => {}
-                Ok(AccessEvent::Revoked { .. }) => {
+                // Another session of the account signed out (FR-AUTH-015).
+                Ok(AccessEvent::SessionEnded { session: ended })
+                    if session
+                        .as_ref()
+                        .is_none_or(|SessionHash(hash)| *hash != ended) => {}
+                Ok(AccessEvent::Revoked { .. } | AccessEvent::SessionEnded { .. }) => {
                     let _ = access_events_tx.send(HubEvent::Revoked).await;
                     break;
                 }
@@ -875,7 +880,11 @@ pub(super) fn spawn_subscription_task(
                     }
                     // Subject-relation events are delivered by the session's
                     // own access relay, not the per-document channel.
-                    Ok(AccessEvent::Relations(_) | AccessEvent::Revoked { .. }) => {}
+                    Ok(
+                        AccessEvent::Relations(_)
+                        | AccessEvent::Revoked { .. }
+                        | AccessEvent::SessionEnded { .. },
+                    ) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             }
