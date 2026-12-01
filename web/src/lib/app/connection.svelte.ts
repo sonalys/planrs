@@ -10,6 +10,7 @@ import {
   markTransportOnline,
   type SocketStatus,
 } from '@/lib/api/socket'
+import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { errorText } from '@/lib/api/wasm'
 import { WorkspaceClient } from '@/lib/api/workspaceSocket'
 import {
@@ -79,6 +80,9 @@ export const workspace = new WorkspaceClient({
     )
   },
   onDocumentRejected: (id, error) => {
+    // FR-SESSION-011: a refusal because the session ended says nothing about
+    // the document; the queue keeps it, and so must the device.
+    if (isSessionEndedError(error)) return
     // The server will never hold this document, so its local copy and the
     // edits queued for it cannot be kept.
     documentsState.documents = documentsState.documents.filter(
@@ -121,17 +125,27 @@ export function requireOnline(action: string): boolean {
 
 /**
  * Count every local operation that still needs to reach the server: CRDT
- * updates, queued property patches, and relation mutations. The connection
- * popover reads this on demand so watching it does not add background work.
+ * updates, queued page creations and trash changes, queued property patches,
+ * and relation mutations (FR-SESSION-003, FR-SESSION-010).
+ */
+export async function countUnsentChanges(): Promise<number> {
+  const documentUpdates = await pendingDocumentUpdateCount().catch(() => 0)
+  return (
+    documentUpdates +
+    workspace.pendingDocuments() +
+    workspace.pendingMutations() +
+    readPropertyPatches().length
+  )
+}
+
+/**
+ * The connection popover reads the unsent-change count on demand so watching
+ * it does not add background work.
  */
 export async function refreshPendingSyncCount(): Promise<void> {
   if (!pendingSyncLoaded) pendingSyncLoading = true
   try {
-    const documentUpdates = await pendingDocumentUpdateCount().catch(() => 0)
-    pendingSyncCount =
-      documentUpdates +
-      workspace.pendingMutations() +
-      readPropertyPatches().length
+    pendingSyncCount = await countUnsentChanges()
     pendingSyncLoaded = true
   } finally {
     pendingSyncLoading = false

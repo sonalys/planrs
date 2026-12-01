@@ -23,6 +23,7 @@ import {
   removeDocumentMutation,
   type DocumentMutation,
 } from './offline'
+import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
 import {
   documentSynced,
   subscribeAccess as subscribeAccessTransport,
@@ -1388,7 +1389,8 @@ export class WorkspaceClient implements WorkspaceSocket {
   /**
    * DR-0022: tell the server about the documents made on this device, oldest
    * first so a parent exists before its children. A creation the server
-   * refuses is dropped and reported; a network failure keeps the rest queued.
+   * refuses is dropped and reported; a network failure or an ended session
+   * keeps it and the rest queued.
    */
   flushDocumentMutations(): Promise<boolean> {
     // A second caller waits for the flush under way: what it does next (list
@@ -1439,6 +1441,12 @@ export class WorkspaceClient implements WorkspaceSocket {
             this.options.onOffline?.()
             return applied
           }
+          // FR-SESSION-011: an ended session refuses every entry. Keep this
+          // one and the rest until the member signs in again.
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
+            return applied
+          }
           for (const entry of group) {
             removeDocumentMutation(entry.id)
             this.options.onDocumentRejected?.(entry.id, error)
@@ -1463,6 +1471,10 @@ export class WorkspaceClient implements WorkspaceSocket {
         } catch (error) {
           if (isNetworkError(error)) {
             this.options.onOffline?.()
+            return applied
+          }
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
             return applied
           }
           // Already in that state, gone, or no longer permitted: either way
@@ -1613,6 +1625,14 @@ export class WorkspaceClient implements WorkspaceSocket {
       await this.remote.applyRelationChanges(changes)
       for (const change of changes) updateObjectRelationsCache(change)
     } catch (error) {
+      // FR-REL-034, FR-SESSION-011: a refusal because the session ended is
+      // not the server's verdict on the edits; queue them for the next
+      // sign-in.
+      if (isSessionEndedError(error)) {
+        queueLocally()
+        reportSessionEnded()
+        return
+      }
       if (!isNetworkError(error)) throw error
       this.options.onOffline?.()
       queueLocally()
@@ -1637,6 +1657,11 @@ export class WorkspaceClient implements WorkspaceSocket {
             this.options.onOffline?.()
             return
           }
+          // FR-SESSION-011: keep the queue until the member signs in again.
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
+            return
+          }
           // The server rejected this edit (for example the user lost admin
           // rights). Drop it and let the caller refresh authoritative state.
           removeMutation(entry.id)
@@ -1658,6 +1683,12 @@ export class WorkspaceClient implements WorkspaceSocket {
     } catch (error) {
       if (isNetworkError(error)) {
         this.options.onOffline?.()
+        return
+      }
+      // FR-REL-034, FR-SESSION-011: the edit stays queued for the next
+      // sign-in.
+      if (isSessionEndedError(error)) {
+        reportSessionEnded()
         return
       }
       removeMutation(entry.id)

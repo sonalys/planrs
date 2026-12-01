@@ -5,15 +5,18 @@ import {
   cacheJson,
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
+  clearDeviceData,
   effectiveOfflineDocumentIds,
   forgetDocument,
   forgetSyncedDocument,
+  isUnsyncedDocument,
   listCachedDocumentIds,
   newUpdateKey,
   normalizeOfflinePagePolicy,
   pendingDocumentUpdateCount,
   pruneOfflineDocuments,
   pruneSyncedOfflineDocuments,
+  queueDocumentMutation,
   readCachedState,
   readJson,
   readJsonArray,
@@ -26,6 +29,7 @@ import {
   removeJson,
   removePendingUpdates,
   resetWorkspaceCaches,
+  SIGNED_OUT_KEY,
   touchRecentDocument,
   writeOfflineDependencyIds,
   writeOfflineDocumentIds,
@@ -353,6 +357,48 @@ describe('resetWorkspaceCaches', () => {
     expect(readJson('localAuth', null)).toBeNull()
     expect(readJson('sidebarWidth', null)).toBe(320)
     expect(localStorage.getItem('planrs:route')).toBeNull()
+    expect(await listCachedDocumentIds()).toEqual([])
+  })
+})
+
+describe('clearDeviceData', () => {
+  // FR-SESSION-004, FR-SESSION-022
+  it('deletes every planrs key and the offline database but keeps the signed-out mark', async () => {
+    localStorage.clear()
+    const id = documentId('0190a000-0000-7000-8000-000000000f01')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(id, newUpdateKey(), update)
+    cacheJson('session', { user_id: 'member' })
+    cacheJson('localAuth', { username: 'member' })
+    cacheJson('sidebarWidth', 320)
+    cacheJson('trashDocuments', [{ id: 'trashed' }])
+    cacheJson('workspaceMutations', [{ id: 'queued' }])
+    // FR-REL-016: the share dialog's per-object snapshot.
+    cacheJson(`shareRelations:document:${id}`, [])
+    cacheJson('tableColumnWidths:table', { column: 200 })
+    queueDocumentMutation({ kind: 'create', id, properties: {} })
+    localStorage.setItem('planrs:route', '#/p/page')
+    localStorage.setItem('planrs:data-version', 'current')
+    localStorage.setItem(SIGNED_OUT_KEY, '1')
+    localStorage.setItem('another-app', 'kept')
+
+    await clearDeviceData()
+
+    expect(SIGNED_OUT_KEY).toBe('planrs:signedOut')
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBe('1')
+    expect(localStorage.getItem('another-app')).toBe('kept')
+    expect(
+      Object.keys(localStorage).filter(
+        (key) => key.startsWith('planrs:') && key !== SIGNED_OUT_KEY,
+      ),
+    ).toEqual([])
+    expect(isUnsyncedDocument(id)).toBe(false)
+    const databases = await indexedDB.databases()
+    expect(databases.map((database) => database.name)).not.toContain(
+      'planrs-offline',
+    )
+    // The storage opens again, empty, for whoever signs in next.
+    expect(await pendingDocumentUpdateCount()).toBe(0)
     expect(await listCachedDocumentIds()).toEqual([])
   })
 })

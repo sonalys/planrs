@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, folderKey, userId } from '@/lib/models/ids'
 import {
   enqueueMutation,
@@ -26,6 +26,7 @@ import {
   resetUnsyncedDocuments,
   cacheDocumentInitial,
 } from './offline'
+import { setSessionEndedHandler } from './sessionEnd'
 import { WorkspaceClient } from './workspaceSocket'
 import { initWasm, WasmCrdtDocument } from './wasm'
 import {
@@ -319,6 +320,139 @@ describe('WorkspaceClient relation outbox', () => {
 
     expect(graphqlRequest).not.toHaveBeenCalled()
     expect(readMutations()).toHaveLength(2)
+  })
+})
+
+describe('WorkspaceClient after the session ended', () => {
+  const sessionEnded = vi.fn()
+  const page = documentId('0190a000-0000-7000-8000-00000000f001')
+  const ended = () => new ApiError(401, 'Unauthorized')
+
+  beforeEach(() => {
+    sessionEnded.mockReset()
+    setSessionEndedHandler(sessionEnded)
+  })
+
+  afterEach(() => {
+    setSessionEndedHandler(null)
+  })
+
+  // FR-REL-036, FR-SESSION-011
+  it('keeps every queued relation edit and stops the replay', async () => {
+    let online = false
+    const rejected = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onMutationRejected: rejected,
+    })
+    await client.setRelation(member, 'document', doc, 'editor')
+    await client.deleteRelation(
+      userId('0190a000-0000-7000-8000-00000000f002'),
+      'document',
+      doc,
+    )
+
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValue(ended())
+    await client.flushMutations()
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readMutations()).toHaveLength(2)
+    expect(rejected).not.toHaveBeenCalled()
+    expect(sessionEnded).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-REL-034, FR-SESSION-011
+  it('queues a live relation edit the server refused because the session ended', async () => {
+    const rejected = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => true,
+      onMutationRejected: rejected,
+    })
+    vi.mocked(graphqlRequest).mockRejectedValue(ended())
+
+    await client.setRelation(member, 'document', doc, 'viewer')
+    await client.applyRelationChanges([
+      {
+        kind: 'delete_relation',
+        subject_id: userId('0190a000-0000-7000-8000-00000000f003'),
+        object_type: 'document',
+        object_id: doc,
+      },
+    ])
+
+    expect(readMutations().map((entry) => entry.mutation.kind)).toEqual([
+      'set_relation',
+      'delete_relation',
+    ])
+    expect(rejected).not.toHaveBeenCalled()
+    expect(sessionEnded).toHaveBeenCalledTimes(2)
+  })
+
+  // FR-SYNC-012, FR-SESSION-011
+  it('keeps queued creations without reporting them as refused', async () => {
+    let online = false
+    const rejected = vi.fn()
+    const synced = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onDocumentRejected: rejected,
+      onDocumentSynced: synced,
+    })
+    const first = await client.createDocument({ content_type: 'page' })
+    const second = await client.createDocument({ content_type: 'page' })
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValue(ended())
+
+    expect(await client.flushDocumentMutations()).toBe(false)
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readDocumentMutations().map((entry) => entry.id)).toEqual([
+      first.id,
+      second.id,
+    ])
+    expect(isUnsyncedDocument(first.id)).toBe(true)
+    expect(await readCachedState(first.id)).not.toBeNull()
+    expect(rejected).not.toHaveBeenCalled()
+    expect(synced).not.toHaveBeenCalled()
+    expect(sessionEnded).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-SYNC-021, FR-SESSION-011
+  it('keeps queued trash changes and stops the replay', async () => {
+    const other = documentId('0190a000-0000-7000-8000-00000000f004')
+    localStorage.setItem(
+      'planrs:offline:documents',
+      JSON.stringify(
+        [page, other].map((id) => ({
+          id,
+          created_at: '2026-11-30T00:00:00Z',
+          updated_at: '2026-11-30T00:00:00Z',
+          deleted_at: null,
+          properties: { content_type: 'page' },
+        })),
+      ),
+    )
+    let online = false
+    const refused = vi.fn()
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onTrashRejected: refused,
+    })
+    await client.deleteDocument(page)
+    await client.deleteDocument(other)
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValue(ended())
+
+    await client.flushDocumentMutations()
+
+    expect(graphqlRequest).toHaveBeenCalledTimes(1)
+    expect(readTrashMutations().map((entry) => entry.id)).toEqual([
+      page,
+      other,
+    ])
+    expect(refused).not.toHaveBeenCalled()
+    expect(sessionEnded).toHaveBeenCalledTimes(1)
   })
 })
 

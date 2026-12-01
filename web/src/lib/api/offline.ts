@@ -74,7 +74,7 @@ const locks = new Map<string, Promise<unknown>>()
 
 function openDatabase(): Promise<IDBDatabase> {
   if (database) return database
-  database = new Promise<IDBDatabase>((resolve, reject) => {
+  const opened = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB is unavailable'))
       return
@@ -96,11 +96,21 @@ function openDatabase(): Promise<IDBDatabase> {
         db.deleteObjectStore('localGraphql')
       }
     }
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () => {
+      const db = request.result
+      // Another tab is deleting or upgrading the database: let it, instead of
+      // blocking it with this connection.
+      db.onversionchange = () => {
+        db.close()
+        if (database === opened) database = null
+      }
+      resolve(db)
+    }
     request.onerror = () =>
       reject(request.error ?? new Error('Could not open offline storage'))
   })
-  return database
+  database = opened
+  return opened
 }
 
 function readRecord<T>(store: string, key: IDBValidKey): Promise<T | null> {
@@ -1019,6 +1029,54 @@ export async function resetWorkspaceCaches(): Promise<void> {
       }
     }
     localStorage.removeItem('planrs:route')
+  }
+  await deleteOfflineDatabase()
+}
+
+/**
+ * The signed-out mark (FR-SESSION-006). It is not device data: clearing the
+ * device keeps it, and its `storage` event reaches the other tabs
+ * (FR-SESSION-007).
+ */
+export const SIGNED_OUT_KEY = 'planrs:signedOut'
+const DEVICE_DATA_PREFIX = 'planrs:'
+
+const deviceDataClearListeners = new Set<() => void>()
+
+/**
+ * Run `listener` when the device data is cleared, before it is deleted, so
+ * in-memory state that would write it back is dropped first.
+ */
+export function onDeviceDataClear(listener: () => void): void {
+  deviceDataClearListeners.add(listener)
+}
+
+/**
+ * Delete everything the app stores in this browser except the signed-out
+ * mark: every `planrs:` local-storage key (caches, queues, the cached session
+ * and offline sign-in verifier, the route, preferences) and the offline
+ * database (FR-SESSION-004, FR-SESSION-021, FR-SESSION-022).
+ */
+export async function clearDeviceData(): Promise<void> {
+  // Buffered writes must not recreate what is about to be deleted.
+  for (const listener of deviceDataClearListeners) listener()
+  for (const timer of stateWriteTimers.values()) clearTimeout(timer)
+  stateWriteTimers.clear()
+  stateCache.clear()
+  resetUnsyncedDocuments()
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const keys: string[] = []
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index)
+        if (key?.startsWith(DEVICE_DATA_PREFIX) && key !== SIGNED_OUT_KEY) {
+          keys.push(key)
+        }
+      }
+      for (const key of keys) localStorage.removeItem(key)
+    } catch {
+      // Storage the browser refuses to read holds nothing to clear.
+    }
   }
   await deleteOfflineDatabase()
 }
