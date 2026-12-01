@@ -23,6 +23,7 @@
   import { displayUsername } from '@/lib/app/pageDocument.svelte'
   import { openFolderIconPicker } from '@/lib/app/pageTitle.svelte'
   import { openUserProfile, routingState } from '@/lib/app/routing.svelte'
+  import { requestSignOut, sessionState } from '@/lib/app/session.svelte'
   import { openSettings, settingsState } from '@/lib/app/settings.svelte'
   import {
     beginFolderDrag,
@@ -94,6 +95,9 @@
   selectedId={settingsState.settingsOpen ? null : routingState.selectedId}
   selectedPageIds={sidebarSelectionState.selectedPageIds}
   session={authState.session}
+  signOutAvailable={connectionState.networkOnline}
+  signingOut={sessionState.signingOut}
+  signOutError={sessionState.signOutError}
   sidebarRows={sidebarSelectionState.sidebarRenderRows}
   sidebarWidth={layoutState.sidebarWidth}
   transportDetail={connectionState.transportDetail}
@@ -137,6 +141,7 @@
   {openFolderIconPicker}
   {openPageContextMenu}
   {openSettings}
+  onSignOut={() => void requestSignOut()}
   {openTrashedPage}
   {openUserProfile}
   {pageMenuVisible}

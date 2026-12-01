@@ -50,6 +50,11 @@
     selectedId: DocumentId | null
     selectedPageIds: DocumentId[]
     session: WhoAmI | null
+    /** Whether the device can reach the server to sign out (FR-SESSION-002). */
+    signOutAvailable: boolean
+    signingOut?: boolean
+    /** Why the last sign-out failed (FR-SESSION-005), or empty. */
+    signOutError?: string
     sidebarRows: SidebarRow[]
     sidebarWidth: number
     transportDetail: string
@@ -111,6 +116,7 @@
       folderId: string,
     ) => void
     openSettings: (tab: SettingsTab) => void
+    onSignOut: () => void
     openTrashedPage: (page: DocumentSummary) => Promise<void>
     openUserProfile: (userId: UserId | null | undefined) => void
     pageMenuVisible: (pageId: DocumentId, folderId: string) => boolean
@@ -152,6 +158,9 @@
     selectedId,
     selectedPageIds,
     session,
+    signOutAvailable,
+    signingOut = false,
+    signOutError = '',
     sidebarRows,
     sidebarWidth,
     transportDetail,
@@ -195,6 +204,7 @@
     openFolderIconPicker,
     openPageContextMenu,
     openSettings,
+    onSignOut,
     openTrashedPage,
     openUserProfile,
     pageMenuVisible,
@@ -209,6 +219,15 @@
     toggleFolderCollapsed,
     toggleTrash,
   }: Props = $props()
+
+  const uid = $props.id()
+  const signOutNoteId = `${uid}-sign-out-note`
+
+  /** FR-SESSION-002: an unavailable Sign out stays focusable but does nothing. */
+  function handleSignOut(): void {
+    if (!signOutAvailable || signingOut) return
+    onSignOut()
+  }
 
   function rowIndent(depth: number): string {
     return `padding-left: ${6 + depth * 20}px`
@@ -702,6 +721,26 @@
         <Icon name="settings" size={14} />
         <span>Settings</span>
       </button>
+      <!-- FR-SESSION-001, FR-SESSION-002: offline, Sign out stays reachable
+           and says why it does nothing. -->
+      <button
+        type="button"
+        class="sidebar-action with-icon"
+        aria-disabled={!signOutAvailable || signingOut ? 'true' : undefined}
+        aria-describedby={signOutAvailable ? undefined : signOutNoteId}
+        onclick={handleSignOut}
+      >
+        <Icon name="log-out" size={14} />
+        <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+      </button>
+      {#if !signOutAvailable}
+        <p id={signOutNoteId} class="muted small sidebar-sign-out-note">
+          Signing out needs a connection.
+        </p>
+      {/if}
+      {#if signOutError}
+        <p class="error small" role="alert">{signOutError}</p>
+      {/if}
       {:else}
       <button class="sidebar-action with-icon" onclick={leavePublicMode}>
         <span>Sign in</span>

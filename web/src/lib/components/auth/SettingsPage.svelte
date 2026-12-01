@@ -51,6 +51,11 @@
     settingsTab: SettingsTab
     onSelectTab: (tab: SettingsTab) => void
     onClose: () => void
+    /** FR-SESSION-001: the user tab's Sign out. */
+    onSignOut: () => void
+    signingOut?: boolean
+    /** Why the last sign-out failed (FR-SESSION-005), or empty. */
+    signOutError?: string
 
     offlineStorageLoading: boolean
     offlineStoragePageCount: number
@@ -106,6 +111,9 @@
     settingsTab,
     onSelectTab,
     onClose,
+    onSignOut,
+    signingOut = false,
+    signOutError = '',
     offlineStorageLoading,
     offlineStoragePageCount,
     offlineStorageBytes,
@@ -149,6 +157,15 @@
     onSaveUserEdit,
     onRemoveUser,
   }: Props = $props()
+
+  const uid = $props.id()
+  const signOutNoteId = `${uid}-sign-out-note`
+
+  /** FR-SESSION-002: an unavailable Sign out stays focusable but does nothing. */
+  function handleSignOut(): void {
+    if (!networkOnline || signingOut) return
+    onSignOut()
+  }
 
   const settingsUsers = $derived(
     managedUsers.toSorted((left, right) => {
@@ -287,14 +304,38 @@
               Your username and password live on your profile.
             </p>
           </div>
-          <button
-            type="button"
-            class="secondary small button-with-icon settings-profile-action"
-            onclick={() => session && onOpenUserProfile(session.user_id)}
-          >
-            <Icon name="user" size={13} />
-            Edit profile
-          </button>
+          <div class="settings-profile-actions">
+            <button
+              type="button"
+              class="secondary small button-with-icon settings-profile-action"
+              onclick={() => session && onOpenUserProfile(session.user_id)}
+            >
+              <Icon name="user" size={13} />
+              Edit profile
+            </button>
+            <!-- FR-SESSION-001, FR-SESSION-002: offline, Sign out stays
+                 reachable and says why it does nothing. -->
+            <button
+              type="button"
+              class="secondary small button-with-icon settings-profile-action"
+              aria-disabled={!networkOnline || signingOut ? 'true' : undefined}
+              aria-describedby={networkOnline ? undefined : signOutNoteId}
+              onclick={handleSignOut}
+            >
+              <Icon name="log-out" size={13} />
+              {signingOut ? 'Signing out…' : 'Sign out'}
+            </button>
+            {#if !networkOnline}
+              <p id={signOutNoteId} class="muted small settings-profile-hint">
+                Signing out needs a connection.
+              </p>
+            {/if}
+            {#if signOutError}
+              <p class="error small settings-profile-hint" role="alert">
+                {signOutError}
+              </p>
+            {/if}
+          </div>
         </section>
 
         <section class="card settings-card">

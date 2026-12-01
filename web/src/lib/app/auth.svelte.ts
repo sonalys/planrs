@@ -33,6 +33,7 @@ import {
   handleSessionEnded,
   isSignedOutMarked,
   readDeviceOwner,
+  sessionState,
 } from './session.svelte'
 import {
   readAutoRedirectAt,
@@ -143,6 +144,9 @@ export const authState = new AuthState()
  */
 export function autoRedirectToSso(): boolean {
   if (!authState.bootSettled || !authState.signInShown) return false
+  // FR-SESSION-021: the other-account choice shows instead of the sign-in
+  // screen; going back to the provider would only return to it.
+  if (sessionState.otherAccount !== null) return false
   const now = Date.now()
   if (
     !shouldAutoRedirect({

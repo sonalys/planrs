@@ -14,14 +14,17 @@ import type { AccessRelation, WhoAmI } from '@/lib/models/types'
 import { applyAccessRelations } from './access.svelte'
 import { authState } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
+import { dialogsState } from './dialogs.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import {
   confirmSignedInAccount,
   deviceDataOnHold,
   discardOtherAccountChanges,
+  endedSignInNotice,
   handleSessionEnded,
   isSignedOutMarked,
   readDeviceOwner,
+  requestSignOut,
   sessionState,
   signOut,
   signOutKeepingDeviceData,
@@ -323,6 +326,82 @@ describe('signing out', () => {
     expect(clearDeviceData).toHaveBeenCalledOnce()
     expect(isSignedOutMarked()).toBe(true)
     expect(replace).toHaveBeenCalledWith('/app/')
+  })
+})
+
+describe('the ended-session notice', () => {
+  afterEach(() => {
+    sessionState.ended = false
+    sessionState.unsentCount = 0
+  })
+
+  // FR-SESSION-010
+  it('says how many unsent changes sync after signing in', () => {
+    expect(endedSignInNotice()).toBe('')
+    sessionState.ended = true
+    expect(endedSignInNotice()).toBe(
+      'Your session ended. Sign in again to continue.',
+    )
+    sessionState.unsentCount = 1
+    expect(endedSignInNotice()).toContain('sync 1 unsent change from')
+    sessionState.unsentCount = 4
+    expect(endedSignInNotice()).toBe(
+      'Your session ended. Sign in to sync 4 unsent changes from this device.',
+    )
+  })
+})
+
+describe('the sign-out action', () => {
+  afterEach(() => {
+    dialogsState.confirmDialog = null
+  })
+
+  // FR-SESSION-003
+  it('signs out directly when nothing is unsent', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    await requestSignOut()
+    expect(dialogsState.confirmDialog).toBeNull()
+    expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
+    expect(replace).toHaveBeenCalledWith('/app/')
+  })
+
+  // FR-SESSION-003
+  it('says how many changes will be lost and signs out only once confirmed', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    unsent(3)
+
+    await requestSignOut()
+
+    const dialog = dialogsState.confirmDialog
+    expect(dialog?.message).toContain('3 unsent changes')
+    expect(dialog?.confirmLabel).toBe('Sign out')
+    expect(logout).not.toHaveBeenCalled()
+
+    await dialog?.action()
+    expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
+    expect(replace).toHaveBeenCalledWith('/app/')
+  })
+
+  // FR-SESSION-003
+  it('names a single unsent change in the singular', async () => {
+    unsent(1)
+    await requestSignOut()
+    expect(dialogsState.confirmDialog?.message).toContain(
+      "1 unsent change on this device hasn't reached the server",
+    )
+  })
+
+  // FR-SESSION-002, FR-SESSION-003
+  it('does nothing while the device is offline', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    unsent(3)
+    connectionState.networkOnline = false
+    await requestSignOut()
+    connectionState.networkOnline = true
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    await requestSignOut()
+    expect(dialogsState.confirmDialog).toBeNull()
+    expect(logout).not.toHaveBeenCalled()
   })
 })
 

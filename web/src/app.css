@@ -1205,6 +1205,16 @@ button.folder-icon {
   flex: 0 0 auto;
 }
 
+.sidebar-action[aria-disabled='true']:hover {
+  background: transparent;
+  color: var(--muted);
+}
+
+.sidebar-sign-out-note {
+  margin: 0;
+  padding: 0 9px;
+}
+
 /* Main */
 
 .main {
@@ -6192,7 +6202,8 @@ button.small {
   padding: 4px 7px;
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled='true'] {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -7076,6 +7087,24 @@ dialog::backdrop {
 .settings-profile-action {
   flex: none;
   align-self: center;
+}
+
+.settings-profile-actions {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 14rem;
+}
+
+.settings-profile-actions .settings-profile-action {
+  align-self: flex-end;
+}
+
+.settings-profile-hint {
+  margin: 0;
+  text-align: right;
 }
 
 .settings-profile-info h3 {

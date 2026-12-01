@@ -9,6 +9,7 @@ import { reconnectAccess } from '@/lib/api/socket'
 import type { WhoAmI } from '@/lib/models/types'
 import { authState, type LocalAuth, showSignInScreen } from './auth.svelte'
 import { connectionState, countUnsentChanges } from './connection.svelte'
+import { requestConfirm } from './dialogs.svelte'
 
 /*
  * What the app does with the device data when a session ends: signing out,
@@ -177,6 +178,15 @@ export async function signOutKeepingDeviceData(): Promise<boolean> {
   return true
 }
 
+/** The sign-in screen's notice after the member's session ended (FR-SESSION-010). */
+export function endedSignInNotice(): string {
+  if (!sessionState.ended) return ''
+  const count = sessionState.unsentCount
+  if (count <= 0) return 'Your session ended. Sign in again to continue.'
+  const changes = count === 1 ? '1 unsent change' : `${count} unsent changes`
+  return `Your session ended. Sign in to sync ${changes} from this device.`
+}
+
 async function refreshUnsentCount(): Promise<void> {
   try {
     sessionState.unsentCount = await countUnsentChanges()
@@ -278,6 +288,31 @@ export async function signOut(): Promise<boolean> {
   }
   location.replace(location.pathname)
   return true
+}
+
+/**
+ * The **Sign out** action (FR-SESSION-001–FR-SESSION-003): nothing while the
+ * device is offline or already signing out; with unsent changes, sign out
+ * only once the member confirms losing them.
+ */
+export async function requestSignOut(): Promise<void> {
+  if (!connectionState.networkOnline || !navigator.onLine) return
+  if (sessionState.signingOut) return
+  const count = await countUnsentChanges()
+  if (count > 0) {
+    const changes = count === 1 ? '1 unsent change' : `${count} unsent changes`
+    const verb = count === 1 ? "hasn't" : "haven't"
+    requestConfirm({
+      title: 'Sign out?',
+      message: `${changes} on this device ${verb} reached the server and will be lost.`,
+      confirmLabel: 'Sign out',
+      action: async () => {
+        await signOut()
+      },
+    })
+    return
+  }
+  await signOut()
 }
 
 /**

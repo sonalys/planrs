@@ -8,6 +8,7 @@ import {
 } from './auth.svelte'
 import { ApiError, api } from '@/lib/api/client'
 import { readJson, SIGNED_OUT_KEY } from '@/lib/api/offline'
+import { sessionState } from './session.svelte'
 import {
   dropSsoErrorFromAddress,
   readAutoRedirectAt,
@@ -270,6 +271,17 @@ describe('starting single sign-on', () => {
       expect(replace).not.toHaveBeenCalled()
     } finally {
       localStorage.removeItem(SIGNED_OUT_KEY)
+    }
+  })
+
+  // FR-SESSION-021
+  it('never redirects while another account waits for the choice', () => {
+    sessionState.otherAccount = { ownerUsername: 'ada', unsentCount: 2 }
+    try {
+      expect(autoRedirectToSso()).toBe(false)
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      sessionState.otherAccount = null
     }
   })
 
