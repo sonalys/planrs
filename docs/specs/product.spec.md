@@ -126,6 +126,16 @@ members or public links.
 - **FR-AUTH-015** A logout request shall end the open connections made with
   the session it invalidates, and shall leave the account's connections made
   with other sessions open.
+- **FR-AUTH-016** A request that presents a session cookie belonging to no
+  live session (expired, signed out, invalidated, or unknown) shall be refused
+  with `401` and shall not be served as the public principal, except by the
+  setup, login, logout, sign-in methods, single sign-on, and invitation code
+  endpoints, which shall ignore such a cookie. The refusal shall leave the
+  cookie in place; a request without a session cookie remains the public
+  principal.
+- **FR-AUTH-017** A WebSocket connection whose upgrade presents a session
+  cookie belonging to no live session shall be closed with code `4401` before
+  the server sends any message on it.
 
 ## Membership and roles
 
@@ -329,7 +339,8 @@ members or public links.
   lazy assets.
 - **FR-SYNC-004** Offline relation edits shall be queued last-writer-wins and
   replayed when the connection returns; rejected edits shall be dropped and
-  reported.
+  reported. A refusal because the session ended is not a rejection: the edit
+  stays queued (`FR-SESSION-011`).
 - **FR-SYNC-005** The local GraphQL schema shall match the server shape for
   every operation the offline client supports.
 - **FR-SYNC-006** Concurrent opaque block rewrites shall converge through the
@@ -353,7 +364,8 @@ members or public links.
   content updates, and shall then send the content written to each document
   meanwhile.
 - **FR-SYNC-012** When the server refuses a queued creation, the client shall
-  remove that document's local copy and tell the user.
+  remove that document's local copy and tell the user, unless the refusal is
+  because the session ended (`FR-SESSION-011`).
 - **FR-SYNC-013** A document that is queued for creation shall not be
   subscribed on the server, and its sockets shall serve the local copy.
 - **FR-SYNC-014** The server shall create and clone several documents in one
@@ -385,7 +397,8 @@ members or public links.
   server.
 - **FR-SYNC-021** When the server does not apply a queued trash change, the
   client shall drop it, continue with the rest of the queue, and tell the user
-  unless the page is simply gone.
+  unless the page is simply gone; a refusal because the session ended keeps
+  the change and the rest of the queue (`FR-SESSION-011`).
 - **FR-SYNC-022** While offline, a user who may create pages in a folder shall
   be able to create a page there and to duplicate a page whose content is
   cached; both shall appear in the page list at once and reach the server on

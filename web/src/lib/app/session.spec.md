@@ -1,0 +1,160 @@
+# Session End on the Device Specification
+
+Status: implemented (2026-12-01)
+
+Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
+
+Scope: what the web app does with the workspace kept on the device when a
+session ends: signing out, a session that expired or was revoked while the
+device held unsent changes, and another account signing in on a device that
+holds someone else's data. The server side of ending a session is in the
+product spec (`FR-AUTH-012`, `FR-AUTH-015`–`FR-AUTH-017`).
+
+Implemented by: `web/src/lib/app/session.svelte.ts` (sign out, device owner,
+ended session), `web/src/lib/api/offline.ts` (clearing the device),
+`web/src/lib/app/auth.svelte.ts`, `web/src/lib/app/boot.ts`,
+`web/src/lib/app/sso.ts`, `web/src/lib/app/connection.svelte.ts`,
+`web/src/lib/api/client.ts`, `web/src/lib/api/graphql.ts`,
+`web/src/lib/api/socket.ts`, `web/src/lib/api/workspaceSocket.ts`,
+`web/src/lib/app/pageProperties.svelte.ts`,
+`web/src/lib/components/navigation/Sidebar.svelte`,
+`web/src/lib/components/auth/SettingsPage.svelte`, and
+`web/src/lib/components/auth/SignInScreen.svelte`.
+
+Related specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)
+(`FR-AUTH`, `FR-SYNC`), [`oidc.spec.md`](../../../../src/controller/oidc.spec.md)
+(`FR-OIDC-041` auto-redirect),
+[`workspaceSocket.spec.md`](../api/workspaceSocket.spec.md) (`FR-REL-034`,
+`FR-REL-036`), and DR-0040.
+
+## Context
+
+The app keeps the signed-in member's workspace on the device so it works
+offline, including queues of changes not yet sent. Until now nothing let a
+member sign out, nothing removed that copy, and a device whose session had
+ended while offline replayed its queues as the public user, which refused
+and deleted them. Why the app and the server behave as below is recorded in
+DR-0040.
+
+## Actors
+
+- **Member** — the person signed in on the device, or whose session ended.
+- **Other account** — a different person who signs in on the same device.
+
+## Definitions
+
+- **Device data** — everything the app stores for a workspace in the
+  browser: the cached session, access lists, cached pages and their pending
+  edits, the offline sign-in verifier, the unsent-change queues, and caches
+  derived from them. Sign-in methods and layout preferences are not device
+  data.
+- **Unsent changes** — queued page creations, trash changes, relation edits,
+  property patches, and pending page edits not yet acknowledged by the
+  server.
+- **Ended session** — the device's session cookie belongs to no live
+  session: the server answers `401` (`FR-AUTH-016`) or closes the WebSocket
+  with `4401` (`FR-AUTH-017`).
+- **Device owner** — the account whose device data the device holds.
+
+## Functional requirements
+
+### Signing out
+
+- **FR-SESSION-001** While a member is signed in, the sidebar footer and the
+  user tab of Settings shall offer a **Sign out** action.
+- **FR-SESSION-002** While the device cannot reach the server, **Sign out**
+  shall be unavailable and shall say that signing out needs a connection.
+- **FR-SESSION-003** When the device holds unsent changes, **Sign out** shall
+  say how many changes will be lost and shall sign out only after the member
+  confirms.
+- **FR-SESSION-004** Signing out shall end the session on the server
+  (`FR-AUTH-012`), then delete the device data and show the sign-in screen.
+- **FR-SESSION-005** When the server does not confirm the sign-out, the app
+  shall keep the member signed in and the device data in place, and shall say
+  that signing out failed.
+- **FR-SESSION-006** After someone signs out on the device, the sign-in
+  screen shall not start single sign-on automatically, in any tab, until the
+  next sign-in on the device succeeds.
+- **FR-SESSION-007** When the member signs out in one tab, the app's other
+  open tabs on the device shall show the sign-in screen.
+
+### Ended session
+
+- **FR-SESSION-010** When the session ends while a member is signed in, the
+  app shall show the sign-in screen with the member's username filled in and,
+  when the device holds unsent changes, say how many will sync after signing
+  in.
+- **FR-SESSION-011** While the session has ended, the app shall send none of
+  the device's unsent changes and shall keep all of them, including changes
+  the server refused because the session had ended.
+- **FR-SESSION-012** While the session has ended, the app shall keep the
+  member's cached access and pages, and shall not replace them with what the
+  public user may see.
+- **FR-SESSION-013** When the device owner signs in again, by password or
+  single sign-on, the app shall send the unsent changes in their usual order
+  (`FR-SYNC-011`).
+- **FR-SESSION-014** When the session has ended and the device holds unsent
+  changes, the app shall show the sign-in screen rather than the public view
+  of a publicly readable page.
+- **FR-SESSION-015** Before single sign-on leaves the app, the app shall store
+  the edits made so far, so they are among the unsent changes after the
+  return.
+- **FR-SESSION-016** When a visitor who is not signed in presents an ended
+  session, the app shall ask the server to clear it and continue as the
+  public user.
+
+### Another account
+
+- **FR-SESSION-020** When an account other than the device owner signs in,
+  the app shall send none of the device owner's unsent changes.
+- **FR-SESSION-021** When an account other than the device owner signs in
+  and the device holds unsent changes, the app shall say whose and how many
+  they are, and shall either delete the device data and open the new
+  account's workspace, or sign out keeping the device data, as the person
+  chooses.
+- **FR-SESSION-022** When an account other than the device owner signs in
+  and the device holds no unsent changes, the app shall delete the device
+  data before showing the new account's workspace.
+
+## Implementation notes
+
+- The device owner is stored with the device data (`deviceOwner`: user id and
+  username) at every sign-in. A device from before this change takes it from
+  the cached session, else from the offline sign-in verifier; a device with
+  neither has no owner, and the next sign-in becomes it. It cannot be derived
+  at sign-in time alone: an ended session clears the cached session, and a
+  single sign-on member has no offline verifier.
+- The signed-out mark is a local-storage key outside the device data
+  (`planrs:signedOut`), so clearing the device does not remove it, and its
+  `storage` event reaches the other tabs (`FR-SESSION-007`).
+- Signing out reloads the page after clearing, so no in-memory copy of the
+  workspace survives.
+- A `401` from HTTP or GraphQL and a `4401` WebSocket close both count as an
+  ended session; replay paths keep the entry and stop instead of dropping it.
+
+## Out of scope
+
+- Signing out at the identity provider (`oidc.spec.md`).
+- Signing out every session of an account at once.
+- Editing while the session has ended; the sign-in screen replaces the
+  workspace until the member signs in again.
+
+## Acceptance criteria
+
+- `FR-AUTH-015`–`FR-AUTH-017` — `src/controller/tests.rs` (logout ends its
+  session's connections; ended sessions get `401` outside the signed-out
+  endpoints; the WebSocket closes with `4401`).
+- `FR-SESSION-001`–`FR-SESSION-007` — `session.svelte.test.ts` (sign-out
+  steps, failure, offline, unsent-change count, cleared keys, signed-out
+  mark), `Sidebar.test.ts` and `SettingsPage.test.ts` (the action), and
+  `sso.test.ts` (no automatic start after a sign-out).
+- `FR-SESSION-010`–`FR-SESSION-016` — `session.svelte.test.ts`,
+  `workspaceSocket.test.ts`, and `offline.test.ts` (refusals because the
+  session ended keep every queue entry and pending edit; the public grants do
+  not replace cached access), `AuthScreens.test.ts` (the sign-in notice).
+- `FR-SESSION-020`–`FR-SESSION-022` — `session.svelte.test.ts` (another
+  account never replays the owner's queue; the choice; silent clearing).
+- Running-app check: sign out from the sidebar returns to the sign-in screen
+  with nothing left in local storage or IndexedDB but the sign-in methods and
+  preferences; with an expired session and queued offline edits, signing in
+  again syncs them.

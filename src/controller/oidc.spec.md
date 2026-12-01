@@ -221,8 +221,9 @@ built this way is recorded in DR-0038.
 - **FR-OIDC-041** While `PLANRS_OIDC_AUTO_REDIRECT` is true and the device is
   online, showing the sign-in screen shall start single sign-on without a
   click, unless the page was opened with `?login=password`, a single sign-on
-  error is being shown, or this tab started single sign-on automatically less
-  than a minute ago.
+  error is being shown, this tab started single sign-on automatically less
+  than a minute ago, or someone signed out on this device since the last
+  sign-in (`FR-SESSION-006`).
 - **FR-OIDC-042** When the app opens with an `sso_error` query parameter, the
   sign-in screen shall show the message for that code, and the app shall drop
   the parameter from the address without changing the route.

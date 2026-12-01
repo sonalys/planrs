@@ -59,11 +59,13 @@ Related specs: [relations.spec.md](../../../../src/controller/relations.spec.md)
 - **FR-REL-033** When the remote batch fails with a network error, the
   transport shall mark the connection offline and queue every edit.
 - **FR-REL-034** When the remote batch fails with an authorization or validation
-  error, the transport shall surface the error without queuing it.
+  error, the transport shall surface the error without queuing it; a refusal
+  because the session ended shall queue the edit instead (`FR-SESSION-011`).
 - **FR-REL-035** The outbox shall remain last-writer-wins per
   `(subject, object type, object id)`.
 - **FR-REL-036** On reconnect, queued edits shall replay in order; rejected
-  edits shall be dropped and reported.
+  edits shall be dropped and reported. An edit refused because the session
+  ended stays queued, and replay stops until a sign-in (`FR-SESSION-011`).
 
 ### Compatibility
 
