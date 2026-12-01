@@ -7,7 +7,9 @@ Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 Scope: sidebar selection, drag-and-drop movement, manual ordering, drop
 feedback, and the empty-folder row layout.
 
-Implemented by: `Sidebar.svelte`, the sidebar orchestration in `App.svelte`, and
+Implemented by: `Sidebar.svelte`, the sidebar orchestration in
+`web/src/lib/app/` (`workspaceTree.svelte.ts`, `sidebarSelection.svelte.ts`,
+`sidebarActions.svelte.ts`, `sidebarDrag.svelte.ts`), `AppSidebar.svelte`, and
 the ordering model in `indexTree.ts` / `folders.ts`.
 
 Related specs: [indexTree.spec.md](../../models/indexTree.spec.md) (persisted
@@ -138,16 +140,16 @@ for the folder dialog actions.
   synthetic unfiltered public folder omits checklist items and table-owned rows.
 - `FR-SIDEBAR-005` and `FR-SIDEBAR-009` — `sidebarDrag.test.ts` covers the drag
   ids for selected and unselected entries.
-- `FR-SIDEBAR-015` — the drag starters in `App.svelte` only assign the drag
+- `FR-SIDEBAR-015` — the drag starters in `sidebarDrag.svelte.ts` only assign the drag
   payload and leave selection state untouched.
 - `FR-SIDEBAR-063` — `Sidebar.test.ts` asserts the current-page mark on the
   selected page row only.
-- `FR-SIDEBAR-064` — `App.svelte` passes no selected page to the sidebar while
+- `FR-SIDEBAR-064` — `AppSidebar.svelte` passes no selected page to the sidebar while
   settings are open; verified in the running app.
 - `FR-SIDEBAR-065` — verified in the running app: both buttons measure 24 by
   24 CSS pixels and the row geometry matches the previous layout.
 - Other sidebar selection and drag requirements are exercised through the
-  sidebar orchestration in `App.svelte` and the folder tree tests; browser-only
+  sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.
 
 ## Out of scope

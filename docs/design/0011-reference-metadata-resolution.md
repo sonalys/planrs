@@ -79,7 +79,7 @@ hydrated metadata change.
 
 - `web/src/lib/models/referenceAccess.ts` — access-kind classification and the
   visibility policy.
-- `web/src/App.svelte` — `referenceAccess`, `ensureReferenceMetadata`,
+- `web/src/lib/app/access.svelte.ts` — `referenceAccess`, `ensureReferenceMetadata`,
   `referenceDisplayAccess`, `tableDocumentReadable`, and the memoized
   `referenceAccessCache` generation.
 - `web/src/lib/components/page/PropertyValueDisplay.svelte` — renders a

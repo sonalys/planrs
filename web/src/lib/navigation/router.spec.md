@@ -8,8 +8,8 @@ Scope: the hash route shape, the focused place the URL names while the user
 works in a page, and the browser tab title. Breadcrumb and folder navigation behavior is still a gap (see
 the gap register); this spec covers the route itself.
 
-Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect in
-`App.svelte`.
+Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect
+(`syncRouteHash` in `web/src/lib/app/routing.svelte.ts`).
 
 ## Actors
 
@@ -56,7 +56,7 @@ Canonical shapes:
 .../p/<page-id>/s/<focus-key>       focused page area
 ```
 
-`App.svelte` only writes the hash when it differs from `location.hash`, so a
+`syncRouteHash` only writes the hash when it differs from `location.hash`, so a
 focus that already matches the URL does not touch history. Checklist entries
 report their entry key for presence, while `routeFocusKeyFromTarget` maps that
 key to the containing `[data-page-section]` for the URL.
@@ -72,4 +72,4 @@ key to the containing `[data-page-section]` for the URL.
   body target and for focus-keyed controls, and clearing for an unrelated
   control outside the section.
 - `FR-NAV-004` — `router.test.ts` asserts `tabTitle` for a named place and for
-  no place; the effect in `App.svelte` passes the last breadcrumb label.
+  no place; `syncTabTitle` in `routing.svelte.ts` passes the last breadcrumb label.

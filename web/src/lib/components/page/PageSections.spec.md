@@ -12,7 +12,7 @@ mode. Block content editing, slash commands, and the per-kind editors
 (checklist, table, view) are out of scope here and stay in their own specs.
 
 Implemented by: `PageSections.svelte`, the page section drag handlers in
-`App.svelte`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
+`web/src/lib/app/sectionDrag.svelte.ts`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
 overlay in `web/src/lib/drag/dragPreview.ts`, the page root in
 `RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`.
 
@@ -442,7 +442,7 @@ action that changes text and blocks is recorded.
   control. Verified in the running app on the "All features" page: the picker
   opens with the current source selected, choosing "Launch checklist" shows its
   entries in the same block, and choosing "Release tracker" for the table view
-  shows that table (`saveViewSource` in `App.svelte`).
+  shows that table (`saveViewSource` in `viewSource.svelte.ts`).
 - `FR-SECTION-055` — verified in the running app: `Ctrl+Z` after each of those
   changes restores the previous source's content and `Ctrl+Shift+Z` shows the
   new source again.
@@ -454,12 +454,12 @@ action that changes text and blocks is recorded.
   page editor is not focused.
 - `FR-SECTION-022` — verified in the running app: after "New page" the title
   input is focused with its whole value selected (`selectPageTitleText` in
-  `App.svelte`).
+  `pageSections.svelte.ts`).
 - `FR-SECTION-023` — `PageTitle.test.ts` presses Enter and asserts the commit,
   the hand-off callback, and that the title lost focus; the running app types a
   title, presses Enter, and types into the first block.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
-  element is the first table cell (`insertBuiltInBlockAfter` in `App.svelte`).
+  element is the first table cell (`insertBuiltInBlockAfter` in `sectionCommands.svelte.ts`).
 - `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
   trailing block caret.
 - `FR-SECTION-026`, `FR-SECTION-027` — verified in the running app in Chromium
@@ -472,7 +472,7 @@ action that changes text and blocks is recorded.
   target and expects them handled without removing the block; the live app
   steps to the next block with ArrowRight, removes
   a table with Backspace, then restores, removes, and restores it with
-  `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Z` (`removeBlockAtEnd` in `App.svelte`).
+  `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Z` (`removeBlockAtEnd` in `pageSections.svelte.ts`).
 - `FR-SECTION-029` — `PageSections.test.ts` presses Enter on the caret target
   and expects a new block after it; verified in the running app: ArrowDown past
   a table's last row and past a checklist's last entry leaves the row and entry
@@ -487,7 +487,7 @@ action that changes text and blocks is recorded.
   live app, with the caret in one paragraph, undoes in order a label edit, a
   paragraph edit, a row reorder, a checkbox toggle, and three added entries,
   and redoes them (`pageUndoTimeline`, fed by `trackHistory` in
-  `RichTextEditor.svelte` and `pushPageHistory` in `App.svelte`).
+  `RichTextEditor.svelte` and `pushPageHistory` in `pageHistory.ts`).
 - `FR-SECTION-053` — `checklistClipboard.test.ts` replays a move on a list
   another writer changed; the live app runs two sessions on one page: each
   session's undo takes back only its own text, and undoing a reorder keeps an
@@ -570,7 +570,7 @@ action that changes text and blocks is recorded.
   in the middle of a paragraph each leave the first part of the paragraph,
   the new block, and the rest of the paragraph, with the caret in the table
   for a table, and one undo restores the paragraph
-  (`applyTextSectionCommand` and `builtInBlock` in `App.svelte`, through the
+  (`applyTextSectionCommand` and `builtInBlock` in `sectionCommands.svelte.ts`, through the
   insert that `chooseSectionCommand` in `RichTextEditor.svelte` hands over).
 - `FR-SECTION-065` — `PageSections.structure.browser.test.ts` selects all,
   presses Backspace, then undo, redo, and undo, asserting the original
@@ -587,7 +587,7 @@ action that changes text and blocks is recorded.
   and both views still views. Verified in the running app on the seeded "All
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
   rows, and checked states, before and after a reload (`pastePageBlocks` and
-  `cloneTableForPaste` in `App.svelte`).
+  `cloneTableForPaste` in `pageSections.svelte.ts`).
 - `FR-SECTION-063` — `clipboardHtml.test.ts` passes hostile HTML (event
   handler attributes, `script`, `img` with `onerror`, `iframe`, inline style,
   a forged widget section) through `sanitizeRichTextHtml` and
@@ -631,7 +631,7 @@ action that changes text and blocks is recorded.
   `Ctrl+X` and one `Ctrl+Z` in Chromium and Firefox: text into a checklist, a
   checklist into text, across a whole checklist, and several entries inside
   one checklist (`cutChecklistSelection` and `registerPageCutUndo` in
-  `App.svelte`, `cutBridgedSelection` in `PageSections.svelte`).
+  `checklistItems.svelte.ts`, `cutBridgedSelection` in `PageSections.svelte`).
 - `FR-SECTION-035` — `PageSections.touchScroll.browser.test.ts` selects text,
   sends a real touch swipe through the browser's input pipeline, and asserts
   the selection range is unchanged: once with the selection in a checklist

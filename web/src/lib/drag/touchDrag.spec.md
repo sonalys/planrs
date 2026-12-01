@@ -8,7 +8,8 @@ Scope: the shared drag layer that translates touch and pen input into the
 native HTML5 drag handlers used by page sections, checklist entries, table rows,
 and table headers, and the floating preview shown for every drag that opts in.
 
-Implemented by: `touchDrag.ts`, installed once by `App.svelte`. Drag sources opt
+Implemented by: `touchDrag.ts`, installed once by `startApp` in
+`web/src/lib/app/boot.ts`. Drag sources opt
 in with `data-touch-drag="immediate"` or `data-touch-drag="hold"`; drop targets
 opt in with `data-drop-proxy`. The preview is rendered by `dragPreview.ts` and
 chosen by `dragImage.ts`.
@@ -130,7 +131,7 @@ the browser's native drag and must never receive a synthetic one.
   ancestor that contains it.
 - `FR-DRAG-012` — `dragPreview.test.ts` covers the floating clone, its pointer
   anchor, movement, removal, and table-row wrapper; `beginChecklistDrag` in
-  `App.svelte` passes the dragged `.check-row` as the surface; `touchDrag.test.ts`
+  `checklistReorder.svelte.ts` passes the dragged `.check-row` as the surface; `touchDrag.test.ts`
   and `touchDrag.browser.test.ts` cover the preview lifecycle during a drag.
 - `FR-DRAG-013` — `dragImage.test.ts` proves a native drag renders the overlay
   and replaces the browser image with a transparent node.

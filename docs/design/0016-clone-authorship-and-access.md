@@ -76,6 +76,6 @@ of read-only documents", and `FR-SYNC-030`–`032`.
 - `src/adapters/postgres.rs` — `DocumentRepository::clone_document`
 - `src/ports/repository.rs` — `DocumentRepository::clone_document`
 - `web/src/lib/api/workspaceSocket.ts` — `cloneDocument`
-- `web/src/App.svelte` — `duplicatePage`, `unlinkChecklistBlock`
+- `web/src/lib/app/duplicate.ts`, `web/src/lib/app/checklistPaste.ts` — `duplicatePage`, `unlinkChecklistBlock`
 - `src/controller/router.rs` tests —
   `cloning_preserves_source_author_and_direct_relations`

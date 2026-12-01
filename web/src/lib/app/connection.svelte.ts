@@ -1,0 +1,207 @@
+import { syncPendingUpdates } from '@/lib/api/documentSockets'
+import {
+  cacheJson,
+  forgetDocument,
+  pendingDocumentUpdateCount,
+  readPropertyPatches,
+} from '@/lib/api/offline'
+import {
+  markTransportOffline,
+  markTransportOnline,
+  type SocketStatus,
+} from '@/lib/api/socket'
+import { errorText } from '@/lib/api/wasm'
+import { WorkspaceClient } from '@/lib/api/workspaceSocket'
+import {
+  filterReadableDocuments,
+  rebuildAccessControl,
+  refreshAccessRelations,
+} from './access.svelte'
+import { documentsState } from './documents.svelte'
+import { showError, showWarning } from './notices.svelte'
+import {
+  cleanupExcludedOfflinePages,
+  offlineFilteredDocuments,
+  warmOfflineCache,
+} from './offline.svelte'
+import { flushQueuedProperties } from './pageProperties.svelte'
+import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
+
+class ConnectionState {
+  networkOnline = $state(typeof navigator === 'undefined' || navigator.onLine)
+  connectionStatus = $state<SocketStatus | 'idle'>('idle')
+  connectionDetail = $state('')
+  transportStatus = $state<SocketStatus | 'idle'>('idle')
+  transportDetail = $state('')
+  connectionMenuOpen = $state(false)
+  connectionOnline = $derived(
+    this.transportStatus === 'open' && this.networkOnline,
+  )
+  connectionLabel = $derived(
+    this.connectionOnline
+      ? 'Connected'
+      : this.transportStatus === 'connecting' && this.networkOnline
+        ? 'Connecting…'
+        : 'Offline',
+  )
+  pendingSyncLabel = $derived.by(() => {
+    if (pendingSyncLoading) return 'Checking pending changes…'
+    if (pendingSyncCount === 0) return 'Everything is synced.'
+    return `${pendingSyncCount} change${pendingSyncCount === 1 ? '' : 's'} queued to sync.`
+  })
+  workspaceCacheTimer: ReturnType<typeof setTimeout> | null = null
+}
+
+export const connectionState = new ConnectionState()
+
+// Feature code uses this socket; it never branches on connectivity itself.
+export const workspace = new WorkspaceClient({
+  isOnline: () => connectionState.networkOnline,
+  onOffline: () => {
+    connectionState.networkOnline = false
+  },
+  onMutationRejected: (error) => {
+    showError(`Access change rejected: ${errorText(error)}`)
+    void refreshAccessRelations(true)
+  },
+  // DR-0022: a document made offline is now on the server. Send what was
+  // written to it meanwhile, whether or not it is on screen.
+  onDocumentSynced: (id) => {
+    void syncPendingUpdates(id).catch(() => undefined)
+  },
+  onTrashRejected: (_id, action, error) => {
+    // Already in that state or gone: nothing the user needs to act on.
+    if (/not found/i.test(errorText(error))) return
+    showError(
+      action === 'delete'
+        ? `A page moved to the trash offline could not be trashed on the server: ${errorText(error)}`
+        : `A page restored offline could not be restored on the server: ${errorText(error)}`,
+    )
+  },
+  onDocumentRejected: (id, error) => {
+    // The server will never hold this document, so its local copy and the
+    // edits queued for it cannot be kept.
+    documentsState.documents = documentsState.documents.filter(
+      (document) => document.id !== id,
+    )
+    void forgetDocument(id)
+    showError(
+      `Something created offline could not be saved to the server and was removed: ${errorText(error)}`,
+    )
+  },
+})
+
+// When an API call has proven the network is down, stop waiting on the
+// WebSocket and let reference, checklist, and table subscriptions read the
+// local cache immediately. Clear that state when connectivity returns so an
+// already-open socket is not left reporting itself as offline.
+export function syncTransportWithNetwork() {
+  if (connectionState.networkOnline) markTransportOnline()
+  else markTransportOffline()
+}
+
+let pendingSyncCount = $state(0)
+
+let pendingSyncLoading = $state(false)
+
+let pendingSyncLoaded = $state(false)
+
+export function requireOnline(action: string): boolean {
+  if (
+    connectionState.networkOnline &&
+    (typeof navigator === 'undefined' || navigator.onLine)
+  ) {
+    return true
+  }
+  showWarning(
+    `${action} needs a connection. Other edits are saved on this device and will sync automatically.`,
+  )
+  return false
+}
+
+/**
+ * Count every local operation that still needs to reach the server: CRDT
+ * updates, queued property patches, and relation mutations. The connection
+ * popover reads this on demand so watching it does not add background work.
+ */
+export async function refreshPendingSyncCount(): Promise<void> {
+  if (!pendingSyncLoaded) pendingSyncLoading = true
+  try {
+    const documentUpdates = await pendingDocumentUpdateCount().catch(() => 0)
+    pendingSyncCount =
+      documentUpdates +
+      workspace.pendingMutations() +
+      readPropertyPatches().length
+    pendingSyncLoaded = true
+  } finally {
+    pendingSyncLoading = false
+  }
+}
+
+export function handleConnectionToggle(event: Event): void {
+  const details = event.currentTarget as HTMLDetailsElement
+  connectionState.connectionMenuOpen = details.open
+  if (details.open) {
+    pendingSyncLoaded = false
+    void refreshPendingSyncCount()
+  }
+}
+
+export function pollPendingSyncCount() {
+  if (!connectionState.connectionMenuOpen) return
+  const interval = setInterval(() => void refreshPendingSyncCount(), 1_200)
+  return () => clearInterval(interval)
+}
+
+export function scheduleWorkspaceCache() {
+  const cachedDocuments = documentsState.documents
+  const cachedTitles = documentsState.pageTitles
+  const cachedTree = workspaceIndexState.indexReady
+    ? workspaceIndexState.indexTree
+    : null
+  const cachedIndexId = workspaceIndexState.indexId
+  const cachedIndexTitle = workspaceIndexState.indexTitle
+  const complete = documentsState.documentsComplete
+  if (connectionState.workspaceCacheTimer)
+    clearTimeout(connectionState.workspaceCacheTimer)
+  connectionState.workspaceCacheTimer = setTimeout(() => {
+    connectionState.workspaceCacheTimer = null
+    // While offline `documents` only holds the filtered sidebar subset.
+    // Keep the full online list so reference targets and page metadata are
+    // still available on the next offline boot.
+    if (complete) cacheJson('documents', cachedDocuments)
+    cacheJson('pageTitles', cachedTitles)
+    if (cachedTree) cacheJson('indexTree', cachedTree)
+    if (cachedIndexId) cacheJson('indexId', cachedIndexId)
+    cacheJson('indexTitle', cachedIndexTitle)
+  }, 300)
+}
+
+export function handleBrowserOnline(): void {
+  connectionState.networkOnline = true
+  void (async () => {
+    await refreshAccessRelations(true)
+    await flushQueuedProperties()
+    await resolvePageTree(true)
+    await cleanupExcludedOfflinePages()
+    await warmOfflineCache()
+  })()
+}
+
+export function handleBrowserOffline(): void {
+  // Flush the last full list before replacing it with the filtered subset.
+  if (connectionState.workspaceCacheTimer) {
+    clearTimeout(connectionState.workspaceCacheTimer)
+    connectionState.workspaceCacheTimer = null
+  }
+  if (documentsState.documentsComplete)
+    cacheJson('documents', documentsState.documents)
+  documentsState.documentsComplete = false
+  connectionState.networkOnline = false
+  // Restrict the sidebar to the rotating offline set as soon as the
+  // connection drops.
+  documentsState.documents = filterReadableDocuments(
+    offlineFilteredDocuments(documentsState.documents),
+  )
+  rebuildAccessControl()
+}

@@ -1,0 +1,285 @@
+import { pruneWorkspaceCaches } from '@/lib/api/cleanup'
+import { graphqlUsers } from '@/lib/api/graphql'
+import {
+  cacheJson,
+  readJson,
+  unsyncedDocumentIds,
+  writeOfflineDependencyIds,
+  writeOfflinePagePolicies,
+} from '@/lib/api/offline'
+import { reconnectAccess } from '@/lib/api/socket'
+import { errorText } from '@/lib/api/wasm'
+import { documentId, type DocumentId } from '@/lib/models/ids'
+import { collectFolderKeys } from '@/lib/models/indexTree'
+import type { AccessRelation, WhoAmI } from '@/lib/models/types'
+import {
+  accessState,
+  failedDocumentRequests,
+  rebuildAccessControl,
+  refreshAccessRelations,
+} from './access.svelte'
+import {
+  authState,
+  type LocalAuth,
+  saveLocalAuth,
+  updateLocalAuthIdentity,
+} from './auth.svelte'
+import { connectionState } from './connection.svelte'
+import { documentsState, fetchAllPages } from './documents.svelte'
+import { membersState } from './members.svelte'
+import {
+  cleanupExcludedOfflinePages,
+  offlinePolicyFor,
+  offlineState,
+  persistOfflineSet,
+  warmOfflineCache,
+} from './offline.svelte'
+import { refreshCollaborationIdentity } from './pageDocument.svelte'
+import { flushQueuedProperties } from './pageProperties.svelte'
+import { routingState } from './routing.svelte'
+import { settingsState } from './settings.svelte'
+import { loadTrash } from './trash.svelte'
+import {
+  connectIndex,
+  ensureIndexDocument,
+  resolvePageTree,
+  workspaceIndexState,
+} from './workspaceIndex.svelte'
+
+// One cleanup per module load keeps repeated logins from re-listing the
+// whole workspace.
+let danglingWorkspaceCleanupStarted = false
+
+export async function refreshWorkspace(): Promise<void> {
+  await resolvePageTree(true)
+}
+
+export async function loadPublicWorkspace(): Promise<void> {
+  workspaceIndexState.indexId = null
+  workspaceIndexState.indexError = ''
+  workspaceIndexState.treeError = ''
+  workspaceIndexState.indexTitle = 'planrs'
+  workspaceIndexState.indexReady = true
+  workspaceIndexState.indexTree = {
+    nodes: [
+      {
+        name: 'Shared pages',
+        icon: '🌐',
+        filter: {},
+        children: [],
+      },
+    ],
+  }
+  await resolvePageTree(true)
+}
+
+export async function refreshUserDirectory(): Promise<void> {
+  try {
+    const users = await graphqlUsers()
+    membersState.userDirectory = users
+    cacheJson('users', users)
+  } catch {
+    // Keep the cached directory so offline mentions still resolve.
+  }
+}
+
+export async function loadWorkspace(): Promise<void> {
+  void refreshUserDirectory()
+  try {
+    const indexInfo = await ensureIndexDocument()
+    await connectIndex(documentId(indexInfo.id))
+    void loadTrash()
+    void cleanupDanglingWorkspaceData()
+    void cleanupExcludedOfflinePages()
+    void warmOfflineCache()
+  } catch (error) {
+    workspaceIndexState.indexError = errorText(error)
+  }
+}
+
+/**
+ * Drop local state that references documents, folders, or relations that no
+ * longer exist on the server. Both the active and trashed lists are fetched:
+ * a trashed document is still readable/restorable and must keep its local
+ * CRDT state and sharing relations. The cleanup runs at most once per app
+ * load and never blocks boot when the server cannot answer.
+ */
+async function cleanupDanglingWorkspaceData(): Promise<void> {
+  if (danglingWorkspaceCleanupStarted) return
+  if (
+    authState.publicMode ||
+    !connectionState.networkOnline ||
+    !workspaceIndexState.indexReady
+  )
+    return
+  danglingWorkspaceCleanupStarted = true
+  try {
+    const [active, trashed] = await Promise.all([
+      fetchAllPages({}, false, true),
+      fetchAllPages({}, true, true),
+    ])
+    // WorkspaceClient falls back to the local cache on a network error. Never
+    // prune from that partial snapshot.
+    if (!connectionState.networkOnline) return
+    const keepDocumentIds = new Set<string>()
+    for (const document of [...active, ...trashed]) {
+      keepDocumentIds.add(document.id)
+    }
+    if (workspaceIndexState.indexId)
+      keepDocumentIds.add(workspaceIndexState.indexId)
+    if (routingState.selectedId) keepDocumentIds.add(routingState.selectedId)
+    // Not on the server yet, so absent from its list; they are not stale.
+    for (const id of unsyncedDocumentIds()) keepDocumentIds.add(id)
+    const folderKeys = new Set(
+      collectFolderKeys(workspaceIndexState.indexTree.nodes),
+    )
+    await pruneWorkspaceCaches({ keepDocumentIds, folderKeys })
+    refreshLocalWorkspaceState(keepDocumentIds, folderKeys)
+  } catch {
+    // Cleanup is opportunistic; offline fallbacks and partial caches must
+    // keep working when the server cannot answer.
+  }
+}
+
+/** Mirror the cleaned caches into the reactive state used by the UI. */
+function refreshLocalWorkspaceState(
+  keepDocumentIds: ReadonlySet<string>,
+  folderKeys: ReadonlySet<string>,
+): void {
+  const relationKept = (relation: AccessRelation) => {
+    if (relation.object_type === 'document') {
+      return keepDocumentIds.has(relation.object_id)
+    }
+    if (relation.object_type === 'folder') {
+      return folderKeys.has(relation.object_id)
+    }
+    return true
+  }
+  const nextRelations = accessState.accessRelations.filter(relationKept)
+  const relationsChanged =
+    nextRelations.length !== accessState.accessRelations.length
+  accessState.accessRelations = nextRelations
+
+  documentsState.pageTitles = Object.fromEntries(
+    Object.entries(documentsState.pageTitles).filter(([id]) =>
+      keepDocumentIds.has(id),
+    ),
+  ) as Record<DocumentId, string>
+  accessState.pageAccessCache = Object.fromEntries(
+    Object.entries(accessState.pageAccessCache).filter(([id]) =>
+      keepDocumentIds.has(id),
+    ),
+  ) as Record<DocumentId, { read: boolean; write: boolean }>
+  offlineState.offlineRecent = offlineState.offlineRecent.filter(
+    (entry) =>
+      keepDocumentIds.has(entry.id) &&
+      offlinePolicyFor(entry.id) !== 'excluded',
+  )
+  offlineState.offlineDependencyIds = offlineState.offlineDependencyIds.filter(
+    (id) => keepDocumentIds.has(id),
+  )
+  writeOfflineDependencyIds(offlineState.offlineDependencyIds)
+  offlineState.offlinePolicies = Object.fromEntries(
+    Object.entries(offlineState.offlinePolicies).filter(([id]) =>
+      keepDocumentIds.has(id),
+    ),
+  )
+  if (
+    offlineState.offlineCacheConfigured ||
+    offlineState.offlineRecent.length > 0 ||
+    Object.keys(offlineState.offlinePolicies).length > 0
+  ) {
+    writeOfflinePagePolicies(offlineState.offlinePolicies)
+    persistOfflineSet()
+  }
+  offlineState.offlineAccessMetas = offlineState.offlineAccessMetas.filter(
+    (meta) => keepDocumentIds.has(meta.id),
+  )
+
+  rebuildAccessControl()
+  if (relationsChanged && workspaceIndexState.indexReady)
+    void resolvePageTree(true)
+}
+
+export function leavePublicMode(): void {
+  authState.publicMode = false
+  authState.loginError = ''
+  accessState.accessRelations = []
+  accessState.hydratedDocuments = {}
+  accessState.deniedReferenceIds = {}
+  failedDocumentRequests.clear()
+  authState.localAuth = readJson<LocalAuth | null>('localAuth', null)
+  authState.offlineLoginAvailable = authState.localAuth !== null
+  if (authState.localAuth)
+    authState.loginUsername = authState.localAuth.username
+  rebuildAccessControl()
+}
+
+/// A fresh server must not inherit cached workspace state from a previous
+/// database on the same origin. IndexedDB is cleared by
+/// `resetWorkspaceCaches`; this mirrors that reset in reactive state.
+export function resetDeviceStateForSetup(): void {
+  routingState.pendingRoute = null
+  authState.session = null
+  authState.localAuth = null
+  authState.publicMode = false
+  accessState.accessRelations = []
+  accessState.hydratedDocuments = {}
+  accessState.deniedReferenceIds = {}
+  failedDocumentRequests.clear()
+  accessState.accessRelationsFetchedAt = 0
+  accessState.accessRelationsFetchedFor = ''
+  authState.offlineLoginAvailable = false
+  authState.loginUsername = ''
+  authState.loginPassword = ''
+  documentsState.documents = []
+  documentsState.documentsComplete = false
+  routingState.selectedId = null
+  routingState.selectedFolderId = null
+  routingState.profileUserId = null
+  documentsState.pageTitles = {}
+  accessState.pageAccessCache = {}
+  documentsState.documentMetadata = {}
+  documentsState.documentDeletedAt = {}
+  workspaceIndexState.indexId = null
+  workspaceIndexState.indexTitle = 'planrs'
+  workspaceIndexState.indexTree = { nodes: [] }
+  workspaceIndexState.indexSnapshot = null
+  workspaceIndexState.indexReady = false
+  offlineState.offlineRecent = []
+  offlineState.offlinePolicies = {}
+  offlineState.offlineDependencyIds = []
+  offlineState.offlineAccessMetas = []
+  offlineState.offlineCacheConfigured = false
+  membersState.managedUsers = []
+  membersState.userDirectory = []
+  settingsState.settingsOpen = false
+  rebuildAccessControl()
+  if (location.hash !== '' && location.hash !== '#/') {
+    window.history.replaceState(null, '', '#/')
+  }
+  routingState.lastAppliedHash = '#/'
+}
+
+/// Shared sign-in continuation for setup, invitation redemption, and login.
+export async function finishSignIn(
+  user: WhoAmI,
+  password?: string,
+): Promise<void> {
+  authState.session = user
+  connectionState.networkOnline = true
+  authState.publicMode = false
+  accessState.accessRelations = []
+  accessState.hydratedDocuments = {}
+  accessState.deniedReferenceIds = {}
+  failedDocumentRequests.clear()
+  authState.loginError = ''
+  reconnectAccess()
+  cacheJson('session', authState.session)
+  if (password !== undefined) saveLocalAuth(password)
+  updateLocalAuthIdentity()
+  refreshCollaborationIdentity()
+  await refreshAccessRelations(true)
+  await flushQueuedProperties()
+  await loadWorkspace()
+}

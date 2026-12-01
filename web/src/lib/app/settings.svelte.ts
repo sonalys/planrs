@@ -1,0 +1,47 @@
+import { settingsRouteHash, type SettingsTab } from '@/lib/navigation/router'
+import { authState } from './auth.svelte'
+import { layoutState } from './layout.svelte'
+import { loadMembers, membersState } from './members.svelte'
+import { loadOfflineStorage, offlineState } from './offline.svelte'
+import { routingState } from './routing.svelte'
+import { trashState } from './trash.svelte'
+
+class SettingsState {
+  settingsOpen = $state(false)
+  settingsTab = $state<SettingsTab>('user')
+}
+
+export const settingsState = new SettingsState()
+
+export function setSettingsTab(tab: SettingsTab): void {
+  settingsState.settingsTab =
+    tab === 'users' && !authState.isAdmin ? 'user' : tab
+  offlineState.offlineStorageError = ''
+  offlineState.offlineStorageNotice = ''
+  if (settingsState.settingsTab === 'offline') {
+    void loadOfflineStorage()
+  } else if (settingsState.settingsTab === 'users') {
+    loadMembers()
+  }
+  // Tabs are deep links: keep the address bar in sync without adding a
+  // history entry per tab when settings is embedded in a larger navigation.
+  const hash = settingsRouteHash(settingsState.settingsTab)
+  if (settingsState.settingsOpen && location.hash !== hash) {
+    window.history.pushState(null, '', hash)
+  }
+  routingState.lastAppliedHash = hash
+}
+
+export function openSettings(tab: SettingsTab = 'user'): void {
+  if (!authState.session) return
+  layoutState.mobileSidebarOpen = false
+  trashState.trashOpen = false
+  settingsState.settingsOpen = true
+  setSettingsTab(tab)
+}
+
+export function closeSettings(): void {
+  settingsState.settingsOpen = false
+  membersState.editingUser = null
+  membersState.usersError = ''
+}

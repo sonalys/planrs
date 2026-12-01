@@ -17,7 +17,7 @@ Implemented by: `web/src/lib/models/properties.ts`,
 `.page-properties` rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
-cell snippets in `web/src/App.svelte`.
+cell snippets in `web/src/lib/components/app/PageView.svelte`.
 
 Related specs: [product.spec.md](../../../../docs/specs/product.spec.md)
 (`FR-DOC`), [TableBlock.spec.md](../components/table/TableBlock.spec.md)
@@ -292,7 +292,7 @@ one-field-per-line editors; see the open questions.
   container and below it in a 280px one.
 - `FR-PROP-025` — `PropertyValueEditor.test.ts` changes a list of `7` and
   `alpha` to integers and expects `7` and the integer default; the property
-  type change in `App.svelte` (`propertyValueFor`) is checked in the running
+  type change in `pageProperties.svelte.ts` (`propertyValueFor`) is checked in the running
   app.
 - `FR-PROP-026`, `FR-PROP-030`, `FR-PROP-031` — `properties.test.ts` covers the
   shared parser; `PropertyValueEditor.test.ts` expects the same messages in the

@@ -60,4 +60,4 @@ more than one checklist (a page's own list and a live view of it).
 - `src/crdt.rs` — server/WASM annotation validation.
 - `web/src/lib/components/page/ChecklistBlock.svelte` — Tab/Shift+Tab and
   `data-indent` row rendering.
-- `web/src/App.svelte` — persists indents and page-history undo/redo.
+- `web/src/lib/app/checklistReorder.svelte.ts`, `web/src/lib/app/pageHistory.ts` — persists indents and page-history undo/redo.

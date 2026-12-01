@@ -54,4 +54,4 @@ The behavior requirements are in `FR-SHARE-010`–`FR-SHARE-061`,
 - `src/ports/repository.rs`, `src/adapters/postgres.rs` — batched folder read.
 - `web/src/lib/api/workspaceSocket.ts`, `workspaceCore.ts` — remote/local
   transports.
-- `web/src/lib/components/auth/ShareDialog.svelte`, `App.svelte` — dialog flow.
+- `web/src/lib/components/auth/ShareDialog.svelte`, `web/src/lib/app/share.svelte.ts` — dialog flow.

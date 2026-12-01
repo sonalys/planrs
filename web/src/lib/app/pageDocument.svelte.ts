@@ -1,0 +1,669 @@
+import {
+  applyAwarenessUpdate,
+  Awareness,
+  encodeAwarenessUpdate,
+} from 'y-protocols/awareness'
+import * as Y from 'yjs'
+import { cacheJson, forgetSyncedDocument } from '@/lib/api/offline'
+import {
+  type DocumentEventMessage,
+  DocumentSocket,
+  type SocketStatus,
+} from '@/lib/api/socket'
+import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  type AwarenessBlockSelection,
+  type AwarenessPresence,
+  CELL_FOCUS_FIELD,
+  collectAwarenessPresence,
+} from '@/lib/collab/awareness'
+import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
+import {
+  PAGE_STRUCTURE_ORIGIN,
+  pageBlocksOf,
+  REMOTE_ORIGIN,
+} from '@/lib/collab/pageBlocks'
+import { UpdateBatcher } from '@/lib/collab/updateBatcher'
+import type { DocumentId, UserId } from '@/lib/models/ids'
+import type { Snapshot } from '@/lib/models/types'
+import {
+  cellFocusKeyFromTarget,
+  focusKeyFromTarget,
+} from '@/lib/navigation/focusNavigation'
+import { avatarColor } from '@/lib/utils/avatar'
+import { sameValue } from '@/lib/utils/equality'
+import {
+  accessState,
+  cachedWriteAccess,
+  canReadReference,
+  canWriteReference,
+  requireLocalWrite,
+} from './access.svelte'
+import { arrangeState } from './arrange.svelte'
+import { authState } from './auth.svelte'
+import { checklistEntriesState } from './checklistEntries.svelte'
+import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
+import {
+  checklistReorderState,
+  endChecklistDrag,
+} from './checklistReorder.svelte'
+import { connectionState } from './connection.svelte'
+import {
+  applySubscriptionActivity,
+  documentsState,
+  documentSummary,
+  loadPageActivity,
+  schedulePageMetaRefresh,
+  touchSelectedDocument,
+} from './documents.svelte'
+import { linkedChecklistState } from './linkedChecklist.svelte'
+import { noticesState, showNotice } from './notices.svelte'
+import { offlinePolicyFor, recordOfflineAccess } from './offline.svelte'
+import {
+  flushQueuedProperties,
+  pagePropertiesState,
+} from './pageProperties.svelte'
+import { pageSectionsState, sectionSaveTimers } from './pageSections.svelte'
+import { pageTitleState } from './pageTitle.svelte'
+import { presenceState, refreshCollabSelection } from './presence.svelte'
+import {
+  referencesState,
+  stopReferenceResolvers,
+  stopReferenceValueSubscriptions,
+  syncReferences,
+} from './references.svelte'
+import { routingState } from './routing.svelte'
+import {
+  stopTableSubscriptions,
+  stopViewTable,
+  viewTableSockets,
+} from './tableData.svelte'
+import { viewSourceState } from './viewSource.svelte'
+
+class PageDocumentState {
+  collabDoc = $state.raw<Y.Doc | null>(null)
+  collabAwareness = $state.raw<Awareness | null>(null)
+  awarenessUsers = $state<AwarenessPresence[]>([])
+  focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
+  remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
+  remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
+  crdt: WasmCrdtDocument | null = null
+  socket: DocumentSocket | null = null
+  initialLoaded = $state(false)
+  snapshot = $state<Snapshot>({
+    shape: null,
+    sections: {},
+    properties: {},
+    blocks: null,
+  })
+  newPropertyName = $state('')
+}
+
+export const pageDocumentState = new PageDocumentState()
+
+let collabUser = $state<{ id?: UserId; name: string; color: string } | null>(
+  null,
+)
+
+const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
+
+let connectToken = 0
+
+// The connection whose document is installed in `crdt`, and the updates
+// that arrived for the current connection before that happened.
+let loadedToken = -1
+
+let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
+
+function makeHandlers(token: number) {
+  return {
+    canWrite: () => token === connectToken && accessState.pageCanWrite,
+    onStatus(status: SocketStatus, detail?: string) {
+      if (token !== connectToken) return
+      const wasOffline =
+        connectionState.connectionStatus === 'offline' ||
+        connectionState.connectionStatus === 'closed' ||
+        connectionState.connectionStatus === 'error'
+      connectionState.connectionStatus = status
+      connectionState.connectionDetail = detail ?? ''
+      if (status === 'open') {
+        connectionState.networkOnline = true
+        void flushQueuedProperties()
+        if (wasOffline) schedulePageMetaRefresh()
+      }
+    },
+    onUpdate(update: Uint8Array, event: DocumentEventMessage | null) {
+      if (token !== connectToken) return
+      // FR-COLLAB-015: an update can land between the first state and the
+      // moment this page's document is installed. Hold it; dropping it loses
+      // content the server will not send again.
+      if (loadedToken !== token || !pageDocumentState.crdt) {
+        earlyUpdates.push({ token, update })
+        return
+      }
+      try {
+        if (pageDocumentState.collabDoc)
+          Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
+        pageDocumentState.crdt.applyUpdate(update)
+        if (event) {
+          if (event.resync) {
+            schedulePageMetaRefresh()
+          } else {
+            applySubscriptionActivity(event)
+          }
+        } else {
+          schedulePageMetaRefresh()
+        }
+        scheduleSnapshotRefresh()
+        touchSelectedDocument()
+        if (event?.resync) showNotice('Full state resynced.')
+      } catch (error) {
+        noticesState.editorError = errorText(error)
+      }
+    },
+    onSubscribed() {
+      if (token !== connectToken) return
+      // The server has now registered the subscription, so document-scoped
+      // commands and awareness are safe to send.
+      if (pageDocumentState.collabAwareness) {
+        sendLocalAwareness(token)
+        pageDocumentState.socket?.requestAwareness()
+      }
+    },
+    onAwareness(update: Uint8Array) {
+      if (token !== connectToken || !pageDocumentState.collabAwareness) return
+      try {
+        applyAwarenessUpdate(
+          pageDocumentState.collabAwareness,
+          update,
+          'remote',
+        )
+      } catch {
+        // A malformed awareness update only affects presence; ignore it.
+      }
+    },
+    onAwarenessRequest() {
+      if (token !== connectToken) return
+      sendLocalAwareness(token)
+    },
+    onError(message: string) {
+      if (token !== connectToken) return
+      noticesState.editorError = message
+    },
+  }
+}
+
+function collaborationIdentity(): {
+  id?: UserId
+  name: string
+  color: string
+} {
+  const id = authState.session?.user_id ?? 'public'
+  const username =
+    authState.session?.username?.trim() || (authState.publicMode ? 'Guest' : '')
+  return {
+    ...(authState.session?.user_id ? { id: authState.session.user_id } : {}),
+    name: username || `User ${id.slice(0, 6)}`,
+    color: avatarColor(id),
+  }
+}
+
+export function displayUsername(): string {
+  return collaborationIdentity().name
+}
+
+function refreshAwarenessUsers(awareness: Awareness): void {
+  const meta = awareness.meta
+  const presence = collectAwarenessPresence(
+    awareness.getStates(),
+    awareness.clientID,
+    (clientId) => meta.get(clientId)?.lastUpdated ?? 0,
+  )
+  pageDocumentState.awarenessUsers = presence.users
+  pageDocumentState.focusedSections = presence.focused
+  pageDocumentState.remoteCellFocus = presence.cells
+  pageDocumentState.remoteSelections = presence.selections
+}
+
+export function refreshCollaborationIdentity(): void {
+  if (!pageDocumentState.collabAwareness) return
+  const user = collaborationIdentity()
+  collabUser = user
+  pageDocumentState.collabAwareness.setLocalStateField('user', user)
+  refreshAwarenessUsers(pageDocumentState.collabAwareness)
+}
+
+export function collaborationFor(section: string) {
+  if (
+    !pageDocumentState.collabDoc ||
+    !pageDocumentState.collabAwareness ||
+    !collabUser
+  )
+    return null
+  return {
+    doc: pageDocumentState.collabDoc,
+    section,
+    awareness: pageDocumentState.collabAwareness,
+    user: collabUser,
+  }
+}
+
+export function flushCollabUpdates(): void {
+  for (const batcher of collabUpdateBatchers.values()) batcher.flush()
+}
+
+function queueCollabUpdate(
+  update: Uint8Array,
+  pageSocket: DocumentSocket,
+  token: number,
+): void {
+  let batcher = collabUpdateBatchers.get(pageSocket)
+  if (!batcher) {
+    batcher = new UpdateBatcher({
+      onFlush: (merged) => {
+        if (token !== connectToken || pageSocket !== pageDocumentState.socket)
+          return
+        pageSocket.sendUpdate(merged)
+      },
+    })
+    collabUpdateBatchers.set(pageSocket, batcher)
+  }
+  batcher.push(update)
+}
+
+export function destroyCollaboration(): void {
+  for (const batcher of collabUpdateBatchers.values()) {
+    batcher.flush()
+    batcher.dispose()
+  }
+  collabUpdateBatchers.clear()
+  const doc = pageDocumentState.collabDoc
+  const awareness = pageDocumentState.collabAwareness
+  if (doc) doc.destroy()
+  else awareness?.destroy()
+  pageDocumentState.collabAwareness = null
+  pageDocumentState.collabDoc = null
+  collabUser = null
+  presenceState.collabFocusKey = null
+  presenceState.collabCellFocusKey = null
+  presenceState.collabSelectionSignature = ''
+  if (presenceState.collabSelectionFrame) {
+    cancelAnimationFrame(presenceState.collabSelectionFrame)
+    presenceState.collabSelectionFrame = 0
+  }
+  pageDocumentState.awarenessUsers = []
+  pageDocumentState.focusedSections = {}
+  pageDocumentState.remoteCellFocus = {}
+  pageDocumentState.remoteSelections = {}
+}
+
+function sendLocalAwareness(
+  token: number,
+  target: DocumentSocket | null = pageDocumentState.socket,
+): void {
+  if (token !== connectToken || !pageDocumentState.collabAwareness) return
+  target?.sendAwareness(
+    encodeAwarenessUpdate(pageDocumentState.collabAwareness, [
+      pageDocumentState.collabAwareness.clientID,
+    ]),
+  )
+}
+
+function createCollaboration(
+  initial: Uint8Array,
+  token: number,
+  pageSocket: DocumentSocket,
+): void {
+  destroyCollaboration()
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, initial)
+  const awareness = new Awareness(doc)
+  const user = collaborationIdentity()
+  awareness.setLocalStateField('user', user)
+  const activeFocus = focusKeyFromTarget(document.activeElement)
+  if (activeFocus !== null && caretPublishingAllowed()) {
+    presenceState.collabFocusKey = activeFocus
+    awareness.setLocalStateField('focus', { key: activeFocus })
+  }
+  const activeCellFocus = cellFocusKeyFromTarget(document.activeElement)
+  if (activeCellFocus !== null && caretPublishingAllowed()) {
+    presenceState.collabCellFocusKey = activeCellFocus
+    awareness.setLocalStateField(CELL_FOCUS_FIELD, { key: activeCellFocus })
+  }
+  collabUser = user
+  pageDocumentState.collabDoc = doc
+  pageDocumentState.collabAwareness = awareness
+  refreshAwarenessUsers(awareness)
+  refreshCollabSelection()
+
+  doc.on(
+    'update',
+    (
+      update: Uint8Array,
+      origin: unknown,
+      _doc: Y.Doc,
+      transaction: Y.Transaction,
+    ) => {
+      if (token !== connectToken || pageDocumentState.collabDoc !== doc) return
+      if (origin === REMOTE_ORIGIN) return
+      try {
+        pageDocumentState.crdt?.applyUpdate(update)
+      } catch (error) {
+        noticesState.editorError = errorText(error)
+      }
+      queueCollabUpdate(update, pageSocket, token)
+      // The block list changed along with the text (an action recorded in the
+      // editor's history, or its undo or redo): show it, and send it at once.
+      if (
+        origin !== PAGE_STRUCTURE_ORIGIN &&
+        transaction.changed.has(pageBlocksOf(doc))
+      ) {
+        flushCollabUpdates()
+        refreshSnapshot()
+      }
+    },
+  )
+
+  awareness.on(
+    'update',
+    (
+      changes: {
+        added: number[]
+        updated: number[]
+        removed: number[]
+      },
+      origin: unknown,
+    ) => {
+      if (
+        token !== connectToken ||
+        pageDocumentState.collabAwareness !== awareness
+      )
+        return
+      // Only remote updates can change the visible presence and remote
+      // selections. Rebuilding them on every local caret move made the page
+      // re-render during a drag and disturbed the native selection.
+      if (origin === 'remote') {
+        refreshAwarenessUsers(awareness)
+        return
+      }
+      const clients = [...changes.added, ...changes.updated, ...changes.removed]
+      if (clients.length === 0) return
+      pageSocket.sendAwareness(encodeAwarenessUpdate(awareness, clients))
+    },
+  )
+
+  sendLocalAwareness(token, pageSocket)
+  pageSocket.requestAwareness()
+}
+
+export async function connectDocument(id: DocumentId): Promise<void> {
+  destroyCollaboration()
+  const previousId = routingState.selectedId
+  const token = ++connectToken
+  if (documentsState.pageMetaRefreshTimer) {
+    clearTimeout(documentsState.pageMetaRefreshTimer)
+    documentsState.pageMetaRefreshTimer = null
+  }
+  if (noticesState.noticeTimer) {
+    clearTimeout(noticesState.noticeTimer)
+    noticesState.noticeTimer = null
+  }
+  if (pageTitleState.titleSaveTimer) {
+    clearTimeout(pageTitleState.titleSaveTimer)
+    pageTitleState.titleSaveTimer = null
+  }
+  for (const timer of sectionSaveTimers.values()) clearTimeout(timer)
+  sectionSaveTimers.clear()
+  pageSectionsState.sectionDrafts.value = {}
+  pageSectionsState.headingDrafts.value = {}
+  pagePropertiesState.propertyDrafts.value = {}
+  if (pagePropertiesState.propertyBlurTimer) {
+    clearTimeout(pagePropertiesState.propertyBlurTimer)
+    pagePropertiesState.propertyBlurTimer = null
+  }
+  pagePropertiesState.editingProperty = null
+  pagePropertiesState.propertyNameDraft = ''
+  pagePropertiesState.propertyRenamePending = null
+  pageDocumentState.newPropertyName = ''
+  pagePropertiesState.newPropertyValue = ''
+  pagePropertiesState.newPropertyType = 'string'
+  closeChecklistEntryEditor()
+  linkedChecklistState.checklistMigrationPage = null
+  checklistEntriesState.checklistDraft = null
+  checklistEntriesState.pendingChecklistFocus = null
+  stopReferenceValueSubscriptions()
+  referencesState.richTextReferences = {}
+  stopReferenceResolvers(true)
+  pageDocumentState.socket?.close()
+  pageDocumentState.socket = null
+  if (
+    previousId &&
+    previousId !== id &&
+    offlinePolicyFor(previousId) === 'excluded'
+  ) {
+    void forgetSyncedDocument(previousId)
+  }
+  pageDocumentState.crdt = null
+  pageDocumentState.initialLoaded = false
+  pageDocumentState.snapshot = {
+    shape: null,
+    sections: {},
+    properties: {},
+    blocks: null,
+  }
+  noticesState.editorError = ''
+  noticesState.editorNotice = ''
+  noticesState.noticeTone = 'success'
+  pageTitleState.titleDraft.value = ''
+  pageTitleState.titleEditing = false
+  if (routingState.selectedId !== id) {
+    routingState.focusedSectionKey = null
+    arrangeState.pageReorderMode = false
+    arrangeState.arrangeActiveSection = null
+    checklistReorderState.pendingChecklistReorderFocus = null
+    endChecklistDrag()
+  }
+  routingState.selectedId = id
+  connectionState.connectionStatus = 'connecting'
+  connectionState.connectionDetail = ''
+  documentsState.pageActivity = null
+  accessState.pageCanWrite = cachedWriteAccess(id)
+  void loadPageActivity(id)
+
+  const handlers = makeHandlers(token)
+  earlyUpdates = []
+  const nextSocket = new DocumentSocket(id, { kind: 'document' }, handlers)
+  pageDocumentState.socket = nextSocket
+  nextSocket.connect()
+
+  try {
+    const initial = await nextSocket.waitForInitial(30_000)
+    if (token !== connectToken) return
+    const nextDocument = new WasmCrdtDocument()
+    nextDocument.loadSnapshot(initial)
+    // Reads/writes are decided by the same WASM model online and offline.
+    // The server still enforces every subscription and update.
+    const summary = documentSummary(id)
+    const deletedAt =
+      summary?.deleted_at ?? documentsState.documentDeletedAt[id] ?? null
+    if (summary) {
+      documentsState.documentDeletedAt = {
+        ...documentsState.documentDeletedAt,
+        [id]: summary.deleted_at,
+      }
+    }
+    const readAccess = canReadReference(id)
+    const writeAccess = !deletedAt && canWriteReference(id)
+    accessState.pageAccessCache = {
+      ...accessState.pageAccessCache,
+      [id]: { read: readAccess, write: writeAccess },
+    }
+    cacheJson('pageAccess', accessState.pageAccessCache)
+    if (token !== connectToken) return
+    pageDocumentState.crdt = nextDocument
+    accessState.pageCanWrite = writeAccess
+    createCollaboration(initial, token, nextSocket)
+    pageDocumentState.initialLoaded = true
+    loadedToken = token
+    for (const early of earlyUpdates.splice(0)) {
+      if (early.token === token) handlers.onUpdate(early.update, null)
+    }
+    refreshSnapshot()
+    recordOfflineAccess(id)
+  } catch (error) {
+    if (token !== connectToken) return
+    noticesState.editorError = errorText(error)
+  }
+}
+
+let snapshotRefreshFrame: number | null = null
+
+function scheduleSnapshotRefresh(): void {
+  if (snapshotRefreshFrame !== null) return
+  snapshotRefreshFrame = requestAnimationFrame(() => {
+    snapshotRefreshFrame = null
+    refreshSnapshot()
+  })
+}
+
+export function refreshSnapshot(): void {
+  if (snapshotRefreshFrame !== null) {
+    cancelAnimationFrame(snapshotRefreshFrame)
+    snapshotRefreshFrame = null
+  }
+  if (!pageDocumentState.crdt) {
+    pageDocumentState.snapshot = {
+      shape: null,
+      sections: {},
+      properties: {},
+      blocks: null,
+    }
+    return
+  }
+  try {
+    pageDocumentState.snapshot = parseSnapshot(pageDocumentState.crdt)
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+    return
+  }
+  pageDocumentState.initialLoaded = true
+
+  const storedProperties =
+    pageDocumentState.snapshot.properties &&
+    typeof pageDocumentState.snapshot.properties === 'object' &&
+    !Array.isArray(pageDocumentState.snapshot.properties)
+      ? (pageDocumentState.snapshot.properties as Record<string, unknown>)
+      : {}
+  const nextTitle =
+    typeof storedProperties.title === 'string'
+      ? storedProperties.title
+      : typeof documentsState.selectedDocument?.properties.title === 'string'
+        ? documentsState.selectedDocument.properties.title
+        : ''
+  if (!pageTitleState.titleEditing) pageTitleState.titleDraft.value = nextTitle
+
+  if (routingState.selectedId) {
+    const sidebarTitle = nextTitle.trim() || '📄 Untitled'
+    if (documentsState.pageTitles[routingState.selectedId] !== sidebarTitle) {
+      documentsState.pageTitles = {
+        ...documentsState.pageTitles,
+        [routingState.selectedId]: sidebarTitle,
+      }
+    }
+  }
+
+  if (!pageDocumentState.snapshot.shape) return
+  syncReferences()
+}
+
+export function applySectionValues(entries: Array<[string, unknown]>): void {
+  if (!pageDocumentState.crdt) return
+  if (!requireLocalWrite()) return
+  if (!pageDocumentState.socket) {
+    noticesState.editorError = 'Connect to a page before editing'
+    return
+  }
+  noticesState.editorError = ''
+  try {
+    let changed = false
+    for (const [section, value] of entries) {
+      if (sameValue(pageDocumentState.snapshot.sections[section], value))
+        continue
+      const update = pageDocumentState.crdt.setSection(
+        section,
+        JSON.stringify(value),
+      )
+      if (update.length > 0) {
+        sendPageUpdate(update)
+        changed = true
+      }
+    }
+    if (changed) {
+      refreshSnapshot()
+      touchSelectedDocument()
+    }
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+  }
+}
+
+/**
+ * Send an update the WASM replica of the open page made, and give it to the
+ * replica the editor is bound to as well, so the two never differ (DR-0026).
+ */
+export function sendPageUpdate(update: Uint8Array): void {
+  if (update.length === 0) return
+  pageDocumentState.socket?.sendUpdate(update)
+  if (pageDocumentState.collabDoc)
+    Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
+}
+
+export function closeSelectedPage(): void {
+  destroyCollaboration()
+  const closedId = routingState.selectedId
+  pageDocumentState.socket?.close()
+  pageDocumentState.socket = null
+  connectToken += 1
+  if (closedId && offlinePolicyFor(closedId) === 'excluded') {
+    void forgetSyncedDocument(closedId)
+  }
+  routingState.selectedId = null
+  routingState.focusedSectionKey = null
+  arrangeState.pageReorderMode = false
+  arrangeState.arrangeActiveSection = null
+  checklistReorderState.pendingChecklistReorderFocus = null
+  endChecklistDrag()
+  pageDocumentState.crdt = null
+  pageDocumentState.initialLoaded = false
+  documentsState.pageActivity = null
+  accessState.pageCanWrite = true
+  pageDocumentState.snapshot = {
+    shape: null,
+    sections: {},
+    properties: {},
+    blocks: null,
+  }
+  pageTitleState.titleDraft.value = ''
+  pageSectionsState.sectionDrafts.value = {}
+  pageSectionsState.headingDrafts.value = {}
+  pagePropertiesState.propertyDrafts.value = {}
+  if (pagePropertiesState.propertyBlurTimer) {
+    clearTimeout(pagePropertiesState.propertyBlurTimer)
+    pagePropertiesState.propertyBlurTimer = null
+  }
+  pagePropertiesState.editingProperty = null
+  pagePropertiesState.propertyNameDraft = ''
+  pagePropertiesState.propertyRenamePending = null
+  pageDocumentState.newPropertyName = ''
+  pagePropertiesState.newPropertyValue = ''
+  pagePropertiesState.newPropertyType = 'string'
+  closeChecklistEntryEditor()
+  linkedChecklistState.checklistMigrationPage = null
+  checklistEntriesState.checklistDraft = null
+  checklistEntriesState.pendingChecklistFocus = null
+  stopReferenceValueSubscriptions()
+  stopReferenceResolvers(true)
+  for (const id of [...viewTableSockets.keys()]) stopViewTable(id)
+  stopTableSubscriptions()
+  viewSourceState.viewSourceEditor = null
+}

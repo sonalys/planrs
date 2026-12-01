@@ -1,0 +1,480 @@
+import { tick } from 'svelte'
+import type { ColumnMenuAction } from '@/lib/components/table/TableColumnMenu.svelte'
+import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
+import { moveItemByOffset, reorderItems } from '@/lib/drag/reorder'
+import { type ColumnId, isDocumentId, newColumnId } from '@/lib/models/ids'
+import { tableColumnType } from '@/lib/models/properties'
+import type { TableColumnConfig } from '@/lib/models/types'
+import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
+import {
+  tableColumnNameConflict,
+  tableColumnPathHolder,
+  tableRowBinding,
+} from '@/lib/table/tableCells'
+import type { TableColumnEditorState } from '@/lib/table/tableEditors'
+import { accessState, requirePageWrite } from './access.svelte'
+import { cellSetupState } from './cellSetup.svelte'
+import { requestConfirm } from './dialogs.svelte'
+import { removeSection } from './pageSections.svelte'
+import { tableCellsState } from './tableCells.svelte'
+import { saveTableConfig, tableDataState } from './tableData.svelte'
+import { refocusInTable } from './tableRows.svelte'
+
+class TableColumnsState {
+  tableColumnEditor = $state<TableColumnEditorState | null>(null)
+  // The column whose header menu is open (FR-TABLE-049). The widths are read
+  // from the header when the menu opens: they belong to the table block.
+  tableColumnMenu = $state<{
+    columnId: ColumnId
+    anchor: string
+    enter: boolean
+    hasWidth: boolean
+    anyWidth: boolean
+  } | null>(null)
+  tableColumnDrag = $state<ColumnId | null>(null)
+  tableColumnDrop = $state<{
+    columnId: ColumnId
+    after: boolean
+  } | null>(null)
+}
+
+export const tableColumnsState = new TableColumnsState()
+
+export function openNewTableColumn(
+  insertIndex: number | null = null,
+  anchor = '[data-table-add-column]',
+): void {
+  if (!requirePageWrite()) return
+  if (
+    tableColumnsState.tableColumnEditor?.mode === 'new' &&
+    tableColumnsState.tableColumnEditor.insertIndex === insertIndex &&
+    tableColumnsState.tableColumnEditor.anchor === anchor
+  ) {
+    closeTableColumnEditor()
+    return
+  }
+  tableColumnsState.tableColumnEditor = {
+    mode: 'new',
+    columnId: null,
+    anchor,
+    name: '',
+    type: 'string',
+    insertIndex,
+    error: '',
+  }
+}
+
+function openEditTableColumn(column: TableColumnConfig): void {
+  if (!accessState.pageCanWrite) return
+  if (tableColumnsState.tableColumnEditor?.columnId === column.id) {
+    closeTableColumnEditor()
+    return
+  }
+  tableColumnsState.tableColumnEditor = {
+    mode: 'edit',
+    columnId: column.id,
+    anchor: `[data-table-column="${CSS.escape(column.id)}"]`,
+    name: column.name,
+    type: tableColumnType(column.type),
+    insertIndex: null,
+    error: '',
+  }
+}
+
+export function closeTableColumnEditor(): void {
+  tableColumnsState.tableColumnEditor = null
+}
+
+function tableColumnHeaderSelector(columnId: ColumnId): string {
+  return `[data-table-column="${CSS.escape(columnId)}"]`
+}
+
+/**
+ * Open the menu of a column header, or close it when it is already open.
+ * `enter` moves focus to the first action, as a keyboard open does.
+ */
+export function toggleTableColumnMenu(
+  header: HTMLElement,
+  columnId: ColumnId,
+  enter: boolean,
+): void {
+  if (!accessState.pageCanWrite) return
+  if (tableColumnsState.tableColumnMenu?.columnId === columnId) {
+    // Focus is inside the menu that is going away.
+    closeTableColumnMenu(true)
+    return
+  }
+  if (tableColumnsState.tableColumnEditor) closeTableColumnEditor()
+  const cell = header.closest('th')
+  tableColumnsState.tableColumnMenu = {
+    columnId,
+    anchor: tableColumnHeaderSelector(columnId),
+    enter,
+    hasWidth: cell !== null && cell.style.width !== '',
+    anyWidth:
+      header.closest('table')?.classList.contains('fixed-columns') === true,
+  }
+}
+
+// A menu whose column is gone, or whose page can no longer be written, has
+// nothing left to act on.
+export function closeStaleTableColumnMenu() {
+  const menu = tableColumnsState.tableColumnMenu
+  if (!menu) return
+  if (
+    !accessState.pageCanWrite ||
+    !tableDataState.tableConfig.columns.some(
+      (column) => column.id === menu.columnId,
+    )
+  ) {
+    tableColumnsState.tableColumnMenu = null
+  }
+}
+
+/**
+ * Close the column dialog from inside it (Cancel or Escape) and hand focus
+ * back to the control it was opened from. A dialog that closed because
+ * focus already went elsewhere leaves focus there.
+ */
+export function dismissTableColumnEditor(): void {
+  const editor = tableColumnsState.tableColumnEditor
+  const inside = document.activeElement?.closest('.table-column-editor') != null
+  closeTableColumnEditor()
+  if (!editor || !inside) return
+  const anchor = editor.anchor
+  // Once the dialog is gone: moving focus while it is still there would
+  // run its own focus handling against state that was just cleared.
+  void tick().then(() => {
+    document.querySelector<HTMLElement>(anchor)?.focus()
+  })
+}
+
+export function closeTableColumnMenu(restoreFocus: boolean): void {
+  const menu = tableColumnsState.tableColumnMenu
+  tableColumnsState.tableColumnMenu = null
+  if (restoreFocus && menu) {
+    document.querySelector<HTMLElement>(menu.anchor)?.focus()
+  }
+}
+
+/**
+ * Perform an action chosen from the column menu (FR-TABLE-051). The menu
+ * closes first and hands focus back to the header, so a dialog the action
+ * opens, or the focus it moves, comes last.
+ */
+export function runTableColumnMenuAction(action: ColumnMenuAction): void {
+  const menu = tableColumnsState.tableColumnMenu
+  if (!menu) return
+  const index = tableDataState.tableConfig.columns.findIndex(
+    (entry) => entry.id === menu.columnId,
+  )
+  const column = tableDataState.tableConfig.columns[index]
+  closeTableColumnMenu(true)
+  if (!column) return
+  const header = document.querySelector(menu.anchor)
+  switch (action) {
+    case 'edit':
+      openEditTableColumn(column)
+      break
+    case 'insert-left':
+      openNewTableColumn(index, menu.anchor)
+      break
+    case 'insert-right':
+      openNewTableColumn(index + 1, menu.anchor)
+      break
+    case 'move-left':
+      void moveTableColumn(column.id, -1, menu.anchor)
+      break
+    case 'move-right':
+      void moveTableColumn(column.id, 1, menu.anchor)
+      break
+    case 'reset-width':
+      if (header) requestColumnWidthReset(header, column.id)
+      break
+    case 'reset-all-widths':
+      if (header) requestColumnWidthReset(header, null)
+      break
+    case 'delete':
+      removeTableColumn(column.id)
+      break
+  }
+}
+
+export function handleTableColumnHeaderKeydown(
+  event: KeyboardEvent,
+  columnId: ColumnId,
+): void {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.altKey) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    tableColumnsState.tableColumnMenu = null
+    void moveTableColumn(
+      columnId,
+      event.key === 'ArrowLeft' ? -1 : 1,
+      tableColumnHeaderSelector(columnId),
+    )
+    return
+  }
+  // Down opens the menu on its first action, as Enter and Space do.
+  if (event.key !== 'ArrowDown') return
+  event.preventDefault()
+  if (tableColumnsState.tableColumnMenu?.columnId === columnId) return
+  toggleTableColumnMenu(event.currentTarget as HTMLElement, columnId, true)
+}
+
+export function tableColumnEditorUnpublished(
+  editor: NonNullable<typeof tableColumnsState.tableColumnEditor>,
+): boolean {
+  if (editor.mode === 'new') {
+    return editor.name !== '' || editor.type !== 'string'
+  }
+  const column = tableDataState.tableConfig.columns.find(
+    (entry) => entry.id === editor.columnId,
+  )
+  return (
+    !column ||
+    column.name !== editor.name.trim() ||
+    tableColumnType(column.type) !== editor.type
+  )
+}
+
+export async function saveTableColumn(): Promise<void> {
+  const editor = tableColumnsState.tableColumnEditor
+  if (!editor) return
+  const sectionId = tableDataState.tableSection?.id
+  const name = editor.name.trim()
+  if (name === '') {
+    editor.error = 'Give the column a name.'
+    return
+  }
+  const existing = tableDataState.tableConfig.columns.find(
+    (current) => current.id === editor.columnId,
+  )
+  // A column keeps a name it already has, so a table saved before this
+  // check can still have its other settings edited.
+  const conflict =
+    existing?.name === name
+      ? null
+      : tableColumnNameConflict(
+          tableDataState.tableConfig.columns,
+          name,
+          editor.columnId,
+        )
+  // A renamed column keeps reading the property it was created with, so a
+  // new column must not claim that property either.
+  const holder =
+    conflict || existing?.name === name
+      ? null
+      : tableColumnPathHolder(tableDataState.tableConfig, name, editor.columnId)
+  if (holder) {
+    editor.error = `"${name}" would show the same value as the "${holder.name}" column. Choose another name.`
+    return
+  }
+  if (conflict) {
+    editor.error =
+      conflict.name.toLowerCase() === name.toLowerCase()
+        ? `This table already has a column named "${conflict.name}".`
+        : `"${name}" would show the same value as the "${conflict.name}" column. Choose another name.`
+    return
+  }
+  const column: TableColumnConfig = {
+    id: editor.columnId ?? newColumnId(),
+    name,
+    type: editor.type,
+  }
+  let columns: TableColumnConfig[]
+  let cells = tableDataState.tableConfig.cells
+  if (editor.mode === 'edit' && editor.columnId) {
+    columns = tableDataState.tableConfig.columns.map((current) =>
+      current.id === editor.columnId ? column : current,
+    )
+  } else {
+    columns = [...tableDataState.tableConfig.columns]
+    const index = Math.max(
+      0,
+      Math.min(editor.insertIndex ?? columns.length, columns.length),
+    )
+    columns.splice(index, 0, column)
+    // Rows that already have a page get the new column linked to it, the
+    // way a new row is linked to every column, so the cell can be typed
+    // into right away.
+    cells = { ...cells }
+    for (const row of tableDataState.tableConfig.rows) {
+      if (!isDocumentId(row.$ref)) continue
+      Object.assign(cells, tableRowBinding(row.$ref, [column]).cells)
+    }
+  }
+  const saved = await saveTableConfig({
+    ...tableDataState.tableConfig,
+    columns,
+    cells,
+  })
+  if (!saved) {
+    editor.error = 'Could not save the column.'
+    return
+  }
+  closeTableColumnEditor()
+  void refocusInTable(
+    sectionId,
+    `[data-table-column="${CSS.escape(column.id)}"]`,
+  )
+}
+
+export function removeTableColumn(
+  columnId: ColumnId | null = tableColumnsState.tableColumnEditor?.columnId ??
+    null,
+): void {
+  if (!requirePageWrite()) return
+  const section = tableDataState.tableSection
+  if (!columnId || !section) return
+  if (tableDataState.tableConfig.columns.length <= 1) {
+    requestConfirm({
+      title: 'Remove table?',
+      message:
+        'A table needs at least one column. Removing the last column removes the table from the page.',
+      confirmLabel: 'Remove table',
+      action: () => removeSection(section),
+    })
+    return
+  }
+  const position = tableDataState.tableConfig.columns.findIndex(
+    (column) => column.id === columnId,
+  )
+  const neighbor =
+    tableDataState.tableConfig.columns[position + 1]?.id ??
+    tableDataState.tableConfig.columns[position - 1]?.id ??
+    null
+  requestConfirm({
+    title: 'Remove column?',
+    message:
+      'The column is removed from the table. Property values on the row documents are kept.',
+    confirmLabel: 'Remove column',
+    action: async () => {
+      const cells = Object.fromEntries(
+        Object.entries(tableDataState.tableConfig.cells).filter(
+          ([key]) => !key.endsWith(`|${columnId}`),
+        ),
+      )
+      await saveTableConfig({
+        ...tableDataState.tableConfig,
+        columns: tableDataState.tableConfig.columns.filter(
+          (column) => column.id !== columnId,
+        ),
+        cells,
+      })
+      if (tableColumnsState.tableColumnEditor?.columnId === columnId) {
+        closeTableColumnEditor()
+      }
+      if (cellSetupState.tableCellSetup?.columnId === columnId)
+        cellSetupState.tableCellSetup = null
+      if (tableCellsState.tableCellEdit?.columnId === columnId)
+        tableCellsState.tableCellEdit = null
+      // The header the confirmation would return focus to is gone with its
+      // column; the column that took its place gets it instead.
+      if (neighbor) {
+        setTimeout(() => {
+          void refocusInTable(section.id, tableColumnHeaderSelector(neighbor))
+        }, 0)
+      }
+    },
+  })
+}
+
+export async function moveTableColumn(
+  columnId: ColumnId,
+  offset: number,
+  refocus?: string,
+): Promise<void> {
+  if (!requirePageWrite()) return
+  const sectionId = tableDataState.tableSection?.id
+  const columns = moveItemByOffset(
+    tableDataState.tableConfig.columns,
+    tableDataState.tableConfig.columns.findIndex(
+      (column) => column.id === columnId,
+    ),
+    offset,
+  )
+  if (!columns) return
+  const saved = await saveTableConfig({
+    ...tableDataState.tableConfig,
+    columns,
+  })
+  if (saved && refocus) await refocusInTable(sectionId, refocus)
+}
+
+export function beginTableColumnDrag(
+  event: DragEvent,
+  columnId: ColumnId,
+): void {
+  if (!requirePageWrite()) return
+  if (
+    !tableDataState.tableConfig.columns.some((column) => column.id === columnId)
+  )
+    return
+  // A menu left open would stay where its header was.
+  tableColumnsState.tableColumnMenu = null
+  tableColumnsState.tableColumnDrag = columnId
+  tableColumnsState.tableColumnDrop = null
+  beginInternalDrag(event.dataTransfer)
+}
+
+export function endTableColumnDrag(): void {
+  tableColumnsState.tableColumnDrag = null
+  tableColumnsState.tableColumnDrop = null
+  endInternalDrag()
+}
+
+export function dragOverTableColumn(event: DragEvent, columnId: string): void {
+  if (!accessState.pageCanWrite || !tableColumnsState.tableColumnDrag) return
+  const column = tableDataState.tableConfig.columns.find(
+    (entry) => entry.id === columnId,
+  )
+  if (!column || column.id === tableColumnsState.tableColumnDrag) return
+  event.preventDefault()
+  event.stopPropagation()
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  tableColumnsState.tableColumnDrop = {
+    columnId: column.id,
+    after: event.clientX > rect.left + rect.width / 2,
+  }
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+export function dropTableColumn(event: DragEvent, columnId: string): void {
+  if (!accessState.pageCanWrite || !tableColumnsState.tableColumnDrag) return
+  const column = tableDataState.tableConfig.columns.find(
+    (entry) => entry.id === columnId,
+  )
+  if (!column) return
+  event.preventDefault()
+  event.stopPropagation()
+  const sourceId = tableColumnsState.tableColumnDrag
+  const drop = tableColumnsState.tableColumnDrop
+  endTableColumnDrag()
+  reorderTableColumn(
+    sourceId,
+    column.id,
+    drop?.columnId === column.id ? drop.after : false,
+  )
+}
+
+function reorderTableColumn(
+  sourceId: ColumnId,
+  targetId: ColumnId,
+  after: boolean,
+): void {
+  if (!requirePageWrite()) return
+  const columns = reorderItems(
+    tableDataState.tableConfig.columns,
+    tableDataState.tableConfig.columns.findIndex(
+      (column) => column.id === sourceId,
+    ),
+    tableDataState.tableConfig.columns.findIndex(
+      (column) => column.id === targetId,
+    ),
+    after,
+  )
+  if (!columns) return
+  void saveTableConfig({ ...tableDataState.tableConfig, columns })
+}

@@ -1,0 +1,692 @@
+import { tick } from 'svelte'
+import type * as Y from 'yjs'
+import { readPageState } from '@/lib/api/documentSockets'
+import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  insertPageBlock,
+  PAGE_STRUCTURE_ORIGIN,
+  pageBlocksOf,
+  removePageBlock,
+  setPageBlock,
+  setPageBlocks,
+} from '@/lib/collab/pageBlocks'
+import {
+  type PageClipboardBlock,
+  pageSectionsFromClipboard,
+} from '@/lib/editor/pageClipboard'
+import { isRichTextEmpty } from '@/lib/editor/richText'
+import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
+import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
+import {
+  type DocumentId,
+  newDocumentId,
+  newSectionId,
+  tryDocumentId,
+} from '@/lib/models/ids'
+import { PAGE_SECTION_LABELS } from '@/lib/models/pageModel'
+import { partSource } from '@/lib/models/properties'
+import { planTableClone } from '@/lib/models/tableClone'
+import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
+import { focusTextSection } from '@/lib/navigation/focusNavigation'
+import { focusAdjacentPageSection as focusAdjacentSection } from '@/lib/navigation/pageSectionFocus'
+import { TABLE_CELL_FOCUS_PREFIX } from '@/lib/table/tableCells'
+import { sameValue } from '@/lib/utils/equality'
+import {
+  accessState,
+  requireLocalWrite,
+  requirePageWrite,
+} from './access.svelte'
+import { blockChecklistsState } from './blockChecklists.svelte'
+import { cellSetupState } from './cellSetup.svelte'
+import { checklistItemsState } from './checklistItems.svelte'
+import { createChecklistSourceDocument } from './checklistPaste'
+import { checklistReorderState } from './checklistReorder.svelte'
+import { workspace } from './connection.svelte'
+import { requestConfirm } from './dialogs.svelte'
+import {
+  documentsState,
+  documentSummary,
+  PAGE_CONTENT_TYPE,
+  touchSelectedDocument,
+} from './documents.svelte'
+import { noticesState } from './notices.svelte'
+import {
+  flushCollabUpdates,
+  pageDocumentState,
+  refreshSnapshot,
+} from './pageDocument.svelte'
+import { pushPageHistory } from './pageHistory'
+import { removeRichTextReferences } from './references.svelte'
+import { routingState } from './routing.svelte'
+import { tableCellsState } from './tableCells.svelte'
+import { tableColumnsState } from './tableColumns.svelte'
+import { stopTableSubscriptions } from './tableData.svelte'
+import { tableRowsState } from './tableRows.svelte'
+
+export type PageSectionKey = string
+
+type HeadingLevel = 1 | 2 | 3
+
+class PageSectionsState {
+  sectionDrafts = createDraft<Record<string, string>>({}, sameRecord)
+  headingDrafts = createDraft<Record<string, string>>({}, sameRecord)
+  // Bumped when an undo makes the section list authoritative again, so flow
+  // editors drop virtual section nodes the command left behind.
+  flowRevision = $state(0)
+  pageSections = $derived(pageDocumentState.snapshot.blocks ?? [])
+  isTemplatePage = $derived(
+    pageDocumentState.snapshot.shape !== null &&
+      'checklist' in pageDocumentState.snapshot.shape.sections,
+  )
+}
+
+export const pageSectionsState = new PageSectionsState()
+
+export const sectionSaveTimers = new Map<
+  string,
+  ReturnType<typeof setTimeout>
+>()
+
+export function pageSectionLabel(
+  section: PageSectionEntry | PageSectionKey,
+): string {
+  const entry = typeof section === 'string' ? findPageSection(section) : section
+  if (!entry) return 'Section'
+  if (entry.type === 'heading') return `Heading ${entry.level ?? 2}`
+  if (ownsChecklistView(entry)) return PAGE_SECTION_LABELS.checklist
+  return PAGE_SECTION_LABELS[entry.type] ?? 'Text'
+}
+
+/**
+ * FR-CHECK-041: a pasted checklist is stored as a view of a list document
+ * that is a child of this page. It is this page's own content, so it is
+ * presented as a checklist, with nothing to unlink.
+ */
+export function ownsChecklistView(section: PageSectionEntry): boolean {
+  if (section.type !== 'view' || section.draft) return false
+  if (section.view?.section !== 'checklist') return false
+  // The document list does not hold every list, so the parent may be known
+  // only from the paste that made the list or from asking for it. Without
+  // that the page's own checklist would be shown as a view, and a view is
+  // read-only (FR-CHECK-046).
+  const summary = documentSummary(section.view.$ref)
+  const parent = summary
+    ? summary.properties.parent
+    : blockChecklistsState.checklistListParents[section.view.$ref]
+  return routingState.selectedId !== null && parent === routingState.selectedId
+}
+
+/**
+ * FR-CHECK-046: a view presents another page's content and is read-only for
+ * everyone, whatever their access to the source. A pasted or unlinked
+ * checklist is stored the same way but belongs to this page (FR-CHECK-041)
+ * and stays editable.
+ */
+export function isReadOnlyView(sectionId: string | null | undefined): boolean {
+  if (!sectionId) return false
+  const section = findPageSection(sectionId)
+  return section?.type === 'view' && !ownsChecklistView(section)
+}
+
+export function findPageSection(id: string): PageSectionEntry | null {
+  return (
+    pageSectionsState.pageSections.find((section) => section.id === id) ?? null
+  )
+}
+
+export function pageSectionIndex(id: string): number {
+  return pageSectionsState.pageSections.findIndex(
+    (section) => section.id === id,
+  )
+}
+
+export function isPageSectionKey(key: string): boolean {
+  return pageSectionsState.pageSections.some((section) => section.id === key)
+}
+
+export function isFocusKeyAllowed(key: string): boolean {
+  return (
+    key === 'title' ||
+    key.startsWith('toc:') ||
+    key.startsWith('checklist:') ||
+    key.startsWith(TABLE_CELL_FOCUS_PREFIX) ||
+    isPageSectionKey(key)
+  )
+}
+
+export function focusAdjacentPageSection(
+  id: string,
+  direction: -1 | 1,
+): boolean {
+  return focusAdjacentSection(pageSectionsState.pageSections, id, direction)
+}
+
+/**
+ * FR-SECTION-023: the first block is "after" a section that is not there.
+ * A page that was just created renders its first block a moment after its
+ * title, so keep trying for a short while instead of giving up.
+ */
+export function focusFirstPageSection(): void {
+  const pageId = routingState.selectedId
+  let attempts = 240
+  const attempt = () => {
+    if (routingState.selectedId !== pageId) return
+    if (focusAdjacentSection(pageSectionsState.pageSections, '', 1)) return
+    attempts -= 1
+    if (attempts > 0) requestAnimationFrame(attempt)
+  }
+  attempt()
+}
+
+/** FR-SECTION-022: a new page starts with its placeholder title selected. */
+export function selectPageTitleText(): void {
+  const input = document.querySelector<HTMLInputElement>('.page-title-input')
+  if (!input || input.readOnly) return
+  input.focus()
+  input.select()
+}
+
+let ensuringMinimumPageSection = false
+
+export function ensureMinimumPageSection() {
+  // A page is never allowed to have zero sections: recover pages that were
+  // created or edited before the invariant existed, or that lost their last
+  // section through a concurrent edit.
+  if (
+    !pageDocumentState.initialLoaded ||
+    !pageSectionsState.isTemplatePage ||
+    !accessState.pageCanWrite
+  )
+    return
+  if (pageSectionsState.pageSections.length > 0) return
+  if (!pageDocumentState.crdt || !pageDocumentState.socket) return
+  if (ensuringMinimumPageSection) return
+  ensuringMinimumPageSection = true
+  void insertPageSection(0, {
+    id: newSectionId(),
+    type: 'text',
+    value: '',
+  }).finally(() => {
+    ensuringMinimumPageSection = false
+  })
+}
+
+/**
+ * Change the page's block list. The change is made in the replica the
+ * editor is bound to; that replica's update listener passes it to the WASM
+ * replica and to the server (DR-0026).
+ */
+async function applyPageSectionUpdate(
+  change: (blocks: Y.Array<string>) => void,
+): Promise<boolean> {
+  if (!requireLocalWrite()) return false
+  const doc = pageDocumentState.collabDoc
+  if (!pageDocumentState.crdt || !pageDocumentState.socket || !doc) {
+    noticesState.editorError = 'Connect to a page before editing'
+    return false
+  }
+  try {
+    doc.transact(() => change(pageBlocksOf(doc)), PAGE_STRUCTURE_ORIGIN)
+    // A structural change is sent at once, with any text typed before it.
+    flushCollabUpdates()
+    refreshSnapshot()
+    touchSelectedDocument()
+    return true
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+    return false
+  }
+}
+
+export function savePageSection(section: PageSectionEntry): Promise<boolean> {
+  const index = pageSectionIndex(section.id)
+  if (index < 0) return Promise.resolve(false)
+  const current = pageSectionsState.pageSections[index]
+  if (current && sameValue(current, section)) {
+    return Promise.resolve(true)
+  }
+  return applyPageSectionUpdate((blocks) =>
+    setPageBlock(blocks, index, section),
+  )
+}
+
+export function insertPageSection(
+  index: number,
+  section: PageSectionEntry,
+): Promise<boolean> {
+  return applyPageSectionUpdate((blocks) =>
+    insertPageBlock(blocks, index, section),
+  )
+}
+
+function removePageSection(id: string): Promise<boolean> {
+  const index = pageSectionIndex(id)
+  if (index < 0) return Promise.resolve(false)
+  return applyPageSectionUpdate((blocks) => removePageBlock(blocks, index))
+}
+
+/**
+ * Legacy arrange helper kept for the dormant keyboard path. The product no
+ * longer exposes section reordering; if it is ever called it rewrites the
+ * ordered block array in one update.
+ */
+export function movePageSectionTo(id: string, index: number): Promise<boolean> {
+  const from = pageSectionIndex(id)
+  if (from < 0) return Promise.resolve(false)
+  const next = [...pageSectionsState.pageSections]
+  const [moved] = next.splice(from, 1)
+  if (!moved) return Promise.resolve(false)
+  next.splice(Math.min(index, next.length), 0, moved)
+  // Reordering is not in the page history: applying a whole-array snapshot
+  // would rebuild the editor document and move the caret. Drag remains a
+  // direct operation.
+  return applyPageSectionUpdate((blocks) => setPageBlocks(blocks, next))
+}
+
+export async function addSectionAfter(
+  afterKey: PageSectionKey,
+  value = '',
+): Promise<void> {
+  if (!requirePageWrite()) return
+  const id = newSectionId()
+  const index = pageSectionIndex(afterKey)
+  const saved = await insertPageSection(
+    index >= 0 ? index + 1 : pageSectionsState.pageSections.length,
+    { id, type: 'text', value },
+  )
+  if (!saved) return
+  await tick()
+  void focusTextSection(id)
+}
+
+async function persistSection(id: string, html: string): Promise<void> {
+  // Live pages keep authored text in the page's Yjs fragments. Writing the
+  // whole block value here would turn each pause or blur into a
+  // last-writer-wins rewrite of the entire block.
+  if (pageDocumentState.collabDoc) return
+  const value = isRichTextEmpty(html) ? '' : html
+  const section = findPageSection(id)
+  if (!section || section.value === value) return
+  await savePageSection({ ...section, value })
+}
+
+export function scheduleSectionSave(id: string, html: string): void {
+  pageSectionsState.sectionDrafts.value = {
+    ...pageSectionsState.sectionDrafts.value,
+    [id]: html,
+  }
+  if (pageDocumentState.collabDoc) return
+  const timer = sectionSaveTimers.get(id)
+  if (timer) clearTimeout(timer)
+  sectionSaveTimers.set(
+    id,
+    setTimeout(() => {
+      sectionSaveTimers.delete(id)
+      void persistSection(id, html)
+    }, 600),
+  )
+}
+
+/** Drop an empty last text/heading section when its editor loses focus. */
+function discardEmptyLastSection(id: string): boolean {
+  if (!accessState.pageCanWrite) return false
+  const section = findPageSection(id)
+  if (!section) return false
+  if (section.type !== 'text' && section.type !== 'heading') return false
+  // The only section is the page's minimum content and must stay in place.
+  if (pageSectionsState.pageSections.length <= 1) return false
+  if (
+    pageSectionsState.pageSections[pageSectionsState.pageSections.length - 1]
+      ?.id !== id
+  )
+    return false
+  void removeSection(section)
+  // Flow editors keep virtual section nodes until the app says the list is
+  // authoritative, so let them prune this one.
+  pageSectionsState.flowRevision += 1
+  return true
+}
+
+/**
+ * Remove an empty text section after Backspace at its start. Section
+ * navigation and the first-section guard live in PageSections.
+ */
+export function removeEmptyTextSection(id: string): void {
+  if (!requirePageWrite()) return
+  const section = findPageSection(id)
+  if (section?.type !== 'text') return
+  void removeSection(section)
+}
+
+/**
+ * The page editor is about to remove the blocks a deletion across blocks
+ * wholly covered. It removes them itself, from the text and from the block
+ * list, as one step of its history (DR-0026); undo and redo are its own.
+ * The answer is whether it may; the app forgets what it kept for them.
+ */
+export function removeCoveredSections(
+  covered: SerializedFlowSection[],
+  options?: { placeholder?: string; recorded?: boolean },
+): boolean | undefined {
+  if (!options?.recorded || !requirePageWrite()) return undefined
+  for (const entry of covered) {
+    const section = findPageSection(entry.id)
+    if (section) forgetSectionState(section)
+  }
+  touchSelectedDocument()
+  return true
+}
+
+/**
+ * Give a pasted table its own copies of the row documents that were made
+ * for the copied table (DR-0023: a row made for a table names it in
+ * `source`). Each copy is placed under this page and names the pasted table
+ * `sectionId`. A row that points at a page of its own stays a link.
+ */
+async function cloneTableForPaste(
+  table: TableSectionConfig,
+  pageId: DocumentId | null,
+  sectionId: string,
+): Promise<TableSectionConfig> {
+  if (!pageId) return table
+  // What a row is is read from the row itself, as page duplication does: the
+  // copied table may be on another page, with none of its rows loaded here.
+  const updates = new Map<DocumentId, Uint8Array>()
+  for (const row of table.rows) {
+    const id = tryDocumentId(row.$ref)
+    if (!id || updates.has(id)) continue
+    try {
+      const document = new WasmCrdtDocument()
+      document.loadSnapshot(await readPageState(id))
+      if (partSource(parseSnapshot(document).properties) === null) continue
+      updates.set(id, document.setProperty('source', JSON.stringify(sectionId)))
+    } catch {
+      // An unreadable row stays a link to the original.
+    }
+  }
+  const plan = planTableClone(
+    table,
+    (ref) => updates.has(ref),
+    newDocumentId,
+    { content_type: PAGE_CONTENT_TYPE, parent: pageId },
+    (ref) => updates.get(ref),
+  )
+  if (plan.operations.length === 0) return table
+  try {
+    const created = await workspace.applyDocumentBatch(plan.operations)
+    const ids = new Set(created.map((document) => document.id))
+    documentsState.documents = [
+      // The copies are rows of the pasted table from the start, before
+      // their content is read back.
+      ...created.map((document) => ({
+        ...document,
+        properties: { ...document.properties, source: sectionId },
+      })),
+      ...documentsState.documents.filter((document) => !ids.has(document.id)),
+    ]
+    return plan.table
+  } catch {
+    // The rows could not be copied (gone, unreadable, or not on this device
+    // while offline): the pasted table shows the original rows instead.
+    return table
+  }
+}
+
+/**
+ * FR-SECTION-059: rebuild a copied run of blocks after the block that holds
+ * the caret, in the copied order. An empty block under the caret is replaced,
+ * so pasting a whole page into an empty one gives the same structure back.
+ */
+export function pastePageBlocks(
+  sectionId: PageSectionKey,
+  blocks: PageClipboardBlock[],
+  replaceEmpty: boolean,
+  insert: (
+    sections: PageSectionEntry[],
+    replaceEmpty: boolean,
+  ) => { replaced: boolean } | null,
+): void {
+  if (!requirePageWrite()) return
+  const pageId = routingState.selectedId
+  void (async () => {
+    const sections = await pageSectionsFromClipboard(blocks, {
+      newSectionId,
+      cloneTable: (table, sectionId) =>
+        cloneTableForPaste(table, pageId, sectionId),
+      createChecklist: async (entries) => {
+        if (!pageSectionsState.isTemplatePage) return null
+        const created = await createChecklistSourceDocument(
+          entries,
+          pageId ?? undefined,
+        )
+        return created?.id ?? null
+      },
+    })
+    if (sections.length === 0 || routingState.selectedId !== pageId) return
+    // The page editor adds the blocks, to the text and to the block list,
+    // as one step of its history: undo and redo are its own (DR-0026). The
+    // blocks took a moment to make (a checklist, a table's rows), and the
+    // writer may have typed into the caret's block meanwhile; the editor
+    // only takes it away if it is still empty.
+    const anchor = findPageSection(sectionId)
+    const pasted = insert(sections, replaceEmpty)
+    if (!pasted) {
+      noticesState.editorError = 'The page could not take the pasted blocks'
+      return
+    }
+    if (pasted.replaced && anchor) forgetSectionState(anchor)
+    touchSelectedDocument()
+  })().catch((error) => {
+    noticesState.editorError = errorText(error)
+  })
+}
+
+export function saveSection(id: string, html: string): void {
+  const timer = sectionSaveTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    sectionSaveTimers.delete(id)
+  }
+  if (isRichTextEmpty(html) && discardEmptyLastSection(id)) return
+  if (pageDocumentState.collabDoc) {
+    flushCollabUpdates()
+    return
+  }
+  void persistSection(id, html)
+}
+
+async function persistHeadingSection(id: string, value: string): Promise<void> {
+  if (pageDocumentState.collabDoc) return
+  const section = findPageSection(id)
+  if (section?.type !== 'heading') return
+  if ((section.value ?? '') === value) return
+  const saved = await savePageSection({ ...section, value })
+  if (saved && pageSectionsState.headingDrafts.value[id] === value) {
+    const next = { ...pageSectionsState.headingDrafts.value }
+    delete next[id]
+    pageSectionsState.headingDrafts.value = next
+  }
+}
+
+export function scheduleHeadingSave(id: string, value: string): void {
+  pageSectionsState.headingDrafts.value = {
+    ...pageSectionsState.headingDrafts.value,
+    [id]: value,
+  }
+  if (pageDocumentState.collabDoc) return
+  const timer = sectionSaveTimers.get(id)
+  if (timer) clearTimeout(timer)
+  sectionSaveTimers.set(
+    id,
+    setTimeout(() => {
+      sectionSaveTimers.delete(id)
+      persistHeadingSection(id, value)
+    }, 600),
+  )
+}
+
+export function saveHeadingSection(id: string, value: string): void {
+  const timer = sectionSaveTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    sectionSaveTimers.delete(id)
+  }
+  if (value.trim() === '' && discardEmptyLastSection(id)) return
+  if (pageDocumentState.collabDoc) {
+    flushCollabUpdates()
+    return
+  }
+  persistHeadingSection(id, value)
+}
+
+export async function setHeadingLevel(
+  section: PageSectionEntry,
+  level: HeadingLevel,
+): Promise<void> {
+  if ((section.level ?? 2) === level) return
+  await savePageSection({ ...section, level })
+}
+
+/** Drop the drafts and open editors the app keeps for a block. */
+export function forgetSectionState(section: PageSectionEntry): void {
+  const timer = sectionSaveTimers.get(section.id)
+  if (timer) {
+    clearTimeout(timer)
+    sectionSaveTimers.delete(section.id)
+  }
+  const drafts = { ...pageSectionsState.sectionDrafts.value }
+  delete drafts[section.id]
+  pageSectionsState.sectionDrafts.value = drafts
+  const headingDraftsNext = { ...pageSectionsState.headingDrafts.value }
+  delete headingDraftsNext[section.id]
+  pageSectionsState.headingDrafts.value = headingDraftsNext
+  removeRichTextReferences(section.id)
+  if (section.type === 'checklist' || section.type === 'view') {
+    for (const item of checklistItemsState.checklistItems) {
+      removeRichTextReferences(`checklist:${item.targetId}`)
+    }
+  }
+  if (section.type === 'table') {
+    tableCellsState.tableCellEdit = null
+    tableColumnsState.tableColumnEditor = null
+    tableColumnsState.tableColumnMenu = null
+    cellSetupState.tableCellSetup = null
+    tableColumnsState.tableColumnDrag = null
+    tableColumnsState.tableColumnDrop = null
+    tableRowsState.tableRowDrag = null
+    tableRowsState.tableRowDragSection = null
+    tableRowsState.tableRowDrop = null
+    stopTableSubscriptions()
+  }
+}
+
+export async function removeSection(section: PageSectionEntry): Promise<void> {
+  forgetSectionState(section)
+  // Never leave the page with zero sections. Clearing the only text section
+  // keeps its id stable; any other final section is replaced with the
+  // minimum: an empty text section at the same position.
+  const isOnlySection =
+    pageSectionsState.pageSections.length === 1 &&
+    pageSectionsState.pageSections[0]?.id === section.id
+  if (isOnlySection) {
+    if (section.type === 'text') {
+      await savePageSection({ ...section, value: '' })
+      return
+    }
+    const inserted = await insertPageSection(0, {
+      id: newSectionId(),
+      type: 'text',
+      value: '',
+    })
+    if (!inserted) return
+  }
+  if (await removePageSection(section.id)) {
+    // Let flow editors drop the virtual section node instead of leaving its
+    // blank block behind.
+    pageSectionsState.flowRevision += 1
+  }
+}
+
+export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
+  const section = findPageSection(id)
+  if (!section) return
+  const index = pageSectionIndex(id)
+  await removeSection(section)
+  pushPageHistory({
+    undo: async () => {
+      const inserted = await insertPageSection(index, section)
+      if (!inserted) return
+      await tick()
+      document
+        .querySelector<HTMLElement>(
+          `[data-page-block-handle="${CSS.escape(id)}"]`,
+        )
+        ?.focus({ preventScroll: true })
+    },
+    redo: async () => {
+      const current = findPageSection(id)
+      if (current) await removeSection(current)
+    },
+  })
+  // The caret is back in the page text, whose editor has its own history;
+  // the next undo there must restore the block, not an earlier edit.
+  checklistReorderState.pendingChecklistIndentHistory = 'undo'
+}
+
+export function confirmRemoveSection(id: PageSectionKey): void {
+  if (!requirePageWrite()) return
+  const section = findPageSection(id)
+  if (!section) return
+  if (section.type === 'text' || section.type === 'heading') {
+    const currentValue =
+      section.type === 'heading'
+        ? (pageSectionsState.headingDrafts.value[section.id] ??
+          section.value ??
+          '')
+        : (pageSectionsState.sectionDrafts.value[section.id] ??
+          section.value ??
+          '')
+    if (currentValue.trim() === '') {
+      void removeSection(section)
+      return
+    }
+    requestConfirm({
+      title: section.type === 'heading' ? 'Remove heading?' : 'Remove section?',
+      message:
+        section.type === 'heading'
+          ? 'The heading text will be removed from the page.'
+          : 'The text in this section will be removed from the page.',
+      confirmLabel:
+        section.type === 'heading' ? 'Remove heading' : 'Remove section',
+      action: () => removeSection(section),
+    })
+    return
+  }
+  requestConfirm({
+    title: `Delete ${pageSectionLabel(section)}?`,
+    message:
+      'This removes the section from the page layout. The underlying document data is kept.',
+    confirmLabel: 'Delete section',
+    action: () => removeSection(section),
+  })
+}
+
+export async function movePageSection(
+  key: PageSectionKey,
+  offset: number,
+): Promise<void> {
+  const index = pageSectionIndex(key)
+  const target = index + offset
+  if (
+    index < 0 ||
+    target < 0 ||
+    target >= pageSectionsState.pageSections.length
+  )
+    return
+  await movePageSectionTo(key, target)
+  await tick()
+  const handle = document.querySelector<HTMLElement>(
+    `[data-page-block-handle="${key}"]`,
+  )
+  handle?.focus()
+}
