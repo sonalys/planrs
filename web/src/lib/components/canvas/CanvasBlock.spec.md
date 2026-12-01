@@ -198,6 +198,12 @@ style panel for the selection, and zoom controls in a corner.
   as values of the colour property type, and the colour controls shall offer
   preset colours, a custom colour picker, a typed hex value, and, for the
   background, transparent.
+- **FR-CANVAS-142** The style panel shall show the stroke and the background
+  each as a circle of the colour with a colour picker button that opens the
+  same colour popup as the page properties table (`FR-PROP-059`–
+  `FR-PROP-062`); the circle, the preset swatches, and the preview shall be
+  drawn as the sheet draws objects, and the colour area and hue slider shall
+  show colours as stored.
 - **FR-CANVAS-081** When a writer chooses a border, the system shall draw the
   outline of the object, or the line of the arrow, solid, dashed, or dotted.
 - **FR-CANVAS-082** When a writer chooses corners, the system shall draw a
@@ -466,9 +472,12 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-030`, `FR-CANVAS-032`, `FR-CANVAS-037` — running app: drawing a
   shape creates a document under the page that survives a reload; deleting it
   and undoing restores it; undo reverts a move, a style, and a link.
-- `FR-CANVAS-080`–`FR-CANVAS-083` — `canvas.test.ts` reads and stores the
-  values; `CanvasBlock.test.ts` sets them from the editor and asserts how the
-  object is drawn; `ColorPicker.test.ts` covers the colour control.
+- `FR-CANVAS-080`–`FR-CANVAS-083`, `FR-CANVAS-142` — `canvas.test.ts` reads
+  and stores the values; `CanvasBlock.test.ts` sets them from the editor,
+  picking a background through the colour field's popup, keeps focus in that
+  popup when it is pressed, and asserts how the object is drawn; `ColorPicker.test.ts` and `ColorField.browser.test.ts`
+  cover the colour control; the running app shows the stroke and background
+  circles in the style panel.
 - `FR-CANVAS-072`, `FR-CANVAS-073`, `FR-CANVAS-071` — running app: the sheet
   is dark with light strokes in the dark scheme, the grid follows a pan and a
   zoom, and expanding animates from and back to the block.

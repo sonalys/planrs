@@ -9,7 +9,7 @@
 <script lang="ts">
   import { onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import ColorPicker from '@/lib/forms/ColorPicker.svelte'
+  import ColorField from '@/lib/forms/ColorField.svelte'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
@@ -75,6 +75,7 @@
     zoomAt,
   } from '@/lib/models/canvas'
   import type { DocumentId, UserId } from '@/lib/models/ids'
+  import { propertyEntry } from '@/lib/models/properties'
 
   type Tool = 'hand' | 'select' | CanvasShape
   /** FR-CANVAS-099: where a dragged arrow end would be attached. */
@@ -1287,9 +1288,13 @@
     const bounds = surface?.getBoundingClientRect()
     const x = object.x * viewport.zoom + viewport.x
     const y = (object.y + object.height) * viewport.zoom + viewport.y + 8
+    // A colour is edited with the whole picker in place (FR-PROP-063), which
+    // needs far more room below than a field does.
+    const height =
+      propertyEntry(object.textValue).type === 'color' ? 330 : 120
     return {
       x: Math.max(8, Math.min(x, (bounds?.width ?? 0) - 308)),
-      y: Math.max(8, Math.min(y, (bounds?.height ?? 0) - 120)),
+      y: Math.max(8, Math.min(y, (bounds?.height ?? 0) - height)),
     }
   }
 
@@ -1518,7 +1523,15 @@
 
   // The shortcuts belong to the surface, so a control hands the focus back.
   function refocus(event: MouseEvent): void {
-    if ((event.target as HTMLElement | null)?.closest('summary, input')) return
+    // A colour field keeps focus in its popup; taking it back to the surface
+    // would close the popup (FR-CANVAS-142).
+    if (
+      (event.target as HTMLElement | null)?.closest(
+        'summary, input, .color-field',
+      )
+    ) {
+      return
+    }
     surface?.focus({ preventScroll: true })
   }
 
@@ -2289,7 +2302,7 @@
         {#if tab === 'style'}
           <div class="canvas-field wide">
             <span class="canvas-field-name">Stroke</span>
-            <ColorPicker
+            <ColorField
               value={panelStyle.stroke}
               ariaLabel="Stroke"
               allowTransparent={false}
@@ -2303,7 +2316,7 @@
           {#if !onlyArrows}
             <div class="canvas-field wide">
               <span class="canvas-field-name">Background</span>
-              <ColorPicker
+              <ColorField
                 value={panelStyle.fill}
                 ariaLabel="Background"
                 presets={CANVAS_FILL_COLORS}
@@ -2488,6 +2501,7 @@
             users={values.users}
             showType={false}
             commitInPlace
+            colorInline
             loadReferenceTarget={values.loadReferenceTarget}
             ondone={closeValueEditor}
             onchange={(next) => onvalue?.(object.id, next)}

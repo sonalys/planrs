@@ -159,6 +159,30 @@ describe('PageProperties', () => {
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
 
+  // FR-PROP-032, FR-PROP-057
+  it('describes the colour button with the reason a drafted colour is refused', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    render(
+      PageProperties,
+      propertyProps({
+        newPropertyType: 'color',
+        newPropertyValue: 'nope',
+        addPageProperty,
+      }),
+    )
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: 'Accent' } })
+    await fireEvent.keyDown(name, { key: 'Enter' })
+
+    expect(
+      screen.getByRole('button', { name: 'New property value: nope' }),
+    ).toHaveAttribute('aria-describedby', 'new-property-problem')
+    expect(document.getElementById('new-property-problem')).toHaveTextContent(
+      'Enter a colour as #rrggbb',
+    )
+  })
+
   it('does not add an empty draft when focus leaves the new property row', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))

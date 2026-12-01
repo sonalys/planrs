@@ -495,22 +495,56 @@ describe('PropertyValueEditor lists and dictionaries', () => {
 
 describe('PropertyValueEditor colours', () => {
   // FR-PROP-052
-  it('edits a colour through the colour picker', async () => {
+  it('shows a colour as a circle and a button that opens the picker', () => {
+    const { container } = render(PropertyValueEditor, {
+      value: { type: 'color', value: '#ffc9c9' },
+      documents: [],
+      showType: false,
+      onchange: vi.fn(),
+    })
+
+    const button = screen.getByRole('button', {
+      name: 'Property value: #ffc9c9',
+    })
+    expect(button).toHaveAttribute('popovertarget')
+    expect(button.querySelector('.color-field-swatch')).not.toBeNull()
+    // The picker itself is in the popup, which is empty until it opens.
+    expect(container.querySelector('.color-picker')).toBeNull()
+  })
+
+  // FR-PROP-052
+  it('disables the colour picker button for a reader', () => {
+    render(PropertyValueEditor, {
+      value: { type: 'color', value: '#ffc9c9' },
+      documents: [],
+      readOnly: true,
+      onchange: vi.fn(),
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'Property value: #ffc9c9' }),
+    ).toBeDisabled()
+  })
+
+  // FR-PROP-063
+  it('shows the whole picker in place for a cell editor', async () => {
     const onchange = vi.fn()
     const { container } = render(PropertyValueEditor, {
       value: { type: 'color', value: '#ffc9c9' },
       documents: [],
       showType: false,
+      colorInline: true,
       onchange,
     })
 
-    expect(container.querySelector('.color-picker')).not.toBeNull()
+    expect(container.querySelector('.color-field')).toBeNull()
+    expect(container.querySelector('.color-picker.expanded')).not.toBeNull()
     expect(
       screen.getByRole('button', { name: 'Property value #ffc9c9' }),
     ).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByLabelText('Property value custom')).toHaveValue(
-      '#ffc9c9',
-    )
+    expect(
+      screen.getByRole('slider', { name: 'Property value hue' }),
+    ).toBeInTheDocument()
     expect(screen.getByLabelText('Property value hex')).toHaveValue('#ffc9c9')
 
     await userEvent.click(
@@ -522,7 +556,7 @@ describe('PropertyValueEditor colours', () => {
     })
   })
 
-  // FR-PROP-054
+  // FR-PROP-054, FR-PROP-063
   it('saves a typed colour once on Enter and reports that the edit is done', async () => {
     const onchange = vi.fn()
     const ondone = vi.fn()
@@ -530,6 +564,7 @@ describe('PropertyValueEditor colours', () => {
       value: { type: 'color', value: '' },
       documents: [],
       commitInPlace: true,
+      colorInline: true,
       ondone,
       onchange,
     })
@@ -546,7 +581,7 @@ describe('PropertyValueEditor colours', () => {
     expect(ondone).toHaveBeenCalledTimes(1)
   })
 
-  // FR-PROP-050, FR-PROP-054
+  // FR-PROP-050, FR-PROP-054, FR-PROP-063
   it('keeps text that is not a colour, with the reason, and saves nothing', async () => {
     const onchange = vi.fn()
     const ondone = vi.fn()
@@ -555,6 +590,7 @@ describe('PropertyValueEditor colours', () => {
       value: { type: 'color', value: '#ffc9c9' },
       documents: [],
       commitInPlace: true,
+      colorInline: true,
       ondone,
       oninvalid,
       onchange,
@@ -579,19 +615,20 @@ describe('PropertyValueEditor colours', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  // FR-PROP-052
-  it('disables the colour picker for a reader', () => {
+  // FR-PROP-052, FR-PROP-063
+  it('disables the in-place picker for a reader', () => {
     render(PropertyValueEditor, {
       value: { type: 'color', value: '#ffc9c9' },
       documents: [],
       readOnly: true,
+      colorInline: true,
       onchange: vi.fn(),
     })
 
     expect(
       screen.getByRole('button', { name: 'Property value #ffc9c9' }),
     ).toBeDisabled()
-    expect(screen.getByLabelText('Property value custom')).toBeDisabled()
+    expect(screen.getByRole('slider', { name: 'Property value hue' })).toBeDisabled()
     expect(screen.getByLabelText('Property value hex')).toBeDisabled()
   })
 

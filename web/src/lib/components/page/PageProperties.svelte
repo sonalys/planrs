@@ -3,6 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import PropertyValueDisplay from './PropertyValueDisplay.svelte'
   import PropertyValueEditor from './PropertyValueEditor.svelte'
+  import ColorField from '@/lib/forms/ColorField.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import {
@@ -461,15 +462,28 @@
                 <span class="muted small">
                   Add, then fill it in.
                 </span>
+              {:else if newPropertyType === 'color'}
+                <!-- Enter that saves a typed colour adds the property, as
+                     Enter in a text value does (FR-PROP-058). -->
+                <ColorField
+                  value={newPropertyValue}
+                  ariaLabel="New property value"
+                  describedBy={draftProblem?.field === 'value'
+                    ? 'new-property-problem'
+                    : undefined}
+                  onchange={(next) => {
+                    draftProblem = null
+                    newPropertyValue = next
+                  }}
+                  ondone={() => void addDraftProperty(true)}
+                />
               {:else}
                 <input
                   type={newPropertyType === 'date'
                     ? 'date'
                     : 'text'}
                   bind:value={newPropertyValue}
-                  placeholder={newPropertyType === 'color'
-                    ? '#rrggbb'
-                    : 'value'}
+                  placeholder="value"
                   aria-label="New property value"
                   aria-invalid={draftProblem?.field === 'value'
                     ? 'true'

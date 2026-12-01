@@ -10,6 +10,28 @@ const second = documentId('0190a000-0000-7000-8000-00000000d002')
 const made = documentId('0190a000-0000-7000-8000-00000000d003')
 const page = documentId('0190a000-0000-7000-8000-00000000d004')
 
+/**
+ * Open a colour field's popup and press one of its colours (FR-CANVAS-142).
+ * The browser opens the popup from its button; jsdom has no popovers, so the
+ * popup is told it is opening, as the browser would.
+ */
+async function pickColor(field: string, color: string): Promise<void> {
+  const button = screen.getByRole('button', {
+    name: new RegExp(`^${field}: `),
+  })
+  const id = button.getAttribute('popovertarget') ?? ''
+  const popup = document.getElementById(id)
+  if (!popup) throw new Error(`no colour popup for ${field}`)
+  popup.dispatchEvent(
+    Object.assign(new Event('beforetoggle'), { newState: 'open' }),
+  )
+  await tick()
+  // jsdom keeps a dialog that has no `open` attribute out of the tree.
+  await fireEvent.click(
+    screen.getByRole('button', { name: `${field} ${color}`, hidden: true }),
+  )
+}
+
 const roadmap = documentId('0190a000-0000-7000-8000-00000000d0f1')
 const bea = userId('0190a000-0000-7000-8000-00000000d0f2')
 const valueContext = {
@@ -511,7 +533,7 @@ describe('CanvasBlock', () => {
     expect(onduplicate).toHaveBeenCalledWith([second])
   })
 
-  // FR-CANVAS-035, FR-CANVAS-100, FR-CANVAS-101
+  // FR-CANVAS-035, FR-CANVAS-100, FR-CANVAS-101, FR-CANVAS-142
   it('opens the menu on a right click, then the property editor, and applies a style', async () => {
     const { pointer, menu, properties, onchange, selectedIds, surface } =
       setup()
@@ -544,9 +566,7 @@ describe('CanvasBlock', () => {
     expect(screen.getByRole('menu')).toBeTruthy()
     expect(selectedIds()).toEqual([second])
     await properties(150, 130)
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Background #a5d8ff' }),
-    )
+    await pickColor('Background', '#a5d8ff')
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { fill: '#a5d8ff' } },
     ])
@@ -587,13 +607,39 @@ describe('CanvasBlock', () => {
     expect(outline?.style.border).toContain('dashed')
   })
 
-  // FR-CANVAS-035
+  // FR-CANVAS-142
+  it('leaves focus in a colour popup that is pressed', async () => {
+    const { surface } = setup()
+    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    const button = screen.getByRole('button', { name: /^Background: / })
+    const popup = document.getElementById(
+      button.getAttribute('popovertarget') ?? '',
+    )
+    if (!popup) throw new Error('no colour popup')
+    popup.dispatchEvent(
+      Object.assign(new Event('beforetoggle'), { newState: 'open' }),
+    )
+    // jsdom renders, and so focuses, a dialog's contents only while it is open.
+    popup.setAttribute('open', '')
+    await tick()
+
+    // The panel takes focus back to the sheet after a press, which would
+    // close the popup.
+    const hex = screen.getByRole('textbox', { name: 'Background hex' })
+    hex.focus()
+    expect(document.activeElement).toBe(hex)
+    const head = popup.querySelector<HTMLElement>('.color-field-head')
+    if (!head) throw new Error('no popup head')
+    await fireEvent.click(head)
+    expect(document.activeElement).toBe(hex)
+    expect(document.activeElement).not.toBe(surface)
+  })
+
+  // FR-CANVAS-035, FR-CANVAS-142
   it('offers the style of the next object while a drawing tool is chosen', async () => {
     const { drag, oncreate, onchange } = setup()
     await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Background #ffec99' }),
-    )
+    await pickColor('Background', '#ffec99')
     await fireEvent.click(screen.getByRole('button', { name: 'Dotted border' }))
     expect(onchange).not.toHaveBeenCalled()
     await drag([400, 200], [500, 280])

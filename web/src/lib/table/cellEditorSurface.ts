@@ -25,7 +25,8 @@ const MARGIN = 8
 export function cellEditorMinWidth(type: string): number {
   const value = tableColumnType(type)
   if (value === 'list' || value === 'dict') return 320
-  if (value === 'reference') return 260
+  // A colour cell holds the whole colour picker beside the link action.
+  if (value === 'reference' || value === 'color') return 260
   return 220
 }
 

@@ -267,6 +267,20 @@ const iconDefinitions = {
       },
     ],
   },
+  pipette: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M10.2 3.6 11.6 2.2a1.7 1.7 0 0 1 2.4 2.4l-1.4 1.4' },
+      { type: 'path', d: 'M9 2.8l4.2 4.2' },
+      { type: 'path', d: 'M10 4.2 4 10.2V12h1.8l6-6' },
+      { type: 'path', d: 'M4 12 2 14' },
+    ],
+  },
   refresh: {
     viewBox: '0 0 16 16',
     width: 16,

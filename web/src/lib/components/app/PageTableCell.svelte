@@ -218,6 +218,7 @@
           showType={false}
           multiline
           commitInPlace
+          colorInline
           ondone={() => finishTableCellEdit(true)}
           oninvalid={(field) => {
             tableCellsState.tableCellInvalidDraft = {

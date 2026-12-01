@@ -13,7 +13,8 @@ Implemented by: `web/src/lib/models/properties.ts`,
 `PropertyValueEditor.svelte`, `ListValueEditor.svelte`,
 `DictValueEditor.svelte`, `web/src/lib/models/compoundValues.ts`,
 `PropertyValueDisplay.svelte`, `ReferenceValuePicker.svelte`,
-`ReferencePicker.svelte`, `web/src/lib/forms/ColorPicker.svelte`, the
+`ReferencePicker.svelte`, `web/src/lib/forms/ColorPicker.svelte`,
+`ColorField.svelte`, `web/src/lib/models/colorSpace.ts`, the
 `.page-properties` and colour property rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
@@ -143,6 +144,10 @@ cells, and lets a writer change the value in one gesture.
   page keeps for itself, the system shall reject it as a reserved name.
 - **FR-PROP-034** When a writer leaves an edited property value without
   changing its text, the system shall not write the property.
+- **FR-PROP-056** While a field of the page properties table has keyboard
+  focus, including a name or value text field, a type or user select, a
+  boolean checkbox, a reference value trigger, and a colour picker button,
+  the system shall mark that field with a visible focus indicator.
 
 ### List and dictionary editing
 
@@ -228,21 +233,53 @@ one-field-per-line editors; see the open questions.
   swatch shall be hidden from assistive technology, an empty colour shall
   display the empty-value marker, and stored text that is not a colour shall
   display without a swatch.
-- **FR-PROP-052** When a writer edits a colour in the page properties table,
-  a table cell, or a dictionary value, the system shall show a colour picker
-  whose preset swatches, including a `transparent` choice, each save their
-  colour when pressed and show which one is the stored colour; a reader shall
-  see the picker with every control disabled.
-- **FR-PROP-053** When a writer picks a custom colour in the colour picker's
-  native colour control, the system shall save the colour once, when the
-  choice is made, and not while the choice is still moving.
+- **FR-PROP-052** When a writer edits a colour in the page properties table
+  or a dictionary value, the system shall show the colour as a circle, with
+  `transparent` as a checkerboard and no colour as an empty ring, followed by
+  a colour picker button whose name includes the stored colour; a reader
+  shall see the button disabled.
+- **FR-PROP-053** When a writer picks a custom colour by dragging in the
+  colour picker's colour area or hue slider, or in a native colour control
+  where the picker shows one, the system shall save the colour once, when the
+  pointer is released, and not while it is still moving; a key that moves the
+  colour area or the hue slider shall save once, when it is let go.
 - **FR-PROP-054** When a writer types a colour in the colour picker's hex
   field and presses Enter or leaves the field, the system shall save an
   accepted colour once, save no colour for empty text, and keep text that is
-  not a colour in the field, marked invalid, without saving it; Escape shall
-  put the stored colour back.
+  not a colour in the field, marked invalid with the reason shown, without
+  saving it; Escape shall put the stored colour back.
 - **FR-PROP-055** The colours of a list shall be typed as text items, each
   held to the same accepted forms as a colour property.
+- **FR-PROP-057** When a writer chooses the colour type in the new-property
+  row, the system shall offer the same colour circle and picker button for
+  the drafted value, and shall add the property with the colour chosen in it.
+- **FR-PROP-058** When Enter in the hex field of the new-property row's
+  colour popup saves a colour, the system shall add the property as Enter
+  does in a text value field.
+- **FR-PROP-059** When a writer presses the colour picker button, the system
+  shall open a popup beside it holding the preset swatches, including a
+  `transparent` choice, that each save their colour when pressed and show
+  which one is the stored colour; a colour area of saturation and brightness
+  with a hue slider; and the hex field.
+- **FR-PROP-060** When the colour popup opens, the system shall move focus to
+  its hex field with the text selected, or on a touch screen to the stored
+  colour's swatch.
+- **FR-PROP-061** When a writer presses a preset swatch, or presses Enter in
+  the hex field with a colour, the system shall save the colour, close the
+  popup, and return focus to the colour picker button; where Enter also
+  finishes the edit around the field, as in a property row (`FR-PROP-020`)
+  or the new-property row (`FR-PROP-028`), focus shall go where that edit
+  puts it.
+- **FR-PROP-062** When a writer presses Escape while the colour popup is
+  open, wherever focus is in the colour field, the system shall close the
+  popup without saving text left in its hex field, and shall not also close
+  the property row, table cell editor, or canvas panel around it; a press
+  outside the popup shall close it too, and closing it in any way shall drop
+  text in the hex field that is not a colour, keeping the stored colour.
+- **FR-PROP-063** When a writer edits a colour in a table cell editor or the
+  canvas value editor, which are already raised panels, the system shall show
+  the whole colour picker in that editor without a circle and popup; a table
+  cell editor shall start with focus in its hex field.
 
 ## Out of scope
 
@@ -350,11 +387,46 @@ one-field-per-line editors; see the open questions.
 - `FR-PROP-051` — `PropertyValueDisplay.test.ts` expects an `aria-hidden`
   swatch before the text for a hex colour, `transparent`, and list items, and
   no swatch for an empty value or text that is not a colour.
-- `FR-PROP-052`–`FR-PROP-054` — `ColorPicker.test.ts` presses presets and
-  `transparent`, checks `aria-pressed`, changes the native control, types
-  valid, empty, and invalid hex text, and renders the picker disabled;
-  `PropertyValueEditor.test.ts` saves through the picker, reports Enter as
-  done, and keeps an invalid draft with its reason.
+- `FR-PROP-052` — `ColorField.browser.test.ts` expects a circle of the
+  colour with an `aria-hidden` swatch, a button named with the colour, an
+  empty ring for no colour, and a disabled button for a reader;
+  `PropertyValueEditor.test.ts` expects the button rather than the picker and
+  disables it read-only.
+- `FR-PROP-053` — `colorSpace.test.ts` covers reading and writing hex and the
+  HSV conversions; `ColorPicker.test.ts` moves the colour area with the
+  arrow, paging, Home, and End keys and saves once on key release, saves the
+  hue on `change` and not on `input`, saves a hue moved by a held key once on
+  release, keeps a stored alpha and a grey's hue, and still saves the native
+  control once it settles; `ColorField.browser.test.ts` drags in the colour
+  area and expects one save, on release.
+- `FR-PROP-054` — `ColorPicker.test.ts` types valid, empty, and invalid hex
+  text; `ColorField.browser.test.ts` keeps `red` in the open popup with the
+  reason as its description; `PropertyValueEditor.test.ts` does the same for
+  the picker shown in place.
+- `FR-PROP-056` — `propertyTable.browser.test.ts` focuses the name field and
+  tabs to the type select and expects a solid ring that leaves the border
+  alone; the boolean checkbox, the reference trigger, and the colour button
+  were checked in the running app.
+- `FR-PROP-057`, `FR-PROP-058` — `propertyTable.browser.test.ts` chooses
+  `color` in the new-property row, opens the popup, enters `#1971C2`, and
+  expects the property added as `#1971c2` with focus in the name field;
+  `PageBlocks.test.ts` expects a refused drafted colour to describe the
+  colour button (`FR-PROP-032`).
+- `FR-PROP-059`–`FR-PROP-062` — `ColorField.browser.test.ts` opens the popup
+  and finds the presets, `transparent`, the colour area, the hue slider, and
+  the hex field focused with its text selected (the stored swatch on a touch
+  screen); saves a preset and a typed colour, each closing the popup with
+  focus back on the button, as the close button does; closes on Escape,
+  saving nothing and keeping the key from the element around it, also with
+  focus on the button, and on a press outside; and places the popup by
+  script, with focus in the hex field, where CSS cannot tether it;
+  `propertyTable.browser.test.ts` enters a colour in a property row's popup
+  and expects the row closed with focus on its edit control (`FR-PROP-061`).
+- `FR-PROP-063` — `PropertyValueEditor.test.ts` shows the expanded picker in
+  place with `colorInline`; `CanvasBlock.test.ts` finds the hex field in the
+  canvas value editor; `focusNavigation.browser.test.ts` starts a cell editor
+  in the hex field past the hue slider; `cellEditorSurface.test.ts` gives a
+  colour cell a wider editor.
 - `FR-PROP-055` — `properties.test.ts` parses colour list items;
   `PropertyValueEditor.test.ts` expects text fields for a list of colours.
 

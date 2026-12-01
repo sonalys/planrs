@@ -1,5 +1,25 @@
-import { page } from 'vitest/browser'
-import { describe, expect, it } from 'vitest'
+import { render, screen } from '@testing-library/svelte'
+import { page, userEvent } from 'vitest/browser'
+import { describe, expect, it, vi } from 'vitest'
+import PagePropertiesHarness from '@/test/PagePropertiesHarness.svelte'
+
+/** The suite runs as a touch device; the hex field starts focused only for a
+ * mouse (FR-PROP-060). */
+function mousePointer(): void {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener() {},
+        removeEventListener() {},
+        addListener() {},
+        removeListener() {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList,
+  )
+}
 
 describe('Property table', () => {
   it('aligns the new property controls with existing rows', async () => {
@@ -34,19 +54,82 @@ describe('Property table', () => {
     expect(getComputedStyle(type).marginLeft).toBe('-1px')
     expect(getComputedStyle(value).paddingLeft).toBe('3px')
 
+    // FR-PROP-056: keyboard focus draws a ring in the cell padding; the field
+    // keeps its border and its place, so nothing shifts.
     const idleBorder = getComputedStyle(name).borderTopColor
     name.focus()
-    expect(getComputedStyle(name).outlineStyle).toBe('none')
+    expect(name.matches(':focus-visible')).toBe(true)
+    expect(getComputedStyle(name).outlineStyle).toBe('solid')
+    expect(getComputedStyle(name).outlineOffset).toBe('2px')
     expect(getComputedStyle(name).borderTopColor).toBe(idleBorder)
 
     const idleSelectBorder = getComputedStyle(typeSelect).borderTopColor
-    typeSelect.focus()
-    expect(getComputedStyle(typeSelect).outlineStyle).toBe('none')
+    await userEvent.tab()
+    expect(document.activeElement).toBe(typeSelect)
+    expect(typeSelect.matches(':focus-visible')).toBe(true)
+    expect(getComputedStyle(typeSelect).outlineStyle).toBe('solid')
     expect(getComputedStyle(typeSelect).borderTopColor).toBe(
       idleSelectBorder,
     )
 
     section.remove()
+  })
+
+  // FR-PROP-057, FR-PROP-058
+  it('adds a colour property chosen in the new-property row popup', async () => {
+    await page.viewport(1024, 768)
+    mousePointer()
+    const onadd = vi.fn()
+    const { unmount } = render(PagePropertiesHarness, { onadd })
+
+    await userEvent.type(screen.getByLabelText('New property name'), 'Accent')
+    await userEvent.selectOptions(
+      screen.getByLabelText('New property type'),
+      'color',
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'New property value: no colour' }),
+    )
+    const hex = await screen.findByRole('textbox', {
+      name: 'New property value hex',
+    })
+    await expect.poll(() => document.activeElement).toBe(hex)
+    await userEvent.keyboard('#1971C2{Enter}')
+
+    await expect
+      .poll(() => onadd.mock.calls)
+      .toEqual([['Accent', { type: 'color', value: '#1971c2' }]])
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(screen.getByLabelText('New property name'))
+    unmount()
+    vi.restoreAllMocks()
+  })
+
+  // FR-PROP-061, FR-PROP-020
+  it('finishes a colour row on Enter in its popup, with focus on the row', async () => {
+    await page.viewport(1024, 768)
+    mousePointer()
+    const { unmount } = render(PagePropertiesHarness, {
+      initial: { Accent: { type: 'color', value: '#e03131' } },
+    })
+
+    // The edit control only shows on hover; opening the row is not what this
+    // test is about.
+    screen.getByRole('button', { name: 'Edit Accent' }).click()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Property value: #e03131' }),
+    )
+    const hex = await screen.findByRole('textbox', { name: 'Property value hex' })
+    await expect.poll(() => document.activeElement).toBe(hex)
+    await userEvent.keyboard('#1971C2{Enter}')
+
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(screen.getByRole('button', { name: 'Edit Accent' }))
+    expect(screen.getByText('#1971c2')).toBeInTheDocument()
+    unmount()
+    vi.restoreAllMocks()
   })
 
   it('sizes name and type to content and scrolls long values', async () => {
