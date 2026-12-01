@@ -1,4 +1,4 @@
-# DR-0034: An administrator seeds the demo workspace from the client
+# DR-0035: An administrator seeds the demo workspace from the client
 
 Status: accepted (2026-12-01)
 

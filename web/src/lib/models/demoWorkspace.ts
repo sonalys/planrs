@@ -25,7 +25,7 @@ import { pageNameWithIcon } from './pageModel'
 import type { SectionType } from './types'
 
 /*
- * The demo workspace (FR-SEED, DR-0034). Every document is planned here,
+ * The demo workspace (FR-SEED, DR-0035). Every document is planned here,
  * with its id chosen up front, so the whole demo is one all-or-nothing
  * `applyDocumentBatch` followed by one `applyRelationChanges`.
  */

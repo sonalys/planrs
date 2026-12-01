@@ -18,7 +18,7 @@ specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)
 (`FR-WORKSPACE`, `FR-ACCESS`), [`TableBlock.spec.md`](../components/table/TableBlock.spec.md),
 [`ChecklistBlock.spec.md`](../components/page/ChecklistBlock.spec.md),
 [`CanvasBlock.spec.md`](../components/canvas/CanvasBlock.spec.md). Design:
-[DR-0034](../../../../docs/design/0034-client-seeded-demo-workspace.md).
+[DR-0035](../../../../docs/design/0035-client-seeded-demo-workspace.md).
 
 ## Context
 
@@ -132,7 +132,7 @@ access relations it installs.
 - Access inheritance and public write caps; owned by `FR-ACCESS` and `FR-AUTH`
   in [`product.spec.md`](../../../../docs/specs/product.spec.md).
 - Adding the demo to a workspace that already has pages, and removing it again.
-- Two administrators adding the demo at the same moment; see DR-0034.
+- Two administrators adding the demo at the same moment; see DR-0035.
 
 ## Acceptance criteria
 
