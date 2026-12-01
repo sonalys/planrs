@@ -108,6 +108,10 @@ DR-0040.
 - **FR-SESSION-016** When a visitor who is not signed in presents an ended
   session, the app shall ask the server to clear it and continue as the
   public user.
+- **FR-SESSION-017** When the connection returns, or a member signed in while
+  offline, the app shall confirm with the server that the device owner is
+  still signed in before sending any unsent change; an answer as the public
+  user or as another account shall count as an ended session.
 
 ### Another account
 
@@ -168,7 +172,7 @@ DR-0040.
   steps, failure, offline, unsent-change count, cleared keys, signed-out
   mark), `Sidebar.test.ts` and `SettingsPage.test.ts` (the action), and
   `sso.test.ts` (no automatic start after a sign-out).
-- `FR-SESSION-010`–`FR-SESSION-016` — `session.svelte.test.ts`,
+- `FR-SESSION-010`–`FR-SESSION-017` — `session.svelte.test.ts`,
   `workspaceSocket.test.ts`, and `offline.test.ts` (refusals because the
   session ended keep every queue entry and pending edit; the public grants do
   not replace cached access), `socketReconnect.test.ts` (a `4401` close stops
@@ -176,7 +180,9 @@ DR-0040.
   GraphQL `401` read as an ended session), `AuthScreens.test.ts` (the sign-in
   notice).
 - `FR-SESSION-020`–`FR-SESSION-022` — `session.svelte.test.ts` (another
-  account never replays the owner's queue; the choice; silent clearing).
+  account never replays the owner's queue; the choice; silent clearing),
+  `socket.test.ts` (pending page edits wait for a confirmed owner), and
+  `cleanup.test.ts` (pruning keeps a page with pending edits).
 - Running-app check: sign out from the sidebar returns, without a delay, to
   the sign-in screen at the start route with the signed-out mark set, no
   IndexedDB database, and no workspace data in local storage (only what the
