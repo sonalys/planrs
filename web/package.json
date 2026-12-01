@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:wasm": "cargo build --manifest-path ../Cargo.toml --target wasm32-unknown-unknown --lib --release && wasm-bindgen --target web --typescript ../target/wasm32-unknown-unknown/release/planrs.wasm --out-dir src/wasm",
+    "build:wasm": "bash ../scripts/session-build.sh wasm",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

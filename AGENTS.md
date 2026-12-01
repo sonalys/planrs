@@ -214,6 +214,30 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   database, or reset the preview and recreate the admin before final screenshots.
 - Grep the diff for debug logs and run `git diff --check` before committing.
 
+## Isolation from other sessions
+
+Several agents work on this repository on the same machine at once, each in
+its own worktree. Anything one of them starts is invisible to the others
+unless it is kept apart.
+
+- **Builds.** Worktrees may share one Cargo target directory, where
+  `debug/planrs` and `release/planrs.wasm` are single files that the last
+  build from any worktree wrote. Build the server with
+  `bash scripts/session-build.sh server` and run the copy it prints; generate
+  `web/src/wasm` with `bun run --cwd web build:wasm`. Both build and copy
+  under one lock. Never run `cargo run`, `target/debug/planrs`, or
+  `wasm-bindgen` on the shared target directory directly.
+- **Databases.** Start a Postgres container of your own for a preview. Never
+  create a database, role, or table in a container another session started,
+  even when its port answers; use a shared server only when the user names
+  one.
+- **Ports and processes.** Pick free ports with `ss -ltn`, record every PID,
+  container, and port in `/tmp/opencode/deployments/<worktree>.env`, and stop
+  only those. Report a server or container that no env file claims instead
+  of stopping it.
+
+The browser-testing guide has the full recipe under "Run the real app".
+
 ## Definition of done
 
 - [ ] Owning spec updated with stable requirement IDs (or a new spec + index row).

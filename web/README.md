@@ -104,8 +104,10 @@ changing Rust code:
 bun run build:wasm
 ```
 
-It runs `cargo build --target wasm32-unknown-unknown --release` and
-`wasm-bindgen --target web --typescript`. The service worker precaches the
+It runs `../scripts/session-build.sh wasm`: `cargo build --target
+wasm32-unknown-unknown --release` and `wasm-bindgen --target web --typescript`
+on the Cargo target directory Cargo reports, under a lock shared by every
+worktree on the machine. The service worker precaches the
 binary for offline use. The installed `wasm-bindgen` must match the crate
 version in `Cargo.lock` (currently 0.2.130).
 

@@ -56,37 +56,58 @@ config afterwards; `git status` must stay clean.
 
 The backend serves the API and WebSocket; Vite serves the UI with HMR.
 
-1. **Session-owned database.** Never reset another session's database. Create a
-   new one on the shared Postgres (or start your own container):
+1. **Session-owned Postgres container.** Start a container of your own, named
+   after your worktree, on a free port, and record it in your env file:
 
    ```sh
-   docker exec <postgres-container> psql -U <user> -d <db> \
-     -c "CREATE DATABASE planrs_<task_slug>;"
+   docker run -d --name planrs-<task_slug>-pg \
+     -e POSTGRES_USER=planrs -e POSTGRES_PASSWORD=planrs -e POSTGRES_DB=planrs \
+     -p 127.0.0.1:<db-port>:5432 postgres:19-alpine
    ```
 
-2. **Backend on a session port.** `web/vite.config.ts` proxies `/api`,
+   Never create a database, role, or table in a container another session
+   started, even when its port answers and its credentials are in a readable
+   env file. It belongs to that session: it is reset or removed when that
+   session cleans up, and your data in it confuses that session's checks. Use
+   a shared server only when the user names one as shared.
+
+2. **Backend binary of your own.** Other worktrees may share the Cargo target
+   directory (check `cargo metadata --format-version 1 --no-deps`). There
+   `debug/planrs` is one file that the last build from any worktree wrote, and
+   `cargo run` happily runs it when your checkout looks fresh. Build with the
+   script, which builds and copies under a lock that every worktree takes:
+
+   ```sh
+   bash scripts/session-build.sh server   # prints /tmp/opencode/deployments/<worktree>.planrs
+   ```
+
+   Run that copy, never `target/debug/planrs` or `cargo run`.
+
+3. **Backend on a session port.** `web/vite.config.ts` proxies `/api`,
    including the WebSocket upgrade, to `PLANRS_API_TARGET` and defaults to
    `http://127.0.0.1:3000`. Check the port first with `ss -ltn`; if another
    session holds 3000, pick a free port and pass the same origin to Vite in
-   step 3.
+   step 5.
 
    ```sh
-   DATABASE_URL=postgres://<user>:<pass>@127.0.0.1:<port>/planrs_<task> \
-   PLANRS_ADDR=127.0.0.1:3000 \
+   DATABASE_URL=postgres://planrs:planrs@127.0.0.1:<db-port>/planrs \
+   PLANRS_ADDR=127.0.0.1:<backend-port> \
    PLANRS_COOKIE_SECURE=false \
-   cargo run
+   setsid /tmp/opencode/deployments/<worktree>.planrs \
+     > /tmp/opencode/deployments/<worktree>.backend.log 2>&1 < /dev/null &
    ```
 
-   Wait for `Listening on 127.0.0.1:3000`. The process only serves the UI when
-   `web/dist` exists, so in development use Vite.
+   Wait for `Listening on 127.0.0.1:<backend-port>`. The process only serves
+   the UI when `web/dist` exists, so in development use Vite. Record the PID of
+   the process that listens (`ss -ltnp`), not of `setsid`.
 
-   When the Cargo target directory is shared between worktrees (check
-   `cargo metadata --format-version 1 --no-deps`), `debug/planrs` is one file
-   for all of them and may hold another worktree's build. Touch `src/main.rs`,
-   build, copy `debug/planrs` to a session-owned path at once, and run the copy.
-   Record the PID of the process that listens (`ss -ltnp`), not of `setsid`.
+4. **WASM core of your own.** A worktree has no `web/src/wasm` until it is
+   generated, and the app shows `WASM failed to load` without it. Generate it
+   with `bun run --cwd web build:wasm`, which runs
+   `scripts/session-build.sh wasm`. Do not run `wasm-bindgen` on the shared
+   `release/planrs.wasm` by hand: another worktree's build may be in it.
 
-3. **Vite on a session port.**
+5. **Vite on a session port.**
 
    ```sh
    PLANRS_API_TARGET=http://127.0.0.1:<backend-port> \
@@ -99,11 +120,17 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
    `http://127.0.0.1:<port>/`. Use the same host (`127.0.0.1`, not
    `localhost`) for the app and Playwright so the session cookie matches.
 
-4. **First visitor creates the admin.** The setup screen calls `POST /api/setup`;
+6. **First visitor creates the admin.** The setup screen calls `POST /api/setup`;
    the workspace starts empty. To get the demo pages, click **Add demo content**
    on the empty-workspace screen (`FR-SEED-010`). Usernames accept only letters,
    numbers, hyphens, and underscores. On later visits the app shows the sign-in
    form.
+
+7. **Tear down only what you started.** Stop the PIDs and remove the container
+   recorded in your env file, then delete your files under
+   `/tmp/opencode/deployments/`. A dev server, backend, or container that no
+   env file claims may belong to a session that is still running: report it to
+   the user instead of stopping it.
 
 ## Drive the app with the in-app browser tool
 
