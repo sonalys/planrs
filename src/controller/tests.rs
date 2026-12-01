@@ -5,7 +5,8 @@
 //!
 //! - REST `/api/setup`, `/api/login`, `/api/users`, and `/api/invitations`.
 //!   A fresh workspace requires the first visitor to create the
-//!   administrator from the setup screen; that account seeds the workspace.
+//!   administrator from the setup screen; setup grants the admin role and
+//!   creates no documents (the web client adds the demo content).
 //!   Invitations are single-use, expire, carry an administrator-chosen
 //!   role, and can be cancelled before use. Login sets the session cookie
 //!   only after password verification. Passwords are bcrypt-hashed and
@@ -495,19 +496,11 @@ fn test_state() -> Arc<AppState> {
 }
 
 /// Grants the same relation capabilities a real admin role receives at
-/// seed time, so tests do not rely on a code-level admin bypass.
+/// setup, so tests do not rely on a code-level admin bypass.
 async fn grant_admin_relations(state: &AppState) {
-    for (object_type, object_id, relation) in [
-        ("system", crate::auth::WORKSPACE_SYSTEM, "admin"),
-        ("folder", WORKSPACE_FOLDER, "editor"),
-    ] {
-        state
-            .dependencies
-            .access_repository
-            .set_relation(&SubjectId::role("admin"), object_type, object_id, relation)
-            .await
-            .unwrap();
-    }
+    crate::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
+        .await
+        .unwrap();
 }
 
 /// Live server backed by the in-memory repositories. Keeping the state
@@ -828,9 +821,11 @@ async fn login_sets_persisted_session_only_after_password_verification() {
 
 // Requirement: a fresh workspace requires setup. The first visitor creates
 // the administrator account from the setup screen; that request logs them
-// in, seeds the demo workspace once, and rejects any later attempt.
+// in, grants the admin role workspace administration, creates no documents
+// (the web client adds the demo content), and rejects any later attempt.
+// FR-WORKSPACE-003
 #[tokio::test]
-async fn first_visitor_creates_the_admin_account_and_workspace() {
+async fn first_visitor_creates_the_admin_account_without_documents() {
     let state = test_state();
     let response = setup_status(State(state.clone())).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -868,6 +863,13 @@ async fn first_visitor_creates_the_admin_account_and_workspace() {
         .unwrap();
     assert_eq!(users.len(), 1);
     assert_eq!(users[0].role, "admin");
+    let documents = state
+        .dependencies
+        .document_repository
+        .list_documents(None, 10, &BTreeMap::new(), false)
+        .await
+        .unwrap();
+    assert!(documents.is_empty(), "setup must not create documents");
     let index = state
         .dependencies
         .document_repository
@@ -879,7 +881,26 @@ async fn first_visitor_creates_the_admin_account_and_workspace() {
         )
         .await
         .unwrap();
-    assert_eq!(index.len(), 1);
+    assert!(index.is_empty(), "setup must not create a workspace index");
+    let admin_relations = state
+        .dependencies
+        .access_repository
+        .list_subject_relations(&SubjectId::role("admin"))
+        .await
+        .unwrap();
+    for (object_type, object_id, relation) in [
+        ("system", crate::auth::WORKSPACE_SYSTEM, "admin"),
+        ("folder", WORKSPACE_FOLDER, "editor"),
+    ] {
+        assert!(
+            admin_relations.iter().any(|granted| {
+                granted.object_type == object_type
+                    && granted.object_id.as_str() == object_id
+                    && granted.relation == relation
+            }),
+            "admin role is missing {object_type}:{object_id}#{relation}"
+        );
+    }
     let relations = state
         .dependencies
         .access_repository

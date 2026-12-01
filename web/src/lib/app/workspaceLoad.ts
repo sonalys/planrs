@@ -43,6 +43,7 @@ import {
   connectIndex,
   ensureIndexDocument,
   resolvePageTree,
+  WorkspaceIndexMissingError,
   workspaceIndexState,
 } from './workspaceIndex.svelte'
 
@@ -87,12 +88,17 @@ export async function loadWorkspace(): Promise<void> {
   void refreshUserDirectory()
   try {
     const indexInfo = await ensureIndexDocument()
+    workspaceIndexState.indexMissing = false
     await connectIndex(documentId(indexInfo.id))
     void loadTrash()
     void cleanupDanglingWorkspaceData()
     void cleanupExcludedOfflinePages()
     void warmOfflineCache()
   } catch (error) {
+    if (error instanceof WorkspaceIndexMissingError) {
+      workspaceIndexState.indexMissing = true
+      return
+    }
     workspaceIndexState.indexError = errorText(error)
   }
 }
@@ -246,6 +252,7 @@ export function resetDeviceStateForSetup(): void {
   workspaceIndexState.indexTree = { nodes: [] }
   workspaceIndexState.indexSnapshot = null
   workspaceIndexState.indexReady = false
+  workspaceIndexState.indexMissing = false
   offlineState.offlineRecent = []
   offlineState.offlinePolicies = {}
   offlineState.offlineDependencyIds = []

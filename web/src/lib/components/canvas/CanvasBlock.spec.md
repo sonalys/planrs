@@ -25,7 +25,7 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [`properties.spec.md`](../../models/properties.spec.md)
 (`FR-PROP`) for typed property values,
 [`awareness.spec.md`](../../collab/awareness.spec.md) (`FR-PRESENCE`) for
-presence, and [`seed.spec.md`](../../../../../src/seed.spec.md) (`FR-SEED-008`)
+presence, and [`workspaceSeed.spec.md`](../../app/workspaceSeed.spec.md) (`FR-SEED-008`)
 for the demo canvas. Design:
 [DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md),
 [DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)

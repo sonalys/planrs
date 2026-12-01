@@ -42,8 +42,9 @@ development database. `DATABASE_URL` is required when running the binary
 directly.
 
 On a fresh database, the first visitor is asked to create the workspace
-administrator account; that account seeds the demo workspace on the server. No
-credentials are generated or written to the logs. Administrators add members by
+administrator account. The workspace starts empty; the administrator can fill
+it with demo pages from the empty-workspace screen, while other members are told
+the workspace is empty. No credentials are generated or written to the logs. Administrators add members by
 creating a single-use invitation link with a chosen role. Invitations expire
 after seven days and can be cancelled from the Members settings before use.
 
