@@ -50,7 +50,8 @@ make up-build
 ```
 
 Open <http://localhost:3000> and create the first administrator from the setup
-screen; that account seeds the demo workspace.
+screen, then choose **Add demo content** on the empty-workspace screen to fill
+the workspace with the demo pages.
 
 For frontend development, start the backend with `docker compose up --build` and
 then start Vite:

@@ -1,3 +1,4 @@
+import { ApiError } from '@/lib/api/client'
 import { withPageSocket } from '@/lib/api/documentSockets'
 import {
   cacheJson,
@@ -62,6 +63,8 @@ class WorkspaceIndexState {
   indexTitle = $state('planrs')
   indexError = $state('')
   indexReady = $state(false)
+  /** FR-SEED-012: no index exists and this session may not create one. */
+  indexMissing = $state(false)
   indexTree = $state<IndexTree>(readJson<IndexTree>('indexTree', { nodes: [] }))
   indexSocket: DocumentSocket | null = null
   indexSnapshot: Snapshot | null = null
@@ -83,6 +86,25 @@ let lastIndexStructure = ''
 let orphanRunning = $state(false)
 
 let treeResolveToken = 0
+
+/**
+ * FR-SEED-012: the workspace has no index yet and the server refused to let
+ * this session create it, so a member sees an empty workspace instead of an
+ * error.
+ */
+export class WorkspaceIndexMissingError extends Error {
+  constructor() {
+    super('The workspace has no page index yet.')
+    this.name = 'WorkspaceIndexMissingError'
+  }
+}
+
+function isForbidden(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 403 || error.message === 'Forbidden')
+  )
+}
 
 export async function ensureIndexDocument(): Promise<{
   id: string
@@ -147,7 +169,12 @@ async function ensureIndexDocumentOnline(): Promise<{
   } catch (error) {
     // A concurrent tab may have created the single workspace index first.
     const retry = await fetchAllPages({ content_type: INDEX_CONTENT_TYPE })
-    if (retry.length === 0) throw error
+    if (retry.length === 0) {
+      // The server decides who may create the index; a refusal means the
+      // workspace is not set up yet, not that loading failed.
+      if (isForbidden(error)) throw new WorkspaceIndexMissingError()
+      throw error
+    }
     const primary = retry[0]
     documentsState.pageTitles = {
       ...documentsState.pageTitles,

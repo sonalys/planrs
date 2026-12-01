@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  anchorPoint,
+  anchorStoredValue,
   arrowHead,
   arrowPath,
+  arrowRoute,
+  CANVAS_ANCHORS,
+  type CanvasAnchor,
+  nearestAnchor,
+  type Point,
+  routeArrow,
   boundsOf,
   CANVAS_DEFAULTS,
   canvasLink,
@@ -12,7 +20,6 @@ import {
   diamondClipPaths,
   distanceToPath,
   isPlainTextValue,
-  outlinePoint,
   pathSegments,
   pointsStoredValue,
   linkedStoredValue,
@@ -27,6 +34,8 @@ import {
   scaleRectInto,
   stepZoom,
   toCanvasPoint,
+  followViewport,
+  viewOf,
   withGroups,
   zoomAt,
 } from './canvas'
@@ -396,8 +405,8 @@ describe('arrows', () => {
   // FR-CANVAS-090
   it('runs from the outline of one object to the outline of the other', () => {
     expect(arrowPath({ start: 'a', end: 'b', points: [] }, boxes)).toEqual([
-      { x: 104, y: 30 },
-      { x: 296, y: 30 },
+      { x: 100, y: 30 },
+      { x: 300, y: 30 },
     ])
     // Through a dot, each end leaves towards the dot.
     const bent = arrowPath(
@@ -405,24 +414,220 @@ describe('arrows', () => {
       boxes,
     )
     expect(bent).toEqual([
-      { x: 50, y: 64 },
+      { x: 50, y: 60 },
       { x: 50, y: 130 },
-      { x: 50, y: 196 },
+      { x: 50, y: 200 },
     ])
     expect(arrowPath({ start: 'a', end: 'gone', points: [] }, boxes)).toBeNull()
     expect(arrowPath({ start: null, end: 'b', points: [] }, boxes)).toBeNull()
   })
 
-  it('leaves each shape at its own outline', () => {
+  // FR-CANVAS-097
+  it('places the eight connection points on the outline of each shape', () => {
     const [rectangle, ellipse, diamond] = [...boxes.values()]
     if (!rectangle || !ellipse || !diamond) throw new Error('no shapes')
-    expect(outlinePoint(rectangle, { x: 50, y: 500 })).toEqual({ x: 50, y: 60 })
-    const top = outlinePoint(ellipse, { x: 350, y: -500 })
-    expect(top.x).toBeCloseTo(350)
-    expect(top.y).toBeCloseTo(0)
-    const corner = outlinePoint(diamond, { x: 150, y: 350 })
-    expect(corner.x).toBeCloseTo(75)
-    expect(corner.y).toBeCloseTo(275)
+    expect(CANVAS_ANCHORS.map((anchor) => anchorPoint(rectangle, anchor))).toEqual([
+      { x: 50, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 30 },
+      { x: 100, y: 60 },
+      { x: 50, y: 60 },
+      { x: 0, y: 60 },
+      { x: 0, y: 30 },
+      { x: 0, y: 0 },
+    ])
+    // An ellipse halfway round, and the middle of a diamond's side.
+    const round = anchorPoint(ellipse, 'ne')
+    expect(round.x).toBeCloseTo(350 + 50 * Math.SQRT1_2)
+    expect(round.y).toBeCloseTo(30 - 30 * Math.SQRT1_2)
+    expect(anchorPoint(ellipse, 'w')).toEqual({ x: 300, y: 30 })
+    expect(anchorPoint(diamond, 'se')).toEqual({ x: 75, y: 275 })
+    expect(anchorPoint(diamond, 'n')).toEqual({ x: 50, y: 200 })
+  })
+
+  // FR-CANVAS-097
+  it('draws an attached end at its point wherever the object goes', () => {
+    const arrow = {
+      start: 'a',
+      end: 'b',
+      points: [],
+      start_anchor: 'se' as const,
+      end_anchor: 'n' as const,
+    }
+    const path = arrowPath(arrow, boxes)
+    // Out of the corner and into the top of the ellipse, touching both.
+    expect(path?.[0]).toEqual({ x: 100, y: 60 })
+    expect(path?.at(-1)).toEqual({ x: 350, y: 0 })
+    const moved = new Map(boxes)
+    moved.set('a', { shape: 'rectangle', x: 40, y: 200, width: 200, height: 100 })
+    expect(arrowPath(arrow, moved)?.[0]).toEqual({ x: 240, y: 300 })
+    // Without a point, the end takes the side that gives the shortest path.
+    expect(
+      arrowPath({ start: 'a', end: 'c', points: [] }, boxes)?.[0],
+    ).toEqual({ x: 50, y: 60 })
+  })
+
+  // FR-CANVAS-098
+  it('turns at right angles only where the ends are not in line', () => {
+    const shapes = new Map([
+      ['a', { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }],
+      ['b', { shape: 'rectangle' as const, x: 300, y: 0, width: 100, height: 60 }],
+      ['c', { shape: 'rectangle' as const, x: 300, y: 200, width: 100, height: 60 }],
+    ])
+    const route = (
+      end: string,
+      start_anchor: CanvasAnchor | null = null,
+      end_anchor: CanvasAnchor | null = null,
+    ) =>
+      arrowPath({ start: 'a', end, points: [], start_anchor, end_anchor }, shapes)
+    // In line: straight.
+    expect(route('b', 'e', 'w')).toEqual([
+      { x: 100, y: 30 },
+      { x: 300, y: 30 },
+    ])
+    // One turn, from the side of one box into the top of the other.
+    expect(route('c')).toEqual([
+      { x: 100, y: 30 },
+      { x: 350, y: 30 },
+      { x: 350, y: 200 },
+    ])
+    // Two turns, through the middle of the gap.
+    expect(route('c', 'e', 'w')).toEqual([
+      { x: 100, y: 30 },
+      { x: 200, y: 30 },
+      { x: 200, y: 230 },
+      { x: 300, y: 230 },
+    ])
+    // Both ends face the same way: around the outside of both boxes.
+    expect(route('b', 'e', 'e')).toEqual([
+      { x: 100, y: 30 },
+      { x: 120, y: 30 },
+      { x: 120, y: -20 },
+      { x: 420, y: -20 },
+      { x: 420, y: 30 },
+      { x: 400, y: 30 },
+    ])
+  })
+
+  // FR-CANVAS-098
+  it('leaves and reaches every point squarely and never crosses its objects', () => {
+    const facing = (from: Point, to: Point) =>
+      from.x === to.x ? (to.y > from.y ? 's' : 'n') : to.x > from.x ? 'e' : 'w'
+    const opposite = { n: 's', e: 'w', s: 'n', w: 'e' } as const
+    type Shape = 'rectangle' | 'ellipse' | 'diamond'
+    const inside = (
+      point: Point,
+      box: { shape: Shape; x: number; y: number; width: number; height: number },
+    ) => {
+      const dx = Math.abs(point.x - (box.x + box.width / 2)) / (box.width / 2)
+      const dy = Math.abs(point.y - (box.y + box.height / 2)) / (box.height / 2)
+      const slack = 0.01
+      if (box.shape === 'ellipse') return dx * dx + dy * dy < 1 - slack
+      if (box.shape === 'diamond') return dx + dy < 1 - slack
+      return dx < 1 - slack && dy < 1 - slack
+    }
+    const layouts = [
+      { x: 300, y: 0 },
+      { x: 300, y: 200 },
+      { x: 0, y: 200 },
+      { x: -300, y: -200 },
+      { x: 160, y: 90 },
+    ]
+    const pairs: Array<[Shape, Shape]> = [
+      ['rectangle', 'rectangle'],
+      ['ellipse', 'diamond'],
+      ['diamond', 'ellipse'],
+    ]
+    const ends = [...CANVAS_ANCHORS, null]
+    for (const at of layouts) for (const [from, to] of pairs) {
+      const start = { shape: from, x: 0, y: 0, width: 100, height: 60 }
+      const end = { shape: to, ...at, width: 100, height: 60 }
+      for (const startAnchor of ends) {
+        for (const endAnchor of ends) {
+          const { path } = routeArrow(
+            { object: start, anchor: startAnchor },
+            [],
+            { object: end, anchor: endAnchor },
+          )
+          const label = `${JSON.stringify(at)} ${from}:${startAnchor}->${to}:${endAnchor}`
+          const sides = path.slice(1).map((point, index) => {
+            const from = path[index] as Point
+            expect(from.x === point.x || from.y === point.y, label).toBe(true)
+            return facing(from, point)
+          })
+          expect(sides.length, label).toBeGreaterThan(0)
+          // An end without a point may leave or arrive through any side.
+          if (startAnchor) expect(startAnchor.split(''), label).toContain(sides[0])
+          const last = sides.at(-1) as keyof typeof opposite
+          if (endAnchor) expect(endAnchor.split(''), label).toContain(opposite[last])
+          sides.slice(1).forEach((side, index) => {
+            expect(side, label).not.toBe(opposite[sides[index] as keyof typeof opposite])
+          })
+          // Every stretch, sampled along its length, stays off both boxes.
+          path.slice(1).forEach((point, index) => {
+            const from = path[index] as Point
+            for (let step = 0; step <= 20; step += 1) {
+              const sample = {
+                x: from.x + ((point.x - from.x) * step) / 20,
+                y: from.y + ((point.y - from.y) * step) / 20,
+              }
+              expect(inside(sample, start) || inside(sample, end), label).toBe(false)
+            }
+          })
+        }
+      }
+    }
+  })
+
+  // FR-CANVAS-098, FR-CANVAS-092
+  it('passes through its dots and knows which dot each stretch runs to', () => {
+    const shapes = new Map([
+      ['a', { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }],
+      ['c', { shape: 'rectangle' as const, x: 300, y: 200, width: 100, height: 60 }],
+    ])
+    const route = arrowRoute(
+      {
+        start: 'a',
+        end: 'c',
+        points: [{ x: 200, y: 150 }],
+        start_anchor: 'e',
+        end_anchor: 'w',
+      },
+      shapes,
+    )
+    expect(route?.path).toEqual([
+      { x: 100, y: 30 },
+      { x: 200, y: 30 },
+      { x: 200, y: 150 },
+      { x: 200, y: 230 },
+      { x: 300, y: 230 },
+    ])
+    expect(route?.legs).toEqual([0, 0, 1, 1])
+    // A free end, as while an arrow is pulled across empty canvas.
+    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }
+    expect(routeArrow({ object: box, anchor: 'e' }, [], { x: 250, y: 200 }).path).toEqual([
+      { x: 100, y: 30 },
+      { x: 250, y: 30 },
+      { x: 250, y: 200 },
+    ])
+  })
+
+  // FR-CANVAS-099
+  it('finds the connection point nearest the pointer within reach', () => {
+    const objects = [
+      { id: 'a', shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 },
+      { id: 'arrow', shape: 'arrow' as const, x: 0, y: 0, width: 100, height: 60 },
+      { id: 'b', shape: 'ellipse' as const, x: 300, y: 0, width: 100, height: 60 },
+    ]
+    expect(nearestAnchor(objects, { x: 95, y: 4 }, 16)).toEqual({
+      object: objects[0],
+      anchor: 'ne',
+    })
+    expect(nearestAnchor(objects, { x: 290, y: 32 }, 16)?.anchor).toBe('w')
+    expect(nearestAnchor(objects, { x: 200, y: 30 }, 16)).toBeNull()
+    // Two shapes on the same spot: the one on top.
+    const stacked = [objects[0], { ...objects[0], id: 'top' }]
+    expect(nearestAnchor(stacked, { x: 50, y: 0 }, 16)?.object.id).toBe('top')
   })
 
   // FR-CANVAS-090, FR-CANVAS-023
@@ -451,6 +656,25 @@ describe('arrows', () => {
     expect(canvasObjectAt(arrows, { x: 50, y: 3 }, paths)?.id).toBe('arrow')
     // The box an arrow's unused size would cover does not count.
     expect(canvasObjectAt(arrows, { x: 50, y: 40 }, paths)).toBeNull()
+  })
+
+  // FR-CANVAS-097
+  it('reads and stores the connection point of each end', () => {
+    expect(anchorStoredValue('sw')).toEqual({ type: 'string', value: 'sw' })
+    const arrow = resolveCanvasObject(
+      object,
+      {
+        shape: { type: 'string', value: 'arrow' },
+        start: { type: 'reference', value: { $ref: page } },
+        end: { type: 'reference', value: { $ref: object } },
+        start_anchor: anchorStoredValue('sw'),
+        end_anchor: { type: 'string', value: 'middle' },
+      },
+      true,
+      () => undefined,
+    )
+    expect(arrow.start_anchor).toBe('sw')
+    expect(arrow.end_anchor).toBeNull()
   })
 
   // FR-CANVAS-095
@@ -490,6 +714,9 @@ describe('arrows', () => {
     )
     expect(arrow.start).toBe(page)
     expect(arrow.end).toBe(object)
+    // FR-CANVAS-097: no anchor stored, or one that is not a point: none.
+    expect(arrow.start_anchor).toBeNull()
+    expect(arrow.end_anchor).toBeNull()
     expect(arrow.points).toEqual([
       { x: 10, y: 20 },
       { x: 30.12, y: 40 },
@@ -522,17 +749,30 @@ describe('groups', () => {
     expect(withGroups(objects, [])).toEqual([])
   })
 
-  it('draws no arrow between two objects on the same spot', () => {
-    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 10, height: 10 }
-    expect(
-      arrowPath(
-        { start: 'a', end: 'b', points: [] },
-        new Map([
-          ['a', box],
-          ['b', { ...box }],
-        ]),
-      ),
-    ).toBeNull()
+  // FR-CANVAS-098
+  it('still draws an arrow that can be seen between shapes that touch or overlap', () => {
+    const length = (path: readonly Point[] | null) =>
+      (path ?? []).slice(1).reduce((sum, point, index) => {
+        const from = (path ?? [])[index] as Point
+        return sum + Math.abs(point.x - from.x) + Math.abs(point.y - from.y)
+      }, 0)
+    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }
+    // Two shapes on the same spot.
+    const same = new Map([
+      ['a', box],
+      ['b', { ...box }],
+    ])
+    expect(length(arrowPath({ start: 'a', end: 'b', points: [] }, same))).toBeGreaterThan(0)
+    // Side by side with no gap, joined at the one point they share.
+    const flush = new Map([
+      ['a', box],
+      ['b', { ...box, x: 100 }],
+    ])
+    const joined = arrowPath(
+      { start: 'a', end: 'b', points: [], start_anchor: 'e', end_anchor: 'w' },
+      flush,
+    )
+    expect(length(joined)).toBeGreaterThan(0)
   })
 })
 
@@ -651,5 +891,19 @@ describe('a linked value of every property type', () => {
     )
     expect(reader.textValue).toEqual({ type: 'list', value: ['a'] })
     expect(reader.locked).toContain('text')
+  })
+})
+
+describe('following a view', () => {
+  // FR-CANVAS-064, FR-CANVAS-065
+  it('puts what another view looks at in the middle of this one, at its zoom', () => {
+    const view = viewOf({ x: -200, y: 100, zoom: 2 }, { width: 800, height: 600 })
+    expect(view).toEqual({ x: 300, y: 100, zoom: 2 })
+    // A view of another size looks at the same point, at the same zoom.
+    const followed = followViewport(view, { width: 400, height: 300 })
+    expect(followed).toEqual({ x: -400, y: -50, zoom: 2 })
+    expect(viewOf(followed, { width: 400, height: 300 })).toEqual(view)
+    // A zoom this canvas does not allow is brought within its range.
+    expect(followViewport({ x: 0, y: 0, zoom: 40 }, { width: 0, height: 0 }).zoom).toBe(4)
   })
 })

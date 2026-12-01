@@ -447,8 +447,8 @@ remain references.
   page and under its pasted list, once each however many blocks show the
   list. An entry is placed under the checklist that receives it by
   `createChecklistEntry`, `pasteChecklist`, `createChecklistSourceDocument`,
-  and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `create_checklist_item`
-  in `src/seed.rs`; verified in the running app: duplicating a page with its
+  and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `DemoPlanner.page`
+  in `web/src/lib/models/demoWorkspace.ts`; verified in the running app: duplicating a page with its
   own checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
   page, the list, and every entry, and unticking an entry of the copy leaves
   the original ticked.

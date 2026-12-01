@@ -11,7 +11,8 @@ import PageTitle from './PageTitle.svelte'
 import PropertyValueDisplay from './PropertyValueDisplay.svelte'
 
 /*
- * Requirements: server onboarding seeds the demo workspace: **Welcome to
+ * Requirements: an administrator adds the demo workspace from the client
+ * (FR-SEED in `workspaceSeed.spec.md`): **Welcome to
  * planrs** in `workspace`, **Project hub**, **Feature tour**, **Launch
  * checklist**, and **Release tracker** in `workspace/projects`, and **Shared
  * resources** in `workspace/resources`. The project hub renders the launch

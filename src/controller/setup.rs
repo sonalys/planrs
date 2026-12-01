@@ -51,7 +51,9 @@ pub(super) struct SetupRequest {
 
 /// Creates the workspace administrator on a fresh database. The first visitor
 /// reaches this through the setup screen; the server never generates
-/// credentials of its own.
+/// credentials of its own. Setup installs the baseline roles and the `admin`
+/// role grants before the account exists, and creates no documents: the demo
+/// content is added from the web client.
 #[tracing::instrument(name = "http.setup", skip_all)]
 pub(super) async fn create_initial_admin(
     State(state): State<Arc<AppState>>,
@@ -89,6 +91,15 @@ pub(super) async fn create_initial_admin(
         tracing::error!(
             error = &error as &dyn std::error::Error,
             "Failed to seed roles during setup"
+        );
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if let Err(error) =
+        crate::seed::grant_admin_access(state.dependencies.access_repository.as_ref()).await
+    {
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            "Failed to grant the administrator role during setup"
         );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -138,27 +149,6 @@ pub(super) async fn create_initial_admin(
             relation = "viewer",
             error = &error as &dyn std::error::Error,
             "Failed to grant the setup administrator workspace access"
-        );
-    }
-
-    if let Err(error) = crate::seed::create_starter_workspace(
-        state.dependencies.document_repository.as_ref(),
-        state.dependencies.access_repository.as_ref(),
-        user_id,
-        &username,
-    )
-    .await
-    {
-        tracing::error!(
-            error = &error as &dyn std::error::Error,
-            "Failed to seed the starter workspace during setup"
-        );
-    } else {
-        tracing::info!(
-            target: "audit",
-            event = "workspace.seeded",
-            actor_id = %user_id,
-            "Seeded starter workspace"
         );
     }
 

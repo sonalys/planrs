@@ -35,7 +35,10 @@
   import {
     pageDocumentState,
     reportCanvasPointer,
+    reportCanvasSelection,
+    reportCanvasView,
   } from '@/lib/app/pageDocument.svelte'
+  import { openUserProfile } from '@/lib/app/routing.svelte'
   import { focusAdjacentPageSection } from '@/lib/app/pageSections.svelte'
 
   /** Binds a canvas block of the open page to the canvas module (DR-0028). */
@@ -74,6 +77,11 @@
   canWrite={accessState.pageCanWrite}
   loading={canvasLoading(section)}
   pointers={pageDocumentState.remotePointers[section.id] ?? []}
+  selections={pageDocumentState.remoteCanvasSelections[section.id] ?? []}
+  people={pageDocumentState.awarenessUsers}
+  views={pageDocumentState.remoteCanvasViews[section.id] ?? []}
+  onview={(view) => reportCanvasView(section.id, view)}
+  onopenuser={openUserProfile}
   values={{
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
@@ -97,6 +105,7 @@
     void unlinkCanvasProperty(section.id, objectId, property)}
   onpointer={(point) =>
     reportCanvasPointer(point ? { block: section.id, ...point } : null)}
+  onselection={(ids) => reportCanvasSelection(section.id, ids)}
   onexit={(direction) => focusAdjacentPageSection(section.id, direction)}
   {linkForm}
 />

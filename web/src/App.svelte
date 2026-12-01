@@ -11,6 +11,7 @@
   import SignInScreen from './lib/components/auth/SignInScreen.svelte'
   import UserProfile from './lib/components/auth/UserProfile.svelte'
   import Banners from './lib/components/common/Banners.svelte'
+  import EmptyWorkspace from './lib/components/page/EmptyWorkspace.svelte'
   import FolderView from './lib/components/page/FolderView.svelte'
   import {
     handleFolderDocumentKeydown,
@@ -107,6 +108,11 @@
   import { syncPageViews } from './lib/app/viewSource.svelte'
   import { workspaceIndexState } from './lib/app/workspaceIndex.svelte'
   import {
+    retryMissingWorkspaceIndex,
+    seedDemoWorkspace,
+    workspaceSeedState,
+  } from './lib/app/workspaceSeed.svelte'
+  import {
     focusFirstFolderDocument,
     workspaceTreeState,
   } from './lib/app/workspaceTree.svelte'
@@ -116,6 +122,7 @@
   $effect(pollPendingSyncCount)
   $effect(trackOfflineDependencies)
   $effect(focusFirstFolderDocument)
+  $effect(retryMissingWorkspaceIndex)
   $effect(resetReferenceAccessOnChange)
   $effect(syncRouteHash)
   $effect(ensureMinimumPageSection)
@@ -265,6 +272,13 @@
           account={authState.ownProfileAccount}
         />
       {/key}
+    {:else if !routingState.selectedId && (workspaceSeedState.empty || workspaceSeedState.seeding)}
+      <EmptyWorkspace
+        canSeed={authState.isAdmin}
+        seeding={workspaceSeedState.seeding}
+        error={workspaceSeedState.error}
+        onseed={() => void seedDemoWorkspace()}
+      />
     {:else if !routingState.selectedId}
       <FolderView
         folder={workspaceTreeState.selectedFolder ?? null}

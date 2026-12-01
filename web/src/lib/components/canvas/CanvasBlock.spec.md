@@ -18,18 +18,21 @@ Implemented by: `CanvasBlock.svelte` (drawing surface and controls),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
 `PageSections.svelte` and `web/src/lib/editor/virtualSections.ts` (the block
 in the page), `web/src/lib/collab/awareness.ts` and
-`web/src/lib/app/pageDocument.svelte.ts` (pointers), `deepClone.ts` and
+`web/src/lib/app/pageDocument.svelte.ts` (pointers and selections),
+`PresenceAvatars.svelte` (avatars in full screen), `deepClone.ts` and
 `pageClipboard.ts` (copies), and the `.canvas-*` rules in `web/src/app.css`.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [`properties.spec.md`](../../models/properties.spec.md)
 (`FR-PROP`) for typed property values,
 [`awareness.spec.md`](../../collab/awareness.spec.md) (`FR-PRESENCE`) for
-presence, and [`seed.spec.md`](../../../../../src/seed.spec.md) (`FR-SEED-008`)
+presence, and [`workspaceSeed.spec.md`](../../app/workspaceSeed.spec.md) (`FR-SEED-008`)
 for the demo canvas. Design:
 [DR-0029](../../../../../docs/design/0029-canvas-objects-are-documents.md),
 [DR-0030](../../../../../docs/design/0030-canvas-arrows-and-looks.md)
-for arrows and looks, and
+for arrows and looks,
+[DR-0034](../../../../../docs/design/0034-canvas-arrow-anchors-and-elbows.md)
+for connection points and right-angled arrows, and
 [DR-0031](../../../../../docs/design/0031-canvas-list-entries.md) for how the
 list of a canvas is merged; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
@@ -68,8 +71,14 @@ style panel for the selection, and zoom controls in a corner.
   and `text_valign`, stored as a property of that name in the object's
   document.
 - **Arrow** — an object that joins two other objects of the same canvas. Its
-  document names them in `start` and `end` and keeps the dots its path passes
-  through in `points`.
+  document names them in `start` and `end`, may name the connection point it
+  is attached at on each in `start_anchor` and `end_anchor`, and keeps the
+  dots its path passes through in `points`.
+- **Connection point** — one of eight points on the outline of a shape where
+  an arrow end can be attached: the top, right, bottom, and left of the
+  outline, and the four points between them (the corners of a rectangle or a
+  text, the middles of a diamond's sides, the points of an ellipse halfway
+  round). They move and resize with the shape.
 - **Property editor** — the panel that shows and changes the properties of
   the selection.
 - **Linked property** — a canvas property whose stored value is a reference to
@@ -216,13 +225,39 @@ style panel for the selection, and zoom controls in a corner.
   object, with a head at the second, and shall redraw it when either object
   moves or changes size; while either object is not on the canvas the arrow
   shall not be drawn.
+- **FR-CANVAS-097** When an end of an arrow is attached to a connection point,
+  the system shall draw that end at that point of the object's outline,
+  wherever the object is moved or resized; an end attached to an object
+  without a point shall be drawn at the middle of whichever side of the object
+  gives the best route under `FR-CANVAS-098`: shorter, with fewer turns, and
+  clear of both objects.
+- **FR-CANVAS-098** The system shall draw every stretch of an arrow
+  horizontally or vertically, turning at right angles only where its ends and
+  dots are not in line; the line shall leave and reach each object straight
+  out of the side its end is on and, wherever such a path exists, shall
+  neither turn back on itself nor cross either of its two objects.
 - **FR-CANVAS-091** When a writer drags with the arrow tool from one object to
   another, the system shall create an arrow between them and return to the
-  selection tool; a drag that does not start and end on two different objects
-  shall create nothing.
+  selection tool; a press within reach of a connection point (`FR-CANVAS-099`)
+  shall start the arrow at that point. A click, or a drag that does not start
+  and end on two different objects, shall create nothing.
 - **FR-CANVAS-096** While one shape is selected by a writer, the system shall
-  show a dot outside each side and corner of its frame; dragging from a dot to
-  another object shall create an arrow from the shape to that object.
+  show a dot outside each of its connection points; dragging from a dot to
+  another object shall create an arrow from the shape that starts at that
+  dot's connection point.
+- **FR-CANVAS-099** While a writer drags an end of an arrow, new or existing,
+  or moves the pointer with the arrow tool, the system shall show the
+  connection points of the shape under or nearest the pointer; while an end
+  is dragged and the pointer comes within 16 pixels on screen of a
+  connection point of a shape other than the one at the arrow's other end,
+  the system shall draw the end at that point and attach it there on release.
+  Released over such a shape away from its points, the end shall be attached
+  to the shape without a point.
+- **FR-CANVAS-102** While one arrow is selected by a writer, the system shall
+  show a handle on each of its two ends; dragging a handle to another shape,
+  or to another point of the same shape, shall attach that end there as one
+  step of the page's history, and releasing it anywhere else, or clicking it
+  without a drag, shall leave the arrow as it was.
 - **FR-CANVAS-092** While one arrow is selected by a writer, the system shall
   show its dots and a faint dot in the middle of each stretch; dragging a dot
   shall move it, dragging a faint dot shall add a dot there, and
@@ -346,6 +381,28 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-061** While another person's pointer is inside a canvas, the
   system shall draw a pointer with that person's name and colour at that
   position, one per person, and never the viewer's own.
+- **FR-CANVAS-062** While a viewer has objects of a canvas selected, the
+  system shall publish their ids, with the canvas block's id, through the
+  page's awareness channel, and shall clear them when the selection is emptied
+  or the canvas leaves the page.
+- **FR-CANVAS-063** While another person has objects of a canvas selected, the
+  system shall draw an outline in that person's colour around each of those
+  objects, with the person's name beside the first, one selection per person
+  and never the viewer's own; when several people select the same object,
+  each of their outlines shall stay visible.
+- **FR-CANVAS-064** While a canvas is on the viewer's page, the system shall
+  publish the canvas point at the centre of the viewer's view and their zoom,
+  with the canvas block's id, through the page's awareness channel, following
+  each scroll, zoom, and change of the view's size, and shall clear it when
+  the canvas leaves the page.
+- **FR-CANVAS-065** When the viewer picks another person's avatar inside a
+  canvas while that person's view of the canvas is known, the system shall
+  keep the viewer's view centred on the point at the centre of that person's
+  view, at their zoom, through each change, and shall show whom it follows
+  with a frame and a label in that person's colour.
+- **FR-CANVAS-066** When a following viewer scrolls or zooms the canvas
+  themselves, picks the followed person's avatar again, or the followed
+  person's view of the canvas goes away, the system shall stop following.
 
 ### Full screen
 
@@ -358,6 +415,10 @@ style panel for the selection, and zoom controls in a corner.
   growing from its place in the page to the window, and when it returns, back
   into that place; with reduced motion requested the change shall be
   immediate.
+- **FR-CANVAS-075** While a canvas fills the window, the system shall show the
+  avatars of the other people viewing the page in its top right corner, as the
+  page's top bar shows them; picking one follows that person
+  (`FR-CANVAS-065`) instead of opening their card.
 
 ## Non-functional requirements
 
@@ -369,10 +430,11 @@ style panel for the selection, and zoom controls in a corner.
 
 - Arrows with a free end, arrow labels, curved paths, free drawing, images,
   rotation, nested groups, alignment guides, and snapping to the grid.
+- Routing an arrow around objects other than its own two, rounded turns, and
+  a choice between straight and right-angled arrows (DR-0034).
 - Pinch zoom, and moving a whole canvas block by touch-and-hold on the canvas
   (the block's grip still drags it).
 - Rich text inside an object; an object's text is plain.
-- Showing who has selected which object.
 - A canvas as the source of a view block.
 - Restricting which documents the link form offers; it lists what the table
   cell link form lists.
@@ -413,6 +475,17 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-090`–`FR-CANVAS-092`, `FR-CANVAS-096` — `canvas.test.ts` covers the path, the
   outline points, hit testing, and stored dots; `CanvasBlock.test.ts` draws an
   arrow with the tool and adds and removes a dot.
+- `FR-CANVAS-097`, `FR-CANVAS-098`, `FR-CANVAS-099` — `canvas.test.ts` places
+  the connection points of each shape, reads and stores the anchors, routes
+  straight, L, Z, and U paths that leave and reach each side squarely and
+  never cross their own objects, routes through dots, and finds the nearest
+  point within reach; `CanvasBlock.test.ts` pulls an arrow out of a corner dot
+  and stores both points, catches the arrow tool's ends on points, and shows
+  the points of the shape under a dragged end; running app: a pulled arrow
+  turns at right angles and keeps its points while a box is moved.
+- `FR-CANVAS-102` — `CanvasBlock.test.ts` moves an end of a selected arrow to
+  another point and to another shape, one change each, and leaves it as it
+  was when released on empty canvas.
 - `FR-CANVAS-093`, `FR-CANVAS-094`, `FR-CANVAS-056` — running app: deleting a
   shape removes its arrows and undo brings them back; duplicating two joined
   shapes copies the arrow; trashing a linked page turns the link into its last
@@ -448,6 +521,21 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-060`, `FR-CANVAS-061` — `awareness.test.ts` groups pointers by
   canvas, one per person; `CanvasBlock.test.ts` reports and draws them;
   running app: a second tab's pointer appears in the first.
+- `FR-CANVAS-062`, `FR-CANVAS-063` — `awareness.test.ts` groups selections by
+  canvas, one per person, and drops the viewer's own and malformed ids;
+  `CanvasBlock.test.ts` reports the selection, clears it, and outlines another
+  person's selected objects in their colour with their name; running app: a
+  second tab's selection appears outlined in the first.
+- `FR-CANVAS-075` — `CanvasBlock.test.ts` shows the avatars only while the
+  canvas is expanded; running app: the expanded canvas shows a second tab's
+  avatar.
+- `FR-CANVAS-064`–`FR-CANVAS-066` — `canvas.test.ts` (`viewOf`,
+  `followViewport`); `awareness.test.ts` groups views by canvas, one per
+  person; `CanvasBlock.test.ts` publishes the view, follows a picked person
+  through a change, shows the frame and label, and stops on a wheel, a zoom
+  button, a second pick, and the view going away; `PresenceAvatars.test.ts`
+  picks instead of opening the card; running app: a second tab pans and zooms
+  and the first follows until it scrolls.
 - `FR-CANVAS-021`, `FR-CANVAS-074` — `canvas.test.ts` (`recenter`, `zoomAt`);
   `CanvasBlock.test.ts` zooms with the wheel and the buttons and resizes the
   view; running app: expanding and returning keep the centre object centred.

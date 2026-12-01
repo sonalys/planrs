@@ -38,7 +38,7 @@ members or public links.
 | Membership, roles, invitations | `FR-MEMBER` | this spec | accepted |
 | Member profile and own account | `FR-PROFILE` | [`UserProfile.spec.md`](../../web/src/lib/components/auth/UserProfile.spec.md) | implemented |
 | Documents, folders, and pages | `FR-DOC` | this spec; detailed spec pending | accepted |
-| Demo workspace seed | `FR-SEED` | [`seed.spec.md`](../../src/seed.spec.md) | implemented |
+| Empty workspace and demo seed | `FR-SEED` | [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md) | implemented |
 | Trash and retention | `FR-TRASH` | this spec; detailed spec pending | accepted |
 | Access control | `FR-ACCESS` | this spec; engine contract in [`crates/authz/README.md`](../../crates/authz/README.md) | accepted |
 | Sharing documents and folders | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md), [`relations.spec.md`](../../src/controller/relations.spec.md), [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
@@ -63,9 +63,11 @@ members or public links.
 - **FR-WORKSPACE-002** The first visitor shall create the administrator account
   through `POST /api/setup`; concurrent setup attempts shall create exactly one
   administrator.
-- **FR-WORKSPACE-003** Creating the first administrator shall seed the demo
-  workspace exactly once; a later startup or setup attempt shall not duplicate
-  it.
+- **FR-WORKSPACE-003** Creating the first administrator shall grant the `admin`
+  role workspace administration and editor access to the workspace root before
+  the account is stored, shall fail setup when it cannot, and shall create no
+  documents; an administrator adds demo content from the client
+  ([`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md)).
 - **FR-WORKSPACE-004** A workspace shall contain exactly one live
   `workspace-index` document; the storage layer shall enforce that uniqueness.
 - **FR-WORKSPACE-005** Folder keys shall be UUID paths rooted at the workspace
@@ -458,9 +460,6 @@ The following behavior does not yet satisfy the requirement above. Treat the
 requirement as authoritative and fix the code, not the requirement. Add a
 regression test with the requirement ID when fixing.
 
-- `FR-WORKSPACE-003` — demo-workspace seeding is best effort. Setup returns
-  success even if seeding fails, which can leave the first administrator
-  without the admin relations created by the seeder.
 - `NFR-RELIABILITY-001` — the PostgreSQL suites
   (`tests/postgres_repository.rs`, `tests/postgres_document_batch.rs`, and the
   authz conformance suite) skip unless `PLANRS_TEST_DATABASE_URL`

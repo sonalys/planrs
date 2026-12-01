@@ -7,19 +7,30 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, type Snippet, tick } from 'svelte'
+  import { onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ColorPicker from '@/lib/forms/ColorPicker.svelte'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
-  import type { AwarenessPointer } from '@/lib/collab/awareness'
+  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+  import type {
+    AwarenessCanvasSelection,
+    AwarenessCanvasView,
+    AwarenessPointer,
+    AwarenessPresence,
+  } from '@/lib/collab/awareness'
   import {
+    anchorFacing,
+    anchorPoint,
     arrowHead,
-    arrowPath,
+    arrowRoute,
+    type ArrowEnd,
+    type ArrowRoute,
     boundsOf,
     canvasPlainText,
-    CANVAS_ARROW_GAP,
+    CANVAS_ANCHOR_REACH,
+    CANVAS_ANCHORS,
     CANVAS_CHOICES,
     CANVAS_DEFAULTS,
     CANVAS_FILL_COLORS,
@@ -29,6 +40,7 @@
     CANVAS_PROPERTY_LABELS,
     CANVAS_STROKE_COLORS,
     CANVAS_STROKE_WIDTHS,
+    type CanvasAnchor,
     type CanvasChange,
     type CanvasHandle,
     type CanvasLayerMove,
@@ -41,7 +53,8 @@
     canvasObjectAt,
     diamondClipPaths,
     diamondCorners,
-    outlinePoint,
+    followViewport,
+    nearestAnchor,
     pathBounds,
     type PathSegment,
     pathSegments,
@@ -50,17 +63,21 @@
     rectContains,
     rectFromPoints,
     resizeRect,
+    routeArrow,
     roundCanvas,
     scaleRectInto,
     stepZoom,
     toCanvasPoint,
+    viewOf,
     withGroups,
     recenter,
     zoomAt,
   } from '@/lib/models/canvas'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
 
   type Tool = 'hand' | 'select' | CanvasShape
+  /** FR-CANVAS-099: where a dragged arrow end would be attached. */
+  type Attachment = { id: DocumentId; anchor: CanvasAnchor | null }
   type Draft = Partial<CanvasValues> & { points?: Point[] }
   type Style = Pick<
     CanvasValues,
@@ -82,6 +99,15 @@
     loading?: boolean
     /** Other people's pointers inside this canvas. */
     pointers?: AwarenessPointer[]
+    /** FR-CANVAS-063: what other people have selected in this canvas. */
+    selections?: AwarenessCanvasSelection[]
+    /** FR-CANVAS-075: the other people viewing the page. */
+    people?: AwarenessPresence[]
+    /** FR-CANVAS-065: where other people are looking in this canvas. */
+    views?: AwarenessCanvasView[]
+    /** FR-CANVAS-064: where this viewer is looking, as it changes. */
+    onview?: (view: { x: number; y: number; zoom: number } | null) => void
+    onopenuser?: (id: UserId) => void
     linkLabel?: (link: CanvasLink) => string
     oncreate: (values: CanvasObjectInit) => Promise<DocumentId | null>
     onchange: (changes: CanvasChange[]) => void
@@ -97,6 +123,8 @@
     ) => void
     onunlink: (objectId: DocumentId, property: CanvasProperty) => void
     onpointer?: (point: Point | null) => void
+    /** FR-CANVAS-062: the objects this viewer has selected, as they change. */
+    onselection?: (ids: DocumentId[]) => void
     /** Leave the canvas for the block above (-1) or below (1). */
     onexit?: (direction: -1 | 1) => boolean | void
     linkForm?: Snippet
@@ -128,6 +156,12 @@
     canWrite,
     loading = false,
     pointers = [],
+    selections = [],
+    people = [],
+    views = [],
+    onview,
+    onopenuser,
+    onselection,
     linkLabel = (link) => link.property,
     oncreate,
     onchange,
@@ -183,6 +217,8 @@
   const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
   const GRID = 20
   const DRAG_THRESHOLD = 3
+  // Screen pixels a stretch needs before it offers a dot to pull out.
+  const MIDPOINT_ROOM = 36
   const TEXT_FONT_SIZE = 16
   const TEXT_LINE_HEIGHT = 20
 
@@ -197,7 +233,26 @@
         arrows: Array<{ id: DocumentId; points: Point[] }>
         moved: boolean
       }
-    | { kind: 'arrow'; from: DocumentId; current: Point }
+    | {
+        kind: 'arrow'
+        from: DocumentId
+        anchor: CanvasAnchor | null
+        start: Point
+        current: Point
+        target: Attachment | null
+        moved: boolean
+      }
+    | {
+        // FR-CANVAS-102: one end of a selected arrow moved elsewhere.
+        kind: 'end'
+        id: DocumentId
+        end: 'start' | 'end'
+        fixed: DocumentId
+        start: Point
+        current: Point
+        target: Attachment | null
+        moved: boolean
+      }
     | { kind: 'point'; id: DocumentId; index: number; points: Point[] }
     | {
         kind: 'resize'
@@ -229,6 +284,8 @@
   let editingValue = $state<DocumentId | null>(null)
   let spaceHeld = $state(false)
   let heightDraft = $state<number | null>(null)
+  // FR-CANVAS-099: where the arrow tool hovers, to show the points there.
+  let hover = $state<{ at: Point; target: Attachment | null } | null>(null)
   let style = $state<Style>({
     stroke: CANVAS_DEFAULTS.stroke,
     fill: CANVAS_DEFAULTS.fill,
@@ -242,6 +299,14 @@
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   let pointerSentAt = 0
   let pointerTimer: ReturnType<typeof setTimeout> | null = null
+  // FR-CANVAS-064: the size of the view, and when this viewer's view was
+  // last published.
+  let viewSize = $state({ width: 0, height: 0 })
+  let viewSentAt = 0
+  let viewTimer: ReturnType<typeof setTimeout> | null = null
+  let viewSent = ''
+  // FR-CANVAS-065: the person being followed, by name as presence lists them.
+  let following = $state<string | null>(null)
 
   $effect.pre(() => {
     viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 }
@@ -252,13 +317,16 @@
   // its centre stays there. Dragging the bottom edge keeps the top instead.
   $effect(() => {
     const node = surface
-    if (!node || typeof ResizeObserver === 'undefined') return
+    if (!node) return
     let size = { width: node.clientWidth, height: node.clientHeight }
+    viewSize = size
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       const next = { width: node.clientWidth, height: node.clientHeight }
       if (next.width === size.width && next.height === size.height) return
       const from = size
       size = next
+      viewSize = next
       // A surface that was hidden has no centre to keep.
       if (from.width === 0 || from.height === 0) return
       if (gesture?.kind === 'height') return
@@ -271,6 +339,66 @@
   function setViewport(next: Viewport): void {
     viewport = next
     viewports.set(sectionId, next)
+  }
+
+  /** FR-CANVAS-066: the viewer moves the view, and stops following. */
+  function moveView(next: Viewport): void {
+    following = null
+    setViewport(next)
+  }
+
+  // FR-CANVAS-064: the others can see, and follow, where this viewer looks.
+  $effect(() => {
+    const size = viewSize
+    if (size.width === 0 || size.height === 0) return
+    const view = viewOf(viewport, size)
+    untrack(() => publishView(view))
+  })
+
+  function publishView(view: { x: number; y: number; zoom: number }): void {
+    if (!onview) return
+    const send = () => {
+      viewTimer = null
+      const key = `${view.x},${view.y},${view.zoom}`
+      if (key === viewSent) return
+      viewSent = key
+      viewSentAt = Date.now()
+      onview?.(view)
+    }
+    if (viewTimer) clearTimeout(viewTimer)
+    const wait = 50 - (Date.now() - viewSentAt)
+    // The last view of a burst is sent too, a moment later.
+    if (wait <= 0) send()
+    else viewTimer = setTimeout(send, wait)
+  }
+
+  // FR-CANVAS-065: the view of the person followed, while it is known.
+  const followed = $derived(
+    following === null
+      ? null
+      : (views.find((view) => view.name.toLowerCase() === following) ?? null),
+  )
+  $effect(() => {
+    if (following === null) return
+    const view = followed
+    // FR-CANVAS-066: they left this canvas, so there is nothing to follow.
+    if (!view) {
+      untrack(() => (following = null))
+      return
+    }
+    const size = viewSize
+    untrack(() => setViewport(followViewport(view, size)))
+  })
+
+  /** FR-CANVAS-065, FR-CANVAS-066: pick a person to follow, or stop. */
+  function pickPerson(person: AwarenessPresence): void {
+    const key = person.name.toLowerCase()
+    if (following === key) {
+      following = null
+      return
+    }
+    if (!views.some((view) => view.name.toLowerCase() === key)) return
+    following = key
   }
 
   const shown = $derived(
@@ -289,16 +417,41 @@
         .map((object) => [object.id as string, object]),
     ),
   )
-  // FR-CANVAS-090: the line each arrow draws between its two objects.
-  const paths = $derived.by(() => {
-    const lines = new Map<string, Point[]>()
+  // FR-CANVAS-090, FR-CANVAS-098: the route each arrow draws between its
+  // two objects. A route is worked out again only when what it depends on
+  // changes, so a drag reroutes just the arrows of what is dragged.
+  const routeCache = new Map<string, { key: string; route: ArrowRoute | null }>()
+  const routes = $derived.by(() => {
+    const lines = new Map<string, ArrowRoute>()
+    const seen = new Set<string>()
     for (const object of shown) {
       if (object.shape !== 'arrow') continue
-      const path = arrowPath(object, outlines)
-      if (path) lines.set(object.id, path)
+      seen.add(object.id)
+      const ends = [object.start, object.end].map((id) => {
+        const end = id ? outlines.get(id) : undefined
+        return end ? [end.shape, end.x, end.y, end.width, end.height] : null
+      })
+      const key = JSON.stringify([
+        ends,
+        object.start_anchor,
+        object.end_anchor,
+        object.points,
+      ])
+      let cached = routeCache.get(object.id)
+      if (cached?.key !== key) {
+        cached = { key, route: arrowRoute(object, outlines) }
+        routeCache.set(object.id, cached)
+      }
+      if (cached.route) lines.set(object.id, cached.route)
+    }
+    for (const id of routeCache.keys()) {
+      if (!seen.has(id)) routeCache.delete(id)
     }
     return lines
   })
+  const paths = $derived(
+    new Map([...routes].map(([id, route]) => [id, route.path])),
+  )
   const selectedShapes = $derived(
     selected.filter((object) => object.shape !== 'arrow'),
   )
@@ -335,12 +488,71 @@
   const onlyArrows = $derived(
     menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
   )
+  // FR-CANVAS-099: the arrow being drawn, or the selected arrow while one of
+  // its ends is dragged, to where its end would be attached.
   const arrowPreview = $derived.by(() => {
-    if (gesture?.kind !== 'arrow') return null
-    const from = outlines.get(gesture.from)
-    return from
-      ? [outlinePoint(from, gesture.current, CANVAS_ARROW_GAP), gesture.current]
-      : null
+    const active = gesture
+    if (active?.kind !== 'arrow' && active?.kind !== 'end') return null
+    if (!active.moved) return null
+    const target = active.target ? outlines.get(active.target.id) : undefined
+    const moving: ArrowEnd = target
+      ? { object: target, anchor: active.target?.anchor ?? null }
+      : active.current
+    if (active.kind === 'arrow') {
+      const from = outlines.get(active.from)
+      // Still inside the shape it starts from: nothing to draw yet.
+      if (!from || (!target && canvasObjectAt([from], active.current))) {
+        return null
+      }
+      return {
+        path: routeArrow({ object: from, anchor: active.anchor }, [], moving)
+          .path,
+        ...style,
+      }
+    }
+    const arrow = shown.find((object) => object.id === active.id)
+    const fixed = outlines.get(active.fixed)
+    if (!arrow || !fixed) return null
+    // Over the shape at its other end, a release changes nothing: the arrow
+    // is shown as it is.
+    if (!target && canvasObjectAt([fixed], active.current)) {
+      return { ...arrow, path: paths.get(arrow.id) ?? [] }
+    }
+    const other: ArrowEnd = {
+      object: fixed,
+      anchor: active.end === 'start' ? arrow.end_anchor : arrow.start_anchor,
+    }
+    const route =
+      active.end === 'start'
+        ? routeArrow(moving, arrow.points, other)
+        : routeArrow(other, arrow.points, moving)
+    return { ...arrow, path: route.path }
+  })
+  // FR-CANVAS-099: the shape whose connection points are shown, and the one
+  // a dragged end would catch on.
+  const anchorView = $derived.by(() => {
+    const active = gesture
+    const look =
+      active?.kind === 'arrow' || active?.kind === 'end'
+        ? { at: active.current, target: active.target }
+        : tool === 'arrow'
+          ? hover
+          : null
+    if (!look) return null
+    const object = look.target ? outlines.get(look.target.id) : undefined
+    if (object) return { object, active: look.target?.anchor ?? null }
+    const exclude =
+      active?.kind === 'arrow'
+        ? active.from
+        : active?.kind === 'end'
+          ? active.fixed
+          : null
+    const near = nearestAnchor(
+      shown.filter((entry) => entry.id !== exclude),
+      look.at,
+      (CANVAS_ANCHOR_REACH * 3) / viewport.zoom,
+    )
+    return near ? { object: near.object, active: null } : null
   })
   const panning = $derived(tool === 'hand' || spaceHeld)
   const panelStyle = $derived(
@@ -360,12 +572,60 @@
       : null,
   )
   const shownHeight = $derived(heightDraft ?? height)
+  // FR-CANVAS-063: an outline in another person's colour around each object
+  // they have selected, their name beside the first. When several people
+  // select one object, each later outline is a ring outside the one before.
+  const remoteFrames = $derived.by(() => {
+    const rings = new Map<string, number>()
+    const frames: Array<
+      Rect & { key: string; color: string; ring: number; name: string | null }
+    > = []
+    for (const person of selections) {
+      const chosen = new Set<string>(person.ids)
+      let named = false
+      for (const object of shown) {
+        if (!chosen.has(object.id)) continue
+        const box =
+          object.shape === 'arrow'
+            ? pathBounds(paths.get(object.id) ?? [])
+            : object
+        if (!box) continue
+        const ring = rings.get(object.id) ?? 0
+        rings.set(object.id, ring + 1)
+        frames.push({
+          key: `${person.clientId}:${object.id}`,
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          color: person.color,
+          ring,
+          name: named ? null : person.name,
+        })
+        named = true
+      }
+    }
+    return frames
+  })
+
+  // FR-CANVAS-062: the others see what this viewer has selected.
+  let reportedSelection = ''
+  $effect(() => {
+    const ids = [...selection]
+    const key = ids.join(',')
+    if (key === reportedSelection) return
+    reportedSelection = key
+    untrack(() => onselection?.(ids))
+  })
 
   onDestroy(() => {
     if (holdTimer) clearTimeout(holdTimer)
     flushNudge()
     if (pointerTimer) clearTimeout(pointerTimer)
     onpointer?.(null)
+    if (reportedSelection !== '') onselection?.([])
+    if (viewTimer) clearTimeout(viewTimer)
+    if (viewSent !== '') onview?.(null)
   })
 
   function isLocked(object: CanvasObject, property: CanvasProperty): boolean {
@@ -388,12 +648,23 @@
     return canvasObjectAt(shown, point, paths, 6 / viewport.zoom)
   }
 
-  /** The topmost shape under a point, through any arrow that crosses it. */
-  function shapeAt(point: Point): CanvasObject | null {
-    return canvasObjectAt(
-      shown.filter((object) => object.shape !== 'arrow'),
-      point,
+  /**
+   * FR-CANVAS-099: what an arrow end at a point would be attached to: the
+   * connection point within reach, or else the shape under the point.
+   * `exclude` is the shape at the arrow's other end.
+   */
+  function attachAt(point: Point, exclude: DocumentId | null): Attachment | null {
+    const shapes = shown.filter(
+      (object) => object.shape !== 'arrow' && object.id !== exclude,
     )
+    const near = nearestAnchor(
+      shapes,
+      point,
+      CANVAS_ANCHOR_REACH / viewport.zoom,
+    )
+    if (near) return { id: near.object.id, anchor: near.anchor }
+    const over = canvasObjectAt(shapes, point)
+    return over ? { id: over.id, anchor: null } : null
   }
 
   // FR-CANVAS-110: an object of a group brings its group with it.
@@ -404,6 +675,7 @@
   function chooseTool(next: Tool): void {
     if (next !== 'hand' && next !== 'select' && !canWrite) return
     tool = next
+    hover = null
     if (next !== 'select') selection = []
     surface?.focus({ preventScroll: true })
   }
@@ -534,10 +806,39 @@
     }
     if (event.button !== 0) return
     if (tool === 'arrow' && canWrite) {
-      // FR-CANVAS-091: an arrow starts on an object.
-      const from = shapeAt(point)
+      // FR-CANVAS-091: an arrow starts on an object, at the connection point
+      // within reach if there is one.
+      const from = attachAt(point, null)
       if (!from) return
-      gesture = { kind: 'arrow', from: from.id, current: point }
+      hover = null
+      gesture = {
+        kind: 'arrow',
+        from: from.id,
+        anchor: from.anchor,
+        start: point,
+        current: point,
+        target: null,
+        moved: false,
+      }
+      capture()
+      return
+    }
+    const endHandle = target?.closest<HTMLElement>('[data-canvas-end]')
+    if (endHandle && editedArrow) {
+      // FR-CANVAS-102: drag an end of the selected arrow somewhere else.
+      const end = endHandle.dataset.canvasEnd === 'start' ? 'start' : 'end'
+      const fixed = end === 'start' ? editedArrow.end : editedArrow.start
+      if (!fixed) return
+      gesture = {
+        kind: 'end',
+        id: editedArrow.id,
+        end,
+        fixed,
+        start: point,
+        current: point,
+        target: null,
+        moved: false,
+      }
       capture()
       return
     }
@@ -567,14 +868,20 @@
       capture()
       return
     }
-    if (
-      target?.closest('[data-canvas-connector]') &&
-      canWrite &&
-      single &&
-      single.shape !== 'arrow'
-    ) {
-      // FR-CANVAS-096: pull an arrow out of a side or corner of the shape.
-      gesture = { kind: 'arrow', from: single.id, current: point }
+    const connector = target?.closest<HTMLElement>('[data-canvas-connector]')
+    if (connector && canWrite && single && single.shape !== 'arrow') {
+      // FR-CANVAS-096: pull an arrow out of a connection point of the shape;
+      // it starts at that point.
+      const anchor = connector.dataset.canvasConnector as CanvasAnchor
+      gesture = {
+        kind: 'arrow',
+        from: single.id,
+        anchor,
+        start: point,
+        current: point,
+        target: null,
+        moved: false,
+      }
       capture()
       return
     }
@@ -649,6 +956,7 @@
   function leavePointer(): void {
     if (pointerTimer) clearTimeout(pointerTimer)
     pointerTimer = null
+    hover = null
     onpointer?.(null)
   }
 
@@ -662,11 +970,32 @@
       }
     }
     const active = gesture
+    if (!active && tool === 'arrow' && canWrite) {
+      // FR-CANVAS-099: show the points the arrow tool would start from.
+      const at = canvasPoint(event)
+      hover = { at, target: attachAt(at, null) }
+      return
+    }
     if (!active || active.kind === 'height') return
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
-    if (active.kind === 'arrow') {
+    if (active.kind === 'arrow' || active.kind === 'end') {
+      // FR-CANVAS-091, FR-CANVAS-102: only a drag makes or moves an arrow.
+      if (
+        !active.moved &&
+        Math.hypot(point.x - active.start.x, point.y - active.start.y) *
+          viewport.zoom <
+          DRAG_THRESHOLD
+      ) {
+        return
+      }
+      active.moved = true
+      // FR-CANVAS-099: the end catches on a point within reach.
       active.current = point
+      active.target = attachAt(
+        point,
+        active.kind === 'arrow' ? active.from : active.fixed,
+      )
       return
     }
     if (active.kind === 'point') {
@@ -678,7 +1007,7 @@
       return
     }
     if (active.kind === 'pan') {
-      setViewport({
+      moveView({
         ...active.origin,
         x: active.origin.x + screen.x - active.start.x,
         y: active.origin.y + screen.y - active.start.y,
@@ -767,17 +1096,38 @@
       surface.releasePointerCapture(event.pointerId)
     }
     if (active.kind === 'arrow') {
-      const to = shapeAt(canvasPoint(event))
-      if (!to || to.id === active.from) return
+      if (!active.moved) return
+      const to = attachAt(canvasPoint(event), active.from)
+      if (!to) return
       void create({
         shape: 'arrow',
         start: active.from,
         end: to.id,
+        ...(active.anchor ? { start_anchor: active.anchor } : {}),
+        ...(to.anchor ? { end_anchor: to.anchor } : {}),
         points: [],
         stroke: style.stroke,
         stroke_width: style.stroke_width,
         stroke_style: style.stroke_style,
       })
+      return
+    }
+    if (active.kind === 'end') {
+      // FR-CANVAS-102: released away from any shape, or not dragged at all,
+      // the arrow stays.
+      if (!active.moved) return
+      const to = attachAt(canvasPoint(event), active.fixed)
+      const arrow = shown.find((object) => object.id === active.id)
+      if (!to || !arrow) return
+      const values =
+        active.end === 'start'
+          ? { start: to.id, start_anchor: to.anchor }
+          : { end: to.id, end_anchor: to.anchor }
+      const same =
+        active.end === 'start'
+          ? arrow.start === to.id && arrow.start_anchor === to.anchor
+          : arrow.end === to.id && arrow.end_anchor === to.anchor
+      if (!same) onchange([{ id: active.id, values }])
       return
     }
     if (active.kind === 'point') {
@@ -796,6 +1146,7 @@
     holdTimer = null
     // The browser took the gesture (a touch scroll): nothing is stored.
     gesture = null
+    hover = null
     drafts = {}
   }
 
@@ -1158,7 +1509,7 @@
       // FR-CANVAS-021: zoom about the centre of the view.
       event.preventDefault()
       const factor = Math.exp(-event.deltaY * 0.0015)
-      setViewport(zoomAt(viewport, viewCenter(), viewport.zoom * factor))
+      moveView(zoomAt(viewport, viewCenter(), viewport.zoom * factor))
     }
     node.addEventListener('wheel', listener, { passive: false })
     return { destroy: () => node.removeEventListener('wheel', listener) }
@@ -1177,13 +1528,13 @@
   }
 
   function zoomBy(direction: 1 | -1): void {
-    setViewport(
+    moveView(
       zoomAt(viewport, viewCenter(), stepZoom(viewport.zoom, direction)),
     )
   }
 
   function resetZoom(): void {
-    setViewport(zoomAt(viewport, viewCenter(), 1))
+    moveView(zoomAt(viewport, viewCenter(), 1))
   }
 
   // FR-CANVAS-071: the canvas grows out of its place in the page and
@@ -1411,8 +1762,10 @@
     class="canvas-root"
     class:expanded
     class:read-only={!canWrite}
+    class:following={followed !== null}
     data-canvas={sectionId}
     style:--canvas-inverse={1 / viewport.zoom}
+    style:--canvas-follow={followed?.color}
   >
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -1448,7 +1801,7 @@
         {#each shown as object (object.id)}
           {#if object.shape === 'arrow'}
             {@const path = paths.get(object.id)}
-            {#if path}
+            {#if path && !(gesture?.kind === 'end' && gesture.moved && gesture.id === object.id)}
               <div
                 class="canvas-object canvas-arrow"
                 class:selected={selection.includes(object.id)}
@@ -1565,19 +1918,53 @@
         {#if arrowPreview}
           <div class="canvas-object canvas-arrow pending">
             {@render strokes(
-              pathSegments(arrowPreview),
-              style.stroke,
-              style.stroke_width,
-              style.stroke_style,
+              pathSegments(arrowPreview.path),
+              arrowPreview.stroke,
+              arrowPreview.stroke_width,
+              arrowPreview.stroke_style,
             )}
             {@render strokes(
-              arrowHead(arrowPreview, style.stroke_width),
-              style.stroke,
-              style.stroke_width,
+              arrowHead(arrowPreview.path, arrowPreview.stroke_width),
+              arrowPreview.stroke,
+              arrowPreview.stroke_width,
               'solid',
             )}
           </div>
         {/if}
+
+        {#if anchorView}
+          <!-- FR-CANVAS-099: the points a dragged end can catch on. -->
+          {#each CANVAS_ANCHORS as anchor (anchor)}
+            {@const at = anchorPoint(anchorView.object, anchor)}
+            <span
+              class="canvas-anchor"
+              class:active={anchorView.active === anchor}
+              data-canvas-anchor={anchor}
+              aria-hidden="true"
+              style:left={`${at.x}px`}
+              style:top={`${at.y}px`}
+            ></span>
+          {/each}
+        {/if}
+
+        {#each remoteFrames as frame (frame.key)}
+          <div
+            class="canvas-remote-selection"
+            data-canvas-remote-selection={frame.key}
+            style:left={`${frame.x}px`}
+            style:top={`${frame.y}px`}
+            style:width={`${frame.width}px`}
+            style:height={`${frame.height}px`}
+            style:--person={frame.color}
+            style:--ring={frame.ring}
+          >
+            {#if frame.name}
+              <span class="canvas-remote-name" style:background={frame.color}>
+                {frame.name}
+              </span>
+            {/if}
+          </div>
+        {/each}
 
         {#if selectionBounds && !editing}
           <div
@@ -1596,13 +1983,17 @@
                 ></span>
               {/each}
               {#if single && single.shape !== 'arrow'}
-                {#each CANVAS_HANDLES as side (side)}
+                <!-- FR-CANVAS-096: a dot beyond each connection point. -->
+                {#each CANVAS_ANCHORS as anchor (anchor)}
+                  {@const at = anchorPoint(single, anchor)}
+                  {@const facing = anchorFacing(anchor)}
                   <span
                     class="canvas-handle canvas-connector"
-                    data-canvas-handle={side}
-                    data-canvas-connector={side}
+                    data-canvas-connector={anchor}
                     title="Drag to another object to draw an arrow"
                     aria-hidden="true"
+                    style:left={`calc(${at.x - selectionBounds.x}px + ${facing.x} * var(--reach) - var(--handle) / 2)`}
+                    style:top={`calc(${at.y - selectionBounds.y}px + ${facing.y} * var(--reach) - var(--handle) / 2)`}
                   ></span>
                 {/each}
               {/if}
@@ -1610,17 +2001,34 @@
           </div>
         {/if}
 
-        {#if editedArrow}
-          {@const path = paths.get(editedArrow.id) ?? []}
+        {#if editedArrow && !(gesture?.kind === 'end' && gesture.moved)}
+          {@const route = routes.get(editedArrow.id)}
+          {@const path = route?.path ?? []}
           {#each path.slice(0, -1) as from, index (index)}
             {@const to = path[index + 1] as Point}
-            <span
-              class="canvas-dot ghost"
-              data-canvas-midpoint={index}
-              aria-hidden="true"
-              style:left={`${(from.x + to.x) / 2}px`}
-              style:top={`${(from.y + to.y) / 2}px`}
-            ></span>
+            <!-- A stretch too short to hold a dot beside its ends has none. -->
+            {#if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y)) * viewport.zoom >= MIDPOINT_ROOM}
+              <span
+                class="canvas-dot ghost"
+                data-canvas-midpoint={route?.legs[index] ?? index}
+                aria-hidden="true"
+                style:left={`${(from.x + to.x) / 2}px`}
+                style:top={`${(from.y + to.y) / 2}px`}
+              ></span>
+            {/if}
+          {/each}
+          {#each [path[0], path[path.length - 1]] as at, index (index)}
+            {#if at}
+              <!-- FR-CANVAS-102: the ends, to attach elsewhere. -->
+              <span
+                class="canvas-dot canvas-end"
+                data-canvas-end={index === 0 ? 'start' : 'end'}
+                title="Drag to attach this end elsewhere"
+                aria-hidden="true"
+                style:left={`${at.x}px`}
+                style:top={`${at.y}px`}
+              ></span>
+            {/if}
           {/each}
           {#each editedArrow.points as point, index (index)}
             <span
@@ -1706,6 +2114,30 @@
         </button>
       {/if}
     </div>
+
+    {#if followed}
+      <!-- FR-CANVAS-065: whose view this one follows. -->
+      <div
+        class="canvas-following"
+        role="status"
+        style:background={followed.color}
+      >
+        Following {followed.name}
+      </div>
+    {/if}
+
+    {#if expanded && people.length > 0}
+      <!-- FR-CANVAS-075: who else is on the page, while the top bar is covered. -->
+      <div class="canvas-presence">
+        <PresenceAvatars
+          users={people}
+          {onopenuser}
+          onpick={pickPerson}
+          picked={people.find((person) => person.name.toLowerCase() === following)
+            ?.clientId ?? null}
+        />
+      </div>
+    {/if}
 
     <button
       type="button"

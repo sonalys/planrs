@@ -80,6 +80,12 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
    Wait for `Listening on 127.0.0.1:3000`. The process only serves the UI when
    `web/dist` exists, so in development use Vite.
 
+   When the Cargo target directory is shared between worktrees (check
+   `cargo metadata --format-version 1 --no-deps`), `debug/planrs` is one file
+   for all of them and may hold another worktree's build. Touch `src/main.rs`,
+   build, copy `debug/planrs` to a session-owned path at once, and run the copy.
+   Record the PID of the process that listens (`ss -ltnp`), not of `setsid`.
+
 3. **Vite on a session port.**
 
    ```sh
@@ -93,9 +99,11 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
    `http://127.0.0.1:<port>/`. Use the same host (`127.0.0.1`, not
    `localhost`) for the app and Playwright so the session cookie matches.
 
-4. **First visitor creates the admin.** The setup screen calls `POST /api/setup`
-   and seeds the demo workspace. Usernames accept only letters, numbers,
-   hyphens, and underscores. On later visits the app shows the sign-in form.
+4. **First visitor creates the admin.** The setup screen calls `POST /api/setup`;
+   the workspace starts empty. To get the demo pages, click **Add demo content**
+   on the empty-workspace screen (`FR-SEED-010`). Usernames accept only letters,
+   numbers, hyphens, and underscores. On later visits the app shows the sign-in
+   form.
 
 ## Drive the app with the in-app browser tool
 

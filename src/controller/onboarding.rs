@@ -10,9 +10,10 @@ use crate::{
 /// Startup preparation for a workspace that has not been set up yet.
 ///
 /// Onboarding no longer invents credentials: the first visitor creates the
-/// administrator account through `POST /api/setup`, which seeds the demo
-/// workspace once that account exists. Startup only makes the workspace roles
-/// available and reports whether setup is still required.
+/// administrator account through `POST /api/setup`, which creates that account
+/// and the `admin` role grants only; the demo content is added from the web
+/// client. Startup only makes the workspace roles available and reports
+/// whether setup is still required.
 pub struct Onboarding {
     user_repository: Arc<dyn ports::repository::UserRepository>,
     onboarding_repository: Arc<dyn ports::repository::OnboardingRepository>,
@@ -58,8 +59,9 @@ mod tests {
 
     // Requirement: a fresh database has no accounts. Startup makes the baseline
     // roles available and reports that setup is still required; it never
-    // generates credentials or seeds a workspace on its own. The first visitor
-    // creates the administrator account from the setup screen.
+    // generates credentials or creates documents on its own. The first visitor
+    // creates the administrator account from the setup screen, and the demo
+    // content is added from the web client.
     #[tokio::test]
     async fn onboarding_waits_for_the_first_administrator() {
         let users = Arc::new(InMemoryUserRepository::new());
