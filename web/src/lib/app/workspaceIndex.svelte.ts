@@ -62,6 +62,8 @@ class WorkspaceIndexState {
   indexTitle = $state('planrs')
   indexError = $state('')
   indexReady = $state(false)
+  /** FR-SEED-012: no index exists and this session may not create one. */
+  indexMissing = $state(false)
   indexTree = $state<IndexTree>(readJson<IndexTree>('indexTree', { nodes: [] }))
   indexSocket: DocumentSocket | null = null
   indexSnapshot: Snapshot | null = null
@@ -83,6 +85,17 @@ let lastIndexStructure = ''
 let orphanRunning = $state(false)
 
 let treeResolveToken = 0
+
+/**
+ * FR-SEED-012: the workspace has no index yet and only an administrator may
+ * create it, so a member sees an empty workspace instead of an error.
+ */
+export class WorkspaceIndexMissingError extends Error {
+  constructor() {
+    super('The workspace has no page index yet.')
+    this.name = 'WorkspaceIndexMissingError'
+  }
+}
 
 export async function ensureIndexDocument(): Promise<{
   id: string
@@ -140,6 +153,7 @@ async function ensureIndexDocumentOnline(): Promise<{
     }
   }
 
+  if (!authState.isAdmin) throw new WorkspaceIndexMissingError()
   const pages = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
   let index: DocumentSummary
   try {

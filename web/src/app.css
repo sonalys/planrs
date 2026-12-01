@@ -5739,6 +5739,35 @@ div.table-column-button:hover {
   font-size: 44px;
 }
 
+.workspace-empty h2,
+.workspace-empty p {
+  margin: 0;
+  max-width: 420px;
+}
+
+.empty-workspace-action {
+  margin-top: 6px;
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  /* The page background reads on the accent in both colour schemes. */
+  color: var(--bg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.empty-workspace-action:hover {
+  filter: brightness(1.08);
+}
+
+.empty-workspace-action:disabled {
+  opacity: 0.6;
+  cursor: progress;
+  filter: none;
+}
+
 .folder-view {
   width: min(760px, calc(100% - 48px));
   margin: 0 auto;

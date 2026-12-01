@@ -1,0 +1,160 @@
+# Demo workspace seed Specification
+
+Status: implemented (2026-12-01)
+
+Scope: how the client recognises an empty workspace, who may fill it with the
+demo content, what they and everyone else see, and which documents and access
+fixtures the demo creates. The demo includes a gallery page that shows views,
+tags, tables, checklists, a canvas, read-only sharing, and reference redaction
+together.
+
+Implemented by: `web/src/lib/models/demoWorkspace.ts` (`planDemoWorkspace`,
+`withDemoFolders`, `isWorkspaceEmpty`, `addDemoContent`),
+`web/src/lib/app/workspaceSeed.svelte.ts` (`workspaceSeedState`,
+`seedDemoWorkspace`), `web/src/lib/app/workspaceIndex.svelte.ts`
+(`WorkspaceIndexMissingError`), `web/src/lib/app/workspaceLoad.ts`,
+`web/src/lib/components/page/EmptyWorkspace.svelte`, and `App.svelte`. Related
+specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)
+(`FR-WORKSPACE`, `FR-ACCESS`), [`TableBlock.spec.md`](../components/table/TableBlock.spec.md),
+[`ChecklistBlock.spec.md`](../components/page/ChecklistBlock.spec.md),
+[`CanvasBlock.spec.md`](../components/canvas/CanvasBlock.spec.md). Design:
+[DR-0034](../../../../docs/design/0034-client-seeded-demo-workspace.md).
+
+## Context
+
+Setup creates only the first administrator and the admin role's grants; it
+creates no documents (`FR-WORKSPACE-003`). A new workspace therefore starts
+empty. The client notices that and offers an administrator the demo content,
+which exercises the product's page model end to end and gives reviewers
+fixtures for access checks: a public page that is readable but not writable, a
+workspace-only page that must redact for guests, and a single page that shows
+every page content type together. People who cannot add the demo are told the
+workspace is empty instead of being shown an empty folder or an error.
+
+The general workspace and access rules stay in `product.spec.md`; this spec owns
+the empty state, the seeding action, which documents the demo creates, and the
+access relations it installs.
+
+## Actors
+
+- **Administrator** — a member whose role administers the workspace; the only
+  actor who can add the demo, and the owner of every document it creates.
+- **Member** — an authenticated non-admin user; sees the empty state without an
+  action, and reads seeded documents through folder grants without writing them.
+- **Guest** — a public principal that opens a public link; never sees the empty
+  state, reads the Resources folder, and never writes.
+
+## Definitions
+
+- **Empty workspace** — a workspace for which a complete online listing returns
+  no live page documents, or which has no workspace index yet.
+- **Gallery** — the seeded **All features** page.
+- **Read-only fixture** — a seeded document with a direct `viewer` grant for the
+  `member` role and the public subject.
+- **Private fixture** — a workspace-only seeded document with no public grant.
+
+## Functional requirements
+
+### Starter documents
+
+- **FR-SEED-001** When an administrator adds the demo content to an empty
+  workspace, the client shall create exactly one welcome page, a feature tour, a
+  project hub, a launch checklist, a release tracker, a shared-resources page, a
+  gallery, a read-only checklist page, a read-only table entry page, and a
+  private notes page, and shall create no second workspace index.
+- **FR-SEED-002** The seed shall create the checklist item, table row, and
+  source documents referenced by the gallery in the same request as the pages
+  that point at them, each part after the page it belongs to.
+- **FR-SEED-003** The Resources folder shall grant the public subject `viewer`,
+  and the read-only checklist and read-only table entry documents shall each
+  grant the `member` role and the public subject a direct `viewer` relation.
+
+### Gallery content
+
+- **FR-SEED-004** The gallery shall contain one checklist view and one table
+  view that both read the read-only checklist page, expressed as `view` blocks
+  with `$ref` and `section`.
+- **FR-SEED-005** The gallery shall contain one local checklist, one local table,
+  and user properties including a `Tags` list, so views, tags, tables, and
+  checklists appear on one page.
+- **FR-SEED-006** The gallery local table shall include the read-only table
+  entry as a row whose cells link to that page's properties, and the private
+  notes page as a row whose cells stay hidden from readers without access.
+- **FR-SEED-007** The gallery text shall reference the private notes page, so a
+  guest sees a redacted reference while an owner sees the linked page.
+- **FR-SEED-008** The gallery shall contain one `canvas` block whose objects
+  are documents that are parts of that block (`parent` is the gallery page and
+  `source` is the block id), with at least one object of each shape kind
+  (`rectangle`, `ellipse`, `diamond`, `text`), one object whose `text` is a
+  reference to another seeded page's `title` property, one dashed,
+  straight-cornered box, two arrows that each join two of its shapes (one of
+  them bent through a dot), and every `fill` and `stroke` stored as the colour
+  property type.
+
+### Empty state
+
+- **FR-SEED-009** When a signed-in, online, non-guest session finds the
+  workspace empty, and no page is open, the main area shall show that the
+  workspace is empty instead of the folder view.
+- **FR-SEED-010** The empty state shall offer the action that adds the demo
+  content only to an administrator.
+- **FR-SEED-011** For anyone who is not an administrator, the empty state shall
+  say the workspace is empty and offer no action.
+- **FR-SEED-012** When a non-administrator signs in to a workspace that has no
+  workspace index yet, the client shall show the empty state rather than try to
+  create the index or report an error.
+- **FR-SEED-013** While the demo is being added, the action shall be disabled
+  and say so; when it finishes, the client shall reload the page tree and open
+  the welcome page; when it fails, the empty state shall show the error and
+  offer the action again.
+
+## Non-functional requirements
+
+- **NFR-SEED-001** Adding the demo shall list the workspace again immediately
+  before writing and stop without writing when a live page exists; it shall
+  create every seeded document in one all-or-nothing request, and shall first
+  add any of the Workspace, Projects, and Resources folders missing from the
+  index, so no seeded page is left outside the tree.
+
+## Out of scope
+
+- Work projections and source resolution inside the editor; owned by
+  `TableBlock.spec.md`, `ChecklistBlock.spec.md`, and `RichTextEditor.spec.md`.
+- Access inheritance and public write caps; owned by `FR-ACCESS` and `FR-AUTH`
+  in [`product.spec.md`](../../../../docs/specs/product.spec.md).
+- Adding the demo to a workspace that already has pages, and removing it again.
+- Two administrators adding the demo at the same moment; see DR-0034.
+
+## Acceptance criteria
+
+- `FR-SEED-001`–`FR-SEED-003`, `NFR-SEED-001` (one batch, parts after their
+  parent, folders) — `web/src/lib/models/demoWorkspace.test.ts` decodes the
+  planned batch, counts the seeded page documents and their parts, checks part
+  order and placement, the public folder grant and the direct viewer grants, and
+  that `withDemoFolders` restores missing folders without touching others.
+- `FR-SEED-004`–`FR-SEED-007` — `demoWorkspace.test.ts` asserts the gallery's
+  two view blocks, local table rows and cells, `Tags` and `Related pages`
+  properties, and the private reference.
+- `FR-SEED-008` — `demoWorkspace.test.ts` asserts the gallery's single canvas
+  block, its seven object documents with their `parent` and `source`, the shape
+  kinds the five shapes cover, the one `text` reference to a page `title`, the
+  dashed, straight-cornered box, the two arrows whose `start` and `end`
+  reference shapes of the same canvas (exactly one with a non-empty, even-length
+  `points` list), and the `color` type of every `fill` and `stroke`.
+- `FR-SEED-009`–`FR-SEED-011`, `FR-SEED-013` —
+  `web/src/lib/components/page/EmptyWorkspace.test.ts` renders the empty state
+  for an administrator and for a member, and the busy and failed states.
+- `FR-SEED-009`, `FR-SEED-012`, `NFR-SEED-001` (listing before writing) —
+  `demoWorkspace.test.ts` (`isWorkspaceEmpty`, `addDemoContent`) covers when
+  the workspace counts as empty, that seeding stops without writing when the
+  fresh listing has a page, and the order folders → batch → grants.
+- `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
+  including the gallery and both read-only fixtures.
+- Running app: after setup the administrator sees the empty state with the
+  action, adds the demo, and lands on the welcome page; a member invited into an
+  empty workspace sees the empty message without an action; a guest opens the
+  gallery through its public link read-only.
+
+## Open questions
+
+None.

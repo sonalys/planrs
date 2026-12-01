@@ -368,7 +368,7 @@ mod tests {
     //!   query summary, statement, and row counts. Logs include `elapsed` and
     //!   `elapsed_secs`, and the default filter enables `sqlx::query=debug`.
     //!   Slow statements are logged at warn level.
-    //! - Repository, access-check, GraphQL, handler, onboarding, seeding, and
+    //! - Repository, access-check, GraphQL, handler, onboarding, setup, and
     //!   maintenance work is nested below the request span. CRDT work emits
     //!   `crdt.*` spans; the access model emits `rebac.*`, `authz.check`,
     //!   `authz.list_objects`, and `authz.list_subjects` spans.

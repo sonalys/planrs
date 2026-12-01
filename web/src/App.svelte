@@ -11,6 +11,7 @@
   import SignInScreen from './lib/components/auth/SignInScreen.svelte'
   import UserProfile from './lib/components/auth/UserProfile.svelte'
   import Banners from './lib/components/common/Banners.svelte'
+  import EmptyWorkspace from './lib/components/page/EmptyWorkspace.svelte'
   import FolderView from './lib/components/page/FolderView.svelte'
   import {
     handleFolderDocumentKeydown,
@@ -106,6 +107,10 @@
     syncViewTables,
   } from './lib/app/tableData.svelte'
   import { workspaceIndexState } from './lib/app/workspaceIndex.svelte'
+  import {
+    seedDemoWorkspace,
+    workspaceSeedState,
+  } from './lib/app/workspaceSeed.svelte'
   import {
     focusFirstFolderDocument,
     workspaceTreeState,
@@ -265,6 +270,13 @@
           account={authState.ownProfileAccount}
         />
       {/key}
+    {:else if !routingState.selectedId && (workspaceSeedState.empty || workspaceSeedState.seeding)}
+      <EmptyWorkspace
+        canSeed={authState.isAdmin}
+        seeding={workspaceSeedState.seeding}
+        error={workspaceSeedState.error}
+        onseed={() => void seedDemoWorkspace()}
+      />
     {:else if !routingState.selectedId}
       <FolderView
         folder={workspaceTreeState.selectedFolder ?? null}

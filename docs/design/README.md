@@ -50,6 +50,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0034](0034-canvas-arrow-anchors-and-elbows.md) | An arrow end may name one of eight connection points of its object; arrows are drawn with right-angle turns, routed when drawn and never stored | `FR-CANVAS` |
 | [DR-0032](0032-workspace-snapshot-codec.md) | The browser workspace snapshot is postcard behind a magic prefix; older snapshots are discarded, not migrated | `FR-SYNC` |
 | [DR-0033](0033-server-composition-and-errors.md) | The server controller is one module per concern; repository ports return a typed error and storage failures never reach clients verbatim; strict lints for both targets | `FR-AUTH`, `FR-API` |
+| [DR-0034](0034-client-seeded-demo-workspace.md) | Setup creates no documents; the client detects an empty workspace and an administrator adds the demo in one document batch | `FR-WORKSPACE`, `FR-SEED`, `NFR-SEED` |
 
 ## Conventions
 
