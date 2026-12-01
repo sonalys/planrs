@@ -39,6 +39,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0021](0021-unified-selection-block.md) | One ordered, block-keyed selection report in awareness; references are binary opaque parts | `FR-PRESENCE`, `FR-COLLAB` |
 | [DR-0022](0022-offline-document-creation.md) | Client-chosen document ids; offline create and clone replayed from a FIFO queue | `FR-SYNC`, `FR-CHECK` |
 | [DR-0023](0023-part-ownership.md) | A checklist entry, pasted list, or table row is a part of its `parent`; a row names its table block in `source`; the `*_created` markers are removed | `FR-CHECK`, `FR-TABLE`, `FR-DOC` |
+| [DR-0024](0024-clipboard-without-clipboard-events.md) | When the browser withholds clipboard events, the app dispatches them itself and moves the data through the asynchronous Clipboard API, with its own formats packed in the HTML | `FR-SECTION`, `FR-CHECK`, `FR-EDITOR` |
 
 ## Conventions
 
