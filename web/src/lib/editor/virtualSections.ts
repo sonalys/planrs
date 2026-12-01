@@ -2,7 +2,11 @@ import type { Extensions } from '@tiptap/core'
 import { mergeAttributes, Node } from '@tiptap/core'
 import { isChangeOrigin } from '@tiptap/extension-collaboration'
 import { generateJSON } from '@tiptap/html'
-import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import {
+  DOMSerializer,
+  type Node as ProseMirrorNode,
+  Slice,
+} from '@tiptap/pm/model'
 import {
   Plugin,
   PluginKey,
@@ -650,13 +654,68 @@ export interface PageRangeSection {
 }
 
 /**
+ * What a selection in one block of the page holds, as content: the form it
+ * is copied in.
+ *
+ * A slice cut out of the page document carries the block around it as an
+ * open node. The block is where the content was, not part of it: left in,
+ * a paste takes the block for the thing to keep, and a copied heading ends
+ * up as plain text in the paragraph that holds the caret. A block the
+ * selection only touches at an edge holds nothing of it and is left out
+ * (FR-SECTION-057).
+ *
+ * FR-EDITOR-043: a heading, or the selected part of one, is copied as a
+ * heading of its own, so a paste makes a heading of it and not a run of text.
+ *
+ * A slice that reaches into more than one block is returned as it is; such a
+ * copy also carries the page's own format, which a paste uses first.
+ */
+export function sliceWithinSection(slice: Slice): Slice {
+  const sections: ProseMirrorNode[] = []
+  slice.content.forEach((node) => {
+    sections.push(node)
+  })
+  if (
+    sections.length === 0 ||
+    sections.some((node) => node.type.name !== 'flowSection')
+  ) {
+    return slice
+  }
+  const holdsContent = (section: ProseMirrorNode | undefined): boolean =>
+    section !== undefined && hasContent(section, 0, section.content.size)
+  let { openStart, openEnd } = slice
+  if (sections.length > 1 && openStart > 0 && !holdsContent(sections[0])) {
+    sections.shift()
+    openStart = 0
+  }
+  if (sections.length > 1 && openEnd > 0 && !holdsContent(sections.at(-1))) {
+    sections.pop()
+    openEnd = 0
+  }
+  const section = sections.length === 1 ? sections[0] : undefined
+  if (!section) return slice
+  const only =
+    section.content.childCount === 1 ? section.content.firstChild : null
+  if (only?.type.name === 'heading') return new Slice(section.content, 0, 0)
+  return new Slice(
+    section.content,
+    Math.max(openStart - 1, 0),
+    Math.max(openEnd - 1, 0),
+  )
+}
+
+/**
  * Whether anything lies between two positions: text, a reference, a line
  * break, a rule. The blocks that only wrap such content do not count.
  */
-function hasContent(doc: ProseMirrorNode, from: number, to: number): boolean {
+function hasContent(
+  parent: ProseMirrorNode,
+  from: number,
+  to: number,
+): boolean {
   if (from >= to) return false
   let found = false
-  doc.nodesBetween(from, to, (node) => {
+  parent.nodesBetween(from, to, (node) => {
     if (node.isLeaf) found = true
     return !found
   })

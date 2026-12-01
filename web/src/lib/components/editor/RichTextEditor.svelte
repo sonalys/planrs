@@ -102,6 +102,7 @@
     mentionifySlice,
     PLANRS_CLIPBOARD_MIME,
     parsePlanrsClipboard,
+    sliceAt,
     serializePlanrsClipboard,
   } from '@/lib/editor/richTextClipboard'
   import {
@@ -122,6 +123,7 @@
     sectionIdAt,
     deleteTextAcrossSections,
     pageRangeSections,
+    sliceWithinSection,
     replaceAcrossSections,
     sectionRange,
     serializeFlowSections,
@@ -2033,7 +2035,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (selection.empty) return false
     let serialized: ReturnType<EditorView['serializeForClipboard']>
     try {
-      serialized = view.serializeForClipboard(selection.content())
+      // What is copied is the content, not the block of the page it was in
+      // (FR-EDITOR-043).
+      serialized = view.serializeForClipboard(
+        flowMode ? sliceWithinSection(selection.content()) : selection.content(),
+      )
     } catch {
       return false
     }
@@ -4191,7 +4197,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             data.getData(PLANRS_CLIPBOARD_MIME),
             view.state.schema,
           )
-          if (planrsSlice && insertClipboardSlice(view, planrsSlice)) {
+          if (
+            planrsSlice &&
+            insertClipboardSlice(
+              view,
+              sliceAt(planrsSlice, view.state.selection.$from),
+            )
+          ) {
             event.preventDefault()
             return true
           }

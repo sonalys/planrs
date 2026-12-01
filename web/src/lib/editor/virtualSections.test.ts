@@ -1,6 +1,7 @@
 import { getSchema, Node } from '@tiptap/core'
 import { DOMParser, Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { EditorState, type Plugin } from '@tiptap/pm/state'
+import { EditorState, type Plugin, TextSelection } from '@tiptap/pm/state'
+import { sliceAt } from './richTextClipboard'
 import StarterKit from '@tiptap/starter-kit'
 import { ySyncPluginKey } from '@tiptap/y-tiptap'
 import { describe, expect, it } from 'vitest'
@@ -9,6 +10,7 @@ import {
   FlowSectionNode,
   deleteTextAcrossSections,
   pageRangeSections,
+  sliceWithinSection,
   flowDocumentJSON,
   replaceAcrossSections,
   SectionWidgetNode,
@@ -502,6 +504,87 @@ describe('deleteTextAcrossSections', () => {
       deleteTextAcrossSections(transaction, 0, doc.content.size),
     ).toBeNull()
     expect(transaction.docChanged).toBe(false)
+  })
+})
+
+describe('sliceWithinSection', () => {
+  const doc = documentFrom([
+    { id: 'a', type: 'text', value: '<p>Alpha one</p>' },
+    { id: 'h', type: 'text', value: '<h2>Heading here</h2>' },
+    { id: 'l', type: 'text', value: '<ul><li><p>Item</p></li></ul>' },
+    { id: 'b', type: 'text', value: '<p>Beta</p>' },
+  ])
+
+  function at(needle: string, after = false): number {
+    let found = -1
+    doc.descendants((node, position) => {
+      if (found >= 0 || !node.isText) return
+      const index = (node.text ?? '').indexOf(needle)
+      if (index >= 0) found = position + index + (after ? needle.length : 0)
+    })
+    if (found < 0) throw new Error(`missing ${needle}`)
+    return found
+  }
+
+  /** What a selection holds, as `Selection.content()` gives it. */
+  const selected = (from: number, to: number) => doc.slice(from, to, true)
+
+  const copied = (from: number, to: number): string => {
+    const slice = sliceWithinSection(selected(from, to))
+    return `${slice.content.toString()} ${slice.openStart}/${slice.openEnd}`
+  }
+
+  // FR-EDITOR-043
+  it('copies a heading, and a part of one, as a heading of its own', () => {
+    expect(copied(at('Heading'), at('here', true))).toBe(
+      '<heading("Heading here")> 0/0',
+    )
+    expect(copied(at('here'), at('here', true))).toBe('<heading("here")> 0/0')
+  })
+
+  // FR-EDITOR-043
+  it('copies a heading reached from the end of the block above', () => {
+    expect(copied(at('one', true), at('here', true))).toBe(
+      '<heading("Heading here")> 0/0',
+    )
+    // And one the selection leaves at the start of the block below.
+    expect(copied(at('Heading'), at('Item'))).toBe(
+      '<heading("Heading here")> 0/0',
+    )
+  })
+
+  it('copies part of a paragraph or a list as content of its block', () => {
+    expect(copied(at('one'), at('one', true))).toBe('<paragraph("one")> 1/1')
+    expect(copied(at('Item'), at('Item', true))).toBe(
+      '<bulletList(listItem(paragraph("Item")))> 3/3',
+    )
+  })
+
+  it('leaves a selection that holds content of two blocks as it is', () => {
+    const slice = selected(at('one'), at('here', true))
+    expect(sliceWithinSection(slice)).toBe(slice)
+  })
+
+  // FR-EDITOR-043
+  it('gives a heading where it is pasted', () => {
+    const heading = sliceWithinSection(
+      selected(at('here'), at('here', true)),
+    )
+    const pasted = (position: number): string => {
+      const state = EditorState.create({ doc })
+      const transaction = state.tr
+        .setSelection(TextSelection.create(doc, position))
+        .replaceSelection(sliceAt(heading, doc.resolve(position)))
+      return transaction.doc.toString()
+    }
+    // Inside a paragraph: a heading between its two parts.
+    expect(pasted(at('one'))).toContain(
+      'flowSection(paragraph("Alpha "), heading("here"), paragraph("one"))',
+    )
+    // Inside a heading: more text of that heading.
+    expect(pasted(at('here', true))).toContain(
+      'flowSection(heading("Heading herehere"))',
+    )
   })
 })
 

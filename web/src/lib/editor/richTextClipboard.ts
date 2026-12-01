@@ -1,5 +1,9 @@
 import { Fragment, Slice } from '@tiptap/pm/model'
-import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
+import type {
+  Node as ProseMirrorNode,
+  ResolvedPos,
+  Schema,
+} from '@tiptap/pm/model'
 
 /**
  * Lossless clipboard flavour written alongside text/html and text/plain when
@@ -124,6 +128,26 @@ export function mentionifySlice(
   })
   if (!changed) return null
   return new Slice(Fragment.fromArray(content), slice.openStart, slice.openEnd)
+}
+
+/**
+ * A copied slice as it goes in at a position.
+ *
+ * FR-EDITOR-043: a copied heading is a block of its own, and a paste makes a
+ * heading of it. Pasted into a heading it is more of the same: its text
+ * joins the heading that holds the caret.
+ */
+export function sliceAt(slice: Slice, position: ResolvedPos): Slice {
+  const only = slice.content.childCount === 1 ? slice.content.firstChild : null
+  if (
+    only?.type.name === 'heading' &&
+    slice.openStart === 0 &&
+    slice.openEnd === 0 &&
+    position.parent.type === only.type
+  ) {
+    return new Slice(slice.content, 1, 1)
+  }
+  return slice
 }
 
 export function serializePlanrsClipboard(slice: Slice): string {
