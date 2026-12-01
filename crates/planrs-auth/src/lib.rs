@@ -702,6 +702,14 @@ pub fn local_credential_verifier(password: &str, salt: &str) -> String {
     hex(&digest)
 }
 
+/// The SHA-256 digest of `input` as lowercase hex. Bearer credentials (session
+/// tokens, invitation codes) are stored in this form, never as issued, so a
+/// copy of the store cannot be replayed. They are long random strings, which
+/// is why a plain digest is enough for them and would not be for a password.
+pub fn sha256_hex(input: &[u8]) -> String {
+    hex(&Sha256::digest(input))
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(

@@ -18,7 +18,7 @@ pub struct Authz {
 impl Authz {
     /// Build an engine from the schema DSL and a JSON array of tuples.
     #[wasm_bindgen(constructor)]
-    pub fn new(model_dsl: &str, tuples_json: &str) -> std::result::Result<Authz, JsValue> {
+    pub fn new(model_dsl: &str, tuples_json: &str) -> Result<Self, JsValue> {
         let model = Model::parse(model_dsl).map_err(to_js)?;
         let store = store_from_json(tuples_json)?;
         let engine = Engine::from_memory(model, store).map_err(to_js)?;
@@ -27,10 +27,7 @@ impl Authz {
 
     /// Build an engine from model JSON produced by [`Model::to_json_string`].
     #[wasm_bindgen(js_name = fromModelJson)]
-    pub fn from_model_json(
-        model_json: &str,
-        tuples_json: &str,
-    ) -> std::result::Result<Authz, JsValue> {
+    pub fn from_model_json(model_json: &str, tuples_json: &str) -> Result<Self, JsValue> {
         let model = Model::from_json(model_json).map_err(to_js)?;
         let store = store_from_json(tuples_json)?;
         let engine = Engine::from_memory(model, store).map_err(to_js)?;
@@ -38,7 +35,7 @@ impl Authz {
     }
 
     /// Replace the tuple snapshot.
-    pub fn set_tuples(&mut self, tuples_json: &str) -> std::result::Result<(), JsValue> {
+    pub fn set_tuples(&mut self, tuples_json: &str) -> Result<(), JsValue> {
         let model = self.engine.model().clone();
         let store = store_from_json(tuples_json)?;
         self.engine = Engine::from_memory(model, store).map_err(to_js)?;
@@ -53,7 +50,7 @@ impl Authz {
         relation: &str,
         object_type: &str,
         object_id: &str,
-    ) -> std::result::Result<i32, JsValue> {
+    ) -> Result<i32, JsValue> {
         self.engine
             .sql()
             .check_permission(subject_type, subject_id, relation, object_type, object_id)
@@ -66,7 +63,7 @@ impl Authz {
         subject: &str,
         relation: &str,
         object: &str,
-    ) -> std::result::Result<bool, JsValue> {
+    ) -> Result<bool, JsValue> {
         let subject = Subject::parse(subject).map_err(to_js)?;
         let object = Object::parse(object).map_err(to_js)?;
         self.engine
@@ -80,7 +77,7 @@ impl Authz {
         subject: &str,
         relation: &str,
         object_type: &str,
-    ) -> std::result::Result<JsValue, JsValue> {
+    ) -> Result<JsValue, JsValue> {
         let subject = Subject::parse(subject).map_err(to_js)?;
         let objects = self
             .engine
@@ -95,7 +92,7 @@ impl Authz {
         object: &str,
         relation: &str,
         filters: JsValue,
-    ) -> std::result::Result<JsValue, JsValue> {
+    ) -> Result<JsValue, JsValue> {
         let object = Object::parse(object).map_err(to_js)?;
         let filters: Vec<String> = serde_wasm_bindgen::from_value(filters).map_err(to_js)?;
         let subjects = self
@@ -115,11 +112,15 @@ impl Authz {
     }
 }
 
-fn store_from_json(json: &str) -> std::result::Result<MemoryStore, JsValue> {
+fn store_from_json(json: &str) -> Result<MemoryStore, JsValue> {
     let tuples: Vec<RelationshipTuple> = serde_json::from_str(json).map_err(to_js)?;
     MemoryStore::from_wire(tuples).map_err(to_js)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed to `map_err`, which hands the error over by value"
+)]
 fn to_js(error: impl ToString) -> JsValue {
     JsValue::from_str(&error.to_string())
 }

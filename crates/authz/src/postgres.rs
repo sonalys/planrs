@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Idempotent DDL for the snapshot tables.
-pub const SCHEMA_SQL: &str = r#"
+pub const SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS authz_tuples (
     subject_type      TEXT NOT NULL,
     subject_id        TEXT NOT NULL,
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS authz_models (
     model_json JSONB NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-"#;
+";
 
 /// Create the snapshot tables if they do not exist.
 pub async fn migrate(pool: &PgPool) -> Result<()> {

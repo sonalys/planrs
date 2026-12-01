@@ -632,3 +632,13 @@ fn inheritance_stops_at_the_documented_depth() {
         AccessLevel::None
     );
 }
+
+// Stored session and invitation hashes are compared as text, so the form is
+// part of the contract: lowercase hex of the SHA-256 digest.
+#[test]
+fn bearer_credentials_are_stored_as_lowercase_sha256_hex() {
+    assert_eq!(
+        planrs_auth::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}

@@ -76,7 +76,7 @@ where
         .connect(&url)
         .await
         .expect("connect to PostgreSQL");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&admin)
         .await
         .expect("create the test schema");
@@ -96,7 +96,7 @@ where
         .expect("connect to the test schema");
 
     let outcome = tokio::spawn(test(Database { repository, pool })).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
         .await
         .expect("drop the test schema");

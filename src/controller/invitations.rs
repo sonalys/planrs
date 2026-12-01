@@ -16,7 +16,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rand::distr::{Alphanumeric, SampleString};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const INVITATION_LIFETIME_DAYS: i64 = 7;
@@ -455,5 +454,5 @@ pub(super) async fn accept_invitation(
 }
 
 pub(super) fn hash_invitation_code(code: &str) -> String {
-    format!("{:x}", Sha256::digest(code.as_bytes()))
+    crate::auth::sha256_hex(code.as_bytes())
 }

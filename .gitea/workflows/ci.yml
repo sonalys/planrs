@@ -33,6 +33,7 @@ jobs:
           --health-retries 12
     env:
       PLANRS_TEST_DATABASE_URL: postgres://planrs:planrs_ci@postgres:5432/planrs_test
+      AUTHZ_POSTGRES_URL: postgres://planrs:planrs_ci@postgres:5432/planrs_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -56,11 +57,14 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       # The browser core compiles code the native build never sees.
       - name: Lint the WASM build
-        run: cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
+        run: |
+          cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p authz --lib --target wasm32-unknown-unknown \
+            --no-default-features --features wasm -- -D warnings
 
       - name: Check unused dependencies
         run: |
@@ -68,7 +72,7 @@ jobs:
           cargo machete
 
       - name: Test
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --all-features
 
   web:
     name: Web

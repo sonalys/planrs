@@ -452,11 +452,10 @@ regression test with the requirement ID when fixing.
   success even if seeding fails, which can leave the first administrator
   without the admin relations created by the seeder.
 - `NFR-RELIABILITY-001` — the PostgreSQL suites
-  (`tests/postgres_repository.rs`, `tests/postgres_document_batch.rs`) skip
-  unless `PLANRS_TEST_DATABASE_URL` names a database. The CI job now provides
-  one; a local `make check` still skips them without it. The Postgres authz
-  conformance suite needs the `postgres` feature of `authz` and runs in no
-  job.
+  (`tests/postgres_repository.rs`, `tests/postgres_document_batch.rs`, and the
+  authz conformance suite) skip unless `PLANRS_TEST_DATABASE_URL`
+  (`AUTHZ_POSTGRES_URL` for authz) names a database. The CI job provides one;
+  a local `make check` still skips them without it.
 - Detailed requirement-ID specs for the remaining editor content, block content,
   search, and the WebSocket protocol are still missing; see the gap register in
   [`README.md`](README.md).

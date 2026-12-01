@@ -134,7 +134,7 @@ pub(crate) fn load_fixtures() -> Vec<Fixture> {
         }
         let content = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        let test_file: TestFile = serde_yaml::from_str(&content)
+        let test_file: TestFile = serde_yaml_ng::from_str(&content)
             .unwrap_or_else(|error| panic!("failed to parse {}: {error}", path.display()));
         let file_name = path.file_name().unwrap().to_string_lossy().to_string();
         for case in test_file.tests {

@@ -16,7 +16,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rand::distr::{Alphanumeric, SampleString};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 #[derive(Clone, serde::Serialize)]
@@ -116,7 +115,7 @@ pub(super) async fn recover_session(
 }
 
 pub(super) fn hash_session_token(session_id: &str) -> String {
-    format!("{:x}", Sha256::digest(session_id.as_bytes()))
+    crate::auth::sha256_hex(session_id.as_bytes())
 }
 
 /// Persists a new auth session and returns the cookie header that activates it.
