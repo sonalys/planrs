@@ -189,6 +189,11 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   per probe. Keep Playwright for the checked-in browser suite.
 - Instrument the failing transition once before patching, then re-run only the
   affected test file. Run the full suite and `make check` once near the end.
+- To read state in the running app, set a breakpoint or a no-pause log point
+  with `scripts/agent-debugger.mjs` instead of editing `console.log` into the
+  source: no reload, nothing to strip, and the call stack comes with it. See
+  "Read state at a source line" in the browser-testing guide for the Svelte
+  traps (`$.get(name)` for state, `$$props.name` for props).
 - Before attributing a browser-test failure to the current diff, run it at
   `HEAD` in a temporary worktree. Re-query flow-editor sections after `waitFor`;
   stale references point at detached, empty nodes.
@@ -226,5 +231,6 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   launch Chromium through Playwright for one-off probes. See
   [`docs/agents/frontend-browser-testing.md`](docs/agents/frontend-browser-testing.md)
   for starting the app, sign-in selectors, real-gesture measurements, Playwright
-  test runs, Firefox runs, and the page-root opt-in trap.
+  test runs, Firefox runs, breakpoints with `scripts/agent-debugger.mjs`, and
+  the page-root opt-in trap.
 - Run commands from the repository root unless a spec says otherwise.
