@@ -179,11 +179,14 @@
   /**
    * Save a text field's draft. An unchanged draft saves nothing, and an
    * invalid one marks the field and reports it instead of being dropped.
+   * The committed text is asked for only when it is compared: the blur that
+   * follows Enter can arrive after the owner has closed this editor, when the
+   * value it passed is no longer kept up to date.
    */
   function commitText(
     field: string,
     input: TextField,
-    committed: string,
+    committed: () => string,
     apply: (raw: string) => void,
     viaEnter = false,
   ): boolean {
@@ -191,7 +194,7 @@
     // Enter already saved this text; the blur that follows when the field
     // closes must not save it a second time.
     if (enterCommit?.input === input && enterCommit.raw === raw) return true
-    if (raw === committed) {
+    if (raw === committed()) {
       if (invalidField === field) clearError()
       return true
     }
@@ -218,7 +221,7 @@
     return commitText(
       'value',
       input,
-      rootText(),
+      rootText,
       (raw) => emit(entry.type, parsePropertyValue(entry.type, raw)),
       viaEnter,
     )
