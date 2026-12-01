@@ -119,4 +119,69 @@ describe('PresenceAvatars', () => {
     expect(list).toHaveTextContent('Grace Hopper')
     expect(list).toHaveTextContent('Alan Turing')
   })
+
+  // FR-PRESENCE-018
+  it('shows a person picture in the bubble, the card, and the list', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 50,
+      right: 50,
+      bottom: 44,
+      left: 0,
+      top: 0,
+      height: 24,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect)
+    const picture = 'https://images.example.test/ada.png'
+    const { container } = render(PresenceAvatars, {
+      users: users.map((user, index) =>
+        index === 0 ? { ...user, avatar: picture } : user,
+      ),
+    })
+
+    const bubble = screen.getByRole('button', {
+      name: 'Ada Lovelace is viewing this page. Open user info',
+    })
+    expect(bubble.querySelector('img')).toHaveAttribute('src', picture)
+
+    await userEvent.click(bubble)
+    const card = screen.getByRole('dialog', {
+      name: 'Ada Lovelace is viewing this page',
+    })
+    expect(card.querySelector('.presence-card-avatar img')).toHaveAttribute(
+      'src',
+      picture,
+    )
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Show 2 more people viewing this page' }),
+    )
+    const avatars = container.querySelectorAll('.presence-person-avatar')
+    expect(avatars[0]?.querySelector('img')).toHaveAttribute('src', picture)
+    expect(avatars[1]?.querySelector('img')).toBeNull()
+    expect(avatars[1]?.textContent?.trim()).toBe('G')
+  })
+
+  // FR-PRESENCE-018, FR-PROFILE-061
+  it('falls back to the initial when the picture fails to load', async () => {
+    render(PresenceAvatars, {
+      users: users.slice(0, 1).map((user) => ({
+        ...user,
+        avatar: 'https://images.example.test/missing.png',
+      })),
+    })
+    const bubble = screen.getByRole('button', {
+      name: 'Ada Lovelace is viewing this page. Open user info',
+    })
+    const image = bubble.querySelector('img')
+    expect(image).not.toBeNull()
+
+    image?.dispatchEvent(new Event('error'))
+    await Promise.resolve()
+
+    await vi.waitFor(() => expect(bubble.querySelector('img')).toBeNull())
+    expect(bubble.textContent?.trim()).toBe('A')
+  })
 })

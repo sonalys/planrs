@@ -6,7 +6,10 @@ use super::session::{AuthenticatedUser, issue_session_cookie};
 use super::users::{USERNAME_RULE, hash_new_password, valid_username, workspace_role_exists};
 use crate::{
     ports::repository::{InvitationId, RepositoryError, SubjectId},
-    ports::{self, repository::UserSummary},
+    ports::{
+        self,
+        repository::{UserProfile, UserSummary},
+    },
     seed::WORKSPACE_FOLDER,
 };
 use axum::{
@@ -48,6 +51,10 @@ pub(super) async fn create_invitation(
         Ok(true) => {}
         Ok(false) => return StatusCode::FORBIDDEN.into_response(),
         Err(response) => return *response,
+    }
+    // FR-OIDC-061: nobody could accept it.
+    if super::oidc::password_login_disabled(&state) {
+        return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
     }
     if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
         tracing::error!(
@@ -281,6 +288,10 @@ pub(super) async fn accept_invitation(
     Path(code): Path<String>,
     Json(payload): Json<AcceptInvitationRequest>,
 ) -> Response {
+    // FR-OIDC-061
+    if super::oidc::password_login_disabled(&state) {
+        return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
+    }
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
@@ -446,6 +457,7 @@ pub(super) async fn accept_invitation(
             id: user_id,
             username,
             role: invitation.role,
+            profile: UserProfile::default(),
         }),
     )
         .into_response();

@@ -1,0 +1,122 @@
+import type { AuthMethods } from '@/lib/models/types'
+
+/*
+ * Single sign-on on the signed-out screens: the start URL, the error codes the
+ * server returns in `sso_error`, and when the sign-in screen redirects to the
+ * provider without a click (FR-OIDC-040–FR-OIDC-043, FR-OIDC-063).
+ */
+
+/** How long a tab waits before it redirects automatically again (FR-OIDC-041). */
+const AUTO_REDIRECT_PAUSE_MS = 60_000
+const AUTO_REDIRECT_KEY = 'planrs.sso.autoRedirectAt'
+
+/** The route single sign-on returns to: a hash route, or the workspace home. */
+function returnRoute(hash: string): string {
+  return hash.startsWith('#/') ? hash : '#/'
+}
+
+/** Where the browser goes to start single sign-on (FR-OIDC-040). */
+export function ssoLoginUrl(hash: string): string {
+  return `/api/auth/oidc/login?return=${encodeURIComponent(returnRoute(hash))}`
+}
+
+/** The `sso_error` code in a query string, or `null` when there is none. */
+export function readSsoError(search: string): string | null {
+  return new URLSearchParams(search).get('sso_error')
+}
+
+/** The sign-in screen's message for an `sso_error` code (FR-OIDC-016, FR-OIDC-042). */
+export function ssoErrorMessage(code: string, providerName: string): string {
+  switch (code) {
+    case 'cancelled':
+      return 'Single sign-on was cancelled.'
+    case 'expired':
+      return 'The sign-in took too long or was started in another tab. Try again.'
+    case 'not_allowed':
+      return `Your ${providerName} account has no access to this workspace. Ask an administrator.`
+    case 'username_taken':
+      return 'An account with your username already exists. Ask an administrator to link it.'
+    case 'setup_required':
+      return 'This workspace is not set up yet.'
+    case 'provider':
+      return `${providerName} could not complete the sign-in. Try again.`
+    default:
+      return 'Signing in failed. Try again.'
+  }
+}
+
+/** A query string without its `sso_error` parameter, keeping the others. */
+export function searchWithoutSsoError(search: string): string {
+  const params = new URLSearchParams(search)
+  params.delete('sso_error')
+  const rest = params.toString()
+  return rest === '' ? '' : `?${rest}`
+}
+
+/** Drops `sso_error` from the address without changing the route (FR-OIDC-042). */
+export function dropSsoErrorFromAddress(): void {
+  const search = searchWithoutSsoError(location.search)
+  history.replaceState(null, '', `${location.pathname}${search}${location.hash}`)
+}
+
+interface AutoRedirectContext {
+  methods: AuthMethods
+  online: boolean
+  search: string
+  ssoErrorShown: boolean
+  lastAutoRedirectAt: number | null
+  now: number
+}
+
+/**
+ * Whether showing the sign-in screen starts single sign-on without a click
+ * (FR-OIDC-041). `?login=password` keeps the password form, except when
+ * password sign-in is disabled and there is no form to keep (FR-OIDC-063).
+ */
+export function shouldAutoRedirect({
+  methods,
+  online,
+  search,
+  ssoErrorShown,
+  lastAutoRedirectAt,
+  now,
+}: AutoRedirectContext): boolean {
+  if (!methods.oidc?.auto_redirect || !online) return false
+  if (ssoErrorShown || readSsoError(search) !== null) return false
+  const params = new URLSearchParams(search)
+  if (methods.password && params.get('login') === 'password') return false
+  return (
+    lastAutoRedirectAt === null ||
+    Math.abs(now - lastAutoRedirectAt) >= AUTO_REDIRECT_PAUSE_MS
+  )
+}
+
+/** When this tab last redirected to the provider by itself, if it did. */
+export function readAutoRedirectAt(): number | null {
+  try {
+    const value = Number(sessionStorage.getItem(AUTO_REDIRECT_KEY))
+    return Number.isFinite(value) && value > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Remembers an automatic redirect so a failing provider cannot loop the tab. */
+export function recordAutoRedirect(now: number): void {
+  try {
+    sessionStorage.setItem(AUTO_REDIRECT_KEY, String(now))
+  } catch {
+    // Without session storage the next sign-in screen may redirect again.
+  }
+}
+
+/**
+ * Starts single sign-on, returning to the current route (FR-OIDC-040). An
+ * automatic start replaces the sign-in screen in the history, so Back from
+ * the provider does not land on a screen that sends the person there again.
+ */
+export function startSso(automatic = false): void {
+  const url = ssoLoginUrl(location.hash)
+  if (automatic) location.replace(url)
+  else location.assign(url)
+}

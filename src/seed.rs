@@ -9,8 +9,9 @@
 use crate::ports::repository::{AccessRepository, RepositoryResult, SubjectId, UserRepository};
 
 /// Root folder key. Every folder key is a path of UUID segments, starting with
-/// this fixed workspace root.
-pub const WORKSPACE_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
+/// this fixed workspace root. The access model owns it, since `admin` on the
+/// workspace reaches this tree (DR-0039).
+pub const WORKSPACE_FOLDER: &str = crate::auth::WORKSPACE_FOLDER;
 
 /// Baseline roles created by the seed. New roles can be added here without
 /// touching the authorization or sharing code.
@@ -32,17 +33,17 @@ pub async fn seed_roles(users: &dyn UserRepository) -> RepositoryResult<()> {
     Ok(())
 }
 
-/// Grants the `admin` role workspace administration and editor access to
-/// the workspace root. Admins are regular relation subjects: the system
-/// tuple carries workspace management, the folder grant gives content
-/// access without a code-level admin bypass. Idempotent.
+/// Gives the `admin` role its level: `admin` on the workspace, the one tuple
+/// that carries workspace management and write access to the tree and the
+/// index (FR-ACCESS-005, DR-0039). Admins are regular relation subjects,
+/// without a code-level bypass. Idempotent.
 pub async fn grant_admin_access(access: &dyn AccessRepository) -> RepositoryResult<()> {
-    let admin = SubjectId::role("admin");
     access
-        .set_relation(&admin, "system", crate::auth::WORKSPACE_SYSTEM, "admin")
-        .await?;
-    access
-        .set_relation(&admin, "folder", WORKSPACE_FOLDER, "editor")
-        .await?;
-    Ok(())
+        .set_relation(
+            &SubjectId::role("admin"),
+            "system",
+            crate::auth::WORKSPACE_SYSTEM,
+            "admin",
+        )
+        .await
 }

@@ -4,6 +4,7 @@ use planrs::{
         onboarding::Onboarding,
         router::{self, Dependencies},
     },
+    oidc::{OidcConfig, OidcProvider},
     ports::repository::{
         AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
         OnboardingRepository, SessionRepository, UserRepository,
@@ -23,6 +24,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _telemetry = planrs::telemetry::init()?;
 
     info!("Starting application");
+
+    // Read before the database: an unusable single sign-on setting stops
+    // startup at once (FR-OIDC-002). The provider itself is contacted only
+    // when someone signs in (FR-OIDC-003).
+    let oidc = match OidcConfig::from_env()? {
+        Some(config) => {
+            info!(
+                issuer = %config.issuer,
+                allow_new_users = config.allow_new_users,
+                group_sync = config.group_sync,
+                auto_redirect = config.auto_redirect,
+                "Single sign-on is enabled"
+            );
+            Some(Arc::new(OidcProvider::new(config)?))
+        }
+        None => None,
+    };
 
     let database_url = env::var("DATABASE_URL")?;
     let pool_config = PoolConfig {
@@ -108,6 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         onboarding_repository,
         invitation_repository,
         document_batch_writer,
+        oidc,
     });
     let address = env::var("PLANRS_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await?;

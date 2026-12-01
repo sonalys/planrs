@@ -82,11 +82,16 @@ struct GraphqlUserActivityPage {
     next_cursor: Option<String>,
 }
 
+/// `firstName`, `lastName`, and `avatarUrl` come from single sign-on and are
+/// `null` for other accounts (`FR-OIDC-052`).
 #[derive(GraphQLObject)]
 struct GraphqlUserInfo {
     id: String,
     username: String,
     role: String,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    avatar_url: Option<String>,
 }
 
 #[derive(GraphQLObject)]
@@ -94,6 +99,9 @@ struct GraphqlDirectoryUser {
     id: String,
     username: String,
     role: String,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    avatar_url: Option<String>,
 }
 
 pub(super) struct GraphqlContext {
@@ -183,12 +191,27 @@ pub(super) struct GraphqlQuery;
 
 #[graphql_object]
 impl GraphqlQuery {
-    fn me(context: &GraphqlContext) -> Option<GraphqlUserInfo> {
-        context.user.as_ref().map(|user| GraphqlUserInfo {
+    async fn me(context: &GraphqlContext) -> FieldResult<Option<GraphqlUserInfo>> {
+        let Some(user) = context.user.as_ref() else {
+            return Ok(None);
+        };
+        // The session carries the account but not its profile.
+        let profile = context
+            .state
+            .dependencies
+            .user_repository
+            .get_user_by_id(user.user_id)
+            .await
+            .map_err(graphql_repository_error)?
+            .map_or_default(|account| account.profile);
+        Ok(Some(GraphqlUserInfo {
             id: user.user_id.to_string(),
             username: user.username.clone(),
             role: user.role.clone(),
-        })
+            first_name: profile.first_name,
+            last_name: profile.last_name,
+            avatar_url: profile.avatar_url,
+        }))
     }
 
     async fn users(context: &GraphqlContext) -> FieldResult<Vec<GraphqlDirectoryUser>> {
@@ -211,13 +234,28 @@ impl GraphqlQuery {
             .map_err(graphql_repository_error)?
             .into_iter()
             .collect::<HashSet<_>>();
+        // Every role at level `admin` reaches the workspace (FR-ACCESS-005).
+        let admin_roles = context
+            .state
+            .dependencies
+            .user_repository
+            .list_roles()
+            .await
+            .map_err(graphql_repository_error)?
+            .into_iter()
+            .filter(|role| role.is_admin)
+            .map(|role| role.name)
+            .collect::<HashSet<_>>();
         Ok(users
             .into_iter()
-            .filter(|user| user.role == "admin" || member_ids.contains(&user.id))
+            .filter(|user| admin_roles.contains(&user.role) || member_ids.contains(&user.id))
             .map(|user| GraphqlDirectoryUser {
                 id: user.id.to_string(),
                 username: user.username,
                 role: user.role,
+                first_name: user.profile.first_name,
+                last_name: user.profile.last_name,
+                avatar_url: user.profile.avatar_url,
             })
             .collect())
     }

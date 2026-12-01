@@ -1,4 +1,5 @@
-import type { ActivityPerson } from '@/lib/models/types'
+import type { ActivityPerson, UserDirectoryEntry } from '@/lib/models/types'
+import { memberDisplayName } from '@/lib/models/users'
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
 
@@ -28,10 +29,20 @@ export function displayValue(value: unknown): string {
   return `${text.slice(0, 2000)}… (${text.length.toLocaleString()} chars)`
 }
 
+/**
+ * The name page activity shows for a person: their shown name when the
+ * directory has them (FR-PROFILE-060), else the activity's username.
+ */
 export function activityName(
   person: ActivityPerson | null | undefined,
+  directory: readonly UserDirectoryEntry[] = [],
 ): string {
   if (!person) return 'Unknown'
   if (person.id === '*') return 'Guest'
-  return person.username?.trim() || `User ${person.id.slice(0, 6)}`
+  const known = directory.find((user) => user.id === person.id)
+  return (
+    (known ? memberDisplayName(known) : '') ||
+    person.username?.trim() ||
+    `User ${person.id.slice(0, 6)}`
+  )
 }

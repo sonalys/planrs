@@ -21,8 +21,8 @@ import { documentId, userId } from '@/lib/models/ids'
  * Requirements: cursors and selections travel in one ordered `selection`
  * report. Each part is keyed by a stable block identity and grouped back per
  * block for readers; inline references are binary opaque parts. Presence labels
- * use the signed-in username; the local client is skipped and users are
- * deduplicated. Awareness is relayed by the server, never persisted, and
+ * use the member's shown name and picture; the local client is skipped and
+ * users are deduplicated by user id, or by name for a guest. Awareness is relayed by the server, never persisted, and
  * discarded when a client disconnects or times out.
  */
 
@@ -62,12 +62,17 @@ function textPart(
   }
 }
 
+function guest(name: string): Record<string, unknown> {
+  return { user: { name, color: '#654321' } }
+}
+
 describe('collectAwarenessPresence', () => {
-  it('skips the local client and deduplicates users by name', () => {
+  // FR-PRESENCE-001, FR-PRESENCE-002
+  it('skips the local client and deduplicates users by id', () => {
     const result = collectAwarenessPresence(
       [
         [1, state('Alice')],
-        [2, state('Alice', bob)],
+        [2, state('Bob', bob)],
         [3, state('Bob', bob)],
         [4, state('Self', alice)],
       ],
@@ -77,19 +82,119 @@ describe('collectAwarenessPresence', () => {
     expect(result.users[0]?.id).toBe(alice)
   })
 
+  // FR-PRESENCE-002
+  it('keeps one entry for one member whose clients publish different names', () => {
+    const result = collectAwarenessPresence(
+      [
+        [1, state('alice')],
+        [2, state('Alice Liddell')],
+      ],
+      9,
+    )
+    expect(result.users).toHaveLength(1)
+    expect(result.users[0]?.id).toBe(alice)
+  })
+
+  // FR-PRESENCE-002
+  it('keeps two members apart when they share a name', () => {
+    const result = collectAwarenessPresence(
+      [
+        [1, state('Sam Lee', alice)],
+        [2, state('Sam Lee', bob)],
+      ],
+      9,
+    )
+    expect(result.users.map((user) => user.id)).toEqual([alice, bob])
+  })
+
+  // FR-PRESENCE-002
+  it('deduplicates clients without an id by their lower-cased name', () => {
+    const result = collectAwarenessPresence(
+      [
+        [1, guest('Guest')],
+        [2, guest(' guest ')],
+        [3, guest('Visitor')],
+        [4, state('Guest', alice)],
+      ],
+      9,
+    )
+    expect(result.users.map((user) => [user.name, user.id ?? null])).toEqual([
+      ['Guest', null],
+      ['Guest', alice],
+      ['Visitor', null],
+    ])
+  })
+
+  // FR-PRESENCE-018
+  it('takes pictures from the directory by id, never from what a peer publishes', () => {
+    const pictures: Record<string, string> = {
+      [alice]: 'https://images.example.test/alice.png',
+      [bob]: 'javascript:alert(1)',
+    }
+    const result = collectAwarenessPresence(
+      [
+        [
+          1,
+          {
+            user: {
+              id: alice,
+              name: 'Alice Liddell',
+              color: '#123456',
+              avatar: 'https://attacker.example.test/track.png',
+            },
+          },
+        ],
+        [2, { user: { id: bob, name: 'Bob', color: '#123456' } }],
+        [
+          3,
+          {
+            user: {
+              name: 'Guest',
+              color: '#123456',
+              avatar: 'https://attacker.example.test/guest.png',
+            },
+          },
+        ],
+      ],
+      9,
+      undefined,
+      (id) => pictures[id],
+    )
+    const byName = Object.fromEntries(
+      result.users.map((user) => [user.name, user]),
+    )
+    expect(byName['Alice Liddell']?.avatar).toBe(
+      'https://images.example.test/alice.png',
+    )
+    // An unsafe directory picture, and a guest without an id, show none.
+    expect(byName.Bob).not.toHaveProperty('avatar')
+    expect(byName.Guest).not.toHaveProperty('avatar')
+    // Without a directory, nothing a peer publishes is loaded.
+    const unresolved = collectAwarenessPresence(
+      [
+        [
+          1,
+          {
+            user: {
+              id: alice,
+              name: 'Alice',
+              color: '#1',
+              avatar: 'https://x.test/a.png',
+            },
+          },
+        ],
+      ],
+      9,
+    )
+    expect(unresolved.users[0]).not.toHaveProperty('avatar')
+  })
+
   it('maps focused sections to the remote users without a selection report', () => {
     const result = collectAwarenessPresence(
       [
         [1, state('Alice', alice, { focus: { key: 'section-1' } })],
         [2, state('Bob', bob, { focus: { key: 'section-1' } })],
-        [
-          3,
-          state(
-            'Cara',
-            bob,
-            report([textPart('section-2', 1, 1)]),
-          ),
-        ],
+        [3, state('Cara', bob, report([textPart('section-2', 1, 1)]))],
       ],
       99,
     )
@@ -280,12 +385,37 @@ describe('collectAwarenessPresence', () => {
   it('groups canvas pointers by block, one per person, and skips the local client', () => {
     const result = collectAwarenessPresence(
       [
-        [1, state('Alice', alice, { [POINTER_FIELD]: { block: 'canvas-1', x: 10, y: 20 } })],
-        [2, state('Alice', alice, { [POINTER_FIELD]: { block: 'canvas-2', x: 30, y: 40 } })],
-        [3, state('Bob', bob, { [POINTER_FIELD]: { block: 'canvas-2', x: 5, y: 6 } })],
+        [
+          1,
+          state('Alice', alice, {
+            [POINTER_FIELD]: { block: 'canvas-1', x: 10, y: 20 },
+          }),
+        ],
+        [
+          2,
+          state('Alice', alice, {
+            [POINTER_FIELD]: { block: 'canvas-2', x: 30, y: 40 },
+          }),
+        ],
+        [
+          3,
+          state('Bob', bob, {
+            [POINTER_FIELD]: { block: 'canvas-2', x: 5, y: 6 },
+          }),
+        ],
         [4, state('Cara', bob, { [POINTER_FIELD]: { block: '', x: 1, y: 1 } })],
-        [5, state('Dan', bob, { [POINTER_FIELD]: { block: 'canvas-1', x: 'left', y: 1 } })],
-        [99, state('Me', alice, { [POINTER_FIELD]: { block: 'canvas-1', x: 1, y: 1 } })],
+        [
+          5,
+          state('Dan', bob, {
+            [POINTER_FIELD]: { block: 'canvas-1', x: 'left', y: 1 },
+          }),
+        ],
+        [
+          99,
+          state('Me', alice, {
+            [POINTER_FIELD]: { block: 'canvas-1', x: 1, y: 1 },
+          }),
+        ],
       ],
       99,
       (clientId) => clientId,
@@ -381,9 +511,13 @@ describe('awareness focus keys', () => {
 describe('normalizeSelectionPart', () => {
   it('rejects malformed parts and caps block, text, and context', () => {
     expect(normalizeSelectionPart(null)).toBeNull()
-    expect(normalizeSelectionPart({ kind: 'text', anchor: 0, head: 0 })).toBeNull()
+    expect(
+      normalizeSelectionPart({ kind: 'text', anchor: 0, head: 0 }),
+    ).toBeNull()
     expect(normalizeSelectionPart({ block: ' ', kind: 'text' })).toBeNull()
-    expect(normalizeSelectionPart({ block: 'a', kind: 'text', anchor: 1 })).toBeNull()
+    expect(
+      normalizeSelectionPart({ block: 'a', kind: 'text', anchor: 1 }),
+    ).toBeNull()
     expect(normalizeSelectionPart({ block: 'a', kind: 'wat' })).toBeNull()
     expect(
       normalizeSelectionPart({
@@ -422,7 +556,10 @@ describe('normalizeSelectionPart', () => {
         kind: 'opaque',
         reference: { kind: 'document', index: 0, docId: pageId },
       }),
-    ).toMatchObject({ kind: 'opaque', reference: { kind: 'document', index: 0 } })
+    ).toMatchObject({
+      kind: 'opaque',
+      reference: { kind: 'document', index: 0 },
+    })
     expect(
       normalizeSelectionPart({
         block: 'section-1',
@@ -436,7 +573,10 @@ describe('normalizeSelectionPart', () => {
         kind: 'opaque',
         reference: { kind: 'user', index: 0, userId: bob },
       }),
-    ).toMatchObject({ kind: 'opaque', reference: { kind: 'user', userId: bob } })
+    ).toMatchObject({
+      kind: 'opaque',
+      reference: { kind: 'user', userId: bob },
+    })
     expect(
       normalizeSelectionPart({
         block: 'section-1',

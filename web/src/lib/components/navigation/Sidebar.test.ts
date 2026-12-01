@@ -147,6 +147,40 @@ describe('Sidebar', () => {
     )
   })
 
+  // FR-PROFILE-060, FR-PROFILE-061
+  it('shows the shown name and the account picture in the footer', () => {
+    const base = props({ displayUsername: () => 'Alice Liddell' })
+    const { container } = render(Sidebar, {
+      ...base,
+      session: base.session
+        ? {
+            ...base.session,
+            first_name: 'Alice',
+            last_name: 'Liddell',
+            avatar_url: 'https://images.example.test/alice.png',
+          }
+        : null,
+    })
+
+    const footer = screen.getByRole('button', { name: /Alice Liddell/ })
+    expect(footer.querySelector('.avatar img')).toHaveAttribute(
+      'src',
+      'https://images.example.test/alice.png',
+    )
+    expect(container.querySelector('.sidebar-user-name')?.textContent?.trim()).toBe(
+      'Alice Liddell',
+    )
+  })
+
+  // FR-PROFILE-061
+  it('shows the initial of the shown name without a picture', () => {
+    render(Sidebar, props({ displayUsername: () => 'Alice Liddell' }))
+
+    const footer = screen.getByRole('button', { name: /Alice Liddell/ })
+    expect(footer.querySelector('.avatar img')).toBeNull()
+    expect(footer.querySelector('.avatar')?.textContent?.trim()).toBe('A')
+  })
+
   // FR-SIDEBAR-063
   it('marks only the selected page as the current page', () => {
     const first = tryDocumentId('0190a000-0000-7000-8000-000000000021')

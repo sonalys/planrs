@@ -1,12 +1,44 @@
 import { COLLAB_COLORS } from '@/lib/utils/avatar'
 import { tryDocumentId, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, UserId } from '@/lib/models/ids'
+import { safeAvatarUrl } from '@/lib/models/users'
+
+/**
+ * The identity a client publishes in its awareness `user` field: the
+ * member's id and shown name (FR-PRESENCE-018). No picture: a peer could
+ * publish any address and make every viewer load it, so pictures come from
+ * the member directory by id instead.
+ */
+export interface AwarenessUser {
+  id?: UserId
+  name: string
+  color: string
+}
+
+/** The picture the member directory has for a member, if any. */
+export type PictureOf = (id: UserId) => string | null | undefined
 
 export interface AwarenessPresence {
   clientId: number
   id?: UserId
   name: string
   color: string
+  /** An absolute http(s) picture URL; absent when the member has none. */
+  avatar?: string
+}
+
+/**
+ * Who a client belongs to: its user id, or for a client without one, such as
+ * a guest, its lower-cased name (FR-PRESENCE-002). Empty when the client has
+ * neither, so it is not shown.
+ */
+export function awarenessMemberKey(user: unknown): string {
+  if (!user || typeof user !== 'object') return ''
+  const { id, name } = user as { id?: unknown; name?: unknown }
+  const userId = tryUserId(id)
+  if (userId) return `id:${userId}`
+  const trimmed = typeof name === 'string' ? name.trim() : ''
+  return trimmed === '' ? '' : `name:${trimmed.toLowerCase()}`
 }
 
 /** The single awareness field that carries a client's continuous selection. */
@@ -460,6 +492,7 @@ export function collectAwarenessPresence(
   states: Iterable<readonly [number, Record<string, unknown>]>,
   selfClientId: number,
   updatedAt?: (clientId: number) => number,
+  pictureOf?: PictureOf,
 ): AwarenessPresenceResult {
   const seen = new Set<string>()
   const users: AwarenessPresence[] = []
@@ -491,7 +524,7 @@ export function collectAwarenessPresence(
     const name = typeof user?.name === 'string' ? user.name.trim() : ''
     if (name === '') continue
     if (!normalizeSelectionReport(state[SELECTION_FIELD])) continue
-    const key = name.toLowerCase()
+    const key = awarenessMemberKey(user)
     const updated = updatedAt?.(clientId) ?? 0
     const current = reportOwner.get(key)
     if (!current || updated > current.updatedAt) {
@@ -505,8 +538,11 @@ export function collectAwarenessPresence(
       | undefined
     const name = typeof user?.name === 'string' ? user.name.trim() : ''
     if (name === '') continue
-    const dedupeKey = name.toLowerCase()
+    const dedupeKey = awarenessMemberKey(user)
     const id = tryUserId(user?.id)
+    // FR-PRESENCE-018: the directory's picture for the member, never an
+    // address the peer published.
+    const avatar = id && pictureOf ? safeAvatarUrl(pictureOf(id)) : null
     const presence: AwarenessPresence = {
       clientId,
       ...(id ? { id } : {}),
@@ -515,6 +551,7 @@ export function collectAwarenessPresence(
         typeof user?.color === 'string'
           ? user.color
           : (COLLAB_COLORS[0] ?? 'var(--accent)'),
+      ...(avatar ? { avatar } : {}),
     }
     const report = normalizeSelectionReport(state[SELECTION_FIELD])
     const showReport =

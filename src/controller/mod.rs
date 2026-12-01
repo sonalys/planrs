@@ -8,8 +8,10 @@ mod events;
 mod graphql;
 mod hub;
 mod invitations;
+mod oidc;
 pub mod onboarding;
 pub mod password;
+mod roles;
 pub mod router;
 mod session;
 mod setup;
@@ -18,5 +20,9 @@ mod workspace;
 mod ws_protocol;
 mod ws_session;
 
+#[cfg(test)]
+mod oidc_tests;
+#[cfg(test)]
+mod roles_tests;
 #[cfg(test)]
 mod tests;

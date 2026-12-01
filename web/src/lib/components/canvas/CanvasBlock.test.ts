@@ -1081,7 +1081,38 @@ describe('CanvasBlock', () => {
     )
     expect(remote?.style.left).toBe('240px')
     expect(remote?.style.top).toBe('90px')
-    expect(remote?.textContent?.trim()).toBe('Bea')
+    expect(remote?.querySelector('.canvas-pointer-label')?.textContent).toBe(
+      'Bea',
+    )
+    // FR-PRESENCE-018: no picture, so the avatar shows the initial.
+    const avatar = remote?.querySelector('.canvas-pointer-avatar')
+    expect(avatar?.textContent?.trim()).toBe('B')
+    expect(avatar?.querySelector('img')).toBeNull()
+  })
+
+  // FR-PRESENCE-018
+  it('draws the picture of a person whose pointer carries one', () => {
+    const { container } = setup({
+      pointers: [
+        {
+          clientId: 7,
+          name: 'Bea Arthur',
+          color: '#e03131',
+          avatar: 'https://images.example.test/bea.png',
+          x: 240,
+          y: 90,
+        },
+      ],
+    })
+    const remote = container.querySelector<HTMLElement>(
+      '[data-canvas-pointer="Bea Arthur"]',
+    )
+    expect(
+      remote?.querySelector('.canvas-pointer-avatar img'),
+    ).toHaveAttribute('src', 'https://images.example.test/bea.png')
+    expect(remote?.querySelector('.canvas-pointer-label')?.textContent).toBe(
+      'Bea Arthur',
+    )
   })
 
   // FR-CANVAS-062

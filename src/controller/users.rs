@@ -8,7 +8,10 @@ use super::router::AppState;
 use super::session::{AuthenticatedUser, SessionHash};
 use crate::{
     ports::repository::{RepositoryError, RepositoryResult, SubjectId, UserId},
-    ports::{self, repository::UserSummary},
+    ports::{
+        self,
+        repository::{UserProfile, UserSummary},
+    },
     seed::WORKSPACE_FOLDER,
 };
 use axum::{
@@ -54,31 +57,6 @@ pub(super) async fn list_users(
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "Failed to list users"
-            );
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
-}
-
-#[tracing::instrument(name = "http.list_roles", skip_all)]
-pub(super) async fn list_roles(
-    State(state): State<Arc<AppState>>,
-    user: Option<Extension<AuthenticatedUser>>,
-) -> Response {
-    let Some(Extension(user)) = user else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match workspace_admin_capability(&state, &user).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
-        Err(response) => return *response,
-    }
-    match state.dependencies.user_repository.list_roles().await {
-        Ok(roles) => Json(roles).into_response(),
-        Err(error) => {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                "Failed to list roles"
             );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
@@ -172,7 +150,12 @@ pub(super) async fn create_user(
             );
             (
                 StatusCode::CREATED,
-                Json(UserSummary { id, username, role }),
+                Json(UserSummary {
+                    id,
+                    username,
+                    role,
+                    profile: UserProfile::default(),
+                }),
             )
                 .into_response()
         }
@@ -280,6 +263,7 @@ pub(super) async fn update_user(
         id: existing.id,
         username: username.clone(),
         role: role.clone(),
+        profile: existing.profile.clone(),
     };
     match state
         .dependencies
@@ -342,6 +326,7 @@ pub(super) async fn update_user(
         id: existing.id,
         username,
         role,
+        profile: existing.profile,
     })
     .into_response()
 }

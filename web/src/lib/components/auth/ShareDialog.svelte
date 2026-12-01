@@ -7,6 +7,7 @@
   import type { UserId } from '@/lib/models/ids'
   import type { UserSummary } from '@/lib/models/types'
   import type { InheritedAccess } from '@/lib/models/types'
+  import { memberDisplayName, memberSearchOption } from '@/lib/models/users'
 
   interface ShareTarget {
     kind: 'document' | 'folder'
@@ -67,18 +68,15 @@
   const owner = $derived(
     safeUsers.find((user) => user.id === ownerId) ?? null,
   )
+  // FR-PROFILE-060: members appear by their shown name.
   const ownerName = $derived(
-    owner?.username ??
+    (owner ? memberDisplayName(owner) || owner.username : null) ??
       (ownerId ? `Unknown user ${ownerId.slice(0, 8)}` : 'Unassigned'),
   )
   const ownerOptions = $derived(
     safeUsers
       .filter((user) => user.id !== ownerId)
-      .map((user) => ({
-        id: user.id,
-        title: user.username,
-        description: user.role,
-      })),
+      .map(memberSearchOption),
   )
 
   function roleName(role: string): string {
@@ -91,7 +89,9 @@
     if (subject === '*') return 'Anyone with the link'
     if (isRoleSubject(subject)) return roleName(subject.slice('role:'.length))
     const user = safeUsers.find((entry) => entry.id === subject)
-    return user?.username ?? `Unknown user ${subject.slice(0, 8)}`
+    return user
+      ? memberDisplayName(user) || user.username
+      : `Unknown user ${subject.slice(0, 8)}`
   }
 
   const inheritedRows = $derived(

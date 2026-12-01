@@ -64,21 +64,40 @@ export interface HistoryEvent {
   update_base64: string
 }
 
-export interface WhoAmI {
+/**
+ * A member's name and picture, set by single sign-on (FR-OIDC-052). Each is
+ * `null` or absent when the account has none.
+ */
+export interface MemberProfile {
+  first_name?: string | null
+  last_name?: string | null
+  avatar_url?: string | null
+}
+
+export interface WhoAmI extends MemberProfile {
   user_id: UserId
   username?: string
   role?: string
 }
 
-export interface UserSummary {
+export interface UserSummary extends MemberProfile {
   id: UserId
   username: string
   role: string
 }
 
+/** The sign-in methods the server offers (`GET /api/auth/methods`). */
+export interface AuthMethods {
+  password: boolean
+  oidc: { name: string; auto_redirect: boolean } | null
+}
+
 export interface RoleSummary {
   name: string
+  /** The role's level is `admin`: it administers the workspace. */
   is_admin: boolean
+  /** The built-in `admin` and `member` roles cannot change or be deleted. */
+  builtin: boolean
 }
 
 export interface InvitationSummary {
@@ -107,7 +126,7 @@ export interface CreatedInvitation {
   code: string
 }
 
-export interface UserDirectoryEntry {
+export interface UserDirectoryEntry extends MemberProfile {
   id: UserId
   username: string
 }

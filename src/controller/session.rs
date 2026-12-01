@@ -171,7 +171,7 @@ fn session_cookie(token: &str, max_age: u32) -> HeaderValue {
 /// Browsers drop `Secure` cookies sent over plain HTTP unless the host is
 /// localhost. A deployment that intentionally serves HTTP on a trusted LAN can
 /// opt out with `PLANRS_COOKIE_SECURE=false`.
-fn session_cookie_secure() -> bool {
+pub(super) fn session_cookie_secure() -> bool {
     std::env::var("PLANRS_COOKIE_SECURE").map_or(true, |value| {
         !matches!(
             value.trim().to_ascii_lowercase().as_str(),
@@ -191,6 +191,13 @@ pub(super) async fn login(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, (StatusCode, String)> {
+    // FR-OIDC-060: one answer for every username, before any lookup.
+    if super::oidc::password_login_disabled(&state) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            super::oidc::PASSWORD_LOGIN_DISABLED.to_string(),
+        ));
+    }
     let user = state
         .dependencies
         .user_repository

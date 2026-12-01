@@ -7,6 +7,8 @@
     id: string
     title: string
     description?: string
+    /** Further text a query may match, such as a member's username. */
+    keywords?: string
   }
 
   interface Props {
@@ -46,6 +48,12 @@
   let focusFrame = 0
   let focusAttempts = 0
 
+  function bestScore(left: number | null, right: number | null): number | null {
+    if (left === null) return right
+    if (right === null) return left
+    return Math.max(left, right)
+  }
+
   let selected = $derived(options.find((option) => option.id === value) ?? null)
   let filtered = $derived.by(() => {
     const text = query.trim()
@@ -53,7 +61,10 @@
     return options
       .map((option) => ({
         ...option,
-        score: fuzzyScore(option.title, text),
+        score: bestScore(
+          fuzzyScore(option.title, text),
+          option.keywords ? fuzzyScore(option.keywords, text) : null,
+        ),
       }))
       .filter((option) => option.score !== null)
       .sort(

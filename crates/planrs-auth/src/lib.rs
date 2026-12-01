@@ -20,6 +20,11 @@ pub mod relation {
     pub const VIEWER: &str = "viewer";
     pub const EDITOR: &str = "editor";
     pub const ADMIN: &str = "admin";
+    /// A role's level when it does not administer the workspace (DR-0039).
+    pub const MEMBER: &str = "member";
+    /// Links the workspace root folder and the workspace index to the system
+    /// resource, so `admin` there reaches them. Structural, never stored.
+    pub const WORKSPACE: &str = "workspace";
     pub const CAN_READ: &str = "can_read";
     pub const CAN_WRITE: &str = "can_write";
     pub const CAN_CREATE: &str = "can_create";
@@ -35,6 +40,11 @@ pub mod object {
 
 /// The single system resource that carries workspace-wide capabilities.
 pub const WORKSPACE_SYSTEM: &str = "workspace";
+
+/// The workspace root folder key. Every folder key is a path of UUID
+/// segments starting here (`FR-WORKSPACE-005`); only this tree is linked to
+/// the workspace system resource.
+pub const WORKSPACE_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
 
 /// Wildcard subject used for public/link access tuples.
 pub const PUBLIC_SUBJECT: &str = "*";
@@ -56,6 +66,9 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// is reserved for parentless checklist documents that authenticated users can
 /// still edit. Workspace-wide management capabilities live on the system
 /// resource, so admins also need relation grants rather than code bypasses.
+/// One `admin` tuple on the system resource is the whole of an administrator's
+/// grant (DR-0039): the workspace root folder and the workspace index are
+/// linked to it, so it also writes the tree and the index.
 ///
 /// Folder `editor` carries both capabilities: it can create new documents in
 /// the folder and edit existing ones. The separate `can_create` relation keeps
@@ -69,26 +82,30 @@ type user
 type system
   relations
     define admin: [user]
+    define member: [user]
 
 type folder
   relations
     define parent: [folder]
+    define workspace: [system]
     define viewer: [user]
     define editor: [user]
-    define can_read: viewer or editor or parent->can_read
-    define can_write: editor or parent->can_write
-    define can_create: editor or parent->can_create
+    define can_read: viewer or editor or parent->can_read or workspace->admin
+    define can_write: editor or parent->can_write or workspace->admin
+    define can_create: editor or parent->can_create or workspace->admin
 
 type document
   relations
     define folder: [folder]
     define parent: [document]
+    define workspace: [system]
     define owner: [user]
     define viewer: [user]
     define editor: [user]
     define legacy: [user]
+    define index_admin: workspace->admin
     define direct: owner or viewer or editor or legacy
-    define direct_write: owner or editor or legacy
+    define direct_write: owner or editor or legacy or index_admin
     define folder_read: folder->can_read
     define folder_write: folder->can_write
     define parent_read: parent->can_read
@@ -166,7 +183,8 @@ fn folder_id(key: &str) -> String {
 }
 
 fn folder_parent_tuples(key: &str) -> Vec<RelationshipTuple> {
-    AccessControl::folder_chain(key)
+    let chain = AccessControl::folder_chain(key);
+    let mut tuples: Vec<RelationshipTuple> = chain
         .windows(2)
         .map(|pair| {
             RelationshipTuple::new(
@@ -175,7 +193,20 @@ fn folder_parent_tuples(key: &str) -> Vec<RelationshipTuple> {
                 format!("{}:{}", object::FOLDER, folder_id(&pair[0])),
             )
         })
-        .collect()
+        .collect();
+    if chain.last().is_some_and(|root| root == WORKSPACE_FOLDER) {
+        tuples.push(RelationshipTuple::new(
+            workspace_system(),
+            relation::WORKSPACE,
+            format!("{}:{}", object::FOLDER, folder_id(WORKSPACE_FOLDER)),
+        ));
+    }
+    tuples
+}
+
+/// The system resource as a tuple subject.
+fn workspace_system() -> String {
+    format!("{}:{WORKSPACE_SYSTEM}", object::SYSTEM)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +580,12 @@ impl AccessControl {
                     relation::VIEWER,
                     format!("{}:{id}", object::DOCUMENT),
                 ));
+                // Workspace administrators write the index (FR-ACCESS-005).
+                context.push(RelationshipTuple::new(
+                    workspace_system(),
+                    relation::WORKSPACE,
+                    format!("{}:{id}", object::DOCUMENT),
+                ));
             }
             if document.content_type == "checklist"
                 && document.parent.is_none()
@@ -601,6 +638,11 @@ fn build_engine(
     let mut folders: HashSet<String> = HashSet::new();
 
     for relation in relations {
+        // Public link visitors never hold a workspace-wide capability, even
+        // through a stray tuple on the system resource.
+        if role.is_public() && relation.object_type == object::SYSTEM {
+            continue;
+        }
         if relation.object_type == object::FOLDER {
             folders.insert(normalize_folder(relation.object_id.as_str()));
         }
@@ -620,10 +662,16 @@ fn build_engine(
         let id = document.id.to_string();
         if !role.is_public() && is_workspace_index(document) {
             // Every authenticated user can read the workspace index. Writing
-            // it requires an explicit editor/owner relation.
+            // it requires an explicit editor/owner relation, or `admin` on
+            // the workspace, which the index is linked to.
             store.insert(AuthzTuple::new(
                 subject.clone(),
                 relation::VIEWER,
+                AuthzObject::new(object::DOCUMENT, &id),
+            ));
+            store.insert(AuthzTuple::new(
+                AuthzSubject::new(object::SYSTEM, WORKSPACE_SYSTEM),
+                relation::WORKSPACE,
                 AuthzObject::new(object::DOCUMENT, &id),
             ));
         }
@@ -678,11 +726,21 @@ fn build_engine(
         if folder.is_empty() {
             continue;
         }
-        for pair in AccessControl::folder_chain(&folder).windows(2) {
+        let chain = AccessControl::folder_chain(&folder);
+        for pair in chain.windows(2) {
             store.insert(AuthzTuple::new(
                 AuthzSubject::new(object::FOLDER, folder_id(&pair[1])),
                 relation::PARENT,
                 AuthzObject::new(object::FOLDER, folder_id(&pair[0])),
+            ));
+        }
+        // The workspace root belongs to the workspace, so `admin` on the
+        // workspace reaches the whole tree (FR-ACCESS-005).
+        if chain.last().is_some_and(|root| root == WORKSPACE_FOLDER) {
+            store.insert(AuthzTuple::new(
+                AuthzSubject::new(object::SYSTEM, WORKSPACE_SYSTEM),
+                relation::WORKSPACE,
+                AuthzObject::new(object::FOLDER, folder_id(WORKSPACE_FOLDER)),
             ));
         }
     }

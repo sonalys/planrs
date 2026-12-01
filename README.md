@@ -48,6 +48,60 @@ the workspace is empty. No credentials are generated or written to the logs. Adm
 creating a single-use invitation link with a chosen role. Invitations expire
 after seven days and can be cancelled from the Members settings before use.
 
+Roles are managed in the Members settings. A role's level is one relation on
+the workspace (DR-0039): `admin` roles manage the workspace and can edit every
+page, and `member` roles get only what is shared with them or with the role.
+
+### Single sign-on (OpenID Connect)
+
+Setting `PLANRS_OIDC_ISSUER` adds a **Sign in with …** button next to the
+password form. Register a client at your provider with the redirect URL
+`https://<your-host>/api/auth/oidc/callback`. Pocket ID, Authentik, Keycloak,
+Authelia, and Dex work out of the box. The full behavior is in
+[`src/controller/oidc.spec.md`](src/controller/oidc.spec.md) and the reasoning
+in DR-0038.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLANRS_OIDC_ISSUER` | unset (off) | The provider's issuer URL, exactly as its discovery document states it. |
+| `PLANRS_OIDC_CLIENT_ID` | required | The client id. |
+| `PLANRS_OIDC_CLIENT_SECRET` | unset | The client secret; leave unset for a public client (PKCE is always used). |
+| `PLANRS_OIDC_REDIRECT_URL` | required | `https://<your-host>/api/auth/oidc/callback`, as registered at the provider. |
+| `PLANRS_OIDC_SCOPES` | `openid profile email` | Scopes to request; `openid` is always added. Add `groups` if your provider needs it for the groups claim. |
+| `PLANRS_OIDC_NAME` | `SSO` | The provider's name on the sign-in button. |
+| `PLANRS_OIDC_AUTO_REDIRECT` | `false` | Send the sign-in screen straight to the provider. Open `/?login=password` to reach the password form anyway. |
+| `PLANRS_OIDC_ALLOW_NEW_USERS` | `false` | Create an account for anyone the provider signs in. Otherwise only linked accounts can sign in. |
+| `PLANRS_OIDC_LINK_EXISTING_USERS` | `false` | On a first sign-in, take over the existing account whose username equals the username claim exactly. Only enable it if users cannot choose their username at the provider. |
+| `PLANRS_OIDC_USERNAME_CLAIM` | `preferred_username` | The claim new usernames come from (then `email`, then `sub`); characters outside letters, digits, `-`, and `_` become `_`. |
+| `PLANRS_OIDC_DEFAULT_ROLE` | `member` | The role for new accounts, and for accounts whose groups give no role. |
+| `PLANRS_OIDC_GROUP_SYNC` | `false` | Set each account's role from its groups at every sign-in. |
+| `PLANRS_OIDC_GROUPS_CLAIM` | `groups` | The claim holding the groups; a dotted path such as `realm_access.roles` reaches nested claims. |
+| `PLANRS_OIDC_ROLE_MAP` | empty | `Group=role` translations, separated by commas, semicolons, or newlines, for example `Admins=admin,Staff=member,Everyone=`. An empty role ignores the group. Unmapped groups whose names are valid role names (lowercase letters, digits, `-`, `_`) become roles of the same name, but never an administering one: only the map can make a group an administrator. |
+| `PLANRS_OIDC_DISABLE_PASSWORD_LOGIN` | `false` | Allow only single sign-on. The first person to sign in on a fresh workspace becomes the administrator. |
+
+With group sync on, the first mapped group wins, except that a role that
+administers the workspace always wins. Roles the provider names are created at
+level `member` and can be promoted in the Members settings. The provider also
+supplies each person's first name, last name, and picture (`given_name`,
+`family_name`, `picture`), which the app shows wherever it shows that person.
+An invalid value in any of these variables stops startup with a message naming
+the variable.
+
+Example for Pocket ID:
+
+```sh
+PLANRS_OIDC_ISSUER=https://id.example.com
+PLANRS_OIDC_CLIENT_ID=0f3c…
+PLANRS_OIDC_CLIENT_SECRET=…
+PLANRS_OIDC_REDIRECT_URL=https://planrs.example.com/api/auth/oidc/callback
+PLANRS_OIDC_NAME="Pocket ID"
+PLANRS_OIDC_SCOPES="openid profile email groups"
+PLANRS_OIDC_ALLOW_NEW_USERS=true
+PLANRS_OIDC_GROUP_SYNC=true
+PLANRS_OIDC_ROLE_MAP="planrs_admins=admin"
+PLANRS_OIDC_AUTO_REDIRECT=true
+```
+
 OTLP export uses gRPC and is enabled when an endpoint is configured through the
 standard OpenTelemetry variables:
 

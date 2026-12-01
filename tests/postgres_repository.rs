@@ -26,7 +26,8 @@ use planrs::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository,
-        RepositoryError, SessionRepository, SubjectId, User, UserId, UserRepository,
+        InvitationId, InvitationRepository, RepositoryError, RoleDeletion, SessionRepository,
+        SubjectId, User, UserId, UserProfile, UserRepository,
     },
 };
 use serde_json::{Value, json};
@@ -885,12 +886,7 @@ async fn maintenance_outlasts_the_request_statement_timeout() {
 }
 
 fn member(username: &str) -> User {
-    User {
-        id: UserId::new(),
-        username: username.to_string(),
-        password_hash: "not-a-real-hash".to_string(),
-        role: "member".to_string(),
-    }
+    User::new(username.to_string(), "not-a-real-hash".to_string())
 }
 
 #[tokio::test]
@@ -1436,6 +1432,261 @@ async fn administrators_removing_each_other_at_once_leave_one() {
         database.wait_until_blocked_by(other_pid).await;
         other.rollback().await.unwrap();
         seeding.await.unwrap().unwrap();
+    })
+    .await;
+}
+
+// FR-OIDC-020, FR-OIDC-025, FR-OIDC-050
+#[tokio::test]
+async fn identities_link_one_live_account_each_and_profiles_round_trip() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        seed_roles(repository).await;
+        let issuer = "https://id.example.com";
+        let ada = member("ada").with_profile(UserProfile {
+            first_name: Some("Ada".to_string()),
+            last_name: Some("Lovelace".to_string()),
+            avatar_url: Some("https://id.example.com/ada.png".to_string()),
+        });
+        repository
+            .create_user_with_identity(&ada, issuer, "ada-1")
+            .await
+            .unwrap();
+        let found = repository
+            .get_user_by_identity(issuer, "ada-1")
+            .await
+            .unwrap()
+            .expect("the linked account");
+        assert_eq!(found.id, ada.id);
+        assert_eq!(found.profile, ada.profile);
+        let listed = repository.list_users().await.unwrap();
+        assert_eq!(listed[0].profile.first_name.as_deref(), Some("Ada"));
+
+        // A second account cannot take the identity, and an account has one
+        // identity per issuer.
+        let bob = member("bob");
+        repository.create_user(&bob).await.unwrap();
+        assert!(matches!(
+            repository.link_identity(bob.id, issuer, "ada-1").await,
+            Err(RepositoryError::IdentityTaken)
+        ));
+        repository
+            .link_identity(bob.id, issuer, "bob-1")
+            .await
+            .unwrap();
+        assert!(matches!(
+            repository.link_identity(bob.id, issuer, "bob-2").await,
+            Err(RepositoryError::IdentityTaken)
+        ));
+        // Another issuer is another identity.
+        repository
+            .link_identity(bob.id, "https://other.example.com", "bob")
+            .await
+            .unwrap();
+
+        // The profile is written alone, and cleared.
+        repository
+            .set_user_profile(ada.id, &UserProfile::default())
+            .await
+            .unwrap();
+        let cleared = repository.get_user_by_id(ada.id).await.unwrap().unwrap();
+        assert_eq!(cleared.profile, UserProfile::default());
+        assert_eq!(cleared.username, "ada");
+
+        // A deleted account frees its identity for a new account.
+        assert!(repository.soft_delete_user(ada.id, bob.id).await.unwrap());
+        assert!(
+            repository
+                .get_user_by_identity(issuer, "ada-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let again = member("ada");
+        repository
+            .create_user_with_identity(&again, issuer, "ada-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            repository
+                .get_user_by_identity(issuer, "ada-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            again.id
+        );
+        // The username taken by a live account refuses the whole creation.
+        assert!(matches!(
+            repository
+                .create_user_with_identity(&member("bob"), issuer, "someone")
+                .await,
+            Err(RepositoryError::UsernameTaken)
+        ));
+        assert!(
+            repository
+                .get_user_by_identity(issuer, "someone")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    })
+    .await;
+}
+
+/// The relation the role holds on the workspace, if any.
+async fn role_level(pool: &PgPool, role: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT relation FROM access_relations \
+         WHERE subject_id = 'role:' || $1 AND object_type = 'system' AND object_id = 'workspace'",
+    )
+    .bind(role)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+// FR-WORKSPACE-006, FR-MEMBER-007, FR-MEMBER-008, FR-MEMBER-009, FR-MEMBER-010
+#[tokio::test]
+async fn a_role_level_is_one_workspace_relation() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        seed_roles(repository).await;
+        assert_eq!(
+            role_level(&database.pool, "admin").await.as_deref(),
+            Some("admin")
+        );
+        assert_eq!(
+            role_level(&database.pool, "member").await.as_deref(),
+            Some("member")
+        );
+
+        assert!(repository.create_role("engineering", false).await.unwrap());
+        assert!(!repository.create_role("engineering", true).await.unwrap());
+        assert_eq!(
+            role_level(&database.pool, "engineering").await.as_deref(),
+            Some("member")
+        );
+        assert!(
+            repository
+                .set_role_level("engineering", true)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repository
+                .list_roles()
+                .await
+                .unwrap()
+                .iter()
+                .any(|role| role.name == "engineering" && role.is_admin)
+        );
+        assert!(!repository.set_role_level("missing", true).await.unwrap());
+
+        // The only administrator holds `engineering`: it cannot stop
+        // administering, and the account cannot leave it.
+        let ada = account("ada", "engineering");
+        repository.create_user(&ada).await.unwrap();
+        assert!(matches!(
+            repository.set_role_level("engineering", false).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert!(matches!(
+            repository
+                .update_user(
+                    &User {
+                        role: "member".to_string(),
+                        ..ada.clone()
+                    }
+                    .summary()
+                )
+                .await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        let bob = account("bob", "admin");
+        repository.create_user(&bob).await.unwrap();
+        assert!(
+            repository
+                .set_role_level("engineering", false)
+                .await
+                .unwrap()
+        );
+
+        // Held by a live account, or by an active invitation: kept.
+        assert_eq!(
+            repository.delete_role("engineering").await.unwrap(),
+            RoleDeletion::InUse
+        );
+        repository
+            .update_user(
+                &User {
+                    role: "member".to_string(),
+                    ..ada.clone()
+                }
+                .summary(),
+            )
+            .await
+            .unwrap();
+        let invitation = InvitationId::new();
+        repository
+            .create_invitation(
+                invitation,
+                "code-hash",
+                "engineering",
+                None,
+                false,
+                bob.id,
+                Utc::now() + chrono::Duration::days(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.delete_role("engineering").await.unwrap(),
+            RoleDeletion::InUse
+        );
+        assert!(repository.revoke_invitation(invitation).await.unwrap());
+
+        // Deleted with its level and its grants; history names `member`.
+        let gone = account("gone", "engineering");
+        repository.create_user(&gone).await.unwrap();
+        assert!(repository.soft_delete_user(gone.id, bob.id).await.unwrap());
+        repository
+            .set_relation(
+                &SubjectId::role("engineering"),
+                "folder",
+                "0190a000-0000-7000-8000-000000000001",
+                "viewer",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.delete_role("engineering").await.unwrap(),
+            RoleDeletion::Deleted
+        );
+        assert_eq!(role_level(&database.pool, "engineering").await, None);
+        assert!(
+            repository
+                .list_subject_relations(&SubjectId::role("engineering"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let role_of_gone: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+            .bind(gone.id.as_uuid())
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(role_of_gone, "member");
+        let invited_role: String = sqlx::query_scalar("SELECT role FROM invitations WHERE id = $1")
+            .bind(invitation.as_uuid())
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(invited_role, "member");
+        assert_eq!(
+            repository.delete_role("engineering").await.unwrap(),
+            RoleDeletion::NotFound
+        );
     })
     .await;
 }

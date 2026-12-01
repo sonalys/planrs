@@ -5,7 +5,10 @@ use super::session::issue_session_cookie;
 use super::users::{USERNAME_RULE, hash_new_password, valid_username};
 use crate::{
     ports::repository::{RepositoryError, SubjectId},
-    ports::{self, repository::UserSummary},
+    ports::{
+        self,
+        repository::{UserProfile, UserSummary},
+    },
     seed::WORKSPACE_FOLDER,
 };
 use axum::{
@@ -59,6 +62,11 @@ pub(super) async fn create_initial_admin(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SetupRequest>,
 ) -> Response {
+    // FR-OIDC-061: with password sign-in disabled, setup happens through
+    // single sign-on (FR-OIDC-062).
+    if super::oidc::password_login_disabled(&state) {
+        return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
+    }
     let username = payload.username.trim().to_string();
     if username.is_empty() {
         return (StatusCode::BAD_REQUEST, "Username must not be empty").into_response();
@@ -179,6 +187,7 @@ pub(super) async fn create_initial_admin(
             id: user_id,
             username,
             role: "admin".to_string(),
+            profile: UserProfile::default(),
         }),
     )
         .into_response();

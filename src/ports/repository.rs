@@ -1,17 +1,43 @@
 use std::collections::BTreeMap;
 
+/// A role and whether its level administers the workspace. The level is one
+/// relation from `role:<name>` to the workspace system resource, `admin` or
+/// `member` (`FR-WORKSPACE-006`, DR-0039); `is_admin` is read from it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct RoleSummary {
     pub name: String,
     pub is_admin: bool,
 }
 
+/// What deleting a role did (`FR-MEMBER-010`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleDeletion {
+    Deleted,
+    NotFound,
+    /// A live account or an active invitation still holds the role.
+    InUse,
+}
+
 #[async_trait::async_trait]
 pub trait UserRepository: Sync + Send {
     async fn create_user(&self, user: &User) -> RepositoryResult<()>;
-    /// Idempotently make a workspace role available for assignment.
+    /// Idempotently makes a workspace role available at the given level, for
+    /// startup seeding: it sets the level without the last-administrator
+    /// check.
     async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()>;
     async fn list_roles(&self) -> RepositoryResult<Vec<RoleSummary>>;
+    /// Creates a role at the given level. Returns `false`, changing nothing,
+    /// when a role of that name exists (`FR-MEMBER-008`, `FR-OIDC-034`).
+    async fn create_role(&self, name: &str, is_admin: bool) -> RepositoryResult<bool>;
+    /// Sets a role's level. Returns `false` for an unknown role. Fails with
+    /// [`RepositoryError::LastAdministrator`], writing nothing, when no live
+    /// account would be left whose role administers the workspace
+    /// (`FR-MEMBER-009`).
+    async fn set_role_level(&self, name: &str, is_admin: bool) -> RepositoryResult<bool>;
+    /// Deletes a role no live account and no active invitation holds, with
+    /// its level and every grant addressed to it; deleted accounts and past
+    /// invitations that named it name `member` instead (`FR-MEMBER-010`).
+    async fn delete_role(&self, name: &str) -> RepositoryResult<RoleDeletion>;
     async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>>;
     async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>>;
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
@@ -32,6 +58,28 @@ pub trait UserRepository: Sync + Send {
     /// retained; only lookup, login, and listing treat the account as gone.
     /// Fails with [`RepositoryError::LastAdministrator`] like `update_user`.
     async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;
+    /// Writes the account's name and picture, and nothing else.
+    async fn set_user_profile(&self, id: UserId, profile: &UserProfile) -> RepositoryResult<()>;
+    /// The live account linked to a provider identity (`FR-OIDC-020`). An
+    /// identity whose account was soft-deleted has none (`FR-OIDC-025`).
+    async fn get_user_by_identity(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> RepositoryResult<Option<User>>;
+    /// Links a provider identity to an existing live account. Fails with
+    /// [`RepositoryError::IdentityTaken`], linking nothing, when the account
+    /// already has an identity from `issuer` or the identity belongs to
+    /// another live account.
+    async fn link_identity(&self, id: UserId, issuer: &str, subject: &str) -> RepositoryResult<()>;
+    /// Creates an account linked to a provider identity, as one unit: either
+    /// both exist afterwards or neither does. Fails like `create_user`.
+    async fn create_user_with_identity(
+        &self,
+        user: &User,
+        issuer: &str,
+        subject: &str,
+    ) -> RepositoryResult<()>;
 }
 
 pub use super::error::{BoxError, RepositoryError, RepositoryResult};
@@ -107,6 +155,15 @@ pub trait OnboardingRepository: Sync + Send {
     /// setup requests cannot both become the administrator and a workspace
     /// whose accounts were deleted cannot be claimed anonymously.
     async fn create_initial_admin(&self, user: &User) -> RepositoryResult<bool>;
+    /// `create_initial_admin` for an account linked to a provider identity
+    /// (`FR-OIDC-062`): the account and the link are stored together or not
+    /// at all, under the same once-only rule.
+    async fn create_initial_admin_with_identity(
+        &self,
+        user: &User,
+        issuer: &str,
+        subject: &str,
+    ) -> RepositoryResult<bool>;
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -519,6 +576,16 @@ pub struct User {
     pub username: String,
     pub password_hash: String,
     pub role: String,
+    pub profile: UserProfile,
+}
+
+/// The person's name and picture, as their identity provider states them
+/// (`FR-OIDC-050`). Accounts made without single sign-on have none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct UserProfile {
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -526,6 +593,9 @@ pub struct UserSummary {
     pub id: UserId,
     pub username: String,
     pub role: String,
+    /// Read-only here: `update_user` never writes it.
+    #[serde(flatten)]
+    pub profile: UserProfile,
 }
 
 impl User {
@@ -537,6 +607,7 @@ impl User {
             username,
             password_hash,
             role: "member".to_string(),
+            profile: UserProfile::default(),
         }
     }
 
@@ -546,12 +617,19 @@ impl User {
             id: self.id,
             username: self.username.clone(),
             role: self.role.clone(),
+            profile: self.profile.clone(),
         }
     }
 
     #[must_use]
     pub fn with_role(mut self, role: &str) -> Self {
         self.role = role.to_string();
+        self
+    }
+
+    #[must_use]
+    pub fn with_profile(mut self, profile: UserProfile) -> Self {
+        self.profile = profile;
         self
     }
 }

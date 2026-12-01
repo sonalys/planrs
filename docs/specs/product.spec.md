@@ -36,6 +36,7 @@ members or public links.
 | --- | --- | --- | --- |
 | Workspace setup and identity | `FR-WORKSPACE`, `FR-AUTH` | this spec | accepted |
 | Membership, roles, invitations | `FR-MEMBER` | this spec | accepted |
+| Single sign-on, identity links, group-to-role sync | `FR-OIDC` | [`oidc.spec.md`](../../src/controller/oidc.spec.md) | implemented |
 | Member profile and own account | `FR-PROFILE` | [`UserProfile.spec.md`](../../web/src/lib/components/auth/UserProfile.spec.md) | implemented |
 | Documents, folders, and pages | `FR-DOC` | this spec; detailed spec pending | accepted |
 | Empty workspace and demo seed | `FR-SEED` | [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md) | implemented |
@@ -63,9 +64,9 @@ members or public links.
 - **FR-WORKSPACE-002** The first visitor shall create the administrator account
   through `POST /api/setup`; concurrent setup attempts shall create exactly one
   administrator.
-- **FR-WORKSPACE-003** Creating the first administrator shall grant the `admin`
-  role workspace administration and editor access to the workspace root before
-  the account is stored, shall fail setup when it cannot, and shall create no
+- **FR-WORKSPACE-003** Creating the first administrator shall give the `admin`
+  role its level, `admin` on the workspace (`FR-ACCESS-005`), before the
+  account is stored, shall fail setup when it cannot, and shall create no
   documents; an administrator adds demo content from the client
   ([`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md)).
 - **FR-WORKSPACE-004** A workspace shall contain exactly one live
@@ -73,9 +74,10 @@ members or public links.
 - **FR-WORKSPACE-005** Folder keys shall be UUID paths rooted at the workspace
   root; relation and folder-chain operations shall reject malformed or legacy
   keys.
-- **FR-WORKSPACE-006** Workspace roles shall be data rows with an `admin` flag;
-  startup shall ensure the baseline `admin` and `member` roles exist without
-  duplicating them.
+- **FR-WORKSPACE-006** Workspace roles shall be named rows, and each role's
+  level shall be exactly one relation from the role to the workspace system
+  object: `admin` or `member` (DR-0039); startup shall ensure the baseline
+  `admin` and `member` roles and their levels exist without duplicating them.
 
 ## Authentication and sessions
 
@@ -141,7 +143,25 @@ members or public links.
   remaining account shall not be deleted.
 - **FR-MEMBER-007** The last user whose role administers the workspace shall
   not be removed or moved to a role that does not, whatever those roles are
-  named, also when several such changes are made at the same time.
+  named, also when several such changes are made at the same time. A role
+  administers the workspace when its level is `admin` (`FR-WORKSPACE-006`).
+- **FR-MEMBER-008** An administrator shall be able to create a role with a
+  name of lowercase letters, digits, `-`, and `_`, other than `public`, at
+  level `admin` or `member`; a name that is already a role shall be refused.
+- **FR-MEMBER-009** An administrator shall be able to change the level of a
+  role other than the built-in `admin` and `member`; a change that would leave
+  no live account whose role administers the workspace shall be refused
+  (`FR-MEMBER-007`), and the accounts holding the role shall get the new
+  access on their live connections.
+- **FR-MEMBER-010** An administrator shall be able to delete a role other than
+  `admin` and `member` that no live account and no active invitation holds;
+  deleting it shall remove its level and every grant addressed to it, and
+  deleted accounts and past invitations that named it shall name `member`
+  instead.
+- **FR-MEMBER-011** The settings members tab shall list the roles with their
+  level and how many members hold each, and let an administrator create a
+  role, change a role's level, and delete a role, saying why a built-in role
+  or a role in use cannot be deleted.
 
 ## Documents and workspace structure
 
@@ -222,9 +242,10 @@ members or public links.
   folders; a direct grant on an object shall take precedence over an inherited
   grant even when the inherited grant is stronger, and among inherited grants
   the strongest shall win.
-- **FR-ACCESS-005** Administrators shall hold workspace-wide `admin`, editor
-  access to the workspace tree, and direct editor access to the workspace
-  index, expressed as ordinary relations.
+- **FR-ACCESS-005** Holding `admin` on the workspace system object, directly
+  or through a role at level `admin`, shall by that one relation manage the
+  workspace, write the whole workspace tree, and write the workspace index; no
+  folder or index grant shall be needed for it (DR-0039).
 - **FR-ACCESS-006** Access changes shall take effect on live subscriptions;
   writes queued or attempted after a downgrade or revocation shall be rejected.
 - **FR-ACCESS-007** When a reference or linked table cell points at a target
@@ -395,7 +416,9 @@ members or public links.
   API routes only.
 - **FR-API-005** Configuration shall be environment-driven: `DATABASE_URL`,
   `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`,
-  `PLANRS_DB_MAX_CONNECTIONS`, and the standard OpenTelemetry variables.
+  `PLANRS_DB_MAX_CONNECTIONS`, the `PLANRS_OIDC_*` single sign-on variables
+  ([`oidc.spec.md`](../../src/controller/oidc.spec.md)), and the standard
+  OpenTelemetry variables.
 - **FR-API-006** Startup shall wait for a database that is still starting or
   not yet reachable, and shall stop at once on a failure that waiting cannot
   fix, such as rejected credentials, an invalid configuration value, or a
@@ -439,6 +462,7 @@ evidence is concentrated in these suites:
 | Area | Evidence |
 | --- | --- |
 | Setup, auth, membership | [`src/controller/tests.rs`](../../src/controller/tests.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests; password rules (`FR-AUTH-007`–`009`) in [`src/controller/password.rs`](../../src/controller/password.rs) |
+| Roles and role levels (`FR-WORKSPACE-006`, `FR-MEMBER-007`–`011`, `FR-ACCESS-005`) | [`src/controller/roles_tests.rs`](../../src/controller/roles_tests.rs) (create, level change reaching holders, last administrator, delete with grants), `a_role_level_is_one_workspace_relation` in [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (PostgreSQL only), `one_workspace_admin_tuple_writes_the_tree_and_the_index` and `workspace_admin_reaches_only_the_workspace_tree` in [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs); settings UI in [`RoleManager.test.ts`](../../web/src/lib/components/auth/RoleManager.test.ts), [`members.svelte.test.ts`](../../web/src/lib/app/members.svelte.test.ts), [`SettingsPage.test.ts`](../../web/src/lib/components/auth/SettingsPage.test.ts) |
 | Storage, retention, sessions (`FR-TRASH-004`, `FR-AUTH-012`–`013`, `FR-API-006`–`007`, `NFR-RELIABILITY-004`–`005`) | [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database |
 | Live-subscription state (`NFR-RELIABILITY-003`) | [`src/controller/hub.rs`](../../src/controller/hub.rs) tests |
 | Documents, trash, properties | [`src/controller/tests.rs`](../../src/controller/tests.rs) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests |

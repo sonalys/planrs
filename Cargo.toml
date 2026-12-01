@@ -109,11 +109,22 @@ tracing-opentelemetry = "0.34.0"
 uuid.workspace = true
 base64 = "0.23.1"
 tower-http = { version = "0.7", features = ["fs"] }
+# Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
+# reqwest client uses rustls with ring, like sqlx. The `accept-*` features
+# tolerate providers that send `"true"` or RFC 3339 dates in standard claims.
+openidconnect = { version = "4.1.0", default-features = false, features = [
+    "reqwest",
+    "rustls-tls",
+    "accept-rfc3339-timestamps",
+    "accept-string-booleans",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 
 [dev-dependencies]
+# The fake identity provider checks the PKCE challenge (FR-OIDC-010).
+sha2.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 futures-util = "0.3.34"
 tokio-tungstenite = "0.30.0"

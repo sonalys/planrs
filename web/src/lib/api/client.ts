@@ -1,6 +1,7 @@
 import { userId } from '@/lib/models/ids'
 import type { UserId } from '@/lib/models/ids'
 import type {
+  AuthMethods,
   CreatedInvitation,
   InvitationDetails,
   InvitationSummary,
@@ -76,9 +77,42 @@ function parseInvitation(value: {
   }
 }
 
+type RolePayload = Omit<RoleSummary, 'builtin'> & { builtin?: boolean }
+
+/** A server role; an older server omits `builtin`, so infer it from the name. */
+function parseRole(value: RolePayload): RoleSummary {
+  return {
+    name: value.name,
+    is_admin: value.is_admin === true,
+    builtin:
+      typeof value.builtin === 'boolean'
+        ? value.builtin
+        : value.name === 'admin' || value.name === 'member',
+  }
+}
+
+function rolePath(name: string): string {
+  return `/api/roles/${encodeURIComponent(name)}`
+}
+
 export const api = {
   async setupStatus(): Promise<{ required: boolean }> {
     return jsonRequest<{ required: boolean }>('/api/setup')
+  },
+
+  /** What the signed-out screens may offer (FR-OIDC-040, FR-OIDC-063). */
+  async authMethods(): Promise<AuthMethods> {
+    const methods = await jsonRequest<Partial<AuthMethods> | null>(
+      '/api/auth/methods',
+    )
+    const oidc = methods?.oidc
+    return {
+      password: methods?.password !== false,
+      oidc:
+        oidc && typeof oidc.name === 'string'
+          ? { name: oidc.name, auto_redirect: oidc.auto_redirect === true }
+          : null,
+    }
   },
 
   /** Creates the first administrator; the server responds with a session. */
@@ -115,7 +149,31 @@ export const api = {
   },
 
   async listRoles(): Promise<RoleSummary[]> {
-    return jsonRequest<RoleSummary[]>('/api/roles')
+    const roles = await jsonRequest<RolePayload[]>('/api/roles')
+    return roles.map(parseRole)
+  },
+
+  /** Creates a role at level `admin` or `member` (FR-MEMBER-008). */
+  async createRole(name: string, isAdmin: boolean): Promise<RoleSummary> {
+    const role = await jsonRequest<RolePayload>('/api/roles', {
+      method: 'POST',
+      body: JSON.stringify({ name, is_admin: isAdmin }),
+    })
+    return parseRole(role)
+  },
+
+  /** Changes the level of a role that is not built in (FR-MEMBER-009). */
+  async updateRole(name: string, isAdmin: boolean): Promise<RoleSummary> {
+    const role = await jsonRequest<RolePayload>(rolePath(name), {
+      method: 'PATCH',
+      body: JSON.stringify({ is_admin: isAdmin }),
+    })
+    return parseRole(role)
+  },
+
+  /** Deletes a role nobody holds (FR-MEMBER-010). */
+  async deleteRole(name: string): Promise<void> {
+    await jsonRequest<null>(rolePath(name), { method: 'DELETE' })
   },
 
   async createUser(

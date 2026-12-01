@@ -10,11 +10,13 @@ authorization for these changes, member management by administrators, and the
 profile route shape are out of scope.
 
 Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
-`SettingsPage.svelte`, `Sidebar.svelte`, and the profile orchestration in
+`SettingsPage.svelte`, `Sidebar.svelte`, `MemberAvatar.svelte`, `users.ts`, and the profile orchestration in
 `web/src/lib/app/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-MEMBER-001` lets a user update their own profile),
+[oidc.spec.md](../../../../../src/controller/oidc.spec.md) (names and
+pictures from single sign-on),
 [router.spec.md](../../navigation/router.spec.md) (routes), and
 [accessibility.spec.md](../common/accessibility.spec.md) (signed-out forms).
 
@@ -109,6 +111,25 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
   the signed-in user's own profile, and shall not offer its own username or
   password form.
 
+### Names and pictures
+
+- **FR-PROFILE-060** Wherever the app names a member (the sidebar footer, the
+  settings user tab and member list, a profile, the share dialog, document
+  activity, the mention picker, and presence), it shall show the member's
+  first and last name when the account has either, and the username
+  otherwise.
+- **FR-PROFILE-061** Wherever the app shows a member's avatar (the sidebar
+  footer, the settings user tab and member list, a profile, the mention
+  picker, and presence), it shall show the account's picture when it has one,
+  and otherwise the first letter of the shown name on the member's colour; a
+  picture that fails to load, for example offline, shall fall back to the
+  letter.
+- **FR-PROFILE-062** A profile, a settings member row, and a mention picker
+  entry that show a full name shall also show the username, and the own
+  profile's account section shall still change the username, not the name.
+- **FR-PROFILE-063** The app shall offer no way to edit a first name, last
+  name, or picture; they come from single sign-on (`FR-OIDC-050`).
+
 ## Implementation notes
 
 - `App.svelte` passes `UserProfile.svelte` an `account` object only when
@@ -119,6 +140,10 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
   authority (`FR-MEMBER-001`, `FR-AUTH-006`).
 - `applyUserSummary` in `members.svelte.ts` propagates a rename to the session, the
   cached directory, the offline sign-in identity, and collaboration presence.
+- `memberDisplayName` and `MemberAvatar.svelte` are the one rule for the shown
+  name and the avatar (`FR-PROFILE-060`, `FR-PROFILE-061`). `UserProfile.svelte`
+  takes the shown name and picture apart from `username`, which stays the
+  account's username for `AccountSettings.svelte`.
   `saveLocalAuth` stores the offline verifier for `FR-PROFILE-034`.
 - Field naming and focus after an invalid submit follow the signed-out form
   rules in `FR-ASSISTIVE-009` and `FR-ASSISTIVE-010`.
@@ -153,3 +178,12 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
   profile and renders no username or password field.
 - `FR-PROFILE-034` — verified in the running app: after a password change the
   stored offline sign-in verifier accepts the new password.
+- `FR-PROFILE-060`–`FR-PROFILE-063` — `users.test.ts` derives the shown name
+  and initial and matches people by name or username; `MemberAvatar.test.ts`
+  renders the picture and falls back to the letter when it fails to load;
+  `UserProfile.test.ts`, `SettingsPage.test.ts`, and `Sidebar.test.ts` show
+  the full name, the username beside it, and the picture;
+  `ShareOptions.test.ts` shows names in the share dialog;
+  `RichTextEditor.test.ts` shows names, usernames, and pictures in the
+  mention picker and filters by name while still inserting `@username`;
+  `CanvasBlock.test.ts` draws a picture beside a canvas pointer.

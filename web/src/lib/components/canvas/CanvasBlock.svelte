@@ -13,6 +13,7 @@
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
   import type {
     AwarenessCanvasSelection,
@@ -2060,8 +2061,12 @@
             style:color={pointer.color}
           >
             <Icon name="cursor" />
+            <!-- FR-PRESENCE-018: the person's picture, or their initial. -->
             <span class="canvas-pointer-name" style:background={pointer.color}>
-              {pointer.name}
+              <span class="canvas-pointer-avatar" aria-hidden="true">
+                <MemberAvatar name={pointer.name} avatarUrl={pointer.avatar} />
+              </span>
+              <span class="canvas-pointer-label">{pointer.name}</span>
             </span>
           </div>
         {/each}

@@ -218,6 +218,51 @@ describe('ShareOptions', () => {
     expect(await screen.findByText('No matching people.')).toBeInTheDocument()
   })
 
+  // FR-PROFILE-060
+  it('names people by their full name and still finds them by username', async () => {
+    const named = [
+      { id: alice, username: 'alice', role: 'admin' },
+      {
+        id: bob,
+        username: 'bob',
+        role: 'member',
+        first_name: 'Robert',
+        last_name: 'Zane',
+      },
+      {
+        id: carol,
+        username: 'carol',
+        role: 'member',
+        first_name: 'Carol',
+        last_name: 'Ames',
+      },
+    ]
+    const { onUserChange } = setup({
+      users: named,
+      relations: { [bob]: 'editor' },
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'Robert Zane' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('@bob · member')).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Role for Robert Zane' }),
+    ).toHaveValue('editor')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Search people' }),
+    )
+    await userEvent.type(
+      screen.getByRole('combobox', { name: 'Search people' }),
+      'carol',
+    )
+    const result = await screen.findByRole('option', { name: /Carol Ames/ })
+    expect(within(result).getByText('@carol · member')).toBeInTheDocument()
+    await userEvent.click(result)
+    expect(onUserChange).toHaveBeenCalledWith(carol, 'viewer')
+  })
+
   it('keeps an unknown grant subject visible so it can be revoked', () => {
     setup({
       relations: {

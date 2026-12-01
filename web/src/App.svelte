@@ -49,7 +49,12 @@
     syncTransportWithNetwork,
     workspace,
   } from './lib/app/connection.svelte'
-  import { pageTitle, userLabel } from './lib/app/documents.svelte'
+  import {
+    directoryUser,
+    pageTitle,
+    userLabel,
+    userUsername,
+  } from './lib/app/documents.svelte'
   import { layoutState } from './lib/app/layout.svelte'
   import {
     migrateChecklistEntries,
@@ -100,6 +105,7 @@
   } from './lib/app/settings.svelte'
   import { openFolder } from './lib/app/sidebarSelection.svelte'
   import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
+  import { startSso } from './lib/app/sso'
   import { closeStaleTableColumnMenu } from './lib/app/tableColumns.svelte'
   import {
     stopTableDataOnPageChange,
@@ -180,7 +186,11 @@
         bind:setupPasswordError={authState.setupPasswordError}
         bind:setupPasswordConfirmError={authState.setupPasswordConfirmError}
         setupBusy={authState.setupBusy}
+        ssoName={authState.authMethods.oidc?.name ?? null}
+        passwordSignIn={authState.authMethods.password}
+        ssoError={authState.ssoError}
         onsubmit={() => void submitSetup()}
+        onsso={startSso}
       />
     {:else if authState.invitationCode}
       <InvitationScreen
@@ -205,7 +215,11 @@
         loggingIn={authState.loggingIn}
         offlineLoginAvailable={authState.offlineLoginAvailable}
         localAuth={authState.localAuth}
+        ssoName={authState.authMethods.oidc?.name ?? null}
+        passwordSignIn={authState.authMethods.password}
+        ssoError={authState.ssoError}
         onsubmit={() => void login()}
+        onsso={startSso}
       />
     {:else if settingsState.settingsOpen}
       <SettingsPage
@@ -260,12 +274,21 @@
         onRemoveUser={removeUser}
       />
     {:else if routingState.profileUserId}
+      <!-- FR-PROFILE-060–062: the account's username stays separate from the
+           shown name, so the own profile still changes the username. -->
+      {@const ownProfile = authState.ownProfileAccount !== null}
       {#key routingState.profileUserId}
         <UserProfile
           userId={routingState.profileUserId}
-          username={authState.ownProfileAccount
+          username={ownProfile
+            ? authState.session?.username?.trim() || routingState.profileUserId
+            : userUsername(routingState.profileUserId)}
+          displayName={ownProfile
             ? displayUsername()
             : userLabel(routingState.profileUserId)}
+          avatarUrl={ownProfile
+            ? authState.session?.avatar_url
+            : directoryUser(routingState.profileUserId)?.avatar_url}
           color={avatarColor(routingState.profileUserId)}
           workspace={workspace}
           onOpenDocument={(id) => void openDocumentReference(id)}
