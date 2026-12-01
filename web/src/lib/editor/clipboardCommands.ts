@@ -12,7 +12,10 @@
  *   shortcut), where the browser delivers them;
  * - `beforeinput`, with which a browser that withholds those events (Firefox
  *   with `dom.event.clipboardevents.enabled` off) still announces its own cut
- *   and paste of editable text.
+ *   and paste of editable text. Such a paste is caught: the browser pastes
+ *   into an element kept for that, and the owners get what landed there. The
+ *   clipboard is never read, which such a browser answers with a prompt of
+ *   its own for anything another program copied.
  *
  * On the clipboard there is one format: plain text, and HTML that carries the
  * app's own formats in an attribute. It is the only carrier that survives the
@@ -191,14 +194,15 @@ export interface ClipboardOwner {
   paste?(request: PasteRequest): boolean
 }
 
-/** Where commands read and write: the system clipboard, or a test's. */
+/** Where commands write: the system clipboard, or a test's. */
 export interface ClipboardAccess {
   /** Whether a shortcut may be answered through `write`. */
   canWrite(): boolean
   write(content: ClipboardContent): Promise<void>
-  /** Null when the clipboard cannot be read or the reader was dismissed. */
-  read(): Promise<ClipboardContent | null>
 }
+
+/** Marks the element a paste the browser makes on its own is caught in. */
+export const PASTE_CATCHER_ATTRIBUTE = 'data-planrs-paste-catcher'
 
 const systemClipboard: ClipboardAccess = {
   canWrite() {
@@ -219,29 +223,6 @@ const systemClipboard: ClipboardAccess = {
         'text/html': new Blob([html], { type: 'text/html' }),
       }),
     ])
-  },
-  async read() {
-    try {
-      if (typeof navigator.clipboard.read !== 'function') {
-        return ClipboardContent.fromWire(
-          await navigator.clipboard.readText(),
-          '',
-        )
-      }
-      let plain = ''
-      let html = ''
-      for (const item of await navigator.clipboard.read()) {
-        if (item.types.includes('text/plain')) {
-          plain ||= await (await item.getType('text/plain')).text()
-        }
-        if (item.types.includes('text/html')) {
-          html ||= await (await item.getType('text/html')).text()
-        }
-      }
-      return ClipboardContent.fromWire(plain, html)
-    } catch {
-      return null
-    }
   },
 }
 
@@ -420,20 +401,85 @@ function install(): () => void {
     if (
       !origin ||
       isField(origin) ||
+      origin.closest(`[${PASTE_CATCHER_ATTRIBUTE}]`) ||
       !ownersFor(origin).some((owner) => owner.paste)
     ) {
       return
     }
-    // The owner pastes once the clipboard is read; the browser's own
-    // insertion would bypass it.
-    event.preventDefault()
+    // The browser pastes next, at the selection. No other handler may call
+    // that off or take it for typing: it is on its way to the catcher.
     event.stopImmediatePropagation()
-    const plain = shiftHeld
-    void access.read().then((data) => {
-      if (!data || data.types.length === 0) return
+    catchPaste(origin, shiftHeld)
+  }
+
+  /**
+   * Have the paste the browser is about to make land in an element of our
+   * own, then give what landed there to the owners.
+   *
+   * This browser lets the page neither see a paste event nor read what it
+   * pastes; reading the clipboard instead makes it ask the reader first, for
+   * anything another program copied. What it pastes is in the document all
+   * the same, so it is taken from there. Focus and selection go to the
+   * catcher and back within this one task, and nothing else on the page is
+   * told: for the editor that holds the caret, the paste never left.
+   */
+  function catchPaste(origin: Element, plain: boolean): void {
+    const selection = window.getSelection()
+    const host =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    if (!selection || !host) return
+    const ranges = Array.from({ length: selection.rangeCount }, (_, index) =>
+      selection.getRangeAt(index).cloneRange(),
+    )
+    const catcher = document.createElement('div')
+    catcher.setAttribute(PASTE_CATCHER_ATTRIBUTE, '')
+    catcher.setAttribute('aria-hidden', 'true')
+    catcher.contentEditable = 'true'
+    catcher.style.cssText =
+      'position:fixed;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;white-space:pre-wrap'
+    document.body.append(catcher)
+
+    const quiet = (event: Event): void => {
+      if (event.target === catcher || event.target === host) {
+        event.stopImmediatePropagation()
+      }
+    }
+    const focusEvents = ['blur', 'focus', 'focusin', 'focusout'] as const
+    const options = { capture: true }
+    for (const type of focusEvents) window.addEventListener(type, quiet, options)
+
+    let done = false
+    const finish = (pasted: boolean): void => {
+      if (done) return
+      done = true
+      // Plain text arrives as text and line breaks; anything else is HTML.
+      const rich = catcher.querySelector('*:not(br)') !== null
+      const html = rich ? catcher.innerHTML : ''
+      const text = rich
+        ? (catcher.textContent ?? '')
+        : Array.from(catcher.childNodes, (node) =>
+            node instanceof HTMLBRElement ? '\n' : (node.textContent ?? ''),
+          ).join('')
+      catcher.remove()
+      host.focus({ preventScroll: true })
+      selection.removeAllRanges()
+      for (const range of ranges) selection.addRange(range)
+      for (const type of focusEvents) {
+        window.removeEventListener(type, quiet, options)
+      }
+      if (!pasted) return
+      const data = ClipboardContent.fromWire(text, html)
+      if (data.types.length === 0) return
       const target = selectionTarget() ?? origin
       if (target.isConnected) paste(target, data, plain)
-    })
+    }
+    catcher.addEventListener('input', () => finish(true), { once: true })
+    catcher.focus({ preventScroll: true })
+    selection.selectAllChildren(catcher)
+    // An empty clipboard pastes nothing, and nothing is announced again.
+    setTimeout(() => finish(false), 0)
   }
 
   const capture = { capture: true }
