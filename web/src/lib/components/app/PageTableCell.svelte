@@ -24,6 +24,7 @@
     tableCellReferenceDisplay,
     tableCellSelectionText,
     tableCellValueForColumn,
+    tableColumnIsReference,
   } from '@/lib/table/tableCells'
   import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
   import { openTableCellSetup } from '@/lib/app/cellSetup.svelte'
@@ -52,6 +53,7 @@
     tableCellEditorValue,
     tableCellRedacted,
     tableCellSaveTarget,
+    tableCellDisplayValueFrom,
     tableCellSaves,
     tableCellValueFrom,
     tableCellsState,
@@ -77,6 +79,7 @@
 
 {#if column}
   {@const cellValue = tableCellValueFrom(config, row.$ref, column)}
+  {@const cellShownValue = tableCellDisplayValueFrom(config, row.$ref, column)}
   {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
   {@const cellReference = tableCellReferenceDisplay(
     config,
@@ -94,7 +97,7 @@
       (selection) =>
         selection.references.length > 0 && selection.ranges.length === 0,
     )?.color ?? null}
-  {@const cellSelectionText = tableCellSelectionText(cellValue, {
+  {@const cellSelectionText = tableCellSelectionText(cellShownValue, {
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
   })}
@@ -104,16 +107,17 @@
     tableCellsState.tableCellEdit.rowRef === row.$ref &&
     tableCellsState.tableCellEdit.columnId === column.id}
   {@const cellBinding = linkedTableCellConfig(config, row.$ref, column)}
-  {@const hasLinkAction = accessState.pageCanWrite && cellBinding !== null}
+  {@const cellBoundWritable = accessState.pageCanWrite && cellBinding !== null}
+  {@const hasLinkAction = cellBoundWritable && tableColumnIsReference(column)}
   {@const cellTypeMismatch =
     cellBinding !== null &&
     !cellRedacted &&
     tableCellIsColumnBinding(cellBinding, row.$ref, column) &&
     tableCellValueForColumn(cellValue, column.type).mismatch}
   {@const cellDisplayValue =
-    cellValue === undefined && hasLinkAction && column.type === 'boolean'
+    cellShownValue === undefined && cellBoundWritable && column.type === 'boolean'
       ? defaultTablePropertyValue(column.type)
-      : cellValue}
+      : cellShownValue}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div

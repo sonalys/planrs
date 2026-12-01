@@ -27,10 +27,12 @@ import {
 
 const ROW_PAGE = documentId('0190a000-0000-7000-8000-000000000201')
 const LINKED_PAGE = documentId('0190a000-0000-7000-8000-000000000202')
+// Only a reference column links its cells to the page they are read from
+// (FR-TABLE-064), so that is where a stale target can hide a link.
 const column: TableColumnConfig = {
   id: newColumnId(),
   name: 'Owner',
-  type: 'string',
+  type: 'reference',
 }
 
 /** The local snapshot has no metadata for the linked page. */
@@ -65,11 +67,15 @@ function linkedCellConfig(path: string): TableSectionConfig {
   }
 }
 
-function linkedCellProps(config: TableSectionConfig, visible: boolean) {
+function linkedCellProps(
+  config: TableSectionConfig,
+  visible: boolean,
+  cellColumn: TableColumnConfig = column,
+) {
   const reference = tableCellReferenceDisplay(
     config,
     ROW_PAGE,
-    column,
+    cellColumn,
     new Set(),
   )
   return {
@@ -125,6 +131,18 @@ describe('table reference redaction with a stale document list', () => {
 
     expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Alice' })).toBeInTheDocument()
+  })
+
+  // FR-TABLE-063
+  it('shows the same field as plain text in a column that is not a reference column', () => {
+    const text = { ...column, type: 'string' }
+    render(PropertyValueDisplay, {
+      ...linkedCellProps(linkedCellConfig('owner'), true, text),
+      referenceAccess: () => 'readable',
+    })
+
+    expect(screen.getByText('Alice')).toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
   it('shows a reference value once its target metadata resolves', async () => {

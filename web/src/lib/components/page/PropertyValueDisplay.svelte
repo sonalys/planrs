@@ -36,9 +36,9 @@
     onOpenUser?: (id: UserId) => void
     /**
      * Render the whole value as a reference to this page, with the value as its
-     * label. Tables use it for fields pulled from an existing page so every
-     * field looks navigable, whatever the column type. Pages created only to
-     * back a table row leave this unset and keep normal value rendering.
+     * label. Tables use it for a reference column's fields pulled from an
+     * existing page (FR-TABLE-064). Other columns, and pages created only to
+     * back a table row, leave this unset and keep normal value rendering.
      */
     referenceTarget?: DocumentId | null
     /** Property path shown on the reference atom; `title` covers the page. */

@@ -19,9 +19,9 @@
     openUserProfile,
   } from '@/lib/app/routing.svelte'
   import {
+    tableCellDisplayValueFrom,
     tableCellRedacted,
     tableFeatureSet,
-    viewTableCellValue,
   } from '@/lib/app/tableCells.svelte'
   import {
     moveViewTableCellFocus,
@@ -43,7 +43,7 @@
 </script>
 
 {#if column}
-  {@const cellValue = viewTableCellValue(config, row.$ref, column)}
+  {@const cellValue = tableCellDisplayValueFrom(config, row.$ref, column)}
   {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
   {@const cellReference = tableCellReferenceDisplay(
     config,

@@ -1,0 +1,167 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { type DocumentId, newColumnId, newDocumentId } from '@/lib/models/ids'
+import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
+import { tableCellKey } from '@/lib/table/tableCells'
+
+/*
+ * Requirements: only a cell of a reference column is linked by hand to
+ * another page or property (FR-TABLE-065), linking it keeps the column a
+ * reference column (FR-TABLE-066), and opening an unlinked cell of any other
+ * column links it to the row page's own property instead (FR-TABLE-067).
+ */
+
+const table = vi.hoisted(() => ({
+  state: {
+    tableSection: null as {
+      id: string
+      type: 'table'
+      table: TableSectionConfig
+    } | null,
+    tableConfig: { columns: [], rows: [], cells: {} } as TableSectionConfig,
+    tableDocValues: {} as Record<string, Record<string, unknown>>,
+    tableDocRedacted: {} as Record<string, boolean>,
+  },
+  saved: [] as TableSectionConfig[],
+}))
+
+// The table store stands in for the page's table block. It is mocked whole:
+// `tableData.svelte` and `tableCells.svelte` import each other, so loading the
+// original from the mock would hand `tableCells.svelte` the real store.
+vi.mock('./tableData.svelte', () => ({
+  tableDataState: table.state,
+  saveTableConfig: vi.fn(async (config: TableSectionConfig) => {
+    table.saved.push(config)
+    useTable(config)
+    return true
+  }),
+  stopTableSubscriptions: vi.fn(),
+  syncTableData: vi.fn(),
+  stopTableDataOnPageChange: vi.fn(),
+}))
+
+function useTable(config: TableSectionConfig): void {
+  table.state.tableConfig = config
+  table.state.tableSection = { id: 'table-block', type: 'table', table: config }
+}
+
+const { cellSetupState, linkTableCellProperty, openTableCellSetup } =
+  await import('./cellSetup.svelte')
+const { handleTableCellKeydown } = await import('./tableCells.svelte')
+const { accessState } = await import('./access.svelte')
+const { noticesState } = await import('./notices.svelte')
+
+function column(name: string, type: string): TableColumnConfig {
+  return { id: newColumnId(), name, type }
+}
+
+function tableWith(row: DocumentId, columns: TableColumnConfig[]) {
+  useTable({ columns, rows: [{ $ref: row }], cells: {} })
+}
+
+function pressEnter(row: DocumentId, target: TableColumnConfig): void {
+  const cell = document.createElement('div')
+  cell.addEventListener('keydown', (event) =>
+    handleTableCellKeydown(event, row, target),
+  )
+  cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+}
+
+describe('linking table cells', () => {
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    cellSetupState.tableCellSetup = null
+    noticesState.editorNotice = ''
+    table.saved = []
+  })
+
+  // FR-TABLE-065
+  it('offers linking only on a cell of a reference column', () => {
+    const row = newDocumentId()
+    const status = column('Status', 'string')
+    const owner = column('Owner', 'reference')
+    tableWith(row, [status, owner])
+
+    for (const type of ['string', 'integer', 'boolean', 'url', 'list']) {
+      openTableCellSetup(row, { ...status, type })
+      expect(cellSetupState.tableCellSetup).toBeNull()
+    }
+
+    openTableCellSetup(row, owner)
+    expect(cellSetupState.tableCellSetup).toMatchObject({
+      rowRef: row,
+      columnId: owner.id,
+    })
+  })
+
+  // FR-TABLE-066
+  it('keeps a reference column a reference column when a cell is linked', async () => {
+    const row = newDocumentId()
+    const other = newDocumentId()
+    const owner = column('Owner', 'reference')
+    tableWith(row, [owner])
+    openTableCellSetup(row, owner)
+    const setup = cellSetupState.tableCellSetup
+    if (!setup) throw new Error('the reference column did not open its setup')
+    setup.docId = other
+    setup.path = 'status'
+
+    await linkTableCellProperty()
+
+    expect(table.saved).toHaveLength(1)
+    expect(table.saved[0]?.columns).toEqual([owner])
+    expect(table.saved[0]?.cells[tableCellKey(row, owner.id)]).toEqual({
+      $ref: other,
+      path: 'status',
+    })
+  })
+
+  // FR-TABLE-065
+  it('refuses to link a cell whose column stopped being a reference column', async () => {
+    const row = newDocumentId()
+    const owner = column('Owner', 'reference')
+    tableWith(row, [owner])
+    openTableCellSetup(row, owner)
+    const setup = cellSetupState.tableCellSetup
+    if (!setup) throw new Error('the reference column did not open its setup')
+    setup.docId = newDocumentId()
+    setup.path = 'title'
+    tableWith(row, [{ ...owner, type: 'string' }])
+
+    await linkTableCellProperty()
+
+    expect(table.saved).toEqual([])
+    expect(setup.error).not.toBe('')
+  })
+
+  // FR-TABLE-067
+  it('links an unlinked cell of another column to the row page property', async () => {
+    const row = newDocumentId()
+    const status = column('Status', 'string')
+    tableWith(row, [status])
+
+    pressEnter(row, status)
+
+    await vi.waitFor(() => expect(table.saved).toHaveLength(1))
+    expect(cellSetupState.tableCellSetup).toBeNull()
+    expect(table.saved[0]?.cells[tableCellKey(row, status.id)]).toEqual({
+      $ref: row,
+      path: 'Status',
+    })
+  })
+
+  // FR-TABLE-067
+  it('says why a column without a property of its own cannot take a value', async () => {
+    const row = newDocumentId()
+    const source = column('source', 'string')
+    tableWith(row, [source])
+
+    pressEnter(row, source)
+
+    await vi.waitFor(() =>
+      expect(noticesState.editorNotice).toContain('cannot store values'),
+    )
+    expect(noticesState.noticeTone).toBe('warning')
+    expect(table.saved).toEqual([])
+    expect(cellSetupState.tableCellSetup).toBeNull()
+  })
+})

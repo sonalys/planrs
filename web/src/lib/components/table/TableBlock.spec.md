@@ -1,6 +1,6 @@
 # Table Block Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-01)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -36,7 +36,10 @@ Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 
 A local table renders `page_blocks` rows as table rows. A writer reorders
 them by dragging the row handle in the gutter, or on touch by holding the row.
-Cells can show a linked page as a reference link, or show a URL. Those anchors
+Cells of a reference column can show a linked page as a reference link, and
+URL cells show a URL; every other cell shows its value as its column type does.
+Only a reference column's cells can be linked by hand to another page or
+property; any other column keeps its values on the row's own page. Those anchors
 must not replace the row as the browser's native drag source, otherwise the
 preview and the drop feedback follow the link instead of the row. Cell text
 stays a normal text surface: a mouse press that starts there must select text
@@ -210,9 +213,10 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-031** The row reorder grip shall not be a Tab stop; keyboard
   reordering stays available from a focused cell (FR-TABLE-024). A column has
   no reorder grip (FR-TABLE-054).
-- **FR-TABLE-032** While a linked cell is being edited, its `Change linked
-  property` control shall be a Tab stop after the cell's own fields; it shall
-  not be shown or focusable while the cell is not being edited.
+- **FR-TABLE-032** While a linked cell of a `reference` column is being edited,
+  its `Change linked property` control shall be a Tab stop after the cell's own
+  fields; it shall not be shown or focusable while the cell is not being
+  edited. Other columns have no such control (`FR-TABLE-065`).
 - **FR-TABLE-026** When a table's columns do not fit the block's width, the
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
@@ -228,9 +232,29 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-061** When a page is duplicated, the system shall copy the row
   documents made for each of its tables, and a row that points at a page of
   its own or at another table's row document shall keep pointing at it.
-- **FR-TABLE-062** A cell of a row document shall render its value by the
-  column's type, and a cell that points at a page of its own shall render as
-  a reference to that page.
+- **FR-TABLE-062** Withdrawn (2026-12-01): a cell that points at a page of its
+  own no longer renders as a reference to that page whatever its column type;
+  `FR-TABLE-063` and `FR-TABLE-064` replace it.
+- **FR-TABLE-063** A cell of a column whose type is not `reference` shall show
+  its value as the column's type shows it, without a link to the page the
+  value is read from; a title cell shows the title as text.
+- **FR-TABLE-064** A cell of a `reference` column that is read from a page of
+  its own shall render as a reference to that page; one read from a row
+  document shall render its value as a reference value renders.
+
+### Linking a cell
+
+- **FR-TABLE-065** While a writer edits a cell of a column whose type is not
+  `reference`, the system shall not offer `Change linked property` or any other
+  way to link that cell to another page or property.
+- **FR-TABLE-066** When a writer links a cell of a `reference` column to a
+  page or one of its properties, the system shall keep the column's type as
+  `reference`.
+- **FR-TABLE-067** When a writer opens a cell of a column whose type is not
+  `reference` and the cell is not yet linked to a property, the system shall
+  link it to the row page's property for that column, as for a new column
+  (`FR-TABLE-020`), and open its editor; when the column has no such property
+  the system shall say so and leave the cell unchanged.
 
 ### Column header and menu
 
@@ -308,7 +332,8 @@ reader can arrange a table they cannot edit.
   the reason, which belong to `FR-PROP`; this spec only covers how a cell
   reacts. Rewriting every stored value of a column when its type changes;
   values are converted cell by cell as they are edited (`FR-TABLE-029`). Cell value rendering and linked view behavior beyond
-  reference-valued cells.
+  reference-valued cells and which cells link to a page (`FR-TABLE-063`,
+  `FR-TABLE-064`).
 
 ## Acceptance criteria
 
@@ -524,6 +549,26 @@ reader can arrange a table they cannot edit.
   table, leaves shared a page of its own, a row document made for another
   table, and one placed under another page, and plans nothing when a row of
   the page cannot be read.
-- `FR-TABLE-062` — `tableCells.test.ts` collects the documents made for a
-  table and leaves pages of their own out, which `tableCellReferenceDisplay`
-  renders as references.
+- `FR-TABLE-063` — `tableCells.test.ts` gives no page link to a field of a
+  string, URL, integer, boolean, date, or list column read from a page of its
+  own, and shows a title cell outside a reference column as its title text
+  (`tableCellDisplayValue`), empty for an untitled page;
+  `staleReferenceRedaction.test.ts` renders such a field in a string column as
+  plain text with no link. `PageTableCell.svelte` and
+  `PageViewTableCell.svelte` render `tableCellDisplayValueFrom`.
+- `FR-TABLE-064` — `tableCells.test.ts` collects the documents made for a
+  table and leaves pages of their own out, and `tableCellReferenceDisplay`
+  renders a reference column's field from a page of its own as a reference to
+  that page; `staleReferenceRedaction.test.ts` shows that link once the page is
+  confirmed readable.
+- `FR-TABLE-065` — `tableCells.test.ts` treats only `reference` as a linkable
+  column type; `cellSetup.svelte.test.ts` opens the link panel for a reference
+  column only and refuses a link once the column is no longer a reference
+  column. `PageTableCell.svelte` shows `Change linked property` only in a
+  reference column.
+- `FR-TABLE-066` — `cellSetup.svelte.test.ts` links a reference column's cell
+  to another page's property and the saved table keeps the column unchanged.
+- `FR-TABLE-067` — `cellSetup.svelte.test.ts` presses Enter on an unlinked
+  string cell and the saved table links it to the row page's `Status`
+  property without opening the link panel, and a column named `source` shows
+  a warning and saves nothing.

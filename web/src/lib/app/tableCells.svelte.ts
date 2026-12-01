@@ -39,14 +39,18 @@ import {
   tableCellClipboardHtml,
   tableCellClipboardText,
   type TableCellDirection,
+  tableCellDisplayValue,
   tableCellEmptyValue,
   tableCellIsColumnBinding,
+  tableCellKey,
   tableCellNextValue,
   tableCellPastedValue,
   tableCellValueForColumn,
   tableCellValueFromHtml,
   tableCellValueUnchanged,
+  tableColumnIsReference,
   tableDocValuesAfterSave,
+  tableRowBinding,
   tableRowStoredTitle,
 } from '@/lib/table/tableCells'
 import {
@@ -65,7 +69,7 @@ import { noticesState, showError, showWarning } from './notices.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
 import { moveTableColumn, tableColumnsState } from './tableColumns.svelte'
-import { tableDataState } from './tableData.svelte'
+import { saveTableConfig, tableDataState } from './tableData.svelte'
 import {
   isTableRowDraftEmpty,
   materializeTableRow,
@@ -149,12 +153,22 @@ function tableCellValue(
   return tableCellValueFrom(tableDataState.tableConfig, rowRef, column)
 }
 
-export function viewTableCellValue(
+/**
+ * What a table or table view cell shows: its value, with a title cell outside
+ * a reference column shown as the title text (FR-TABLE-063).
+ */
+export function tableCellDisplayValueFrom(
   config: TableSectionConfig,
   rowRef: TableRowKey,
   column: TableColumnConfig,
 ): unknown {
-  return tableCellValueFrom(config, rowRef, column)
+  const cell = linkedTableCellConfig(config, rowRef, column)
+  return tableCellDisplayValue(
+    cell,
+    column,
+    tableCellValueFrom(config, rowRef, column),
+    cell ? tableRowStoredTitle(tableDataState.tableDocValues[cell.$ref]) : '',
+  )
 }
 
 export function tableCellEditorValue(
@@ -227,6 +241,32 @@ function tableCellValueEditable(
   return !!cell && cell.path !== '' && tableCellCanWrite(rowRef, column)
 }
 
+/**
+ * Link a cell outside a reference column to the row page's property for its
+ * column, the way a new column is linked (FR-TABLE-067). Returns the linked
+ * cell, or null after telling the writer why it cannot be linked.
+ */
+async function bindTableCellToRow(
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): Promise<TableCellConfig | null> {
+  const key = tableCellKey(rowRef, column.id)
+  const cell = isDocumentId(rowRef)
+    ? tableRowBinding(rowRef, [column]).cells[key]
+    : undefined
+  if (!cell) {
+    showWarning(
+      `A column named "${column.name}" cannot store values. Rename the column to use it.`,
+    )
+    return null
+  }
+  const saved = await saveTableConfig({
+    ...tableDataState.tableConfig,
+    cells: { ...tableDataState.tableConfig.cells, [key]: cell },
+  })
+  return saved ? cell : null
+}
+
 async function startTableCellEdit(
   rowRef: TableRowKey,
   column: TableColumnConfig,
@@ -242,11 +282,15 @@ async function startTableCellEdit(
     await tick()
     target = id
   }
-  const cell = tableCellConfig(target, column)
-  if (!cell) {
+  let cell = tableCellConfig(target, column)
+  if (!cell && tableColumnIsReference(column)) {
     openTableCellSetup(target, column)
     return
   }
+  // FR-TABLE-067: only a reference column links a cell by hand; any other
+  // column keeps its value on the row page, as a new column does.
+  cell ??= await bindTableCellToRow(target, column)
+  if (!cell) return
   if (cell.path === '') {
     return
   }

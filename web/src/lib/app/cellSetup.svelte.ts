@@ -5,10 +5,9 @@ import {
   defaultTablePropertyValue,
   INTERNAL_PROPERTY_KEYS,
   propertyLabel,
-  tableColumnType,
 } from '@/lib/models/properties'
 import type { TableCellConfig, TableColumnConfig } from '@/lib/models/types'
-import { tableCellKey } from '@/lib/table/tableCells'
+import { tableCellKey, tableColumnIsReference } from '@/lib/table/tableCells'
 import type { TableCellSetupState } from '@/lib/table/tableEditors'
 import {
   canReadReference,
@@ -70,6 +69,8 @@ export function openTableCellSetup(
 ): void {
   if (!requirePageWrite()) return
   if (!tableDataState.tableSection) return
+  // FR-TABLE-065: only a reference column's cells are linked by hand.
+  if (!tableColumnIsReference(column)) return
   if (
     cellSetupState.tableCellSetup?.rowRef === rowRef &&
     cellSetupState.tableCellSetup.columnId === column.id
@@ -255,11 +256,16 @@ export async function linkTableCellProperty(): Promise<void> {
     setup.error = 'Choose a page.'
     return
   }
-  const field = documentOnly
-    ? undefined
-    : setup.fields.find((entry) => entry.path === setup.path)
   if (!setup.docId) {
     setup.error = 'Choose a page first.'
+    return
+  }
+  const column = tableDataState.tableConfig.columns.find(
+    (entry) => entry.id === setup.columnId,
+  )
+  // FR-TABLE-065: the column may have changed type while the panel was open.
+  if (!column || !tableColumnIsReference(column)) {
+    setup.error = 'Only a cell of a reference column can be linked.'
     return
   }
   const key = tableCellKey(setup.rowRef, setup.columnId)
@@ -270,17 +276,11 @@ export async function linkTableCellProperty(): Promise<void> {
       path: documentOnly ? '' : setup.path,
     },
   }
-  const columns = tableDataState.tableConfig.columns.map((column) => {
-    if (column.id !== setup.columnId) return column
-    if (documentOnly) return { ...column, type: 'reference' }
-    if (!field) return column
-    if (field.path === 'title') return { ...column, type: 'reference' }
-    return { ...column, type: tableColumnType(field.type) }
-  })
+  // FR-TABLE-066: linking a cell leaves the column a reference column, so
+  // its other cells and the next link keep working the same way.
   const saved = await saveTableConfig({
     ...tableDataState.tableConfig,
     cells,
-    columns,
   })
   if (!saved) {
     setup.error = 'Could not link the cell.'

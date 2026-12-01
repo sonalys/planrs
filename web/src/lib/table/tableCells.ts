@@ -396,10 +396,20 @@ export interface TableCellReferenceDisplay {
 }
 
 /**
- * A cell linked to a page that exists on its own renders every field as a
- * reference to that page, whatever the column type. Cells linked to a page
- * created only for a table row keep normal value rendering, so the column type
- * decides how the value looks.
+ * Whether a column holds references. Only its cells link to a page, and only
+ * they can be linked by hand to another page or property (FR-TABLE-065).
+ */
+export function tableColumnIsReference(
+  column: Pick<TableColumnConfig, 'type'>,
+): boolean {
+  return tableColumnType(column.type) === 'reference'
+}
+
+/**
+ * A cell of a reference column read from a page that exists on its own
+ * renders its field as a reference to that page (FR-TABLE-064). A cell read
+ * from a page created only for a table row, and every cell of any other
+ * column type, shows its value as its type does (FR-TABLE-063).
  */
 export function tableCellReferenceDisplay(
   config: TableSectionConfig,
@@ -407,9 +417,26 @@ export function tableCellReferenceDisplay(
   column: TableColumnConfig,
   rowPageIds: ReadonlySet<string>,
 ): TableCellReferenceDisplay | null {
+  if (!tableColumnIsReference(column)) return null
   const cell = tableCellConfig(config, rowRef, column)
   if (!cell || rowPageIds.has(cell.$ref)) return null
   return { $ref: cell.$ref, path: cell.path === '' ? 'title' : cell.path }
+}
+
+/**
+ * The value a cell shows. A title cell is read as a reference to its page,
+ * which a reference column shows as a link; any other column shows the page
+ * title as text (FR-TABLE-063). Other cells show their value unchanged.
+ */
+export function tableCellDisplayValue(
+  cell: TableCellConfig | null,
+  column: TableColumnConfig,
+  value: unknown,
+  title: string,
+): unknown {
+  if (!cell || tableColumnIsReference(column)) return value
+  if (cell.path !== '' && cell.path !== 'title') return value
+  return { type: 'string', value: title }
 }
 
 /**
