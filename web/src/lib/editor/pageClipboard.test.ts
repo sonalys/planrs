@@ -136,8 +136,10 @@ describe('pasting page blocks', () => {
         asked.push(entries)
         return list
       },
-      cloneTable: async (source) => {
+      cloneTable: async (source, sectionId) => {
         asked.push(source)
+        // The copies of the table's rows are made for the pasted block.
+        expect(sectionId).toBe(ids.at(-1))
         return cloned
       },
     })

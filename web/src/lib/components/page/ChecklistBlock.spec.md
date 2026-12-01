@@ -9,12 +9,15 @@ Adding, editing, removing, and reordering entries keep their existing behavior
 except where a clipboard action changes them.
 
 Implemented by: `ChecklistBlock.svelte`, the selection handle exposed by
-`RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, and the
-checklist paste handler in `App.svelte`.
+`RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
+checklist paste handler in `App.svelte`, and `deepClone.ts` for which entries
+a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
-(`FR-DOC`, `FR-ACCESS`) and [DR-0002](../../../../../docs/design/README.md) for
-the CRDT document model.
+(`FR-DOC`, `FR-ACCESS`), [DR-0002](../../../../../docs/design/README.md) for
+the CRDT document model, and
+[DR-0023](../../../../../docs/design/0023-part-ownership.md) for
+which checklist an entry belongs to.
 
 ## Context
 
@@ -63,7 +66,7 @@ remain references.
 - **FR-CHECK-002** In write mode, the system shall allow one native text
   selection to cross between checklist labels and neighboring text sections in
   either direction, while a click still places the caret for editing.
-- **FR-CHECK-048** When a user presses Shift with an arrow key in a checklist
+- **FR-CHECK-051** When a user presses Shift with an arrow key in a checklist
   entry, the system shall extend the selection by one character or one line
   and, at the edge of the entry, continue into the neighboring entry or text
   block instead of stopping; the opposite key shall shrink it the same way,
@@ -221,6 +224,16 @@ remain references.
 - **FR-CHECK-044** When this session changes the list of a checklist that is
   stored in its own document, the system shall show that list at once and
   shall not replace it with an older list read back from the server.
+- **FR-CHECK-048** When a page is duplicated, the system shall copy every
+  entry that was added to, pasted into, or copied with one of the page's
+  checklists, so that changing an entry of the duplicate leaves the original
+  unchanged.
+- **FR-CHECK-049** When a page that holds a view of another page's checklist
+  is duplicated, the duplicate's view shall show that same checklist, not a
+  copy of it.
+- **FR-CHECK-050** When a page whose checklist has an entry pointing at
+  another page is duplicated, the duplicate's entry shall point at that same
+  page.
 
 ## Out of scope
 
@@ -299,7 +312,7 @@ remain references.
   same mounted label editors when another entry is added or removed. `App.svelte`
   listens to the source section and each item page so an open view follows the
   source without a reload.
-- `FR-CHECK-048` — `selectionStops.test.ts` walks a selection focus backward
+- `FR-CHECK-051` — `selectionStops.test.ts` walks a selection focus backward
   and forward over text blocks and labels, asserting the order, that a table is
   skipped, that an emoji of several code points and a reference each count as
   one character, and that the page's ends stop it.
@@ -391,8 +404,9 @@ remain references.
   `Checklist` label, no view bar, and no source control, before and after a
   reload (`ownsChecklistView` in `App.svelte`). When the document list does
   not hold the pasted list (an offline set, a list another session made
-  moments ago), the list's own `checklist_list_created` mark decides, so the
-  page's checklist is not mistaken for a read-only view.
+  moments ago), the list's parent is taken from the paste that made it or
+  asked for (DR-0023), so the page's checklist is not mistaken for a
+  read-only view.
 - `FR-CHECK-042` — verified in the running app on a pasted four-entry
   checklist: Alt+ArrowUp twice moves the entry two places and typing continues
   in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
@@ -410,3 +424,19 @@ remain references.
   a keyboard reorder kept every row rendered; before, a read that ran ahead of
   the save emptied the block (`blockChecklistRevisions` and
   `applyBlockChecklistAnnotations` in `App.svelte`).
+- `FR-CHECK-048` — `deepClone.test.ts` clones the entries placed under the
+  page and under its pasted list, once each however many blocks show the
+  list. An entry is placed under the checklist that receives it by
+  `createChecklistEntry`, `pasteChecklist`, `createChecklistSourceDocument`,
+  and `unlinkChecklistBlock` in `App.svelte`, and by `create_checklist_item`
+  in `src/seed.rs`; verified in the running app: duplicating a page with its
+  own checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
+  page, the list, and every entry, and unticking an entry of the copy leaves
+  the original ticked.
+- `FR-CHECK-049` — `deepClone.test.ts` duplicates a page that holds a view of
+  a checklist pasted into another page and asserts the view still names that
+  list and none of its entries are cloned; verified in the running app:
+  duplicating the "All features" page leaves its view on the "Read-only
+  checklist" page and clones none of that page's entries.
+- `FR-CHECK-050` — `deepClone.test.ts` leaves an entry that points at a
+  document placed elsewhere naming that document.

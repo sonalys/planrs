@@ -38,16 +38,18 @@ interface TableClonePlan {
 }
 
 /**
- * Plan an independent copy of a table: each row page that exists only to back
+ * Plan an independent copy of a table: each row document that was made for
  * the table gets its own copy, and the copy's rows and cells point at those.
  * A page the table merely links to stays shared, as it does when a page is
- * duplicated (FR-DOC-011).
+ * duplicated (FR-DOC-011, FR-TABLE-061).
  */
 export function planTableClone(
   table: TableSectionConfig,
   ownsRow: (ref: DocumentId) => boolean,
   newId: () => DocumentId,
   properties: Record<string, unknown>,
+  /** A content change for the copy of a row, such as the table it names. */
+  updateFor: (ref: DocumentId) => Uint8Array | undefined = () => undefined,
 ): TableClonePlan {
   const copies = new Map<string, DocumentId>()
   const operations: DocumentBatchOperation[] = []
@@ -56,7 +58,13 @@ export function planTableClone(
     if (!isDocumentId(ref) || copies.has(ref) || !ownsRow(ref)) continue
     const id = newId()
     copies.set(ref, id)
-    operations.push({ id, sourceId: ref, properties })
+    const update = updateFor(ref)
+    operations.push({
+      id,
+      sourceId: ref,
+      properties,
+      ...(update && update.length > 0 ? { update } : {}),
+    })
   }
   if (operations.length === 0) return { table, operations }
   return {

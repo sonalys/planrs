@@ -63,7 +63,7 @@ function walk(
 }
 
 describe('selectionStops', () => {
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('lists text blocks and checklist labels in page order, not table cells', () => {
     const stops = selectionStops(page())
     expect(stops.map(textOf)).toEqual([
@@ -78,7 +78,7 @@ describe('selectionStops', () => {
 })
 
 describe('stepSelectionPoint', () => {
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('walks back out of a label into the entry and the text before it', () => {
     const stops = selectionStops(page())
     const label = stops[3]?.querySelector('p')?.firstChild
@@ -100,7 +100,7 @@ describe('stepSelectionPoint', () => {
     ])
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('crosses inline formatting inside a text block', () => {
     const stops = selectionStops(page())
     const bold = stops[1]?.querySelector('strong')?.firstChild
@@ -112,7 +112,7 @@ describe('stepSelectionPoint', () => {
     ])
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('takes an emoji made of several code points as one character', () => {
     const stops = selectionStops(page())
     const label = stops[3]?.querySelector('p')?.firstChild as Text
@@ -126,7 +126,7 @@ describe('stepSelectionPoint', () => {
     ).toEqual(['A👩‍👩‍👧b|1'])
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('walks forward out of the last label, past the table, into the text', () => {
     const stops = selectionStops(page())
     const label = stops[3]?.querySelector('p')?.firstChild as Text
@@ -140,7 +140,7 @@ describe('stepSelectionPoint', () => {
     ])
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('takes a reference as one character in both directions', () => {
     const root = page()
     const paragraph = root.querySelector('section p')
@@ -164,7 +164,7 @@ describe('stepSelectionPoint', () => {
     ])
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('stops at either end of the page', () => {
     const stops = selectionStops(page())
     const title = stops[0]?.firstChild as Text
@@ -178,7 +178,7 @@ describe('stepSelectionPoint', () => {
 })
 
 describe('resolveSelectionPoint', () => {
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('brings a point on a checklist row into that row label', () => {
     const root = page()
     const stops = selectionStops(root)
@@ -200,7 +200,7 @@ describe('resolveSelectionPoint', () => {
     ).toBe('First|5')
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('brings a point in a table to the text before it', () => {
     const root = page()
     const stops = selectionStops(root)

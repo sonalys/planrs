@@ -657,7 +657,7 @@ describe('PageSections keyboard selection from a checklist', () => {
     })
   }
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('extends a selection out of an entry with Shift+ArrowUp and back', async () => {
     const container = setup()
     const { flow, labels } = await flowAndLabels(container)
@@ -700,7 +700,7 @@ describe('PageSections keyboard selection from a checklist', () => {
     expect(first.textContent).toContain('first checklist label')
   })
 
-  // FR-CHECK-048
+  // FR-CHECK-051
   it('extends a selection past the last entry with Shift+ArrowRight and Shift+ArrowDown', async () => {
     const container = setup()
     const { labels } = await flowAndLabels(container)

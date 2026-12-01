@@ -65,6 +65,21 @@ describe('planTableClone', () => {
     expect(table.rows[0]).toEqual({ $ref: OWNED })
   })
 
+  // FR-SECTION-059
+  it('carries the content change a copied row needs', () => {
+    const update = new Uint8Array([1, 2, 3])
+    const plan = planTableClone(
+      table,
+      (ref: DocumentId) => ref === OWNED,
+      () => COPY,
+      {},
+      (ref) => (ref === OWNED ? update : undefined),
+    )
+    expect(plan.operations).toEqual([
+      { id: COPY, sourceId: OWNED, properties: {}, update },
+    ])
+  })
+
   it('returns the same table when it owns no row', () => {
     const plan = planTableClone(table, () => false, () => COPY, {})
     expect(plan.operations).toEqual([])

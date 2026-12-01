@@ -23,6 +23,7 @@ block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
 paste.
+`deepClone.ts` decides which row documents a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-COLLAB`) and
@@ -60,6 +61,10 @@ reader can arrange a table they cannot edit.
   payload is marked as an internal move.
 - **Drop placeholder** — the empty row rendered before or after a target row to
   show where the dragged row will land.
+- **Row document** — the document a table makes for a row when the row is
+  first filled in, as opposed to a page of its own that a row points at. It
+  belongs to that table alone
+  ([DR-0023](../../../../../docs/design/0023-part-ownership.md)).
 
 ## Functional requirements
 
@@ -209,6 +214,20 @@ reader can arrange a table they cannot edit.
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
   inside the block.
+
+### Row documents
+
+- **FR-TABLE-059** When a writer removes a row, the system shall delete the
+  row document the table made for it.
+- **FR-TABLE-060** When a writer removes a row that points at a page of its
+  own, or at a row document made for another table, the system shall remove
+  only the row and leave that document in place.
+- **FR-TABLE-061** When a page is duplicated, the system shall copy the row
+  documents made for each of its tables, and a row that points at a page of
+  its own or at another table's row document shall keep pointing at it.
+- **FR-TABLE-062** A cell of a row document shall render its value by the
+  column's type, and a cell that points at a page of its own shall render as
+  a reference to that page.
 
 ### Column header and menu
 
@@ -491,3 +510,16 @@ reader can arrange a table they cannot edit.
 - `FR-TABLE-030` — `tableCells.test.ts` covers the values reported as a
   mismatch; the live app shows `abc` marked in an integer column with its
   reason, refuses `seven`, and clears the mark once `7` is saved.
+- `FR-TABLE-059`, `FR-TABLE-060` — verified in the running app
+  (`tableRowSource`, `documentParent`, and `removeTableRow` in `App.svelte`):
+  a row filled in on a
+  table makes a document placed under the page whose `source` is that table's
+  block; removing the row moves that document to the trash, and removing a row
+  that points at an existing page leaves the page in the sidebar.
+- `FR-TABLE-061` — `deepClone.test.ts` clones the row document made for the
+  table, leaves shared a page of its own, a row document made for another
+  table, and one placed under another page, and plans nothing when a row of
+  the page cannot be read.
+- `FR-TABLE-062` — `tableCells.test.ts` collects the documents made for a
+  table and leaves pages of their own out, which `tableCellReferenceDisplay`
+  renders as references.

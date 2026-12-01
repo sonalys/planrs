@@ -218,7 +218,8 @@ describe('resolved folder tree visibility', () => {
       ...page(NESTED_PAGE, 'Table row', ''),
       properties: {
         ...page(NESTED_PAGE, 'Table row', '').properties,
-        table_created: true,
+        parent: PUBLIC_PAGE,
+        source: 'table-block',
       },
     }
     const { folders } = resolveFolderTree(tree, [parent, item, tableRow])

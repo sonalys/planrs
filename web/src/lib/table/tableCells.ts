@@ -13,6 +13,7 @@ import {
   defaultTablePropertyValue,
   INTERNAL_PROPERTY_KEYS,
   parsePropertyValue,
+  partSource,
   propertyEntry,
   propertyInputValue,
   propertyValueHtml,
@@ -364,10 +365,11 @@ export function tableCellSourceId(
 }
 
 /**
- * Ids of documents that exist only to back table rows. They are table data, so
- * their cells keep normal value/column-type rendering instead of becoming page
- * references. `documents` covers persisted pages while `tableValues` covers
- * pages whose properties were loaded through a table subscription.
+ * Ids of documents that were made for a table, as opposed to pages of their
+ * own that a row points at. They are table data, so their cells keep normal
+ * value/column-type rendering instead of becoming page references.
+ * `documents` covers persisted pages while `tableValues` covers pages whose
+ * properties were loaded through a table subscription.
  */
 export function tableOwnedPageIds(
   documents: ReadonlyArray<{
@@ -378,10 +380,10 @@ export function tableOwnedPageIds(
 ): Set<string> {
   const ids = new Set<string>()
   for (const document of documents) {
-    if (document.properties.table_created === true) ids.add(document.id)
+    if (partSource(document.properties) !== null) ids.add(document.id)
   }
   for (const [id, properties] of Object.entries(tableValues)) {
-    if (properties.table_created !== true) continue
+    if (partSource(properties) === null) continue
     const documentId = tryDocumentId(id)
     if (documentId) ids.add(documentId)
   }

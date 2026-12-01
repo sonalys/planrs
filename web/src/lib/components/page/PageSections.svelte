@@ -752,7 +752,7 @@
   }
 
   /**
-   * FR-CHECK-048: Shift+Arrow grows a selection out of a checklist entry.
+   * FR-CHECK-051: Shift+Arrow grows a selection out of a checklist entry.
    *
    * A label is its own editing host, so the browser stops a keyboard
    * selection at the label's edge. Move the selection's focus by one

@@ -206,8 +206,14 @@ export interface PageBlockPasteTools {
   createChecklist: (
     entries: ChecklistClipboardEntry[],
   ) => Promise<DocumentId | null>
-  /** Give a pasted table its own copies of the rows the source table owns. */
-  cloneTable: (table: TableSectionConfig) => Promise<TableSectionConfig>
+  /**
+   * Give a pasted table its own copies of the rows made for the copied table.
+   * `sectionId` is the pasted table's block, which those copies belong to.
+   */
+  cloneTable: (
+    table: TableSectionConfig,
+    sectionId: SectionId,
+  ) => Promise<TableSectionConfig>
 }
 
 /**
@@ -237,10 +243,11 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'table') {
+      const id = tools.newSectionId()
       sections.push({
-        id: tools.newSectionId(),
+        id,
         type: 'table',
-        table: await tools.cloneTable(block.table),
+        table: await tools.cloneTable(block.table, id),
       })
       continue
     }
