@@ -300,7 +300,7 @@
     /** FR-CANVAS-001: what a canvas block renders inside its frame. */
     canvasBlock?: Snippet<[PageSectionEntry]>
     /**
-     * DR-0036, FR-SECTION-077: what a view shows, resolved by its block id
+     * DR-0037, FR-SECTION-077: what a view shows, resolved by its block id
      * on its page.
      */
     resolveView: (view: ViewBlockConfig) => ViewTarget
@@ -1506,7 +1506,7 @@
       const view = section.type === 'view' ? section.view : undefined
       if (view && (part.whole || !viewShowsChecklist(view))) {
         // A view is a link: copying the whole block copies the link, which
-        // names the same block of the same page (DR-0036).
+        // names the same block of the same page (DR-0037).
         if (!part.whole) continue
         blocks.push({ type: 'view', view })
         frames.push(frame)
@@ -2010,7 +2010,7 @@
       : null}
   {#if section.type === 'checklist' ||
     (viewTarget?.status === 'ready' && viewTarget.block.type === 'checklist')}
-    <!-- FR-CHECK-046, DR-0036: a view of another page's checklist is
+    <!-- FR-CHECK-046, DR-0037: a view of another page's checklist is
          read-only for everyone. A checklist block, pasted or unlinked ones
          too, holds a list of this page and stays editable (FR-CHECK-054). -->
     {@const readOnlyView = section.type === 'view'}

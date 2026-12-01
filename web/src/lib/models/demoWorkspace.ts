@@ -56,7 +56,7 @@ type ChecklistItems = ReadonlyArray<readonly [string, boolean]>
 
 /**
  * A checklist block before its list exists. The planner makes the block's
- * own list with the page (FR-SEED-017, DR-0036).
+ * own list with the page (FR-SEED-017, DR-0037).
  */
 class ChecklistBlockSpec {
   constructor(
@@ -127,7 +127,7 @@ function checklistBlock(
   return new ChecklistBlockSpec(id, items)
 }
 
-/** A view of the block `block` of the page `source` (DR-0036). */
+/** A view of the block `block` of the page `source` (DR-0037). */
 function viewBlock(source: DocumentId, block: string): Block {
   return { id: newSectionId(), type: 'view', view: { $ref: source, block } }
 }

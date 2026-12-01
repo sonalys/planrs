@@ -51,7 +51,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0032](0032-workspace-snapshot-codec.md) | The browser workspace snapshot is postcard behind a magic prefix; older snapshots are discarded, not migrated | `FR-SYNC` |
 | [DR-0033](0033-server-composition-and-errors.md) | The server controller is one module per concern; repository ports return a typed error and storage failures never reach clients verbatim; strict lints for both targets | `FR-AUTH`, `FR-API` |
 | [DR-0035](0035-client-seeded-demo-workspace.md) | Setup creates no documents; the client detects an empty workspace and an administrator adds the demo in one document batch | `FR-WORKSPACE`, `FR-SEED`, `NFR-SEED` |
-| [DR-0036](0036-views-name-a-block.md) | A view names one block of another page by id (any kind but a view) and is resolved live and read-only; every checklist block names its own list document (partly supersedes DR-0023) | `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-CANVAS` |
+| [DR-0037](0037-views-name-a-block.md) | A view names one block of another page by id (any kind but a view) and is resolved live and read-only; every checklist block names its own list document (partly supersedes DR-0023) | `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-CANVAS` |
 
 ## Conventions
 

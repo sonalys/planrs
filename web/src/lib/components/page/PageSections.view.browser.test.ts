@@ -23,7 +23,7 @@ function blockId(suffix: string): PageSectionEntry['id'] {
   ) as PageSectionEntry['id']
 }
 
-// DR-0036: the blocks of the source page, two checklists among them.
+// DR-0037: the blocks of the source page, two checklists among them.
 const sourceChecklist = blockId('03')
 const otherChecklist = blockId('04')
 const sourceTable = blockId('13')

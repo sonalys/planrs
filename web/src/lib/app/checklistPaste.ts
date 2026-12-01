@@ -205,7 +205,7 @@ export function pasteChecklistEntries(
 }
 
 /**
- * Make the list of a new checklist block (DR-0036, FR-CHECK-054): its list
+ * Make the list of a new checklist block (DR-0037, FR-CHECK-054): its list
  * document and every entry, stored as one all-or-nothing batch, so a failure
  * never leaves a half-built list behind. The list is a part of `parentId`
  * and the entries are parts of the list. Without entries the list starts
@@ -367,7 +367,7 @@ export async function unlinkChecklistBlock(
 ): Promise<void> {
   const section = findPageSection(sectionId)
   if (section?.type !== 'view' || !section.view) return
-  // DR-0036: a view names a block of its page; clone that block's list.
+  // DR-0037: a view names a block of its page; clone that block's list.
   const target = viewSourceBlock(section.view.$ref, section.view.block)
   const sourceList =
     target?.type === 'checklist' ? (target.checklist?.$ref ?? null) : null

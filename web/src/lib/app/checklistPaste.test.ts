@@ -7,7 +7,7 @@ import { workspace } from './connection.svelte'
 import { routingState } from './routing.svelte'
 
 /*
- * FR-CHECK-054, DR-0036: every checklist block made from the block menu or a
+ * FR-CHECK-054, DR-0037: every checklist block made from the block menu or a
  * slash command names an empty list of its own, a part of the page.
  */
 

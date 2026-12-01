@@ -37,7 +37,7 @@
     lists: Record<string, ChecklistItemState[]>
     /** The tables views show, by view block id. */
     viewTables?: Record<string, TableSectionConfig>
-    /** The blocks of the pages views show, by page (DR-0036). */
+    /** The blocks of the pages views show, by page (DR-0037). */
     viewSources?: Record<string, PageSectionEntry[]>
   }
 

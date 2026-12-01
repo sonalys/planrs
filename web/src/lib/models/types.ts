@@ -176,7 +176,7 @@ export interface TableSectionConfig {
 }
 
 /**
- * DR-0036, FR-SECTION-077: a view names one block of another page, by the
+ * DR-0037, FR-SECTION-077: a view names one block of another page, by the
  * page and the block's id. The block is never another view.
  */
 export interface ViewBlockConfig {
@@ -185,7 +185,7 @@ export interface ViewBlockConfig {
 }
 
 /**
- * DR-0036, FR-CHECK-054: a checklist block names its own list, a document
+ * DR-0037, FR-CHECK-054: a checklist block names its own list, a document
  * placed under the page whose `checklist` section holds the entries.
  */
 interface ChecklistBlockConfig {

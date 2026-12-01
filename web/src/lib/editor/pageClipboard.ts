@@ -157,7 +157,7 @@ function parseBlock(value: unknown): PageClipboardBlock | null {
   }
   if (value.type === 'view') {
     if (!isRecord(value.view)) return null
-    // DR-0036: a view names one block of its page by the block's id.
+    // DR-0037: a view names one block of its page by the block's id.
     const ref = tryDocumentId(value.view.$ref)
     const block = trySectionId(value.view.block)
     if (!ref || !block) return null

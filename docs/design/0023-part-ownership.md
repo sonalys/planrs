@@ -1,6 +1,6 @@
 # DR-0023: A part is owned by its `parent` and names its block in `source`
 
-Status: accepted (2026-11-30); partly superseded by DR-0036 (2026-12-01),
+Status: accepted (2026-11-30); partly superseded by DR-0037 (2026-12-01),
 which stores a pasted or unlinked checklist as a `checklist` block naming its
 list rather than as a `view` of it.
 

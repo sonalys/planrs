@@ -1,4 +1,4 @@
-# DR-0036: A view names one block of another page; every checklist block names its own list
+# DR-0037: A view names one block of another page; every checklist block names its own list
 
 Status: accepted (2026-12-01)
 

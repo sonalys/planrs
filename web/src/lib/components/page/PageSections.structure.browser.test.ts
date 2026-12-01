@@ -39,7 +39,7 @@ import type {
  */
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000c01')
-// DR-0036: the list of the source page's checklist block.
+// DR-0037: the list of the source page's checklist block.
 const SOURCE_LIST = documentId('0190a000-0000-7000-8000-000000000c02')
 
 function sectionId(suffix: string): PageSectionEntry['id'] {

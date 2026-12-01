@@ -22,7 +22,7 @@ import {
  * Requirements: a view shows one block of another page, live and read-only
  * (FR-SECTION-077, FR-SECTION-079, FR-SECTION-080), and says so in its place
  * when that page cannot be read (FR-SECTION-081). Every holder of a page
- * shares one read-only stream of it (DR-0036).
+ * shares one read-only stream of it (DR-0037).
  */
 
 const fake = vi.hoisted(() => {

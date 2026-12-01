@@ -23,7 +23,7 @@ for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`) for
 the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
 paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
-action that changes text and blocks is recorded; DR-0036 for views, which name
+action that changes text and blocks is recorded; DR-0037 for views, which name
 one block of another page and are resolved live by
 `web/src/lib/app/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
 source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`.
@@ -392,7 +392,7 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   and grant copying. `viewSource.test.ts` offers Unlink only while the view
   shows a checklist the writer can write, and unlinks that block's list
   (`unlinkChecklistBlock` in `checklistPaste.ts` turns the view into a
-  checklist block naming the clone, DR-0036).
+  checklist block naming the clone, DR-0037).
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
 - `FR-SECTION-016` — the live app types into a collaborative page and asserts

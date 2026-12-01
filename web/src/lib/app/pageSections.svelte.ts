@@ -121,7 +121,7 @@ export function pageSectionLabel(
 }
 
 /**
- * FR-CHECK-046, DR-0036: a view presents another page's content and is
+ * FR-CHECK-046, DR-0037: a view presents another page's content and is
  * read-only for everyone, whatever their access to the source. A pasted or
  * unlinked checklist is a checklist block of this page (FR-CHECK-041) and
  * stays editable.
