@@ -23,7 +23,11 @@
     type CopyRequest,
     registerClipboardOwner,
   } from '@/lib/editor/clipboardCommands'
-  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import {
+    PLACE_CARET_EVENT,
+    type PlaceCaretDetail,
+    type RichTextSelectionHandle,
+  } from '@/lib/editor/richTextSelection'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
@@ -932,7 +936,10 @@
     event.stopPropagation()
     deactivatePageSelectionBridge(true)
     const editor = editorOf(node)
-    if (editor?.isContentEditable) editor.focus({ preventScroll: true })
+    if (editor?.isContentEditable) {
+      placeCaretInEditor(editor, { node, offset })
+      return
+    }
     try {
       selection.collapse(node, offset)
     } catch {
@@ -971,6 +978,21 @@
     }
     const bridge = selectionBridgeElement
     const over = event.target
+    const press = pressedBesideContent
+    if (press) {
+      // FR-SECTION-071: the browser was not given this gesture, so nothing
+      // else extends it. The page resolves every move of it, over the
+      // content as well, and no editor takes a move for one of its own.
+      event.stopPropagation()
+      // A hand is not still while it presses: that is not a drag yet.
+      press.moved ||=
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) > 3
+      if (!press.moved) return
+      dragBesideContent = { x: event.clientX, y: event.clientY }
+      selectBesideContent()
+      scrollForDragBesideContent()
+      return
+    }
     if (!bridge || (over instanceof Node && bridge.contains(over))) {
       // Over the content: the editors and the bridge resolve it themselves.
       dragBesideContent = null
@@ -984,6 +1006,164 @@
   let dragBesideContent: { x: number; y: number } | null = null
 
   /**
+   * Where the gesture in progress pressed, when that was beside the content,
+   * and whether the pointer has moved off that spot since.
+   */
+  let pressedBesideContent: { x: number; y: number; moved: boolean } | null =
+    null
+
+  /** What kind of pointer the gesture in progress was started with. */
+  let gesturePointerType = ''
+
+  /**
+   * FR-SECTION-070: a press beside the content places the caret on the line
+   * at the pointer's height, as a drag there ends on it (FR-SECTION-061).
+   *
+   * "Beside" is the blank space around the content (the page's margins) and
+   * the bare box of a checklist row, between and around its controls. Left to
+   * the browser, such a press puts the selection wherever its hit test falls:
+   * in the chrome of the nearest block, in front of a checkbox, where no
+   * editor has it and a key typed next goes nowhere.
+   */
+  function placeCaretBesideContent(event: MouseEvent): void {
+    // A finger scrolls and a pen drags rows; both keep their own gestures.
+    if (!usePageRoot || !pageCanWrite || gesturePointerType !== 'mouse') return
+    if (event.button !== 0) return
+    // A press with a modifier extends or adds to a selection: the browser's.
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+    const bridge = selectionBridgeElement
+    const target = event.target
+    if (!bridge || !(target instanceof HTMLElement)) return
+    const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
+    if (!pageEditor) return
+    let stops: HTMLElement[]
+    if (target.contains(bridge)) {
+      // Above the first block and below the last is not beside any line.
+      const box = bridge.getBoundingClientRect()
+      if (event.clientY < box.top || event.clientY > box.bottom) return
+      // The box that scrolls the page is pressed only on its scrollbar.
+      if (scrollsItsContent(target)) return
+      stops = selectionStops(pageEditor)
+    } else {
+      // The bare box of a checklist row: the caret goes to that row's entry.
+      const row = target.matches(
+        '.check-row, .check-row-content, .check-row-actions',
+      )
+        ? target.closest('.check-row')
+        : null
+      const label = row?.querySelector<HTMLElement>('.rich-text-content')
+      if (!row || !label || !bridge.contains(row)) return
+      stops = [label]
+    }
+    const point = selectionPointNear(stops, event.clientX, event.clientY)
+    const editor = (
+      point?.node instanceof Element ? point.node : point?.node.parentElement
+    )?.closest<HTMLElement>('.rich-text-content')
+    // A line that cannot be edited takes no caret; the press stays as it was.
+    if (!point || !editor?.isContentEditable) return
+    // Beside a table or a view there is no line at the pointer's height: the
+    // nearest one may be far off, and the caret does not jump there.
+    const line =
+      caretRangeRect(point) ??
+      (point.node instanceof Element
+        ? point.node
+        : point.node.parentElement
+      )?.getBoundingClientRect()
+    if (line) {
+      const away =
+        event.clientY < line.top
+          ? line.top - event.clientY
+          : event.clientY - line.bottom
+      if (away > Math.max(line.height, 16) * 1.5) return
+    }
+    event.preventDefault()
+    deactivatePageSelectionBridge(true)
+    if (!placeCaretInEditor(editor, point)) return
+    const selection = window.getSelection()
+    // A drag from here goes on from this caret, where the editor has it.
+    bridgeStart =
+      selection?.anchorNode && editor.contains(selection.anchorNode)
+        ? { node: selection.anchorNode, offset: selection.anchorOffset, editor }
+        : { node: point.node, offset: point.offset, editor }
+    pressedBesideContent = { x: event.clientX, y: event.clientY, moved: false }
+  }
+
+  function scrollsItsContent(element: HTMLElement): boolean {
+    if (element.scrollHeight <= element.clientHeight) return false
+    return /auto|scroll/.test(getComputedStyle(element).overflowY)
+  }
+
+  /** The box that scrolls the page content, or null when the window does. */
+  function contentScroller(): HTMLElement | null {
+    for (
+      let element = selectionBridgeElement?.parentElement ?? null;
+      element && element !== document.documentElement;
+      element = element.parentElement
+    ) {
+      if (scrollsItsContent(element)) return element
+    }
+    return null
+  }
+
+  let besideScrollFrame = 0
+
+  /**
+   * FR-SECTION-071: the browser scrolls a selection drag of its own when the
+   * pointer reaches the edge of the view. A drag the page resolves gets the
+   * same from here: the content scrolls while the pointer is at or past the
+   * top or bottom edge, faster the further out it is, and the selection
+   * follows through the scroll (`selectBesideContent`).
+   */
+  function scrollForDragBesideContent(): void {
+    cancelAnimationFrame(besideScrollFrame)
+    const step = (): void => {
+      const point = dragBesideContent
+      if (!pressedBesideContent || !point) return
+      const scroller = contentScroller()
+      const box = scroller?.getBoundingClientRect()
+      const top = box?.top ?? 0
+      const bottom = box?.bottom ?? window.innerHeight
+      const edge = 24
+      const past =
+        point.y < top + edge
+          ? point.y - (top + edge)
+          : point.y > bottom - edge
+            ? point.y - (bottom - edge)
+            : 0
+      if (past === 0) return
+      const distance = Math.sign(past) * Math.min(24, 4 + Math.abs(past) / 3)
+      if (scroller) scroller.scrollTop += distance
+      else window.scrollBy(0, distance)
+      besideScrollFrame = requestAnimationFrame(step)
+    }
+    besideScrollFrame = requestAnimationFrame(step)
+  }
+
+  /**
+   * Put the caret at a point of one of the page's editors. The editor takes
+   * it into its own state (`PLACE_CARET_EVENT`); an element that is no such
+   * editor gets focus and the caret in the document.
+   */
+  function placeCaretInEditor(
+    editor: HTMLElement,
+    point: SelectionPoint,
+  ): boolean {
+    const detail: PlaceCaretDetail = { ...point, placed: false }
+    editor.dispatchEvent(
+      new CustomEvent(PLACE_CARET_EVENT, { detail, bubbles: true }),
+    )
+    if (detail.placed) return true
+    editor.focus({ preventScroll: true })
+    try {
+      window.getSelection()?.collapse(point.node, point.offset)
+      return true
+    } catch {
+      // The node was replaced under the gesture; the editor keeps its caret.
+      return false
+    }
+  }
+
+  /**
    * A press anywhere starts a new gesture. One that lands outside the content
    * (the title, a dialog, the sidebar) is not a selection of the page, and a
    * drag start left over from an earlier, cancelled gesture must not take it.
@@ -991,6 +1171,8 @@
   function beginPointerGesture(event: PointerEvent): void {
     keyboardSelectionColumn = null
     dragBesideContent = null
+    pressedBesideContent = null
+    gesturePointerType = event.pointerType
     const target = event.target
     if (
       !selectionBridgeActive &&
@@ -1003,6 +1185,8 @@
   /** The gesture is over, however it ended. */
   function endPointerGesture(event: PointerEvent): void {
     dragBesideContent = null
+    pressedBesideContent = null
+    cancelAnimationFrame(besideScrollFrame)
     if (event.type === 'pointercancel' && !selectionBridgeActive) {
       // A cancelled press (the browser took it for a drag or a scroll) gets
       // no pointerup, which is where a press normally lets go of its start.
@@ -2143,6 +2327,7 @@
 
 <svelte:window
   onpointerdowncapture={beginPointerGesture}
+  onmousedowncapture={placeCaretBesideContent}
   onpointerupcapture={endPointerGesture}
   onpointercancelcapture={endPointerGesture}
   onpointerup={releasePageSelectionBridge}

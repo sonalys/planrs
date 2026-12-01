@@ -895,6 +895,162 @@ describe('PageSections drag selection beside the content', () => {
     expect(selected()).not.toContain('alpha')
   })
 
+  // FR-SECTION-070
+  it('puts the caret at the start of the entry beside a press in the left margin', async () => {
+    const { labels, paragraph, beside } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    // The entry's editor last had its caret at its end, and the caret is
+    // in the page text now.
+    await userEvent.click(first)
+    await userEvent.keyboard('{End}')
+    await userEvent.click(paragraph('alpha beta gamma delta'))
+
+    await userEvent.pointer([{ ...beside(first, 12), keys: '[MouseLeft]' }])
+
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    const selection = window.getSelection()
+    expect(selection?.isCollapsed).toBe(true)
+    expect(first.contains(selection?.anchorNode ?? null)).toBe(true)
+    // A key typed now lands in front of the entry's text.
+    await userEvent.keyboard('A')
+    await waitFor(() =>
+      expect(first.textContent).toBe('Afirst checklist label'),
+    )
+  })
+
+  // FR-SECTION-070
+  it('puts the caret at the end of the entry beside a press in the right margin', async () => {
+    const { container, labels, beside } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const right = container.getBoundingClientRect().width - 12
+
+    await userEvent.pointer([{ ...beside(first, right), keys: '[MouseLeft]' }])
+
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    await userEvent.keyboard('Z')
+    await waitFor(() =>
+      expect(first.textContent).toBe('first checklist labelZ'),
+    )
+  })
+
+  // FR-SECTION-070
+  it('puts the caret at the start of the text line beside a press in the left margin', async () => {
+    const { labels, paragraph, beside } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const top = paragraph('alpha beta gamma delta')
+    await userEvent.click(first)
+
+    await userEvent.pointer([{ ...beside(top, 12), keys: '[MouseLeft]' }])
+
+    await waitFor(() =>
+      expect(top.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        true,
+      ),
+    )
+    await userEvent.keyboard('Q')
+    await waitFor(() => expect(top.textContent).toBe('Qalpha beta gamma delta'))
+  })
+
+  // FR-SECTION-070
+  it('puts the caret in the entry of a row pressed between its controls', async () => {
+    const { labels, paragraph } = await withMargins()
+    const [first] = labels
+    const row = first?.closest<HTMLElement>('.check-row')
+    const box = row?.querySelector('input[type="checkbox"]')
+    if (!first || !row || !box) throw new Error('row missing')
+    await userEvent.click(first)
+    await userEvent.keyboard('{End}')
+    await userEvent.click(paragraph('alpha beta gamma delta'))
+
+    // The strip between the checkbox and the label is the row's own box.
+    const rowBox = row.getBoundingClientRect()
+    const gap =
+      (box.getBoundingClientRect().right + first.getBoundingClientRect().left) /
+      2
+    const x = gap - rowBox.left
+    const y = rowBox.height / 2
+    expect(
+      document
+        .elementFromPoint(rowBox.left + x, rowBox.top + y)
+        ?.matches('.check-row, .check-row-content, .check-row-actions'),
+    ).toBe(true)
+    await userEvent.pointer([
+      { target: row, coords: { x, y }, keys: '[MouseLeft]' },
+    ])
+
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    await userEvent.keyboard('A')
+    await waitFor(() =>
+      expect(first.textContent).toBe('Afirst checklist label'),
+    )
+  })
+
+  // FR-SECTION-070
+  it('leaves a press above the content alone', async () => {
+    const { container, labels } = await withMargins()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    await userEvent.click(first)
+    await userEvent.keyboard('{End}')
+
+    // The container's top padding: beside no line of the page.
+    await userEvent.pointer([
+      { target: container, coords: { x: 12, y: 6 }, keys: '[MouseLeft]' },
+    ])
+    await userEvent.keyboard('Z')
+
+    // No caret was placed in the text below, so the key changed nothing
+    // there.
+    expect(container.textContent).not.toContain('Zalpha')
+    expect(container.textContent).not.toContain('Zfirst')
+  })
+
+  // FR-SECTION-071
+  it('follows a drag from the left margin into the text', async () => {
+    const { container, paragraph, beside } = await withMargins()
+    const top = paragraph('alpha beta gamma delta')
+    const word = document.createRange()
+    const text = top.firstChild
+    if (!text) throw new Error('text missing')
+    word.setStart(text, 'alpha beta '.length)
+    word.setEnd(text, 'alpha beta gamma'.length)
+    const gamma = word.getBoundingClientRect()
+    const box = container.getBoundingClientRect()
+
+    await userEvent.pointer([
+      { ...beside(top, 12), keys: '[MouseLeft>]' },
+      beside(top, 30),
+      beside(top, gamma.left - box.left - 1),
+      { keys: '[/MouseLeft]' },
+    ])
+
+    // From the start of the line to the pointer, inside the text.
+    await waitFor(() => expect(selected()).toBe('alpha beta'))
+  })
+
+  // FR-SECTION-071
+  it('selects whole lines for a drag that starts in the left margin', async () => {
+    const { labels, paragraph, beside } = await withMargins()
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    const top = paragraph('alpha beta gamma delta')
+
+    await userEvent.pointer([
+      { ...beside(top, 12), keys: '[MouseLeft>]' },
+      beside(first, 12),
+      beside(second, 12),
+      { keys: '[/MouseLeft]' },
+    ])
+
+    // From the start of the first line to the start of the second entry.
+    await waitFor(() => expect(selected()).toContain('first checklist label'))
+    expect(selected()).toContain('alpha beta gamma delta')
+    expect(selected()).not.toContain('second checklist label')
+  })
+
   // FR-SECTION-069
   it('ends at the pointer under a bar that covers the text', async () => {
     const { labels, paragraph } = await withMargins()
