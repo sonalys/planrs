@@ -7,9 +7,11 @@ import {
   canvasLink,
   canvasLinkValue,
   canvasObjectAt,
+  canvasPlainText,
   canvasStoredValue,
   diamondClipPaths,
   distanceToPath,
+  isPlainTextValue,
   outlinePoint,
   pathSegments,
   pointsStoredValue,
@@ -568,5 +570,86 @@ describe('restacking a group', () => {
     expect(
       reorderCanvasObjects(['g1', 'x', 'g2', 'y'], group, 'forward'),
     ).toEqual(['x', 'g1', 'y', 'g2'])
+  })
+})
+
+/** One stored value of every property type, and how it reads as text. */
+const EVERY_TYPE: Array<[string, unknown, string]> = [
+  ['string', { type: 'string', value: 'Plain' }, 'Plain'],
+  ['url', { type: 'url', value: 'https://example.com/a' }, 'https://example.com/a'],
+  ['reference', { type: 'reference', value: { $ref: page } }, ''],
+  ['user', { type: 'user', value: { $user: 'u1' } }, ''],
+  ['integer', { type: 'integer', value: 42 }, '42'],
+  ['float', { type: 'float', value: 3.5 }, '3.5'],
+  ['boolean', { type: 'boolean', value: true }, 'Yes'],
+  ['date', { type: 'date', value: '2026-12-24' }, '2026-12-24'],
+  [
+    'list',
+    { type: 'list', item_type: 'string', value: ['alpha', 'beta'] },
+    'alpha, beta',
+  ],
+  [
+    'dict',
+    { type: 'dict', value: { owner: 'Bea', size: { type: 'integer', value: 3 } } },
+    'owner: Bea\nsize: 3',
+  ],
+  ['coordinates', { type: 'coordinates', value: { lat: 52.37, lng: 4.9 } }, '52.37, 4.9'],
+  ['color', { type: 'color', value: '#a5d8ff' }, '#a5d8ff'],
+]
+
+describe('a linked value of every property type', () => {
+  // FR-CANVAS-130
+  it.each(EVERY_TYPE)('reads %s as text, never as JSON', (_type, value, text) => {
+    expect(canvasPlainText(value)).toBe(text)
+    expect(canvasPlainText(value)).not.toMatch(/[[{]"/)
+  })
+
+  // FR-CANVAS-130
+  it.each(EVERY_TYPE)(
+    'keeps %s as its typed value unless it is plain text',
+    (type, value, text) => {
+      const resolved = resolveCanvasObject(
+        object,
+        { ...own, text: canvasLinkValue({ $ref: page, property: 'field' }) },
+        true,
+        () => ({ properties: { field: value }, writable: true }),
+      )
+      expect(resolved.text).toBe(text)
+      if (type === 'string') {
+        expect(isPlainTextValue(value)).toBe(true)
+        expect(resolved.textValue).toBeUndefined()
+      } else {
+        expect(isPlainTextValue(value)).toBe(false)
+        expect(resolved.textValue).toEqual(value)
+      }
+      // Editable unless the viewer cannot write the linked page.
+      expect(resolved.locked).not.toContain('text')
+    },
+  )
+
+  it('reads list items of other types and leaves the typed value for a reader', () => {
+    expect(
+      canvasPlainText({ type: 'list', item_type: 'date', value: ['2026-01-02'] }),
+    ).toBe('2026-01-02')
+    expect(
+      canvasPlainText({
+        type: 'list',
+        item_type: 'boolean',
+        value: [true, false],
+      }),
+    ).toBe('Yes, No')
+    expect(isPlainTextValue('bare')).toBe(true)
+    expect(isPlainTextValue(undefined)).toBe(true)
+    const reader = resolveCanvasObject(
+      object,
+      { ...own, text: canvasLinkValue({ $ref: page, property: 'tags' }) },
+      true,
+      () => ({
+        properties: { tags: { type: 'list', value: ['a'] } },
+        writable: false,
+      }),
+    )
+    expect(reader.textValue).toEqual({ type: 'list', value: ['a'] })
+    expect(reader.locked).toContain('text')
   })
 })

@@ -258,6 +258,13 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-038** When the viewer presses Ctrl+A while a canvas has the
   focus, the system shall select every object of that canvas.
 
+### Several canvases
+
+- **FR-CANVAS-140** A page shall hold any number of canvases. Each shall keep
+  its own objects, stacking order, height, view, selection, tools, property
+  editor, and full screen, and copying, pasting, duplicating, or removing one
+  shall leave the others as they are.
+
 ### Working at the same time
 
 - **FR-CANVAS-120** When two people change the same canvas at the same time,
@@ -297,6 +304,18 @@ style panel for the selection, and zoom controls in a corner.
   the object with the value of the referenced property, following its changes,
   and shall store a change made on the canvas in the referenced property, in
   the type that property already has.
+- **FR-CANVAS-130** While an object's text is linked to a property that is not
+  plain text, the system shall show the value the way that property's type is
+  shown elsewhere in the app, never as stored data: a list as chips, a
+  dictionary as keys and values, a reference by its page's title, a user by
+  name, a boolean as a checkbox, a colour as a swatch and its value, and a
+  number, date, link, or coordinates as text; the object shall be named by
+  that reading.
+- **FR-CANVAS-131** When a writer double-clicks such an object, or presses
+  Enter with it selected, the system shall open that type's editor beside the
+  object and store each change in the linked property, in its type, as one
+  step of the page's history; Escape or a press on the canvas shall close the
+  editor. No editor shall open for a page the viewer cannot write.
 - **FR-CANVAS-053** When a writer unlinks a canvas property, the system shall
   store the value the object was showing as the object's own value.
 - **FR-CANVAS-054** When a writer uses "Add an object from a page" and
@@ -386,6 +405,13 @@ style panel for the selection, and zoom controls in a corner.
   shape removes its arrows and undo brings them back; duplicating two joined
   shapes copies the arrow; trashing a linked page turns the link into its last
   value.
+- `FR-CANVAS-130`, `FR-CANVAS-131` — `canvas.test.ts` reads every property
+  type as text and keeps the typed value; `CanvasBlock.test.ts` shows every
+  type, opens every type's editor, and stores an edit in its type; running
+  app: a list, a dictionary, a reference, and coordinates linked from a page.
+- `FR-CANVAS-140` — `CanvasBlock.test.ts` renders two canvases and changes one;
+  `canvasObjects.test.ts` keeps the lists of two canvases apart; running app:
+  two canvases on one page, each drawn on and reloaded.
 - `FR-CANVAS-120` — `canvasObjects.test.ts` lets two replicas add, remove,
   restack, and resize apart and asserts they converge with every change;
   running app: two tabs.

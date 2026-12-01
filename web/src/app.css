@@ -8015,6 +8015,40 @@ th {
   overflow-wrap: anywhere;
 }
 
+/* FR-CANVAS-130: a linked value drawn as its type shows it anywhere in the
+   app. It keeps the app's own colours instead of the object's stroke, so it
+   reads on either sheet without the dark filter. */
+.canvas-object-value {
+  position: relative;
+  display: flex;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 4px 8px;
+  overflow: hidden;
+  color: var(--canvas-ink);
+  font: 14px/1.35 var(--sans);
+  text-align: left;
+}
+
+.canvas-object-value .property-display {
+  min-width: 0;
+}
+
+.canvas-object-value .property-display-list {
+  flex-wrap: wrap;
+  justify-content: inherit;
+}
+
+.canvas-object-value .property-display-dict {
+  font-size: 13px;
+}
+
+.canvas-object-value .property-boolean {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
 .canvas-object.text-shape .canvas-object-text,
 .canvas-object.text-shape .canvas-text-editor {
   white-space: pre;
@@ -8273,6 +8307,40 @@ th {
   color: var(--canvas-muted);
   font-size: 9px;
   line-height: 1;
+}
+
+.canvas-value-editor {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  max-height: min(360px, calc(100% - 16px));
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: 13px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-value-editor .canvas-panel-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--canvas-muted);
+  cursor: pointer;
 }
 
 .canvas-panel.floating,

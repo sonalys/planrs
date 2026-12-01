@@ -1,14 +1,99 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import type { CanvasObject } from '@/lib/models/canvas'
-import { documentId, type DocumentId } from '@/lib/models/ids'
+import { documentId, type DocumentId, userId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 
 const first = documentId('0190a000-0000-7000-8000-00000000d001')
 const second = documentId('0190a000-0000-7000-8000-00000000d002')
 const made = documentId('0190a000-0000-7000-8000-00000000d003')
 const page = documentId('0190a000-0000-7000-8000-00000000d004')
+
+const roadmap = documentId('0190a000-0000-7000-8000-00000000d0f1')
+const bea = userId('0190a000-0000-7000-8000-00000000d0f2')
+const valueContext = {
+  documents: [{ id: roadmap, title: 'Roadmap' }],
+  users: [{ id: bea, username: 'bea' }],
+}
+
+/**
+ * FR-CANVAS-130: a stored value of every property type, what the canvas must
+ * show for it, and the control its editor offers.
+ */
+const EVERY_TYPE: Array<{
+  type: string
+  value: unknown
+  shows: string[]
+  control: () => HTMLElement
+}> = [
+  {
+    type: 'url',
+    value: { type: 'url', value: 'https://example.com/a' },
+    shows: ['https://example.com/a'],
+    control: () => screen.getByRole('textbox', { name: 'Property value' }),
+  },
+  {
+    type: 'reference',
+    value: { type: 'reference', value: { $ref: roadmap } },
+    shows: ['Roadmap'],
+    control: () => screen.getByRole('button', { name: 'Reference target' }),
+  },
+  {
+    type: 'user',
+    value: { type: 'user', value: { $user: bea } },
+    shows: ['@bea'],
+    control: () => screen.getByRole('combobox'),
+  },
+  {
+    type: 'integer',
+    value: { type: 'integer', value: 42 },
+    shows: ['42'],
+    control: () => screen.getByRole('textbox', { name: 'Property value' }),
+  },
+  {
+    type: 'float',
+    value: { type: 'float', value: 3.5 },
+    shows: ['3.5'],
+    control: () => screen.getByRole('textbox', { name: 'Property value' }),
+  },
+  {
+    type: 'boolean',
+    value: { type: 'boolean', value: true },
+    shows: [],
+    control: () => screen.getByRole('checkbox', { name: 'Property value' }),
+  },
+  {
+    type: 'date',
+    value: { type: 'date', value: '2026-12-24' },
+    shows: ['2026-12-24'],
+    control: () => screen.getByRole('textbox', { name: 'Property value' }),
+  },
+  {
+    type: 'list',
+    value: { type: 'list', item_type: 'string', value: ['alpha', 'beta'] },
+    shows: ['alpha', 'beta'],
+    control: () => screen.getByRole('textbox', { name: 'List item 2' }),
+  },
+  {
+    type: 'dict',
+    value: { type: 'dict', value: { owner: 'Bea', size: 3 } },
+    shows: ['owner', 'Bea', 'size', '3'],
+    control: () => screen.getByDisplayValue('owner'),
+  },
+  {
+    type: 'coordinates',
+    value: { type: 'coordinates', value: { lat: 52.37, lng: 4.9 } },
+    shows: ['52.37, 4.9'],
+    control: () => screen.getByRole('textbox', { name: 'Coordinates' }),
+  },
+  {
+    type: 'color',
+    value: { type: 'color', value: '#a5d8ff' },
+    shows: ['#a5d8ff'],
+    control: () => screen.getByRole('textbox', { name: /hex/ }),
+  },
+]
 
 function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject {
   return {
@@ -50,6 +135,7 @@ function setup(props: Record<string, unknown> = {}) {
     onunlink: vi.fn(),
     onpointer: vi.fn(),
     onexit: vi.fn(),
+    onvalue: vi.fn(),
   }
   block += 1
   const view = render(CanvasBlock, {
@@ -114,6 +200,159 @@ function setup(props: Record<string, unknown> = {}) {
     selectedIds,
   }
 }
+
+describe('a linked value of every property type on the canvas', () => {
+  const linked = (value: unknown) =>
+    shape(first, {
+      text: '',
+      textValue: value,
+      links: { text: { $ref: roadmap, property: 'field' } },
+    })
+
+  // FR-CANVAS-130
+  it.each(EVERY_TYPE)('shows a $type the way its type shows it', (entry) => {
+    const { container } = setup({
+      objects: [linked(entry.value)],
+      values: valueContext,
+    })
+    const drawn = container.querySelector(`[data-canvas-object="${first}"]`)
+    const shown = drawn?.querySelector('[data-canvas-value]')
+    expect(shown).not.toBeNull()
+    expect(drawn?.querySelector('.canvas-object-text')).toBeNull()
+    const text = shown?.textContent ?? ''
+    for (const part of entry.shows) expect(text).toContain(part)
+    // Never the stored JSON.
+    expect(text).not.toMatch(/[[{]"|\$ref|\$user/)
+    if (entry.type === 'list') {
+      expect(shown?.querySelectorAll('.property-display-chip')).toHaveLength(2)
+    }
+    if (entry.type === 'boolean') {
+      const box = shown?.querySelector<HTMLInputElement>('input[type="checkbox"]')
+      expect(box?.checked).toBe(true)
+    }
+    if (entry.type === 'color') {
+      expect(shown?.querySelector('.color-swatch')).not.toBeNull()
+    }
+  })
+
+  // FR-CANVAS-131
+  it.each(EVERY_TYPE)(
+    'opens the $type editor on a double click, beside the object',
+    async (entry) => {
+      const { surface, container } = setup({
+        objects: [linked(entry.value)],
+        values: valueContext,
+      })
+      await fireEvent(
+        surface,
+        new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 130 }),
+      )
+      const editor = screen.getByRole('group', { name: 'Edit value' })
+      expect(editor.contains(entry.control())).toBe(true)
+      // The text editor of a plain value does not open.
+      expect(container.querySelector('.canvas-text-editor')).toBeNull()
+    },
+  )
+
+  // FR-CANVAS-131
+  it('stores an edit in the type of the property', async () => {
+    const { surface, onvalue, rerender } = setup({
+      objects: [linked({ type: 'boolean', value: true })],
+      values: valueContext,
+    })
+    surface.focus()
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Property value' }))
+    expect(onvalue).toHaveBeenLastCalledWith(first, {
+      type: 'boolean',
+      value: false,
+    })
+    await rerender({
+      objects: [
+        linked({ type: 'list', item_type: 'string', value: ['alpha', 'beta'] }),
+      ],
+    })
+    const item = screen.getByRole('textbox', { name: 'List item 2' })
+    await fireEvent.input(item, { target: { value: 'gamma' } })
+    await fireEvent.keyDown(item, { key: 'Enter' })
+    expect(onvalue).toHaveBeenLastCalledWith(first, {
+      type: 'list',
+      item_type: 'string',
+      value: ['alpha', 'gamma'],
+    })
+    // Escape drops the draft, closes the editor, and gives the keys back
+    // to the canvas.
+    await fireEvent.keyDown(item, { key: 'Escape' })
+    expect(screen.queryByRole('group', { name: 'Edit value' })).toBeNull()
+    expect(document.activeElement).toBe(surface)
+  })
+
+  // FR-CANVAS-131
+  it('opens no editor for a reader or a page it cannot write', async () => {
+    const { surface } = setup({
+      objects: [{ ...linked({ type: 'date', value: '2026-12-24' }), locked: ['text'] }],
+      values: valueContext,
+    })
+    await fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 130 }),
+    )
+    expect(screen.queryByRole('group', { name: 'Edit value' })).toBeNull()
+  })
+
+  // FR-CANVAS-130
+  it('names the object by the value it shows', () => {
+    setup({
+      objects: [linked({ type: 'reference', value: { $ref: roadmap } })],
+      values: valueContext,
+    })
+    expect(screen.getByRole('img', { name: 'Roadmap' })).toBeTruthy()
+  })
+})
+
+describe('several canvases on one page', () => {
+  // FR-CANVAS-140
+  it('keeps the selection, tools, view, and full screen of each canvas apart', async () => {
+    const one = setup()
+    const two = setup()
+    const surfaces = [one.surface, two.surface]
+    const world = (index: number) =>
+      [one.container, two.container][index]?.querySelector<HTMLElement>(
+        '.canvas-world',
+      )?.style.transform
+    // Select in the first; the second keeps nothing selected.
+    await one.pointer('pointerdown', 150, 130)
+    await one.pointer('pointerup', 150, 130)
+    expect(one.selectedIds()).toEqual([first])
+    expect(two.selectedIds()).toEqual([])
+    // A tool chosen in the second leaves the first on selection.
+    await fireEvent.keyDown(surfaces[1] as HTMLElement, { key: 'r' })
+    expect(
+      two.container
+        .querySelector('[data-canvas-tool="rectangle"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(
+      one.container
+        .querySelector('[data-canvas-tool="select"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+    // Zooming one leaves the other where it was.
+    const zoomIn = within(one.container).getByRole('button', { name: 'Zoom in' })
+    await fireEvent.click(zoomIn)
+    expect(world(0)).toContain('scale(1.1)')
+    expect(world(1)).toContain('scale(1)')
+    // Full screen is the first canvas's alone.
+    await fireEvent.click(
+      within(one.container).getByRole('button', {
+        name: 'Expand canvas to full screen',
+      }),
+    )
+    expect(one.container.querySelector('.canvas-root.expanded')).not.toBeNull()
+    expect(two.container.querySelector('.canvas-root.expanded')).toBeNull()
+  })
+})
 
 describe('CanvasBlock', () => {
   // FR-CANVAS-010
