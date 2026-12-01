@@ -79,6 +79,10 @@ DR-0040.
   next sign-in on the device succeeds.
 - **FR-SESSION-007** When the member signs out in one tab, the app's other
   open tabs on the device shall show the sign-in screen.
+- **FR-SESSION-008** Signing out shall end on the sign-in screen at the app's
+  start route, and that screen shall not start single sign-on automatically,
+  even when the browser cleared the site's storage after the app recorded the
+  sign-out.
 
 ### Ended session
 
@@ -132,6 +136,11 @@ DR-0040.
 - Signing out reloads the page after clearing, so no in-memory copy of the
   workspace survives. The signed-out mark is written after the logout
   response, since `Clear-Site-Data: "storage"` removes local storage too.
+- The reload goes to the app root with `?signed_out=1` (`FR-SESSION-008`):
+  browsers do not promise when they apply `Clear-Site-Data`, so the URL
+  carries the sign-out past it. Boot records the mark again from the
+  parameter, keeps single sign-on from starting, and drops the parameter from
+  the address without changing the route.
 - Only the explicit **Sign out** asks the server to clear site data. Signing
   out from the other-account choice (`FR-SESSION-021`) and clearing an ended
   session's cookie for a visitor (`FR-SESSION-016`) use a plain logout, so
@@ -155,7 +164,7 @@ DR-0040.
   session's connections; ended sessions get `401` outside the signed-out
   endpoints; the WebSocket closes with `4401`; only a logout that asks to
   forget the device carries `Clear-Site-Data`, without `"cookies"`).
-- `FR-SESSION-001`–`FR-SESSION-007` — `session.svelte.test.ts` (sign-out
+- `FR-SESSION-001`–`FR-SESSION-008` — `session.svelte.test.ts` (sign-out
   steps, failure, offline, unsent-change count, cleared keys, signed-out
   mark), `Sidebar.test.ts` and `SettingsPage.test.ts` (the action), and
   `sso.test.ts` (no automatic start after a sign-out).
