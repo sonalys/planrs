@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  arrowHead,
+  arrowPath,
   boundsOf,
   CANVAS_DEFAULTS,
   canvasLink,
@@ -7,16 +9,22 @@ import {
   canvasObjectAt,
   canvasStoredValue,
   diamondClipPaths,
+  distanceToPath,
+  outlinePoint,
+  pathSegments,
+  pointsStoredValue,
   linkedStoredValue,
   readCanvasValue,
   rectContains,
   rectFromPoints,
+  remappedArrowEnds,
   reorderCanvasObjects,
   resizeRect,
   resolveCanvasObject,
   scaleRectInto,
   stepZoom,
   toCanvasPoint,
+  withGroups,
   zoomAt,
 } from './canvas'
 import { documentId } from './ids'
@@ -145,6 +153,21 @@ describe('canvas object values', () => {
       type: 'string',
       value: 'Hi',
     })
+    // FR-CANVAS-080
+    expect(canvasStoredValue('fill', '#a5d8ff')).toEqual({
+      type: 'color',
+      value: '#a5d8ff',
+    })
+    expect(readCanvasValue('fill', { type: 'color', value: '#a5d8ff' })).toBe(
+      '#a5d8ff',
+    )
+    // A colour stored as plain text before the colour type is still read.
+    expect(readCanvasValue('stroke', { type: 'string', value: '#1e1e1e' })).toBe(
+      '#1e1e1e',
+    )
+    expect(
+      linkedStoredValue('fill', '#ffec99', { type: 'color', value: '' }),
+    ).toEqual({ type: 'color', value: '#ffec99' })
     expect(readCanvasValue('width', { type: 'float', value: 1 })).toBe(8)
   })
 
@@ -301,5 +324,197 @@ describe('diamond outline', () => {
     expect(diamondClipPaths(80, 60, 0).fill).toBe(
       'polygon(40px 0px, 80px 30px, 40px 60px, 0px 30px)',
     )
+  })
+})
+
+describe('canvas object looks', () => {
+  // FR-CANVAS-081, FR-CANVAS-082, FR-CANVAS-083
+  it('reads the border, the corners, and the alignment, with their defaults', () => {
+    const plain = resolveCanvasObject(object, own, true, () => undefined)
+    expect(plain).toMatchObject({
+      stroke_style: 'solid',
+      corner: 'round',
+      text_align: 'center',
+      text_valign: 'middle',
+    })
+    const styled = resolveCanvasObject(
+      object,
+      {
+        ...own,
+        stroke_style: { type: 'string', value: 'dotted' },
+        corner: { type: 'string', value: 'sharp' },
+        text_align: { type: 'string', value: 'right' },
+        text_valign: { type: 'string', value: 'bottom' },
+      },
+      true,
+      () => undefined,
+    )
+    expect(styled).toMatchObject({
+      stroke_style: 'dotted',
+      corner: 'sharp',
+      text_align: 'right',
+      text_valign: 'bottom',
+    })
+    // A text reads from its corner unless it was aligned.
+    const text = resolveCanvasObject(
+      object,
+      { ...own, shape: { type: 'string', value: 'text' } },
+      true,
+      () => undefined,
+    )
+    expect(text).toMatchObject({ text_align: 'left', text_valign: 'top' })
+    expect(
+      readCanvasValue('stroke_style', { type: 'string', value: 'wavy' }),
+    ).toBeNull()
+  })
+})
+
+describe('arrows', () => {
+  const boxes = new Map([
+    ['a', { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }],
+    ['b', { shape: 'ellipse' as const, x: 300, y: 0, width: 100, height: 60 }],
+    ['c', { shape: 'diamond' as const, x: 0, y: 200, width: 100, height: 100 }],
+  ])
+
+  // FR-CANVAS-090
+  it('runs from the outline of one object to the outline of the other', () => {
+    expect(arrowPath({ start: 'a', end: 'b', points: [] }, boxes)).toEqual([
+      { x: 104, y: 30 },
+      { x: 296, y: 30 },
+    ])
+    // Through a dot, each end leaves towards the dot.
+    const bent = arrowPath(
+      { start: 'a', end: 'c', points: [{ x: 50, y: 130 }] },
+      boxes,
+    )
+    expect(bent).toEqual([
+      { x: 50, y: 64 },
+      { x: 50, y: 130 },
+      { x: 50, y: 196 },
+    ])
+    expect(arrowPath({ start: 'a', end: 'gone', points: [] }, boxes)).toBeNull()
+    expect(arrowPath({ start: null, end: 'b', points: [] }, boxes)).toBeNull()
+  })
+
+  it('leaves each shape at its own outline', () => {
+    const [rectangle, ellipse, diamond] = [...boxes.values()]
+    if (!rectangle || !ellipse || !diamond) throw new Error('no shapes')
+    expect(outlinePoint(rectangle, { x: 50, y: 500 })).toEqual({ x: 50, y: 60 })
+    const top = outlinePoint(ellipse, { x: 350, y: -500 })
+    expect(top.x).toBeCloseTo(350)
+    expect(top.y).toBeCloseTo(0)
+    const corner = outlinePoint(diamond, { x: 150, y: 350 })
+    expect(corner.x).toBeCloseTo(75)
+    expect(corner.y).toBeCloseTo(275)
+  })
+
+  // FR-CANVAS-090, FR-CANVAS-023
+  it('is found near its line and drawn as turned stretches with a head', () => {
+    const path = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 50 },
+    ]
+    expect(distanceToPath(path, { x: 50, y: 4 })).toBe(4)
+    expect(distanceToPath(path, { x: 104, y: 25 })).toBe(4)
+    expect(distanceToPath(path, { x: 50, y: 40 })).toBe(40)
+    expect(pathSegments(path)).toEqual([
+      { x: 0, y: 0, length: 100, angle: 0 },
+      { x: 100, y: 0, length: 50, angle: 90 },
+    ])
+    const head = arrowHead(path, 2)
+    expect(head).toHaveLength(2)
+    expect(head[0]).toMatchObject({ x: 100, y: 50, length: 12 })
+    expect(head.map((stroke) => Math.round(stroke.angle))).toEqual([-116, -64])
+    const arrows = [
+      { id: 'box', shape: 'rectangle' as const, x: 0, y: 100, width: 50, height: 50 },
+      { id: 'arrow', shape: 'arrow' as const, x: 0, y: 0, width: 140, height: 80 },
+    ]
+    const paths = new Map([['arrow', path]])
+    expect(canvasObjectAt(arrows, { x: 50, y: 3 }, paths)?.id).toBe('arrow')
+    // The box an arrow's unused size would cover does not count.
+    expect(canvasObjectAt(arrows, { x: 50, y: 40 }, paths)).toBeNull()
+  })
+
+  // FR-CANVAS-095
+  it('rewrites only the ends of a copied arrow that were copied too', () => {
+    const copy = documentId('0190a000-0000-7000-8000-00000000c009')
+    const properties = {
+      start: { type: 'reference', value: { $ref: page } },
+      end: { type: 'reference', value: { $ref: object } },
+    }
+    expect(
+      remappedArrowEnds(properties, (id) => (id === page ? copy : undefined)),
+    ).toEqual({ start: { type: 'reference', value: { $ref: copy } } })
+    expect(remappedArrowEnds(own, () => copy)).toEqual({})
+  })
+
+  // FR-CANVAS-092
+  it('reads and stores its dots as a flat list', () => {
+    const stored = pointsStoredValue([
+      { x: 10, y: 20 },
+      { x: 30.123, y: 40 },
+    ])
+    expect(stored).toEqual({
+      type: 'list',
+      item_type: 'float',
+      value: [10, 20, 30.12, 40],
+    })
+    const arrow = resolveCanvasObject(
+      object,
+      {
+        shape: { type: 'string', value: 'arrow' },
+        start: { type: 'reference', value: { $ref: page } },
+        end: { type: 'reference', value: { $ref: object } },
+        points: stored,
+      },
+      true,
+      () => undefined,
+    )
+    expect(arrow.start).toBe(page)
+    expect(arrow.end).toBe(object)
+    expect(arrow.points).toEqual([
+      { x: 10, y: 20 },
+      { x: 30.12, y: 40 },
+    ])
+    // An end of an arrow is not a value read from another document.
+    expect(arrow.links).toEqual({})
+  })
+})
+
+describe('groups', () => {
+  // FR-CANVAS-110
+  it('reads the group of an object and widens a selection to whole groups', () => {
+    const member = resolveCanvasObject(
+      object,
+      { ...own, group: { type: 'string', value: 'g1' } },
+      true,
+      () => undefined,
+    )
+    expect(member.group).toBe('g1')
+    expect(resolveCanvasObject(object, own, true, () => undefined).group).toBeNull()
+    const objects = [
+      { id: 'a', group: 'g1' },
+      { id: 'b', group: null },
+      { id: 'c', group: 'g1' },
+      { id: 'd', group: 'g2' },
+    ]
+    expect(withGroups(objects, ['c'])).toEqual(['a', 'c'])
+    expect(withGroups(objects, ['b'])).toEqual(['b'])
+    expect(withGroups(objects, ['b', 'd', 'a'])).toEqual(['a', 'b', 'c', 'd'])
+    expect(withGroups(objects, [])).toEqual([])
+  })
+
+  it('draws no arrow between two objects on the same spot', () => {
+    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 10, height: 10 }
+    expect(
+      arrowPath(
+        { start: 'a', end: 'b', points: [] },
+        new Map([
+          ['a', box],
+          ['b', { ...box }],
+        ]),
+      ),
+    ).toBeNull()
   })
 })

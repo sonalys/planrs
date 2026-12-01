@@ -60,6 +60,7 @@
     float: 'Add number',
     date: 'YYYY-MM-DD',
     coordinates: 'lat, lng',
+    color: '#rrggbb',
   }
 
   let draft = $state('')

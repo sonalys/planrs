@@ -335,3 +335,73 @@ describe('PropertyValueDisplay users', () => {
     expect(container).not.toHaveTextContent('@')
   })
 })
+
+describe('PropertyValueDisplay colours', () => {
+  // FR-PROP-051
+  it('shows a swatch of the colour before its text', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: { type: 'color', value: '#FFC9C9' },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    const swatch = container.querySelector<HTMLElement>('.color-swatch')
+    expect(swatch).not.toBeNull()
+    expect(swatch).toHaveAttribute('aria-hidden', 'true')
+    expect(swatch?.style.getPropertyValue('--swatch')).toBe('#ffc9c9')
+    expect(swatch?.nextElementSibling).toHaveTextContent('#ffc9c9')
+    expect(container.querySelector('svg')).toBeNull()
+  })
+
+  // FR-PROP-051
+  it('shows transparent as a swatch with nothing painted over it', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: { type: 'color', value: 'transparent' },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    const swatch = container.querySelector<HTMLElement>('.color-swatch')
+    expect(swatch?.style.getPropertyValue('--swatch')).toBe('transparent')
+    expect(container).toHaveTextContent('transparent')
+  })
+
+  // FR-PROP-051
+  it('shows the empty marker and no swatch without a colour', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: { type: 'color', value: '' },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(container.querySelector('.color-swatch')).toBeNull()
+    expect(container).toHaveTextContent('—')
+  })
+
+  // FR-PROP-051
+  it('shows stored text that is not a colour without a swatch', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: { type: 'color', value: 'red; background: url(x)' },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(container.querySelector('.color-swatch')).toBeNull()
+    expect(container).toHaveTextContent('red; background: url(x)')
+  })
+
+  // FR-PROP-051
+  it('shows a swatch for each colour of a list', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: {
+        type: 'list',
+        item_type: 'color',
+        value: ['#ffc9c9', 'transparent'],
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(container.querySelectorAll('.color-swatch')).toHaveLength(2)
+  })
+})

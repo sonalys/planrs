@@ -7828,8 +7828,13 @@ th {
   }
 }
 
-/* Canvas block (FR-CANVAS). The canvas is a white sheet in either theme, so
-   the colours stored with its objects read the same for everyone. */
+/* Canvas block (FR-CANVAS). The sheet follows the colour scheme; in the dark
+   one the objects are drawn through a filter, so a colour stored once reads
+   well on either sheet (FR-CANVAS-072). */
+.canvas-slot {
+  height: var(--canvas-height, 420px);
+}
+
 .canvas-root {
   --canvas-paper: #ffffff;
   --canvas-ink: #1e1e1e;
@@ -7839,13 +7844,16 @@ th {
   --canvas-island-hover: #f1f0ff;
   --canvas-accent: #6965db;
   --canvas-accent-soft: #e0dfff;
+  --canvas-grid-line: rgba(0, 0, 0, 0.045);
+  --canvas-chip: #f1f3f5;
+  --canvas-accent-ink: #030064;
+  --canvas-object-filter: none;
   position: relative;
-  height: var(--canvas-height, 420px);
+  height: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--canvas-paper);
   color: var(--canvas-ink);
-  color-scheme: light;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
@@ -7871,6 +7879,12 @@ th {
   cursor: default;
   /* A canvas in the page lets a touch scroll the page until it is in use. */
   touch-action: pan-y;
+  /* FR-CANVAS-073: a faint grid that scrolls and zooms with the canvas. */
+  background-image:
+    linear-gradient(to right, var(--canvas-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--canvas-grid-line) 1px, transparent 1px);
+  background-size: var(--canvas-grid, 20px) var(--canvas-grid, 20px);
+  background-position: var(--canvas-grid-x, 0) var(--canvas-grid-y, 0);
 }
 
 .canvas-surface:focus,
@@ -7911,6 +7925,59 @@ th {
   pointer-events: none;
 }
 
+/* Only what is drawn in a stored colour goes through the filter; the link
+   badge and the selection marks keep the accent colour. */
+.canvas-shape,
+.canvas-line,
+.canvas-object-text,
+.canvas-text-editor {
+  filter: var(--canvas-object-filter);
+}
+
+.canvas-object.canvas-arrow {
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  display: block;
+}
+
+.canvas-line {
+  position: absolute;
+  height: 0;
+  transform-origin: 0 50%;
+}
+
+.canvas-arrow.selected .canvas-line {
+  box-shadow: 0 0 0 calc(1px * var(--canvas-inverse, 1)) var(--canvas-accent);
+}
+
+.canvas-dot {
+  --dot: calc(9px * var(--canvas-inverse, 1));
+  position: absolute;
+  width: var(--dot);
+  height: var(--dot);
+  margin: calc(var(--dot) / -2) 0 0 calc(var(--dot) / -2);
+  border: calc(1.5px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  border-radius: 50%;
+  background: var(--canvas-island);
+  pointer-events: auto;
+  cursor: move;
+}
+
+.canvas-dot.ghost {
+  --dot: calc(7px * var(--canvas-inverse, 1));
+  border-style: dashed;
+  opacity: 0.7;
+  cursor: copy;
+}
+
+.canvas-dot::after {
+  content: "";
+  position: absolute;
+  inset: calc(-6px * var(--canvas-inverse, 1));
+}
+
 .canvas-object.pending {
   opacity: 0.55;
 }
@@ -7920,6 +7987,10 @@ th {
   inset: 0;
   box-sizing: border-box;
   border-radius: 6px;
+}
+
+.canvas-shape.sharp {
+  border-radius: 0;
 }
 
 .canvas-shape.ellipse {
@@ -7939,19 +8010,13 @@ th {
   overflow: hidden;
   color: inherit;
   font: 16px/20px var(--sans);
-  text-align: center;
+  text-align: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.canvas-object.text-shape {
-  align-items: flex-start;
-  justify-content: flex-start;
-}
-
 .canvas-object.text-shape .canvas-object-text,
 .canvas-object.text-shape .canvas-text-editor {
-  text-align: left;
   white-space: pre;
   max-width: none;
   max-height: none;
@@ -8003,8 +8068,22 @@ th {
   height: var(--handle);
   border: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
   border-radius: calc(2px * var(--canvas-inverse, 1));
-  background: #fff;
+  background: var(--canvas-island);
   pointer-events: auto;
+}
+
+/* FR-CANVAS-096: dots outside the frame that an arrow is pulled from. */
+.canvas-handle.canvas-connector {
+  --handle: calc(9px * var(--canvas-inverse, 1));
+  --offset: calc(-20px * var(--canvas-inverse, 1) - var(--handle) / 2);
+  border-radius: 50%;
+  background: var(--canvas-accent);
+  opacity: 0.45;
+  cursor: crosshair !important;
+}
+
+.canvas-handle.canvas-connector:hover {
+  opacity: 1;
 }
 
 /* A larger target than the square that is drawn. */
@@ -8132,7 +8211,7 @@ th {
 }
 
 .canvas-toolbar button,
-.canvas-panel button,
+.canvas-panel button:not(.color-picker-swatch),
 .canvas-zoom button,
 .canvas-root .canvas-expand {
   min-width: 0;
@@ -8176,7 +8255,7 @@ th {
 .canvas-width.active,
 .canvas-data-link.active {
   background: var(--canvas-accent-soft);
-  color: #030064;
+  color: var(--canvas-accent-ink);
 }
 
 .canvas-toolbar button:focus-visible,
@@ -8196,15 +8275,229 @@ th {
   line-height: 1;
 }
 
+.canvas-panel.floating,
+.canvas-menu {
+  z-index: 2;
+  max-height: calc(100% - 16px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+}
+
+/* FR-CANVAS-101: what can be done with the selection. */
+.canvas-menu {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  padding: 4px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  overflow-y: auto;
+}
+
+.canvas-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.canvas-menu button:hover,
+.canvas-menu button:focus-visible {
+  background: var(--canvas-island-hover);
+  outline: none;
+}
+
+.canvas-menu button.danger {
+  color: var(--bad);
+}
+
+.canvas-menu button span:not(.canvas-menu-glyph) {
+  flex: 1;
+}
+
+.canvas-menu-glyph {
+  width: 14px;
+  text-align: center;
+}
+
+.canvas-menu kbd {
+  border: 0;
+  background: none;
+  color: var(--canvas-muted);
+  font: 11px var(--sans);
+}
+
+.canvas-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--canvas-line);
+}
+
+/* The property editor: a title, tabs, then one labelled row per property. */
+.canvas-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  font-size: 13px;
+}
+
+.canvas-panel .canvas-panel-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--canvas-muted);
+}
+
+.canvas-panel .canvas-panel-close:hover {
+  background: var(--canvas-island-hover);
+  color: var(--canvas-ink);
+}
+
+.canvas-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--canvas-chip);
+}
+
+.canvas-panel .canvas-tabs button {
+  flex: 1;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--canvas-muted);
+  font-size: 12px;
+}
+
+.canvas-panel .canvas-tabs button.active {
+  background: var(--canvas-island);
+  color: var(--canvas-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.canvas-field {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+/* A colour needs the full width: its name sits above it. */
+.canvas-field.wide {
+  grid-template-columns: 1fr;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--canvas-line);
+}
+
+.canvas-field-name {
+  color: var(--canvas-muted);
+  font-size: 12px;
+}
+
+.canvas-panel-note {
+  margin: 0;
+  color: var(--canvas-muted);
+  font-size: 11px;
+}
+
+.canvas-panel .color-picker-swatch,
+.canvas-panel .color-picker-custom {
+  filter: var(--canvas-object-filter);
+}
+
+.canvas-panel .color-picker {
+  color: var(--canvas-ink);
+}
+
+.canvas-panel .color-picker input.color-picker-hex {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.canvas-choice span {
+  width: 14px;
+  height: 12px;
+  border-radius: 0;
+  background: none;
+}
+
+.canvas-choice[data-choice^="stroke_style"] span {
+  height: 0;
+  border-top: 2px solid currentColor;
+}
+.canvas-choice[data-choice="stroke_style:dashed"] span {
+  border-top-style: dashed;
+}
+.canvas-choice[data-choice="stroke_style:dotted"] span {
+  border-top-style: dotted;
+}
+
+.canvas-choice[data-choice^="corner"] span {
+  border-top: 2px solid currentColor;
+  border-left: 2px solid currentColor;
+}
+.canvas-choice[data-choice="corner:round"] span {
+  border-top-left-radius: 7px;
+}
+
+/* Three bars of text, pushed to one side or one edge. */
+.canvas-choice[data-choice^="text_align"] span {
+  height: 10px;
+  background: linear-gradient(currentColor, currentColor) 0 0 / 100% 2px
+      no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 4px / 60% 2px
+      no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 8px / 80% 2px
+      no-repeat;
+}
+.canvas-choice[data-choice="text_align:center"] span {
+  --at: 50%;
+}
+.canvas-choice[data-choice="text_align:right"] span {
+  --at: 100%;
+}
+
+.canvas-choice[data-choice^="text_valign"] span {
+  height: 14px;
+  border-top: 1px solid var(--canvas-muted);
+  border-bottom: 1px solid var(--canvas-muted);
+  background: linear-gradient(currentColor, currentColor) 50% var(--at, 2px) /
+    70% 3px no-repeat;
+}
+.canvas-choice[data-choice="text_valign:middle"] span {
+  --at: 50%;
+}
+.canvas-choice[data-choice="text_valign:bottom"] span {
+  --at: calc(100% - 2px);
+}
+
 .canvas-panel {
   top: 56px;
   left: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 180px;
+  gap: 10px;
+  width: 248px;
   max-height: calc(100% - 110px);
-  padding: 8px;
+  padding: 12px;
   overflow-y: auto;
 }
 
@@ -8253,11 +8546,11 @@ th {
 .canvas-width {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 26px;
   padding: 0;
   border-radius: 5px;
-  background: #f1f3f5 !important;
+  background: var(--canvas-chip) !important;
 }
 
 .canvas-width.active {
@@ -8289,7 +8582,7 @@ th {
 }
 
 .canvas-data-name {
-  flex: 0 0 62px;
+  flex: 0 0 76px;
   color: var(--canvas-muted);
   font-size: 11px;
 }
@@ -8362,7 +8655,6 @@ th {
 }
 
 .canvas-link-form {
-  color-scheme: light dark;
   color: var(--text);
   user-select: text;
   -webkit-user-select: text;
@@ -8370,6 +8662,31 @@ th {
 
 .canvas-link-form .canvas-link-title {
   margin: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .canvas-root {
+    --canvas-paper: #121212;
+    --canvas-ink: #e3e3e8;
+    --canvas-muted: #9a9aa3;
+    --canvas-line: #3a3a42;
+    --canvas-island: #232329;
+    --canvas-island-hover: #31303b;
+    --canvas-accent: #a8a5ff;
+    --canvas-accent-soft: #403e6a;
+    --canvas-accent-ink: #e0dfff;
+    --canvas-grid-line: rgba(255, 255, 255, 0.05);
+    --canvas-chip: #2e2e36;
+    /* What Excalidraw does: light strokes on the dark sheet, hues kept. */
+    --canvas-object-filter: invert(93%) hue-rotate(180deg);
+  }
+
+  .canvas-toolbar,
+  .canvas-panel,
+  .canvas-zoom,
+  .canvas-expand {
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -8386,6 +8703,111 @@ th {
 
 @media (max-width: 860px) {
   .canvas-panel {
-    width: 172px;
+    width: 224px;
+  }
+}
+
+/* Color property (FR-PROP) */
+.color-swatch {
+  --swatch: transparent;
+  --swatch-check: color-mix(in srgb, var(--muted) 35%, transparent);
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  /* The colour lies over a checkerboard, which shows through wherever the
+     colour is transparent. */
+  background-color: var(--page);
+  background-image:
+    linear-gradient(var(--swatch), var(--swatch)),
+    conic-gradient(
+      var(--swatch-check) 25%,
+      transparent 0 50%,
+      var(--swatch-check) 0 75%,
+      transparent 0
+    );
+  background-size: auto, 8px 8px;
+}
+
+.property-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.color-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+
+.color-picker-swatches {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.color-picker button.color-picker-swatch {
+  width: 20px;
+  height: 20px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.color-picker button.color-picker-swatch[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.color-picker button.color-picker-swatch:focus-visible,
+.color-picker input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.color-picker button.color-picker-swatch:disabled,
+.color-picker input:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.color-picker input.color-picker-custom {
+  flex: none;
+  width: 26px;
+  height: 22px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--page);
+  cursor: pointer;
+}
+
+.color-picker input.color-picker-hex {
+  flex: 1 1 9ch;
+  width: 9ch;
+  min-width: 9ch;
+  max-width: 14ch;
+  font-variant-numeric: tabular-nums;
+}
+
+.color-picker input.color-picker-hex[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .color-picker button.color-picker-swatch {
+    width: 28px;
+    height: 28px;
   }
 }

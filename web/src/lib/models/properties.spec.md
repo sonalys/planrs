@@ -1,6 +1,6 @@
 # Properties and Typed Values Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-01)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -13,8 +13,8 @@ Implemented by: `web/src/lib/models/properties.ts`,
 `PropertyValueEditor.svelte`, `ListValueEditor.svelte`,
 `DictValueEditor.svelte`, `web/src/lib/models/compoundValues.ts`,
 `PropertyValueDisplay.svelte`, `ReferenceValuePicker.svelte`,
-`ReferencePicker.svelte`, the
-`.page-properties` rules in `web/src/app.css`,
+`ReferencePicker.svelte`, `web/src/lib/forms/ColorPicker.svelte`, the
+`.page-properties` and colour property rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
 cell components `PageTableCell.svelte` and `PageViewTableCell.svelte` in
@@ -210,6 +210,40 @@ one-field-per-line editors; see the open questions.
 - **FR-PROP-027** A user property with no user shall display the empty-value
   marker rather than a user mention.
 
+### Colour values
+
+- **FR-PROP-048** Every surface that offers property types shall include
+  `color` in its type choices, including the page properties table, table
+  column editor, table cell setup, and the list item type selector.
+- **FR-PROP-049** A colour value shall be accepted when it is a hex colour
+  written as `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` in either case, the
+  keyword `transparent`, or empty for no colour, and shall be stored in
+  lowercase without surrounding space as
+  `{ "type": "color", "value": "<string>" }`.
+- **FR-PROP-050** A colour value that is not one of the accepted forms shall
+  be rejected with the application's own message on every surface that edits
+  a colour, and nothing shall be saved.
+- **FR-PROP-051** A colour value shall display as a swatch of the colour
+  followed by its text, with `transparent` shown as a checkerboard swatch; the
+  swatch shall be hidden from assistive technology, an empty colour shall
+  display the empty-value marker, and stored text that is not a colour shall
+  display without a swatch.
+- **FR-PROP-052** When a writer edits a colour in the page properties table,
+  a table cell, or a dictionary value, the system shall show a colour picker
+  whose preset swatches, including a `transparent` choice, each save their
+  colour when pressed and show which one is the stored colour; a reader shall
+  see the picker with every control disabled.
+- **FR-PROP-053** When a writer picks a custom colour in the colour picker's
+  native colour control, the system shall save the colour once, when the
+  choice is made, and not while the choice is still moving.
+- **FR-PROP-054** When a writer types a colour in the colour picker's hex
+  field and presses Enter or leaves the field, the system shall save an
+  accepted colour once, save no colour for empty text, and keep text that is
+  not a colour in the field, marked invalid, without saving it; Escape shall
+  put the stored colour back.
+- **FR-PROP-055** The colours of a list shall be typed as text items, each
+  held to the same accepted forms as a colour property.
+
 ## Out of scope
 
 - Table row ordering and drag gestures, owned by
@@ -306,6 +340,23 @@ one-field-per-line editors; see the open questions.
 - `FR-PROP-032`, `FR-PROP-033` — `properties.test.ts` covers
   `newPropertyProblem`; `PageBlocks.test.ts` expects `aria-invalid` and the
   described message on the name and value fields.
+- `FR-PROP-048` — `properties.test.ts` asserts `color` is offered in the
+  shared type options and the list item type options and that a new table
+  cell of a colour column starts empty; `PropertyValueEditor.test.ts` changes
+  a string property to `color`.
+- `FR-PROP-049`, `FR-PROP-050` — `properties.test.ts` covers `isColorValue`,
+  `normalizeColor`, the shared parser, and `newPropertyProblem`;
+  `PropertyValueEditor.test.ts` expects the same message in the editor.
+- `FR-PROP-051` — `PropertyValueDisplay.test.ts` expects an `aria-hidden`
+  swatch before the text for a hex colour, `transparent`, and list items, and
+  no swatch for an empty value or text that is not a colour.
+- `FR-PROP-052`–`FR-PROP-054` — `ColorPicker.test.ts` presses presets and
+  `transparent`, checks `aria-pressed`, changes the native control, types
+  valid, empty, and invalid hex text, and renders the picker disabled;
+  `PropertyValueEditor.test.ts` saves through the picker, reports Enter as
+  done, and keeps an invalid draft with its reason.
+- `FR-PROP-055` — `properties.test.ts` parses colour list items;
+  `PropertyValueEditor.test.ts` expects text fields for a list of colours.
 
 ## Open questions
 

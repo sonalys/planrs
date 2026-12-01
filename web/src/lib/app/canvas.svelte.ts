@@ -1,7 +1,7 @@
 import * as Y from 'yjs'
 import { ApiError } from '@/lib/api/client'
-import { withDocumentSocket } from '@/lib/api/documentSockets'
-import { errorText, WasmCrdtDocument } from '@/lib/api/wasm'
+import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
+import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   CANVAS_DEFAULTS,
@@ -10,13 +10,15 @@ import {
   CANVAS_PROPERTIES,
   type CanvasChange,
   type CanvasLayerMove,
+  type CanvasObjectInit,
   type CanvasObject,
   type CanvasProperty,
-  type CanvasValues,
   canvasLink,
   canvasLinkValue,
   canvasStoredValue,
   linkedStoredValue,
+  objectRefStoredValue,
+  pointsStoredValue,
   readCanvasValue,
   reorderCanvasObjects,
   resolveCanvasObject,
@@ -35,6 +37,7 @@ import { workspace } from './connection.svelte'
 import {
   documentSummary,
   documentsState,
+  isDocumentTrashed,
   PAGE_CONTENT_TYPE,
   pageTitle,
 } from './documents.svelte'
@@ -299,6 +302,25 @@ export async function applyCanvasChanges(
   for (const change of changes) {
     const own = all[change.id]
     if (!own) continue
+    if (change.values.group !== undefined && canWriteReference(change.id)) {
+      // FR-CANVAS-110: the group is a property of each of its objects.
+      put(
+        change.id,
+        'group',
+        change.values.group === null
+          ? undefined
+          : { type: 'string', value: change.values.group },
+        own.group,
+      )
+    }
+    if (change.values.points && canWriteReference(change.id)) {
+      put(
+        change.id,
+        'points',
+        pointsStoredValue(change.values.points),
+        own.points,
+      )
+    }
     for (const property of CANVAS_PROPERTIES) {
       const value = change.values[property]
       if (value === undefined) continue
@@ -345,14 +367,20 @@ function objectProperties(
   return { title: '', source: sectionId, ...values }
 }
 
-function storedValues(values: Partial<CanvasValues>): Record<string, unknown> {
+function storedValues(values: CanvasObjectInit): Record<string, unknown> {
   const complete = { ...CANVAS_DEFAULTS, ...values }
-  return Object.fromEntries(
-    CANVAS_PROPERTIES.map((property) => [
-      property,
-      canvasStoredValue(property, complete[property]),
-    ]),
-  )
+  return {
+    ...Object.fromEntries(
+      CANVAS_PROPERTIES.map((property) => [
+        property,
+        canvasStoredValue(property, complete[property]),
+      ]),
+    ),
+    // FR-CANVAS-090: an arrow names the two objects it joins.
+    ...(values.start ? { start: objectRefStoredValue(values.start) } : {}),
+    ...(values.end ? { end: objectRefStoredValue(values.end) } : {}),
+    ...(values.points ? { points: pointsStoredValue(values.points) } : {}),
+  }
 }
 
 async function documentParent(id: DocumentId): Promise<string | null> {
@@ -433,12 +461,13 @@ async function detachObjects(
 async function createObjects(
   sectionId: string,
   list: ReadonlyArray<Record<string, unknown>>,
+  chosenIds: readonly DocumentId[] = [],
 ): Promise<DocumentId[]> {
   if (!requirePageWrite() || list.length === 0) return []
   const pageId = routingState.selectedId
   if (!pageId || !canvasConfig(sectionId)) return []
-  const planned = list.map((values) => ({
-    id: newDocumentId(),
+  const planned = list.map((values, index) => ({
+    id: chosenIds[index] ?? newDocumentId(),
     properties: objectProperties(sectionId, values),
   }))
   const operations: DocumentBatchOperation[] = planned.map(
@@ -509,7 +538,8 @@ async function createObjects(
   const ids = planned.map(({ id }) => id)
   recordHistory({
     undo: async () => {
-      await detachObjects(sectionId, ids)
+      // Arrows drawn to the new objects since then go with them.
+      await detachObjects(sectionId, objectsAndArrows(sectionId, ids))
     },
     redo: () => attachObjects(sectionId, entries),
   })
@@ -518,10 +548,39 @@ async function createObjects(
 
 export async function createCanvasObject(
   sectionId: string,
-  values: Partial<CanvasValues>,
+  values: CanvasObjectInit,
 ): Promise<DocumentId | null> {
   const [id] = await createObjects(sectionId, [storedValues(values)])
   return id ?? null
+}
+
+/**
+ * FR-CANVAS-093: the objects and the arrows that start or end at one of
+ * them. An arrow goes with either of the objects it joins.
+ */
+function objectsAndArrows(
+  sectionId: string,
+  ids: readonly DocumentId[],
+): DocumentId[] {
+  const gone = new Set<string>(ids)
+  const end = (ref: DocumentId, name: string): string =>
+    String(
+      (
+        tableDataState.tableDocValues[ref]?.[name] as
+          | { value?: { $ref?: unknown } }
+          | undefined
+      )?.value?.$ref,
+    )
+  return [
+    ...ids,
+    ...(canvasConfig(sectionId)?.objects ?? [])
+      .map((object) => object.$ref)
+      .filter(
+        (ref) =>
+          !gone.has(ref) &&
+          (gone.has(end(ref, 'start')) || gone.has(end(ref, 'end'))),
+      ),
+  ]
 }
 
 /** FR-CANVAS-031: remove the chosen objects from a canvas. */
@@ -530,12 +589,13 @@ export async function removeCanvasObjects(
   ids: readonly DocumentId[],
 ): Promise<void> {
   if (!requirePageWrite()) return
-  const entries = await detachObjects(sectionId, ids)
+  const withArrows = objectsAndArrows(sectionId, ids)
+  const entries = await detachObjects(sectionId, withArrows)
   if (entries.length === 0) return
   recordHistory({
     undo: () => attachObjects(sectionId, entries),
     redo: async () => {
-      await detachObjects(sectionId, ids)
+      await detachObjects(sectionId, withArrows)
     },
   })
 }
@@ -551,15 +611,48 @@ export async function duplicateCanvasObjects(
 ): Promise<DocumentId[]> {
   const config = canvasConfig(sectionId)
   if (!config) return []
-  const chosen = new Set(ids)
+  const chosen = new Set<string>(ids)
+  const sources = config.objects
+    .map((entry) => entry.$ref)
+    .filter((ref) => chosen.has(ref) && tableDataState.tableDocValues[ref])
+  const copyOf = new Map<string, DocumentId>(
+    sources.map((ref) => [ref, newDocumentId()]),
+  )
+  const refOf = (raw: unknown): string | null => {
+    const ref = (raw as { value?: { $ref?: unknown } } | undefined)?.value?.$ref
+    return typeof ref === 'string' ? ref : null
+  }
   const copies: Array<Record<string, unknown>> = []
-  for (const entry of config.objects) {
-    if (!chosen.has(entry.$ref)) continue
-    const properties = tableDataState.tableDocValues[entry.$ref]
-    if (!properties) continue
+  const copyIds: DocumentId[] = []
+  const groupCopies = new Map<string, string>()
+  for (const ref of sources) {
+    const properties = tableDataState.tableDocValues[ref] ?? {}
     const copy: Record<string, unknown> = {}
     for (const property of CANVAS_PROPERTIES) {
       if (properties[property] !== undefined) copy[property] = properties[property]
+    }
+    // FR-CANVAS-110: the copies of a group are a group of their own.
+    const group = (properties.group as { value?: unknown } | undefined)?.value
+    if (typeof group === 'string' && group !== '') {
+      if (!groupCopies.has(group)) groupCopies.set(group, newDocumentId())
+      copy.group = { type: 'string', value: groupCopies.get(group) }
+    }
+    if (properties.start !== undefined || properties.end !== undefined) {
+      // An arrow is copied only together with both of its objects, and
+      // then joins the copies.
+      const start = copyOf.get(refOf(properties.start) ?? '')
+      const end = copyOf.get(refOf(properties.end) ?? '')
+      if (!start || !end) continue
+      copy.start = objectRefStoredValue(start)
+      copy.end = objectRefStoredValue(end)
+      const flat = (properties.points as { value?: unknown } | undefined)?.value
+      if (Array.isArray(flat)) {
+        copy.points = {
+          type: 'list',
+          item_type: 'float',
+          value: flat.map((value) => Number(value) + offset),
+        }
+      }
     }
     // A position that is read from another document stays shared.
     for (const axis of ['x', 'y'] as const) {
@@ -568,8 +661,9 @@ export async function duplicateCanvasObjects(
       copy[axis] = canvasStoredValue(axis, value + offset)
     }
     copies.push(copy)
+    copyIds.push(copyOf.get(ref) as DocumentId)
   }
-  return createObjects(sectionId, copies)
+  return createObjects(sectionId, copies, copyIds)
 }
 
 /** FR-CANVAS-034: change the stacking order of the chosen objects. */
@@ -818,6 +912,98 @@ export async function unlinkCanvasProperty(
     redo: () => writeProperties(objectId, { [property]: stored }),
   })
   await writeProperties(objectId, { [property]: stored })
+}
+
+// What is known about the documents canvas properties are read from, for the
+// page that is open. `seen` is what the app knew when the answer was given:
+// a document found alive is asked about again only when that changes.
+type TrashVerdict =
+  | { state: 'checking' | 'failed' }
+  | { state: 'live'; seen: string }
+  | { state: 'deleted'; last: Record<string, unknown> }
+const trashVerdicts = new Map<DocumentId, TrashVerdict>()
+let trashVerdictsPage: DocumentId | null = null
+
+/**
+ * FR-CANVAS-056: when the document a canvas property is read from has been
+ * deleted, the object stops reading it and keeps the value it last had. A
+ * document in the trash can still be read, so the value is taken from it,
+ * and its values keep arriving: what gives it away is that the list of
+ * documents, which holds no deleted ones, does not have it. Registered as an
+ * effect of the open page.
+ */
+export function unbindDeletedCanvasLinks(): void {
+  const pageId = routingState.selectedId
+  if (!accessState.pageCanWrite || !pageId) return
+  if (trashVerdictsPage !== pageId) {
+    trashVerdicts.clear()
+    trashVerdictsPage = pageId
+  }
+  const values = tableDataState.tableDocValues
+  const redacted = tableDataState.tableDocRedacted
+  void documentsState.documentDeletedAt
+  const live = documentsState.documentsById
+  const uses = new Map<
+    DocumentId,
+    Array<{ object: DocumentId; property: CanvasProperty; path: string }>
+  >()
+  for (const section of pageSectionsState.pageSections) {
+    if (section.type !== 'canvas') continue
+    for (const entry of section.canvas?.objects ?? []) {
+      const properties = values[entry.$ref]
+      if (!properties) continue
+      for (const property of CANVAS_PROPERTIES) {
+        const link = canvasLink(properties[property])
+        if (!link) continue
+        uses.set(link.$ref, [
+          ...(uses.get(link.$ref) ?? []),
+          { object: entry.$ref, property, path: link.property },
+        ])
+      }
+    }
+  }
+  for (const [target, links] of uses) {
+    const seen = `${live.has(target)}|${redacted[target] === true}|${isDocumentTrashed(target)}`
+    const verdict = trashVerdicts.get(target)
+    if (verdict?.state === 'deleted') {
+      // Every object that reads it, including one that loaded later.
+      for (const use of links) {
+        if (!canWriteReference(use.object)) continue
+        const value =
+          readCanvasValue(use.property, verdict.last[use.path]) ??
+          CANVAS_DEFAULTS[use.property]
+        void writeProperties(use.object, {
+          [use.property]: canvasStoredValue(use.property, value),
+        })
+      }
+      continue
+    }
+    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen)) continue
+    // A listed, readable document that is not marked deleted is alive.
+    if (seen === 'true|false|false') {
+      trashVerdicts.set(target, { state: 'live', seen })
+      continue
+    }
+    trashVerdicts.set(target, { state: 'checking' })
+    void (async () => {
+      let next: TrashVerdict = { state: 'live', seen }
+      try {
+        const summary = await workspace.getDocument(target)
+        // Missing or not readable is not the same as deleted: leave it.
+        if (summary && summary.deleted_at != null) {
+          const document = new WasmCrdtDocument()
+          document.loadSnapshot(await readPageState(target))
+          next = { state: 'deleted', last: parseSnapshot(document).properties }
+        }
+      } catch {
+        // Asked again the next time the page is opened.
+        next = { state: 'failed' }
+      }
+      if (routingState.selectedId !== pageId) return
+      trashVerdicts.set(target, next)
+      if (next.state === 'deleted') unbindDeletedCanvasLinks()
+    })()
+  }
 }
 
 /** Drop what the app keeps open for a canvas that left the page. */

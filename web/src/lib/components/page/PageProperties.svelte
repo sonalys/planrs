@@ -467,7 +467,9 @@
                     ? 'date'
                     : 'text'}
                   bind:value={newPropertyValue}
-                  placeholder="value"
+                  placeholder={newPropertyType === 'color'
+                    ? '#rrggbb'
+                    : 'value'}
                   aria-label="New property value"
                   aria-invalid={draftProblem?.field === 'value'
                     ? 'true'

@@ -1,7 +1,11 @@
 <script lang="ts">
   import { tryDocumentId, tryUserId } from '@/lib/models/ids'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-  import { propertyLabel } from '@/lib/models/properties'
+  import {
+    isColorValue,
+    normalizeColor,
+    propertyLabel,
+  } from '@/lib/models/properties'
   import {
     CIRCULAR_REFERENCE,
     REDACTED_REASON,
@@ -86,6 +90,7 @@
     | 'list'
     | 'dict'
     | 'coordinates'
+    | 'color'
 
   const PROPERTY_TYPES: PropertyType[] = [
     'string',
@@ -99,6 +104,7 @@
     'list',
     'dict',
     'coordinates',
+    'color',
   ]
 
   function entryOf(input: unknown): {
@@ -239,6 +245,13 @@
     return typeof input === 'string' ? input : ''
   }
 
+  /** The colour to paint a swatch with, or null when the value is not one. */
+  function swatchColor(input: unknown): string | null {
+    if (typeof input !== 'string') return null
+    const color = normalizeColor(input)
+    return isColorValue(color) ? color : null
+  }
+
   function listValues(input: unknown): unknown[] {
     return Array.isArray(input) ? input : []
   }
@@ -363,6 +376,15 @@
         {urlValue(input)}
       </a>
     {/if}
+  {:else if type === 'color' && swatchColor(input) !== null}
+    <span class="property-color">
+      <span
+        class="color-swatch"
+        style:--swatch={swatchColor(input)}
+        aria-hidden="true"
+      ></span>
+      <span>{swatchColor(input)}</span>
+    </span>
   {:else}
     <span class:muted={isEmpty(input)}>{scalarText(type, input) || '—'}</span>
   {/if}

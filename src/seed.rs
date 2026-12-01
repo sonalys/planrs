@@ -53,7 +53,9 @@ enum ChecklistSpec {
 }
 
 /// One seeded canvas object. `text` is a full property value so it can be a
-/// string or a reference to another document's property.
+/// string or a reference to another document's property. `style` holds the
+/// optional properties (`stroke_style`, `corner`, `text_align`, `text_valign`)
+/// an object sets only when it departs from the default.
 struct CanvasObjectSpec {
     shape: &'static str,
     x: f64,
@@ -62,6 +64,16 @@ struct CanvasObjectSpec {
     height: f64,
     text: Value,
     fill: &'static str,
+    style: &'static [(&'static str, &'static str)],
+}
+
+/// One seeded canvas arrow. `points` are the dots its path passes through, in
+/// canvas coordinates; none makes it straight.
+struct CanvasArrowSpec<'a> {
+    start: &'a str,
+    end: &'a str,
+    points: &'a [(f64, f64)],
+    stroke_style: &'static str,
 }
 
 struct PageSpec<'a> {
@@ -496,7 +508,8 @@ impl Seeder<'_> {
         // is chosen first and the block is appended once the gallery exists.
         let canvas_id = new_id();
         let mut canvas_objects = Vec::new();
-        for (shape, x, y, width, height, label, fill) in [
+        const NO_STYLE: &[(&str, &str)] = &[];
+        for (shape, x, y, width, height, label, fill, style) in [
             (
                 "rectangle",
                 40.0,
@@ -505,6 +518,7 @@ impl Seeder<'_> {
                 80.0,
                 canvas_string("Plan"),
                 "#a5d8ff",
+                &[("text_align", "left"), ("text_valign", "top")][..],
             ),
             (
                 "diamond",
@@ -514,6 +528,7 @@ impl Seeder<'_> {
                 120.0,
                 canvas_string("Review?"),
                 "#ffec99",
+                NO_STYLE,
             ),
             (
                 "ellipse",
@@ -523,6 +538,7 @@ impl Seeder<'_> {
                 80.0,
                 canvas_string("Ship"),
                 "#b2f2bb",
+                NO_STYLE,
             ),
             (
                 "text",
@@ -532,6 +548,7 @@ impl Seeder<'_> {
                 40.0,
                 canvas_string("Every shape is a document"),
                 "transparent",
+                NO_STYLE,
             ),
             (
                 "rectangle",
@@ -547,6 +564,7 @@ impl Seeder<'_> {
                     },
                 }),
                 "#ffc9c9",
+                &[("stroke_style", "dashed"), ("corner", "sharp")][..],
             ),
         ] {
             canvas_objects.push(
@@ -561,9 +579,43 @@ impl Seeder<'_> {
                         height,
                         text: label,
                         fill,
+                        style,
                     },
                 )
                 .await?,
+            );
+        }
+        // Arrows join the first three shapes and are listed after them, so
+        // they stack on top. The second one bends through a dot midway between
+        // the "Review?" and "Ship" centres (360,100 and 600,100), 50 above.
+        let canvas_object_id = |index: usize| -> String {
+            canvas_objects[index]["$ref"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (plan, review, ship) = (
+            canvas_object_id(0),
+            canvas_object_id(1),
+            canvas_object_id(2),
+        );
+        for arrow in [
+            CanvasArrowSpec {
+                start: &plan,
+                end: &review,
+                points: &[],
+                stroke_style: "solid",
+            },
+            CanvasArrowSpec {
+                start: &review,
+                end: &ship,
+                points: &[(480.0, 50.0)],
+                stroke_style: "dotted",
+            },
+        ] {
+            canvas_objects.push(
+                self.create_canvas_arrow(gallery.id, &canvas_id, arrow)
+                    .await?,
             );
         }
         self.append_sections(
@@ -746,6 +798,65 @@ impl Seeder<'_> {
         source: &str,
         spec: CanvasObjectSpec,
     ) -> Result<Value, String> {
+        let mut properties = vec![
+            ("shape", canvas_string(spec.shape)),
+            ("x", canvas_float(spec.x)),
+            ("y", canvas_float(spec.y)),
+            ("width", canvas_float(spec.width)),
+            ("height", canvas_float(spec.height)),
+            ("text", spec.text),
+            ("fill", canvas_color(spec.fill)),
+            ("stroke", canvas_color("#1e1e1e")),
+            ("stroke_width", json!({ "type": "integer", "value": 2 })),
+        ];
+        properties.extend(
+            spec.style
+                .iter()
+                .map(|(key, value)| (*key, canvas_string(value))),
+        );
+        self.create_canvas_part(parent_id, source, properties).await
+    }
+
+    /// Create one canvas arrow joining two objects of the canvas block
+    /// `source`, and return the entry the block lists it by.
+    async fn create_canvas_arrow(
+        &self,
+        parent_id: DocumentId,
+        source: &str,
+        spec: CanvasArrowSpec<'_>,
+    ) -> Result<Value, String> {
+        let points = spec
+            .points
+            .iter()
+            .flat_map(|(x, y)| [*x, *y])
+            .collect::<Vec<_>>();
+        self.create_canvas_part(
+            parent_id,
+            source,
+            vec![
+                ("shape", canvas_string("arrow")),
+                ("start", canvas_reference(spec.start)),
+                ("end", canvas_reference(spec.end)),
+                (
+                    "points",
+                    json!({ "type": "list", "item_type": "float", "value": points }),
+                ),
+                ("stroke", canvas_color("#1e1e1e")),
+                ("stroke_width", json!({ "type": "integer", "value": 2 })),
+                ("stroke_style", canvas_string(spec.stroke_style)),
+            ],
+        )
+        .await
+    }
+
+    /// Create the document behind one canvas object or arrow: a part of the
+    /// canvas block `source` on the page `parent_id` with an empty title.
+    async fn create_canvas_part(
+        &self,
+        parent_id: DocumentId,
+        source: &str,
+        properties: Vec<(&'static str, Value)>,
+    ) -> Result<Value, String> {
         let object = self
             .documents
             .create_document(&json!({
@@ -755,19 +866,10 @@ impl Seeder<'_> {
             .await?;
         self.record_owner(object.id).await?;
         let mut document = CrdtDocument::new();
-        for (key, value) in [
-            ("title", json!("")),
-            ("source", json!(source)),
-            ("shape", canvas_string(spec.shape)),
-            ("x", canvas_float(spec.x)),
-            ("y", canvas_float(spec.y)),
-            ("width", canvas_float(spec.width)),
-            ("height", canvas_float(spec.height)),
-            ("text", spec.text),
-            ("fill", canvas_string(spec.fill)),
-            ("stroke", canvas_string("#1e1e1e")),
-            ("stroke_width", json!({ "type": "integer", "value": 2 })),
-        ] {
+        for (key, value) in [("title", json!("")), ("source", json!(source))]
+            .into_iter()
+            .chain(properties)
+        {
             document
                 .set_property(key, value)
                 .map_err(|error| error.to_string())?;
@@ -989,6 +1091,15 @@ fn canvas_string(value: &str) -> Value {
     json!({ "type": "string", "value": value })
 }
 
+/// `value` is a hex colour or `transparent`.
+fn canvas_color(value: &str) -> Value {
+    json!({ "type": "color", "value": value })
+}
+
+fn canvas_reference(id: &str) -> Value {
+    json!({ "type": "reference", "value": { "$ref": id } })
+}
+
 fn canvas_float(value: f64) -> Value {
     json!({ "type": "float", "value": value })
 }
@@ -1100,7 +1211,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(pages.len(), 35);
+        assert_eq!(pages.len(), 37);
 
         let public_relations = access
             .list_subject_relations(&SubjectId::public())
@@ -1325,9 +1436,12 @@ mod tests {
         assert_eq!(gallery.blocks.last(), Some(canvas));
         assert_eq!(canvas["canvas"]["height"], json!(420));
         let objects = canvas["canvas"]["objects"].as_array().unwrap();
-        assert_eq!(objects.len(), 5);
+        assert_eq!(objects.len(), 7);
         let mut shapes = BTreeSet::new();
         let mut referenced_texts = Vec::new();
+        let mut shape_ids = BTreeSet::new();
+        let mut arrows = Vec::new();
+        let mut dashed_sharp_boxes = 0;
         for object in objects {
             let id = object["$ref"].as_str().unwrap();
             let summary = pages
@@ -1340,15 +1454,49 @@ mod tests {
             let properties = loaded.document.snapshot().unwrap().properties;
             assert_eq!(properties["source"], canvas["id"]);
             assert_eq!(properties["title"], json!(""));
+            assert_eq!(properties["stroke_width"]["type"], json!("integer"));
+            for key in ["fill", "stroke"] {
+                if let Some(color) = properties.get(key) {
+                    assert_eq!(color["type"], json!("color"), "{key} of {id}");
+                }
+            }
+            if properties["shape"]["value"] == json!("arrow") {
+                arrows.push(properties);
+                continue;
+            }
+            shape_ids.insert(id.to_string());
+            if properties.get("stroke_style") == Some(&canvas_string("dashed"))
+                && properties.get("corner") == Some(&canvas_string("sharp"))
+            {
+                dashed_sharp_boxes += 1;
+            }
             for key in ["x", "y", "width", "height"] {
                 assert_eq!(properties[key]["type"], json!("float"));
             }
-            assert_eq!(properties["stroke_width"]["type"], json!("integer"));
             shapes.insert(properties["shape"]["value"].as_str().unwrap().to_string());
             if properties["text"]["type"] == json!("reference") {
                 referenced_texts.push(properties["text"]["value"].clone());
             }
         }
+        assert_eq!(dashed_sharp_boxes, 1);
+        assert_eq!(arrows.len(), 2);
+        let mut bent_arrows = 0;
+        for arrow in &arrows {
+            for key in ["start", "end"] {
+                assert_eq!(arrow[key]["type"], json!("reference"));
+                let target = arrow[key]["value"]["$ref"].as_str().unwrap();
+                assert!(shape_ids.contains(target), "arrow {key} joins a shape");
+            }
+            assert_ne!(arrow["start"]["value"], arrow["end"]["value"]);
+            assert_eq!(arrow["points"]["type"], json!("list"));
+            assert_eq!(arrow["points"]["item_type"], json!("float"));
+            let points = arrow["points"]["value"].as_array().unwrap();
+            assert_eq!(points.len() % 2, 0);
+            if !points.is_empty() {
+                bent_arrows += 1;
+            }
+        }
+        assert_eq!(bent_arrows, 1);
         assert_eq!(
             shapes,
             BTreeSet::from(["rectangle", "ellipse", "diamond", "text"].map(String::from))

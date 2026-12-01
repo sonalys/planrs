@@ -3,6 +3,7 @@
   import ListValueEditor from './ListValueEditor.svelte'
   import ReferenceValuePicker from './ReferenceValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import ColorPicker from '@/lib/forms/ColorPicker.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
     type ReferencePropertyOption,
@@ -141,7 +142,12 @@
     }
     if (type === 'coordinates') return { type, value: null }
     if (type === 'boolean') return { type, value: false }
-    if (type === 'date' || type === 'url' || type === 'string') {
+    if (
+      type === 'date' ||
+      type === 'url' ||
+      type === 'string' ||
+      type === 'color'
+    ) {
       return { type, value: '' }
     }
     return { type, value: null }
@@ -234,6 +240,37 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause)
     }
+  }
+
+  /**
+   * Check the hex text of a colour. The picker saves a colour by itself and
+   * keeps text that is not one, so only the reason is reported here.
+   */
+  function checkColorText(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLInputElement) || target.type !== 'text') {
+      return true
+    }
+    try {
+      parsePropertyValue('color', target.value)
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
+      invalidField = 'value'
+      oninvalid?.(target, error)
+      return false
+    }
+    clearError()
+    return true
+  }
+
+  function handleColorKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      clearError()
+      return
+    }
+    if (event.key !== 'Enter' || isImeEnter(event)) return
+    if (!(event.target instanceof HTMLInputElement)) return
+    if (event.target.type !== 'text') return
+    if (checkColorText(event.target) && commitInPlace) ondone?.()
   }
 
   function setBoolean(next: boolean): void {
@@ -343,6 +380,24 @@
       onblur={(event) => commitRoot(event.currentTarget)}
       onkeydown={handleTextKeydown}
     />
+  {:else if entry.type === 'color'}
+    <!-- The picker's own controls take the keys; this only reads them. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="property-color-editor"
+      onkeydown={handleColorKeydown}
+      onfocusout={(event) => checkColorText(event.target)}
+    >
+      <ColorPicker
+        value={rootText()}
+        ariaLabel="Property value"
+        disabled={readOnly}
+        onchange={(next) => {
+          clearError()
+          emit('color', next)
+        }}
+      />
+    </div>
   {:else if entry.type === 'date'}
     <div class="property-date-editor">
       <input

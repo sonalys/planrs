@@ -8,7 +8,13 @@ import { propertyEntry, propertyInputValue } from './properties'
  * another document.
  */
 
-const CANVAS_SHAPES = ['rectangle', 'diamond', 'ellipse', 'text'] as const
+const CANVAS_SHAPES = [
+  'rectangle',
+  'diamond',
+  'ellipse',
+  'arrow',
+  'text',
+] as const
 export type CanvasShape = (typeof CANVAS_SHAPES)[number]
 
 export const CANVAS_PROPERTIES = [
@@ -21,6 +27,10 @@ export const CANVAS_PROPERTIES = [
   'fill',
   'stroke',
   'stroke_width',
+  'stroke_style',
+  'corner',
+  'text_align',
+  'text_valign',
 ] as const
 export type CanvasProperty = (typeof CANVAS_PROPERTIES)[number]
 
@@ -34,7 +44,20 @@ export interface CanvasValues {
   fill: string
   stroke: string
   stroke_width: number
+  stroke_style: 'solid' | 'dashed' | 'dotted'
+  corner: 'round' | 'sharp'
+  text_align: 'left' | 'center' | 'right'
+  text_valign: 'top' | 'middle' | 'bottom'
 }
+
+/** The values each canvas property with a fixed set of choices may take. */
+export const CANVAS_CHOICES = {
+  shape: CANVAS_SHAPES,
+  stroke_style: ['solid', 'dashed', 'dotted'],
+  corner: ['round', 'sharp'],
+  text_align: ['left', 'center', 'right'],
+  text_valign: ['top', 'middle', 'bottom'],
+} as const satisfies Partial<Record<CanvasProperty, readonly string[]>>
 
 export interface CanvasLink {
   $ref: DocumentId
@@ -47,12 +70,26 @@ export interface CanvasObject extends CanvasValues {
   links: Partial<Record<CanvasProperty, CanvasLink>>
   /** The canvas properties the viewer cannot change from the canvas. */
   locked: CanvasProperty[]
+  /** An arrow: the objects it leaves and reaches, and the dots it passes. */
+  start: DocumentId | null
+  end: DocumentId | null
+  points: Point[]
+  /** FR-CANVAS-110: the group the object belongs to, if any. */
+  group: string | null
 }
 
 /** New values for some canvas properties of one object. */
 export interface CanvasChange {
   id: DocumentId
-  values: Partial<CanvasValues>
+  /** `group: null` takes the object out of its group. */
+  values: Partial<CanvasValues> & { points?: Point[]; group?: string | null }
+}
+
+/** What a new object starts with; an arrow also names its two objects. */
+export type CanvasObjectInit = Partial<CanvasValues> & {
+  start?: DocumentId
+  end?: DocumentId
+  points?: Point[]
 }
 
 export const CANVAS_PROPERTY_LABELS: Record<CanvasProperty, string> = {
@@ -65,6 +102,10 @@ export const CANVAS_PROPERTY_LABELS: Record<CanvasProperty, string> = {
   fill: 'Background',
   stroke: 'Stroke',
   stroke_width: 'Stroke width',
+  stroke_style: 'Stroke style',
+  corner: 'Corners',
+  text_align: 'Text align',
+  text_valign: 'Vertical align',
 }
 
 export const CANVAS_STROKE_COLORS = [
@@ -100,6 +141,10 @@ export const CANVAS_DEFAULTS: CanvasValues = {
   fill: 'transparent',
   stroke: '#1e1e1e',
   stroke_width: 2,
+  stroke_style: 'solid',
+  corner: 'round',
+  text_align: 'center',
+  text_valign: 'middle',
 }
 
 const NUMERIC = new Set<CanvasProperty>([
@@ -138,6 +183,15 @@ export function canvasLinkValue(link: CanvasLink): unknown {
   }
 }
 
+/** The value inside a typed property, whatever its type is called. */
+function storedValue(raw: unknown): unknown {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>
+    if (typeof record.type === 'string' && 'value' in record) return record.value
+  }
+  return raw
+}
+
 function readNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (typeof value === 'string' && value.trim() !== '') {
@@ -156,7 +210,7 @@ export function readCanvasValue<P extends CanvasProperty>(
   raw: unknown,
 ): CanvasValues[P] | null {
   type Value = CanvasValues[P]
-  const value = propertyEntry(raw).value
+  const value = storedValue(raw)
   if (NUMERIC.has(property)) {
     const number = readNumber(value)
     if (number === null) return null
@@ -168,10 +222,10 @@ export function readCanvasValue<P extends CanvasProperty>(
     }
     return number as Value
   }
-  if (property === 'shape') {
-    return (CANVAS_SHAPES as readonly unknown[]).includes(value)
-      ? (value as Value)
-      : null
+  if (property in CANVAS_CHOICES) {
+    const choices: readonly unknown[] =
+      CANVAS_CHOICES[property as keyof typeof CANVAS_CHOICES]
+    return choices.includes(value) ? (value as Value) : null
   }
   if (property === 'text') {
     if (raw === undefined || raw === null) return null
@@ -189,6 +243,10 @@ export function canvasStoredValue(
     return { type: 'integer', value: Math.round(Number(value)) }
   }
   if (NUMERIC.has(property)) return { type: 'float', value: Number(value) }
+  // FR-CANVAS-080: colours are stored as the colour property type.
+  if (property === 'fill' || property === 'stroke') {
+    return { type: 'color', value: String(value) }
+  }
   return { type: 'string', value: String(value) }
 }
 
@@ -215,7 +273,11 @@ export function linkedStoredValue(
     if (typeof existing === 'number' && numeric) return Number(value)
     return undefined
   }
-  const entry = propertyEntry(existing)
+  const type = (existing as { type: string }).type
+  if (type === 'color' && (property === 'fill' || property === 'stroke')) {
+    return { type: 'color', value: String(value) }
+  }
+  const entry = { type }
   if (entry.type === 'string' && !numeric) {
     return { type: 'string', value: String(value) }
   }
@@ -269,7 +331,102 @@ export function resolveCanvasObject(
       locked.push(property)
     }
   }
-  return { ...(values as unknown as CanvasValues), id, links, locked }
+  // A text reads from its corner unless it was aligned on purpose.
+  if (values.shape === 'text') {
+    if (properties.text_align === undefined) values.text_align = 'left'
+    if (properties.text_valign === undefined) values.text_valign = 'top'
+  }
+  return {
+    ...(values as unknown as CanvasValues),
+    id,
+    links,
+    locked,
+    start: readObjectRef(properties.start),
+    end: readObjectRef(properties.end),
+    points: readPoints(properties.points),
+    group: readGroup(properties.group),
+  }
+}
+
+function readGroup(raw: unknown): string | null {
+  const value = storedValue(raw)
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/**
+ * FR-CANVAS-110: a selection always holds whole groups. Adds to `ids` every
+ * object that shares a group with one of them, in list order.
+ */
+export function withGroups<T extends { id: string; group: string | null }>(
+  objects: readonly T[],
+  ids: readonly string[],
+): T['id'][] {
+  const chosen = new Set(ids)
+  const groups = new Set(
+    objects
+      .filter((object) => chosen.has(object.id) && object.group !== null)
+      .map((object) => object.group),
+  )
+  return objects
+    .filter(
+      (object) =>
+        chosen.has(object.id) ||
+        (object.group !== null && groups.has(object.group)),
+    )
+    .map((object) => object.id)
+}
+
+function readObjectRef(raw: unknown): DocumentId | null {
+  const value = storedValue(raw) as { $ref?: unknown } | null
+  return value && typeof value === 'object' ? tryDocumentId(value.$ref) : null
+}
+
+function readPoints(raw: unknown): Point[] {
+  const value = storedValue(raw)
+  if (!Array.isArray(value)) return []
+  const points: Point[] = []
+  for (let index = 0; index + 1 < value.length; index += 2) {
+    const x = readNumber(value[index])
+    const y = readNumber(value[index + 1])
+    if (x === null || y === null) return []
+    points.push({ x, y })
+  }
+  return points
+}
+
+/** How the dots of an arrow are stored: a flat list of x and y. */
+export function pointsStoredValue(points: readonly Point[]): unknown {
+  return {
+    type: 'list',
+    item_type: 'float',
+    value: points.flatMap((point) => [
+      roundCanvas(point.x),
+      roundCanvas(point.y),
+    ]),
+  }
+}
+
+/**
+ * FR-CANVAS-095: the ends of a copied arrow that have to be rewritten so it
+ * joins the copies of its objects. Empty for anything that is not an arrow
+ * between copied objects.
+ */
+export function remappedArrowEnds(
+  properties: Record<string, unknown>,
+  copyOf: (id: DocumentId) => DocumentId | undefined,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {}
+  for (const end of ['start', 'end'] as const) {
+    const id = readObjectRef(properties[end])
+    const copy = id ? copyOf(id) : undefined
+    if (copy) next[end] = objectRefStoredValue(copy)
+  }
+  return next
+}
+
+/** How the object at one end of an arrow is stored. */
+export function objectRefStoredValue(id: DocumentId): unknown {
+  return { type: 'reference', value: { $ref: id } }
 }
 
 // Geometry
@@ -379,16 +536,177 @@ function shapeContains(
   return true
 }
 
-/** The topmost object under a point; objects are listed bottom to top. */
-export function canvasObjectAt<T extends Rect & { shape: CanvasShape }>(
+type Outline = Rect & { shape: CanvasShape }
+
+/**
+ * The topmost object under a point; objects are listed bottom to top. An
+ * arrow is under the point when its path passes within `reach` of it.
+ */
+export function canvasObjectAt<T extends Outline & { id: string }>(
   objects: readonly T[],
   point: Point,
+  paths: ReadonlyMap<string, readonly Point[]> = new Map(),
+  reach = 6,
 ): T | null {
   for (let index = objects.length - 1; index >= 0; index -= 1) {
     const object = objects[index]
-    if (object && shapeContains(object, point)) return object
+    if (!object) continue
+    if (object.shape === 'arrow') {
+      const path = paths.get(object.id)
+      if (path && distanceToPath(path, point) <= reach) return object
+      continue
+    }
+    if (shapeContains(object, point)) return object
   }
   return null
+}
+
+function centerOf(rect: Rect): Point {
+  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+}
+
+/**
+ * Where the line from the middle of an object towards a point leaves the
+ * object's outline, pushed out by `gap`.
+ */
+export function outlinePoint(object: Outline, toward: Point, gap = 0): Point {
+  const center = centerOf(object)
+  const dx = toward.x - center.x
+  const dy = toward.y - center.y
+  const length = Math.hypot(dx, dy)
+  if (length === 0) return center
+  const halfWidth = Math.max(object.width / 2, 0.001)
+  const halfHeight = Math.max(object.height / 2, 0.001)
+  let scale: number
+  if (object.shape === 'ellipse') {
+    scale = 1 / Math.hypot(dx / halfWidth, dy / halfHeight)
+  } else if (object.shape === 'diamond') {
+    scale = 1 / (Math.abs(dx) / halfWidth + Math.abs(dy) / halfHeight)
+  } else {
+    scale = Math.min(
+      dx === 0 ? Number.POSITIVE_INFINITY : halfWidth / Math.abs(dx),
+      dy === 0 ? Number.POSITIVE_INFINITY : halfHeight / Math.abs(dy),
+    )
+  }
+  const reach = scale + gap / length
+  return { x: center.x + dx * reach, y: center.y + dy * reach }
+}
+
+export const CANVAS_ARROW_GAP = 4
+
+/**
+ * FR-CANVAS-090: the line an arrow draws: from the outline of its first
+ * object, through its dots, to the outline of its second. Null while either
+ * object is not on the canvas.
+ */
+export function arrowPath(
+  arrow: { start: string | null; end: string | null; points: readonly Point[] },
+  objects: ReadonlyMap<string, Outline>,
+): Point[] | null {
+  const start = arrow.start ? objects.get(arrow.start) : undefined
+  const end = arrow.end ? objects.get(arrow.end) : undefined
+  if (!start || !end || start.shape === 'arrow' || end.shape === 'arrow') {
+    return null
+  }
+  const first = arrow.points[0] ?? centerOf(end)
+  const last = arrow.points[arrow.points.length - 1] ?? centerOf(start)
+  // Two objects on the same spot have no direction to draw a line in.
+  if (arrow.points.length === 0) {
+    const from = centerOf(start)
+    if (from.x === first.x && from.y === first.y) return null
+  }
+  return [
+    outlinePoint(start, first, CANVAS_ARROW_GAP),
+    ...arrow.points,
+    outlinePoint(end, last, CANVAS_ARROW_GAP),
+  ]
+}
+
+function distanceToSegment(a: Point, b: Point, point: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lengthSquared = dx * dx + dy * dy
+  const along =
+    lengthSquared === 0
+      ? 0
+      : Math.min(
+          1,
+          Math.max(
+            0,
+            ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared,
+          ),
+        )
+  return Math.hypot(point.x - (a.x + dx * along), point.y - (a.y + dy * along))
+}
+
+export function distanceToPath(path: readonly Point[], point: Point): number {
+  let nearest = Number.POSITIVE_INFINITY
+  for (let index = 0; index + 1 < path.length; index += 1) {
+    nearest = Math.min(
+      nearest,
+      distanceToSegment(path[index] as Point, path[index + 1] as Point, point),
+    )
+  }
+  return nearest
+}
+
+/** One straight piece of a path, as a line to place and turn. */
+export interface PathSegment extends Point {
+  length: number
+  /** Degrees, clockwise from pointing right. */
+  angle: number
+}
+
+export function pathSegments(path: readonly Point[]): PathSegment[] {
+  const segments: PathSegment[] = []
+  for (let index = 0; index + 1 < path.length; index += 1) {
+    const a = path[index] as Point
+    const b = path[index + 1] as Point
+    segments.push({
+      x: a.x,
+      y: a.y,
+      length: Math.hypot(b.x - a.x, b.y - a.y),
+      angle: (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI,
+    })
+  }
+  return segments
+}
+
+/** The two strokes of the head at the end of a path. */
+export function arrowHead(
+  path: readonly Point[],
+  strokeWidth: number,
+): PathSegment[] {
+  const tip = path[path.length - 1]
+  const before = path[path.length - 2]
+  if (!tip || !before) return []
+  const back = (Math.atan2(before.y - tip.y, before.x - tip.x) * 180) / Math.PI
+  const length = 8 + strokeWidth * 2
+  return [-26, 26].map((spread) => ({
+    x: tip.x,
+    y: tip.y,
+    length,
+    angle: back + spread,
+  }))
+}
+
+export function pathBounds(path: readonly Point[]): Rect | null {
+  return boundsOf(path.map((point) => ({ ...point, width: 0, height: 0 })))
+}
+
+/** The corners of a diamond of a size, clockwise from the top. */
+export function diamondCorners(rect: Rect, inset = 0): Point[] {
+  const a = rect.width / 2
+  const b = rect.height / 2
+  const side = Math.hypot(a, b)
+  const x = a > 0 && b > 0 ? Math.min(a, (inset * side) / b) : 0
+  const y = a > 0 && b > 0 ? Math.min(b, (inset * side) / a) : 0
+  return [
+    { x: rect.x + a, y: rect.y + y },
+    { x: rect.x + rect.width - x, y: rect.y + b },
+    { x: rect.x + a, y: rect.y + rect.height - y },
+    { x: rect.x + x, y: rect.y + b },
+  ]
 }
 
 /**
