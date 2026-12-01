@@ -121,10 +121,15 @@ DR-0040.
   and the device holds unsent changes, the app shall say whose and how many
   they are, and shall either delete the device data and open the new
   account's workspace, or sign out keeping the device data, as the person
-  chooses.
+  chooses. When the app cannot count the unsent changes, it shall offer the
+  same choice and say that the device may hold some.
 - **FR-SESSION-022** When an account other than the device owner signs in
   and the device holds no unsent changes, the app shall delete the device
-  data before showing the new account's workspace.
+  data, and drop everything it holds in memory from the previous account,
+  before showing the new account's workspace.
+- **FR-SESSION-023** When another account signs in in another tab on the
+  device, a tab still showing the previous account shall reload, and shall
+  write nothing more of the previous account on its way out.
 
 ## Implementation notes
 
@@ -149,6 +154,12 @@ DR-0040.
   out from the other-account choice (`FR-SESSION-021`) and clearing an ended
   session's cookie for a visitor (`FR-SESSION-016`) use a plain logout, so
   they keep the device data.
+- Clearing the device stops every later write from this page (`cacheJson`,
+  state flushes, pending-update saves, opening the database) until it
+  reloads, so `pagehide` flushes and timers cannot recreate what was deleted.
+  A tab that reloads because of another tab stops its writes first.
+- `FR-SESSION-022` reloads after clearing: module state loaded for the
+  previous account cannot be trusted to reset in place.
 - The offline **Sign out** uses `aria-disabled` rather than `disabled`, so it
   stays focusable and its explanation can be read, and the app ignores
   activation while it is unavailable.
@@ -179,7 +190,7 @@ DR-0040.
   reconnecting until a sign-in resumes it), `client.test.ts` (logout, and a
   GraphQL `401` read as an ended session), `AuthScreens.test.ts` (the sign-in
   notice).
-- `FR-SESSION-020`–`FR-SESSION-022` — `session.svelte.test.ts` (another
+- `FR-SESSION-020`–`FR-SESSION-023` — `session.svelte.test.ts` (another
   account never replays the owner's queue; the choice; silent clearing),
   `socket.test.ts` (pending page edits wait for a confirmed owner), and
   `cleanup.test.ts` (pruning keeps a page with pending edits).
