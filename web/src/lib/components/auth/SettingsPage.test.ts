@@ -38,6 +38,7 @@ function setup(overrides: Record<string, unknown> = {}) {
   const callbacks = {
     onSelectTab: vi.fn(),
     onClose: vi.fn(),
+    onSignOut: vi.fn(),
     onLoadOfflineStorage: vi.fn(),
     onSetOfflineLimit: vi.fn(),
     onSetOfflinePolicy: vi.fn(),
@@ -112,6 +113,38 @@ describe('SettingsPage', () => {
     expect(screen.queryByLabelText(/password/i)).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Edit profile' }))
     expect(onOpenUserProfile).toHaveBeenCalledWith(alice)
+  })
+
+  // FR-SESSION-001
+  it('offers Sign out on the user tab', async () => {
+    const user = userEvent.setup()
+    const { onSignOut } = setup()
+
+    const button = screen.getByRole('button', { name: 'Sign out' })
+    expect(button).not.toHaveAttribute('aria-disabled')
+    await user.click(button)
+    expect(onSignOut).toHaveBeenCalledOnce()
+  })
+
+  // FR-SESSION-002
+  it('keeps Sign out focusable offline, says why, and ignores it', async () => {
+    const user = userEvent.setup()
+    const { onSignOut } = setup({ networkOnline: false })
+
+    const button = screen.getByRole('button', { name: 'Sign out' })
+    expect(button).toBeEnabled()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAccessibleDescription('Signing out needs a connection.')
+    await user.click(button)
+    expect(onSignOut).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-005
+  it('says when signing out failed', () => {
+    setup({ signOutError: 'Signing out failed. Try again.' })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Signing out failed. Try again.',
+    )
   })
 
   it('refreshes offline storage from the offline tab', async () => {

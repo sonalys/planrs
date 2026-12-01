@@ -88,9 +88,12 @@ members or public links.
 - **FR-AUTH-002** Login shall set a session cookie only after password
   verification; passwords shall be bcrypt-hashed, never returned, and never
   logged.
-- **FR-AUTH-003** The session cookie shall be `HttpOnly`, `SameSite=Lax`,
-  scoped to `/`, and valid for 30 days; it shall be `Secure` unless the operator
-  explicitly opts out for plain-HTTP deployment.
+- **FR-AUTH-003** A session shall last 30 days. The session cookie shall be
+  `HttpOnly`, `SameSite=Lax`, scoped to `/`, and kept by the browser for 400
+  days, well past its session, so a request after the session ended still
+  presents it and is refused (`FR-AUTH-016`) rather than served as the public
+  principal; it shall be `Secure` unless the operator explicitly opts out for
+  plain-HTTP deployment.
 - **FR-AUTH-004** Session tokens shall be stored hashed and shall be rejected
   after expiry or invalidation; deleting a user shall invalidate that user's
   sessions.
@@ -123,6 +126,24 @@ members or public links.
 - **FR-AUTH-014** A session shall be refused once its account's password has
   changed after the session was made, including a session made by a login
   whose password check was still running when the password changed.
+- **FR-AUTH-015** A logout request shall end the open connections made with
+  the session it invalidates, and shall leave the account's connections made
+  with other sessions open.
+- **FR-AUTH-016** A request that presents a session cookie belonging to no
+  live session (expired, signed out, invalidated, or unknown) shall be refused
+  with `401` and shall not be served as the public principal, except by the
+  setup, login, logout, sign-in methods, single sign-on, and invitation code
+  endpoints, which shall ignore such a cookie. The refusal shall leave the
+  cookie in place; a request without a session cookie remains the public
+  principal.
+- **FR-AUTH-017** A WebSocket connection whose upgrade presents a session
+  cookie belonging to no live session shall be closed with code `4401` before
+  the server sends any message on it.
+- **FR-AUTH-018** A logout request that asks to forget the device, comes from
+  the app's own origin, and ends a live session shall also tell the browser to
+  clear the site's storage (`Clear-Site-Data: "storage"`); no other logout
+  shall, and none shall tell the browser to clear cookies, which would reach
+  other sites under the same domain.
 
 ## Membership and roles
 
@@ -326,7 +347,8 @@ members or public links.
   lazy assets.
 - **FR-SYNC-004** Offline relation edits shall be queued last-writer-wins and
   replayed when the connection returns; rejected edits shall be dropped and
-  reported.
+  reported. A refusal because the session ended is not a rejection: the edit
+  stays queued (`FR-SESSION-011`).
 - **FR-SYNC-005** The local GraphQL schema shall match the server shape for
   every operation the offline client supports.
 - **FR-SYNC-006** Concurrent opaque block rewrites shall converge through the
@@ -350,7 +372,8 @@ members or public links.
   content updates, and shall then send the content written to each document
   meanwhile.
 - **FR-SYNC-012** When the server refuses a queued creation, the client shall
-  remove that document's local copy and tell the user.
+  remove that document's local copy and tell the user, unless the refusal is
+  because the session ended (`FR-SESSION-011`).
 - **FR-SYNC-013** A document that is queued for creation shall not be
   subscribed on the server, and its sockets shall serve the local copy.
 - **FR-SYNC-014** The server shall create and clone several documents in one
@@ -382,7 +405,8 @@ members or public links.
   server.
 - **FR-SYNC-021** When the server does not apply a queued trash change, the
   client shall drop it, continue with the rest of the queue, and tell the user
-  unless the page is simply gone.
+  unless the page is simply gone; a refusal because the session ended keeps
+  the change and the rest of the queue (`FR-SESSION-011`).
 - **FR-SYNC-022** While offline, a user who may create pages in a folder shall
   be able to create a page there and to duplicate a page whose content is
   cached; both shall appear in the page list at once and reach the server on
@@ -426,6 +450,9 @@ members or public links.
 - **FR-API-007** A database statement issued for a request shall be bounded in
   time, as shall waiting for a lock or for a pooled connection, so one stuck
   statement cannot hold a document or the pool indefinitely.
+- **FR-API-008** Every API response shall tell the browser not to store it
+  (`Cache-Control: no-store`) unless its handler sets another policy, so no
+  workspace data stays in the browser's HTTP cache after a sign-out.
 
 ## Non-functional requirements
 

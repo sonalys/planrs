@@ -16,6 +16,7 @@ import {
   snapshotFromState,
   type PendingUpdate,
 } from './offline'
+import { reportSessionEnded } from './sessionEnd'
 
 export type SocketStatus =
   | 'connecting'
@@ -146,10 +147,25 @@ const OFFLINE_GRACE_MS = 1_200
 const SECTION_OFFLINE_GRACE_MS = 300
 const RECONNECT_BASE_MS = 1_000
 const RECONNECT_MAX_MS = 15_000
+/** The server closes the transport with this code when the session ended. */
+const SESSION_ENDED_CLOSE_CODE = 4401
+const SESSION_ENDED_DETAIL = 'session ended'
 
 /** Avoid replaying the same pending queue from several sockets at once. */
 const pendingFlushUntil = new Map<string, number>()
 const PENDING_FLUSH_WINDOW = 4_000
+
+/**
+ * FR-SESSION-020: pending updates are the device owner's. They are sent only
+ * once the app has confirmed that the signed-in account owns them, never
+ * under whichever identity the transport happens to carry.
+ */
+let replayEnabled = false
+
+/** The app enables pending replay after confirming the device owner. */
+export function setReplayEnabled(enabled: boolean): void {
+  replayEnabled = enabled
+}
 
 function encodeBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -306,6 +322,12 @@ class DocumentHub {
   private connectionStatus: SocketStatus = 'offline'
   private connectionDetail = ''
   private offlineKnown = false
+  /**
+   * The server closed the transport because the session ended
+   * (FR-AUTH-017). No reconnect is attempted until the next sign-in calls
+   * `reconnect` (FR-SESSION-011).
+   */
+  private sessionEnded = false
   private readonly onlineHandler = () => this.reconnectNow()
   private readonly connectionHandlers = new Set<
     (status: SocketStatus, detail: string) => void
@@ -396,11 +418,15 @@ class DocumentHub {
     return this.offlineKnown
   }
 
-  /** Reconnect after login/logout so the socket uses the new identity. */
+  /**
+   * Reconnect after login/logout so the socket uses the new identity. This is
+   * also the only way out of an ended session.
+   */
   reconnect(): void {
     // A deliberate reconnect must wait for the server again; do not carry the
     // previous offline decision into the sockets created afterwards.
     this.offlineKnown = false
+    this.sessionEnded = false
     this.closeSocket()
     if (this.hasSubscribers()) {
       this.ensureSocket()
@@ -663,6 +689,11 @@ class DocumentHub {
     if (this.ws || this.connecting || !this.hasSubscribers()) {
       return
     }
+    if (this.sessionEnded) {
+      // Subscribers read the local cache until the member signs in again.
+      this.markOffline(SESSION_ENDED_DETAIL)
+      return
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.onlineHandler)
       window.addEventListener('online', this.onlineHandler)
@@ -717,6 +748,17 @@ class DocumentHub {
       if (this.ws !== ws) return
       this.ws = null
       this.connecting = false
+      if (event.code === SESSION_ENDED_CLOSE_CODE) {
+        // FR-AUTH-017: reconnecting with the same cookie is refused again.
+        this.sessionEnded = true
+        this.clearReconnect()
+        this.forEachSocket((socket) =>
+          socket.hubStatus('closed', SESSION_ENDED_DETAIL),
+        )
+        this.markOffline(SESSION_ENDED_DETAIL)
+        reportSessionEnded()
+        return
+      }
       const detail = event.reason || `code ${event.code}`
       this.forEachSocket((socket) => socket.hubStatus('closed', detail))
       this.markOffline(detail)
@@ -1568,7 +1610,7 @@ export class DocumentSocket {
   }
 
   private sendPending(pending: PendingUpdate[]): void {
-    if (pending.length === 0) return
+    if (pending.length === 0 || !replayEnabled) return
     if (this.handlers.canWrite && !this.handlers.canWrite()) return
     // Nothing can be sent yet; do not use up the replay window on it.
     if (hub.isOffline() || isUnsyncedDocument(this.documentId)) return
@@ -1624,7 +1666,11 @@ export function subscribeConnectionStatus(
   return hub.subscribeConnection(handler)
 }
 
-/** Force a fresh authenticated connection (login, logout, public mode). */
+/**
+ * Force a fresh authenticated connection (login, logout, public mode). This
+ * also resumes a transport stopped because the session ended
+ * (FR-SESSION-013).
+ */
 export function reconnectAccess(): void {
   hub.reconnect()
 }

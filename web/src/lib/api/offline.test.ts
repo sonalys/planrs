@@ -1,19 +1,22 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { documentId } from '@/lib/models/ids'
 import {
   cacheJson,
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
+  clearDeviceData,
   effectiveOfflineDocumentIds,
   forgetDocument,
   forgetSyncedDocument,
+  isUnsyncedDocument,
   listCachedDocumentIds,
   newUpdateKey,
   normalizeOfflinePagePolicy,
   pendingDocumentUpdateCount,
   pruneOfflineDocuments,
   pruneSyncedOfflineDocuments,
+  queueDocumentMutation,
   readCachedState,
   readJson,
   readJsonArray,
@@ -26,6 +29,7 @@ import {
   removeJson,
   removePendingUpdates,
   resetWorkspaceCaches,
+  SIGNED_OUT_KEY,
   touchRecentDocument,
   writeOfflineDependencyIds,
   writeOfflineDocumentIds,
@@ -354,5 +358,99 @@ describe('resetWorkspaceCaches', () => {
     expect(readJson('sidebarWidth', null)).toBe(320)
     expect(localStorage.getItem('planrs:route')).toBeNull()
     expect(await listCachedDocumentIds()).toEqual([])
+  })
+})
+
+describe('clearDeviceData', () => {
+  // FR-SESSION-004, FR-SESSION-022
+  it('deletes every planrs key and the offline database but keeps the signed-out mark', async () => {
+    localStorage.clear()
+    const id = documentId('0190a000-0000-7000-8000-000000000f01')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(id, newUpdateKey(), update)
+    cacheJson('session', { user_id: 'member' })
+    cacheJson('localAuth', { username: 'member' })
+    cacheJson('sidebarWidth', 320)
+    cacheJson('trashDocuments', [{ id: 'trashed' }])
+    cacheJson('workspaceMutations', [{ id: 'queued' }])
+    // FR-REL-016: the share dialog's per-object snapshot.
+    cacheJson(`shareRelations:document:${id}`, [])
+    cacheJson('tableColumnWidths:table', { column: 200 })
+    queueDocumentMutation({ kind: 'create', id, properties: {} })
+    localStorage.setItem('planrs:route', '#/p/page')
+    localStorage.setItem('planrs:data-version', 'current')
+    localStorage.setItem(SIGNED_OUT_KEY, '1')
+    localStorage.setItem('another-app', 'kept')
+
+    await clearDeviceData()
+
+    expect(SIGNED_OUT_KEY).toBe('planrs:signedOut')
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBe('1')
+    expect(localStorage.getItem('another-app')).toBe('kept')
+    expect(
+      Object.keys(localStorage).filter(
+        (key) => key.startsWith('planrs:') && key !== SIGNED_OUT_KEY,
+      ),
+    ).toEqual([])
+    expect(isUnsyncedDocument(id)).toBe(false)
+    const databases = await indexedDB.databases()
+    expect(databases.map((database) => database.name)).not.toContain(
+      'planrs-offline',
+    )
+  })
+
+  // FR-SESSION-004: the page reloads after a clear; on its way out it writes
+  // nothing, and the deleted database is not created again.
+  it('writes nothing to the device afterwards', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000f02')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    await clearDeviceData()
+
+    cacheJson('pageTitles', { [id]: 'Leaked' })
+    expect(readJson('pageTitles', null)).toBeNull()
+    await expect(cacheLocalUpdate(id, newUpdateKey(), update)).rejects.toThrow()
+    await expect(pendingDocumentUpdateCount()).rejects.toThrow()
+    window.dispatchEvent(new Event('pagehide'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const databases = await indexedDB.databases()
+    expect(databases.map((database) => database.name)).not.toContain(
+      'planrs-offline',
+    )
+  })
+
+  // FR-SESSION-007: a tab about to reload stops writing as well.
+  it('stops on request without deleting anything', async () => {
+    vi.resetModules()
+    const offline = await import('./offline')
+    localStorage.clear()
+    offline.cacheJson('sidebarWidth', 320)
+    offline.stopDeviceWrites()
+
+    offline.cacheJson('pageTitles', {})
+    expect(offline.readJson('pageTitles', null)).toBeNull()
+    expect(offline.readJson('sidebarWidth', null)).toBe(320)
+    await expect(
+      offline.writeWorkspaceCoreSnapshot(new Uint8Array([1])),
+    ).rejects.toThrow()
+    const databases = await indexedDB.databases()
+    expect(databases.map((database) => database.name)).not.toContain(
+      'planrs-offline',
+    )
+  })
+})
+
+describe('pending writes', () => {
+  // FR-SESSION-015
+  it('settle once the local edits handed over are stored', async () => {
+    vi.resetModules()
+    const offline = await import('./offline')
+    const id = documentId('0190a000-0000-7000-8000-000000000f03')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const before = await offline.pendingDocumentUpdateCount()
+
+    void offline.cacheLocalUpdate(id, offline.newUpdateKey(), update)
+    await offline.pendingWritesSettled()
+
+    expect(await offline.pendingDocumentUpdateCount()).toBe(before + 1)
   })
 })

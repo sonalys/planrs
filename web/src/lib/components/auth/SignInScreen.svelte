@@ -12,6 +12,8 @@
     passwordSignIn: boolean
     /** Why the last single sign-on failed (FR-OIDC-042). */
     ssoError: string
+    /** Why the sign-in screen shows after a session ended (FR-SESSION-010). */
+    endedNotice?: string
     onsubmit: () => void
     onsso: () => void
   }
@@ -26,6 +28,7 @@
     ssoName,
     passwordSignIn,
     ssoError,
+    endedNotice = '',
     onsubmit,
     onsso,
   }: Props = $props()
@@ -41,6 +44,9 @@
       Use your {ssoName} account.
     {/if}
   </p>
+  {#if endedNotice}
+    <p class="notice" role="status">{endedNotice}</p>
+  {/if}
   {#if ssoError}
     <p class="error" role="alert">{ssoError}</p>
   {/if}
@@ -91,6 +97,13 @@
 </section>
 
 <style>
+  .notice {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    font-size: 13px;
+  }
+
   .sso-button {
     padding: 9px 12px;
     font-size: 14px;

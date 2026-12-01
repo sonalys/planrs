@@ -1,4 +1,4 @@
-import { api, ApiError } from '@/lib/api/client'
+import { api } from '@/lib/api/client'
 import { graphqlMe } from '@/lib/api/graphql'
 import {
   cacheJson,
@@ -6,6 +6,10 @@ import {
   readJson,
   resetWorkspaceCaches,
 } from '@/lib/api/offline'
+import {
+  isSessionEndedError,
+  setSessionEndedHandler,
+} from '@/lib/api/sessionEnd'
 import { subscribeConnectionStatus } from '@/lib/api/socket'
 import { errorText, initWasm } from '@/lib/api/wasm'
 import {
@@ -26,8 +30,8 @@ import {
   authState,
   autoRedirectToSso,
   refreshAuthMethods,
-  handleUnauthorized,
   loadInvitation,
+  showSignInScreen,
   updateLocalAuthIdentity,
 } from './auth.svelte'
 import {
@@ -71,6 +75,14 @@ import {
   stopReferenceValueSubscriptions,
 } from './references.svelte'
 import { handleHashChange, routingState } from './routing.svelte'
+import {
+  adoptSignOutFromAddress,
+  clearEndedSession,
+  confirmSignedInAccount,
+  handleSessionEnded,
+  sessionState,
+  watchSignOutInOtherTabs,
+} from './session.svelte'
 import { closeSettings } from './settings.svelte'
 import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from './sso'
 import { stopTableSubscriptions } from './tableData.svelte'
@@ -105,7 +117,23 @@ export function installPageLifecycle(): void {
   }
 }
 
+/**
+ * Nobody is signed in: the device owner's unsent changes keep the sign-in
+ * screen up (FR-SESSION-014); otherwise a public page opens, once an ended
+ * session's cookie is cleared (FR-SESSION-016).
+ */
+async function continueSignedOut(staleCookie: boolean): Promise<void> {
+  await handleSessionEnded(staleCookie)
+  if (sessionState.ended) return
+  if (await enterPublicMode()) return
+  showSignInScreen(null)
+}
+
 export function startApp() {
+  // The transport and the replay queues report an ended session here
+  // (FR-SESSION-010, FR-SESSION-011).
+  setSessionEndedHandler(() => void handleSessionEnded())
+  const unwatchSignOut = watchSignOutInOtherTabs()
   if (
     offlineState.offlineCacheConfigured ||
     offlineState.offlineRecent.length > 0 ||
@@ -146,6 +174,11 @@ export function startApp() {
       const next = event.newValue
         ? (JSON.parse(event.newValue) as WhoAmI)
         : null
+      // FR-SESSION-020: another account signed in elsewhere. This tab
+      // reloads instead (`watchSignOutInOtherTabs`); only the same member's
+      // updates, such as a profile change, apply in place.
+      const current = authState.session
+      if (next && current && next.user_id !== current.user_id) return
       authState.session = next
       if (next) {
         updateLocalAuthIdentity()
@@ -195,6 +228,9 @@ export function startApp() {
     // its message for the sign-in screen and drop it from the address.
     const ssoErrorCode = readSsoError(location.search)
     if (ssoErrorCode !== null) dropSsoErrorFromAddress()
+    // FR-SESSION-008: a sign-out reloads here with `signed_out`; keep single
+    // sign-on from starting by itself and drop it from the address.
+    adoptSignOutFromAddress()
     // Offline, the methods the server named last stand.
     const methodsRequest = refreshAuthMethods()
 
@@ -233,14 +269,55 @@ export function startApp() {
       return
     }
 
-    // Offline-first boot: when a previous session is cached, render the
-    // local workspace immediately and validate the session in the
-    // background. The server becomes the source of truth again as sockets
-    // reconnect and merge their state.
+    // Offline-first boot: when a previous session is cached, the local
+    // workspace opens without a connection. Online, the server confirms the
+    // session and its account before anything loads or replays
+    // (FR-SESSION-011, FR-SESSION-020); the server becomes the source of
+    // truth again as sockets reconnect and merge their state.
     const cachedSession = readJson<WhoAmI | null>('session', null)
     if (cachedSession) {
-      authState.session = cachedSession
+      let fresh: WhoAmI | null = null
+      let ended = false
+      let staleCookie = false
+      try {
+        fresh = await graphqlMe()
+        ended = fresh === null
+      } catch (error) {
+        if (isSessionEndedError(error)) {
+          ended = true
+          staleCookie = true
+        } else if (isNetworkError(error)) {
+          connectionState.networkOnline = false
+        }
+      }
+      if (ended) {
+        authState.session = cachedSession
+        try {
+          await handleSessionEnded()
+          // FR-SESSION-014: unsent changes keep the sign-in screen up, even
+          // on a publicly readable page.
+          if (sessionState.unsentCount === 0) {
+            if (staleCookie) await clearEndedSession()
+            await enterPublicMode()
+          }
+        } finally {
+          authState.booting = false
+        }
+        return
+      }
+      if (fresh) {
+        const check = await confirmSignedInAccount(fresh)
+        // A reload is under way: the splash stays until it lands.
+        if (check === 'blocked') authState.booting = false
+        if (check !== 'proceed') return
+      }
+      authState.session = fresh ?? cachedSession
+      if (fresh) {
+        connectionState.networkOnline = true
+        cacheJson('session', fresh)
+      }
       updateLocalAuthIdentity()
+      refreshCollaborationIdentity()
       applyOfflineAccessContext()
       await refreshAccessRelations()
       rebuildAccessControl()
@@ -249,30 +326,20 @@ export function startApp() {
       } finally {
         authState.booting = false
       }
-      try {
-        const fresh = await graphqlMe()
-        if (!fresh) throw new ApiError(401, 'Session expired')
-        connectionState.networkOnline = true
-        authState.session = fresh
-        cacheJson('session', fresh)
-        updateLocalAuthIdentity()
-        refreshCollaborationIdentity()
-        await refreshAccessRelations()
-        void flushQueuedProperties()
-      } catch (error) {
-        if (handleUnauthorized(error)) {
-          if (await enterPublicMode()) return
-          // The cached session is stale; the login form takes over.
-        } else if (isNetworkError(error)) {
-          connectionState.networkOnline = false
-        }
-      }
+      if (fresh) void flushQueuedProperties()
       return
     }
 
     try {
       const fresh = await graphqlMe()
-      if (!fresh) throw new ApiError(401, 'Unauthorized')
+      if (!fresh) {
+        await continueSignedOut(false)
+        return
+      }
+      // FR-SESSION-020: another account's sign-in, single sign-on included,
+      // replays nothing of the device owner's; a reload may be under way
+      // (FR-SESSION-022).
+      if ((await confirmSignedInAccount(fresh)) !== 'proceed') return
       authState.session = fresh
       connectionState.networkOnline = true
       cacheJson('session', authState.session)
@@ -282,9 +349,8 @@ export function startApp() {
       await flushQueuedProperties()
       await loadWorkspace()
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        if (await enterPublicMode()) return
-        handleUnauthorized(error)
+      if (isSessionEndedError(error)) {
+        await continueSignedOut(true)
       } else if (isNetworkError(error)) {
         connectionState.networkOnline = false
         if (authState.localAuth) {
@@ -307,6 +373,8 @@ export function startApp() {
     autoRedirectToSso()
   })
   return () => {
+    setSessionEndedHandler(null)
+    unwatchSignOut()
     uninstallTouchDrag()
     uninstallCaretActivation()
     window.removeEventListener('online', onlineListener)

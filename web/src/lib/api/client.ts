@@ -141,6 +141,25 @@ export const api = {
     return response.text()
   },
 
+  /**
+   * Ends the session on the server (FR-AUTH-012). With `forgetDevice`, the
+   * server also asks the browser to clear the site's storage and cache
+   * (FR-AUTH-018, FR-SESSION-004).
+   */
+  async logout(options: { forgetDevice?: boolean } = {}): Promise<void> {
+    const path = options.forgetDevice
+      ? '/api/logout?forget_device=true'
+      : '/api/logout'
+    const response = await fetch(path, {
+      method: 'POST',
+      credentials: 'include',
+    })
+    if (!response.ok) {
+      const text = await response.text()
+      throw new ApiError(response.status, text || response.statusText)
+    }
+  },
+
   async listUsers(): Promise<UserSummary[]> {
     const users = await jsonRequest<Array<Omit<UserSummary, 'id'> & { id: string }>>(
       '/api/users',

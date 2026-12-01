@@ -1,7 +1,7 @@
 import {
   cacheJson,
   listJsonKeys,
-  pruneOfflineDocuments,
+  pruneSyncedOfflineDocuments,
   readJson,
   readOfflinePagePolicies,
   removeJson,
@@ -269,7 +269,8 @@ function pruneRelationAndDocumentCaches(
 export async function pruneWorkspaceCaches(
   options: PruneWorkspaceCachesOptions,
 ): Promise<void> {
-  await pruneOfflineDocuments(options.keepDocumentIds)
+  // FR-SESSION-011: a document with edits still to send keeps them.
+  await pruneSyncedOfflineDocuments(options.keepDocumentIds)
   pruneRelationAndDocumentCaches(options)
 }
 

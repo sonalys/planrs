@@ -1,4 +1,5 @@
 import {
+  onDeviceDataClear,
   readJson,
   readOfflineDocumentIds,
   readWorkspaceCoreSnapshot,
@@ -49,8 +50,21 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null
 let seededSignature = ''
 let seedPromise: Promise<void> | null = null
 
+/**
+ * Forget the in-memory core when the device data is cleared, so neither a
+ * pending persist nor a later query brings back the previous member's
+ * workspace.
+ */
+function resetWorkspaceCore(): void {
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = null
+  corePromise = null
+  seededSignature = ''
+}
+
 async function loadCore(): Promise<WorkspaceCore> {
   if (!corePromise) {
+    onDeviceDataClear(resetWorkspaceCore)
     corePromise = (async () => {
       await initWasm()
       const core = new WorkspaceCore()

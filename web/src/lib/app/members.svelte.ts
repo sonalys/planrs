@@ -30,6 +30,7 @@ import { connectionState, requireOnline } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import { showNotice } from './notices.svelte'
 import { refreshCollaborationIdentity } from './pageDocument.svelte'
+import { endsMemberSession } from './session.svelte'
 import { closeSettings } from './settings.svelte'
 import { closeShare } from './share.svelte'
 import { refreshUserDirectory } from './workspaceLoad'
@@ -164,7 +165,8 @@ async function loadUsers(): Promise<void> {
       )
     ) {
       const fresh = await graphqlMe()
-      if (fresh) {
+      // FR-SESSION-010: no account, or another one, ended this member's session.
+      if (!endsMemberSession(fresh) && fresh) {
         authState.session = fresh
         cacheJson('session', fresh)
         updateLocalAuthIdentity()
@@ -224,7 +226,8 @@ export async function loadShareUsers(): Promise<void> {
       )
     ) {
       const fresh = await graphqlMe()
-      if (fresh) {
+      // FR-SESSION-010: no account, or another one, ended this member's session.
+      if (!endsMemberSession(fresh) && fresh) {
         authState.session = fresh
         cacheJson('session', fresh)
         updateLocalAuthIdentity()

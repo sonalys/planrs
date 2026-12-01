@@ -48,6 +48,7 @@ import {
   sendPageUpdate,
 } from './pageDocument.svelte'
 import { routingState } from './routing.svelte'
+import { replayAllowed } from './session.svelte'
 import { resolvePageTree } from './workspaceIndex.svelte'
 
 let flushingProperties = false
@@ -163,7 +164,10 @@ export async function updateDocumentProperties(
 }
 
 export async function flushQueuedProperties(): Promise<boolean> {
-  if (flushingProperties || !connectionState.networkOnline) return false
+  // FR-SESSION-020: the queues are the device owner's; they wait until the
+  // server confirmed the signed-in account owns them.
+  if (flushingProperties || !connectionState.networkOnline || !replayAllowed())
+    return false
   // DR-0022: documents made offline go first; property patches and content
   // updates may be addressed to them.
   let changed = await workspace.flushDocumentMutations()

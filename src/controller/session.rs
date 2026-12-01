@@ -2,14 +2,15 @@
 //! that turns a cookie into the request's user.
 
 use super::error::{HandlerError, client_message};
+use super::events::end_session_connections;
 use super::password;
 use super::router::AppState;
 use crate::ports::repository::{User, UserId};
 use axum::{
     Json,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{
-        HeaderValue, StatusCode,
+        HeaderName, HeaderValue, StatusCode,
         header::{COOKIE, SET_COOKIE},
     },
     middleware::Next,
@@ -38,29 +39,43 @@ pub(super) fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
         })
 }
 
-/// Ends the session the request was made with and clears its cookie. The
-/// cookie is `HttpOnly`, so only the server can end a session; without this
-/// a stored token stays valid for its whole lifetime. A request without a
+/// Ends the session the request was made with, and the connections opened
+/// with it, and clears its cookie (`FR-AUTH-012`, `FR-AUTH-015`). The cookie
+/// is `HttpOnly`, so only the server can end a session; without this a
+/// stored token stays valid for its whole lifetime. A request without a
 /// session is answered the same way.
 #[tracing::instrument(name = "http.logout", skip_all)]
 pub(super) async fn logout(
     State(state): State<Arc<AppState>>,
+    Query(params): Query<LogoutParams>,
     headers: axum::http::HeaderMap,
 ) -> Response {
+    let mut ended = false;
     if let Some(token) = session_token(&headers) {
-        match state
-            .dependencies
-            .session_repository
-            .delete_session(&hash_session_token(token))
+        let hash = hash_session_token(token);
+        let sessions = &state.dependencies.session_repository;
+        // Whose connections to end; a session that no longer resolves has
+        // none worth finding, so a failed lookup only skips that step.
+        let owner = sessions
+            .get_session_user(&hash)
             .await
-        {
-            Ok(true) => tracing::info!(
-                target: "session",
-                event = "session.closed",
-                kind = "auth",
-                reason = "logout",
-                "Auth session closed"
-            ),
+            .ok()
+            .flatten()
+            .map(|user| user.id);
+        match sessions.delete_session(&hash).await {
+            Ok(true) => {
+                ended = true;
+                tracing::info!(
+                    target: "session",
+                    event = "session.closed",
+                    kind = "auth",
+                    reason = "logout",
+                    "Auth session closed"
+                );
+                if let Some(user_id) = owner {
+                    end_session_connections(&state, user_id, &hash);
+                }
+            }
             Ok(false) => {}
             Err(error) => {
                 tracing::error!(
@@ -72,10 +87,35 @@ pub(super) async fn logout(
         }
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(SET_COOKIE, session_cookie("", 0));
+    // Only the member's own sign-out may wipe the device: a cross-site form
+    // posting here carries no `SameSite=Lax` cookie, so it ends no session,
+    // and browsers that say where a request came from must say this origin.
+    let same_origin = headers
+        .get("sec-fetch-site")
+        .is_none_or(|site| site == "same-origin");
+    if params.forget_device && ended && same_origin {
+        // Not "cookies": that directive reaches every site under the
+        // registrable domain, such as the identity provider. Not "cache":
+        // API responses are never stored (FR-API-008), and Chromium holds
+        // the response for seconds while it walks the whole HTTP cache
+        // (FR-AUTH-018, DR-0040).
+        response_headers.insert(
+            HeaderName::from_static("clear-site-data"),
+            HeaderValue::from_static("\"storage\""),
+        );
+    }
     response
-        .headers_mut()
-        .insert(SET_COOKIE, session_cookie("", 0));
-    response
+}
+
+/// `POST /api/logout?forget_device=true` asks the browser to clear the
+/// site's storage and cache too, for a sign-out that leaves nothing on the
+/// device (`FR-AUTH-018`, `FR-SESSION-004`).
+#[derive(Debug, Default, serde::Deserialize)]
+pub(super) struct LogoutParams {
+    #[serde(default)]
+    pub forget_device: bool,
 }
 
 /// The hash of the session token a request was authenticated with. Lets a
@@ -85,6 +125,31 @@ pub(super) async fn logout(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionHash(pub String);
 
+/// The WebSocket upgrade presented a session cookie that belongs to no live
+/// session. The connection is accepted and closed with `4401` at once
+/// (`FR-AUTH-017`), because a browser cannot read the status of a refused
+/// upgrade.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EndedSession;
+
+/// The WebSocket close code for an ended session (`FR-AUTH-017`).
+pub(super) const ENDED_SESSION_CLOSE_CODE: u16 = 4401;
+
+/// The endpoints that work signed out, and so ignore the cookie of an ended
+/// session (`FR-AUTH-016`): a stale cookie must not stop anyone from setting
+/// up, signing in, signing out, or opening an invitation.
+fn works_signed_out(path: &str) -> bool {
+    matches!(path, "/setup" | "/login" | "/logout")
+        || path.starts_with("/auth/")
+        || path.starts_with("/invitations/code/")
+}
+
+/// Turns the session cookie into the request's user. A cookie whose session
+/// has ended is refused with `401` rather than served as the public user
+/// (`FR-AUTH-016`), so a device with unsent changes learns that it must sign
+/// in again instead of replaying them as the public user. The cookie stays:
+/// clearing it here would let the next request of a burst go out as the
+/// public user after all (DR-0040).
 pub(super) async fn recover_session(
     State(state): State<Arc<AppState>>,
     mut request: Request,
@@ -110,7 +175,17 @@ pub(super) async fn recover_session(
                 });
                 extensions.insert(SessionHash(token_hash));
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // Routing inside `/api` sees the path without the prefix;
+                // strip it anyway so the rule does not depend on nesting.
+                let path = request.uri().path();
+                let path = path.strip_prefix("/api").unwrap_or(path);
+                if path == "/ws" {
+                    request.extensions_mut().insert(EndedSession);
+                } else if !works_signed_out(path) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+            }
             Err(error) => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
@@ -145,12 +220,17 @@ pub(super) async fn issue_session_cookie(
             &user.password_hash,
         )
         .await?;
-    Ok(session_cookie(&session_id, SESSION_LIFETIME_SECONDS))
+    Ok(session_cookie(&session_id, SESSION_COOKIE_LIFETIME_SECONDS))
 }
 
-/// How long a session lasts: 30 days, the cookie's lifetime and the stored
-/// session's.
-const SESSION_LIFETIME_SECONDS: u32 = 30 * 24 * 60 * 60;
+/// How long the session cookie lasts: 400 days, the most browsers keep a
+/// cookie, well past the stored session's 30 days (`interval '30 days'` in
+/// the PostgreSQL adapter). A browser that dropped the cookie with the
+/// session would send the next request without one and be served as the
+/// public user; kept, it presents the ended session and gets `401`, so a
+/// device with unsent changes learns to sign in again (FR-AUTH-003,
+/// FR-AUTH-016).
+const SESSION_COOKIE_LIFETIME_SECONDS: u32 = 400 * 24 * 60 * 60;
 
 /// The `Set-Cookie` value for a session token. A `max_age` of zero removes
 /// the cookie.

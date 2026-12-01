@@ -7,18 +7,30 @@ import {
   refreshAuthMethods,
 } from './auth.svelte'
 import { ApiError, api } from '@/lib/api/client'
-import { readJson } from '@/lib/api/offline'
 import {
+  pendingWritesSettled,
+  readJson,
+  SIGNED_OUT_KEY,
+} from '@/lib/api/offline'
+import { sessionState } from './session.svelte'
+import {
+  cameFromSignOut,
   dropSsoErrorFromAddress,
   readAutoRedirectAt,
   readSsoError,
   recordAutoRedirect,
   searchWithoutSsoError,
   shouldAutoRedirect,
+  signedOutUrl,
   ssoErrorMessage,
   ssoLoginUrl,
   startSso,
 } from './sso'
+
+vi.mock('@/lib/api/offline', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/offline')>()),
+  pendingWritesSettled: vi.fn(async () => {}),
+}))
 
 /*
  * Requirements: the sign-in screen starts single sign-on on request and, when
@@ -39,6 +51,7 @@ function context(overrides: Partial<Parameters<typeof shouldAutoRedirect>[0]>) {
     online: true,
     search: '',
     ssoErrorShown: false,
+    signedOut: false,
     lastAutoRedirectAt: null,
     now: 1_000_000,
     ...overrides,
@@ -144,6 +157,22 @@ describe('shouldAutoRedirect', () => {
     ).toBe(false)
   })
 
+  // FR-SESSION-006, FR-OIDC-041
+  it('waits for a click after someone signed out on the device', () => {
+    expect(shouldAutoRedirect(context({ signedOut: true }))).toBe(false)
+  })
+
+  // FR-SESSION-008: even with the mark gone, the page a sign-out loaded
+  // waits for a click.
+  it('waits for a click on the page a sign-out loaded', () => {
+    expect(signedOutUrl('/app/')).toBe('/app/?signed_out=1')
+    expect(cameFromSignOut('?signed_out=1')).toBe(true)
+    expect(cameFromSignOut('?login=password')).toBe(false)
+    expect(
+      shouldAutoRedirect(context({ search: '?signed_out=1', signedOut: false })),
+    ).toBe(false)
+  })
+
   it('keeps the password form for ?login=password', () => {
     expect(shouldAutoRedirect(context({ search: '?login=password' }))).toBe(
       false,
@@ -220,16 +249,52 @@ describe('starting single sign-on', () => {
   })
 
   // FR-OIDC-040
-  it('navigates to the provider, returning to the current route', () => {
-    startSso()
+  it('navigates to the provider, returning to the current route', async () => {
+    await startSso()
     expect(assign).toHaveBeenCalledWith(ssoLoginUrl('#/page/1'))
   })
 
+  // FR-SESSION-015
+  it('stores the edits typed so far before it navigates', async () => {
+    let stored = () => {}
+    vi.mocked(pendingWritesSettled).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        stored = resolve
+      }),
+    )
+    const started = startSso()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(assign).not.toHaveBeenCalled()
+
+    stored()
+    await started
+    expect(assign).toHaveBeenCalledOnce()
+  })
+
+  // FR-SESSION-015
+  it('does not wait for storage that never answers', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(pendingWritesSettled).mockReturnValueOnce(new Promise(() => {}))
+      const started = startSso()
+      await vi.advanceTimersByTimeAsync(1_499)
+      expect(assign).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await started
+      expect(assign).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // FR-OIDC-041
-  it('redirects from the sign-in screen once a minute', () => {
+  it('redirects from the sign-in screen once a minute', async () => {
     expect(autoRedirectToSso()).toBe(true)
     // Replacing the sign-in screen keeps Back from looping to the provider.
-    expect(replace).toHaveBeenCalledWith(ssoLoginUrl('#/page/1'))
+    await vi.waitFor(() =>
+      expect(replace).toHaveBeenCalledWith(ssoLoginUrl('#/page/1')),
+    )
     expect(assign).not.toHaveBeenCalled()
     expect(readAutoRedirectAt()).not.toBeNull()
     expect(autoRedirectToSso()).toBe(false)
@@ -256,6 +321,28 @@ describe('starting single sign-on', () => {
     expect(replace).not.toHaveBeenCalled()
   })
 
+  // FR-SESSION-006
+  it('never redirects after a sign-out on the device', () => {
+    localStorage.setItem(SIGNED_OUT_KEY, '1')
+    try {
+      expect(autoRedirectToSso()).toBe(false)
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem(SIGNED_OUT_KEY)
+    }
+  })
+
+  // FR-SESSION-021
+  it('never redirects while another account waits for the choice', () => {
+    sessionState.otherAccount = { ownerUsername: 'ada', unsentCount: 2 }
+    try {
+      expect(autoRedirectToSso()).toBe(false)
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      sessionState.otherAccount = null
+    }
+  })
+
   // FR-OIDC-043
   it('never redirects before boot has chosen the screen', () => {
     authState.bootSettled = false
@@ -263,16 +350,17 @@ describe('starting single sign-on', () => {
   })
 
   // FR-OIDC-041, FR-OIDC-043
-  it('redirects when a session ends, but not when a public visit does', () => {
+  it('redirects when a session ends, but not when a public visit does', async () => {
     authState.publicMode = true
     handleUnauthorized(new ApiError(401, 'Unauthorized'))
+    await Promise.resolve()
     expect(replace).not.toHaveBeenCalled()
 
     authState.session = { user_id: 'u1' as never, username: 'ada' }
     authState.ssoError = 'Single sign-on was cancelled.'
     handleUnauthorized(new ApiError(401, 'Unauthorized'))
     expect(authState.ssoError).toBe('')
-    expect(replace).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledOnce())
   })
 })
 

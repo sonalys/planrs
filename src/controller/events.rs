@@ -24,6 +24,9 @@ pub(super) enum AccessEvent {
     /// a client that still has a valid session reconnects as the principal
     /// it now is.
     Revoked { keep_session: Option<String> },
+    /// The session `session` (a token hash) was signed out. Only the
+    /// connections opened with it end (`FR-AUTH-015`).
+    SessionEnded { session: String },
 }
 
 #[derive(Clone)]
@@ -141,6 +144,18 @@ pub(super) fn end_live_sessions(state: &AppState, user_id: UserId, keep_session:
         &access_subject_key(&SubjectId::user(user_id)),
         AccessEvent::Revoked {
             keep_session: keep_session.map(ToString::to_string),
+        },
+    );
+}
+
+/// Ends the open connections made with the signed-out session `session` (a
+/// token hash) of `user_id`; the account's other connections stay open.
+pub(super) fn end_session_connections(state: &AppState, user_id: UserId, session: &str) {
+    publish_access_event(
+        state,
+        &access_subject_key(&SubjectId::user(user_id)),
+        AccessEvent::SessionEnded {
+            session: session.to_string(),
         },
     );
 }

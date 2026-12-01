@@ -56,6 +56,7 @@ function props(
     selectedId: null,
     selectedPageIds: [],
     session: { user_id: userId('0190a000-0000-7000-8000-000000000010') },
+    signOutAvailable: true,
     sidebarRows: [],
     sidebarWidth: 280,
     transportDetail: '',
@@ -99,6 +100,7 @@ function props(
     openFolderIconPicker: handler,
     openPageContextMenu: handler,
     openSettings: handler,
+    onSignOut: handler,
     openTrashedPage: handler,
     openUserProfile: handler,
     pageMenuVisible: () => false,
@@ -179,6 +181,55 @@ describe('Sidebar', () => {
     const footer = screen.getByRole('button', { name: /Alice Liddell/ })
     expect(footer.querySelector('.avatar img')).toBeNull()
     expect(footer.querySelector('.avatar')?.textContent?.trim()).toBe('A')
+  })
+
+  // FR-SESSION-001
+  it('offers Sign out to a signed-in member', async () => {
+    const onSignOut = vi.fn()
+    render(Sidebar, props({ onSignOut }))
+
+    const button = screen.getByRole('button', { name: 'Sign out' })
+    expect(button).not.toHaveAttribute('aria-disabled')
+    await userEvent.click(button)
+
+    expect(onSignOut).toHaveBeenCalledOnce()
+  })
+
+  // FR-SESSION-001
+  it('offers no Sign out to a visitor', () => {
+    render(Sidebar, props({ session: null }))
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+
+  // FR-SESSION-002
+  it('keeps Sign out focusable offline, says why, and ignores it', async () => {
+    const onSignOut = vi.fn()
+    render(Sidebar, props({ onSignOut, signOutAvailable: false }))
+
+    const button = screen.getByRole('button', { name: 'Sign out' })
+    expect(button).toBeEnabled()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveAccessibleDescription('Signing out needs a connection.')
+    button.focus()
+    expect(button).toHaveFocus()
+    await userEvent.click(button)
+
+    expect(onSignOut).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-005
+  it('shows the sign-out progress and its failure', () => {
+    render(
+      Sidebar,
+      props({ signingOut: true, signOutError: 'Signing out failed. Try again.' }),
+    )
+    expect(screen.getByRole('button', { name: 'Signing out…' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Signing out failed. Try again.',
+    )
   })
 
   // FR-SIDEBAR-063

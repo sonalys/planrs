@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import InvitationScreen from './InvitationScreen.svelte'
+import OtherAccountScreen from './OtherAccountScreen.svelte'
 import SetupScreen from './SetupScreen.svelte'
 import SignInScreen from './SignInScreen.svelte'
 
@@ -101,6 +102,103 @@ describe('SignInScreen', () => {
     })
     expect(screen.getByText('admin')).toBeVisible()
     expect(screen.getByText('Invalid username or password')).toBeVisible()
+  })
+
+  // FR-SESSION-010
+  it('says why it shows after the session ended', () => {
+    setup({
+      endedNotice:
+        'Your session ended. Sign in to sync 2 unsent changes from this device.',
+    })
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Your session ended. Sign in to sync 2 unsent changes from this device.',
+    )
+  })
+
+  it('shows no session notice by default', () => {
+    setup()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+
+describe('OtherAccountScreen', () => {
+  function setup(overrides: Record<string, unknown> = {}) {
+    const onSignOut = vi.fn(async () => true)
+    const onDiscard = vi.fn(async () => {})
+    render(OtherAccountScreen, {
+      ownerUsername: 'ada',
+      unsentCount: 3,
+      signOutError: '',
+      onSignOut,
+      onDiscard,
+      ...overrides,
+    })
+    return { onSignOut, onDiscard }
+  }
+
+  // FR-SESSION-021
+  it('says whose and how many changes are unsent', () => {
+    setup()
+    expect(
+      screen.getByRole('heading', { name: 'Unsent changes from ada' }),
+    ).toBeVisible()
+    expect(
+      screen.getByText(/This device has 3 unsent changes from ada\./),
+    ).toBeVisible()
+  })
+
+  // FR-SESSION-021
+  it('says the changes may be unsent when the device could not count them', () => {
+    setup({ unsentCount: null })
+    expect(
+      screen.getByText(/This device may have unsent changes from ada\./),
+    ).toBeVisible()
+  })
+
+  // FR-SESSION-021
+  it('puts focus on Sign out, the safe action, first', () => {
+    setup()
+    const buttons = screen.getAllByRole('button')
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+      'Sign out',
+      'Discard and continue',
+    ])
+    expect(screen.getByRole('button', { name: 'Sign out' })).toHaveFocus()
+  })
+
+  // FR-SESSION-021
+  it('signs out keeping the data, or discards it, as the person chooses', async () => {
+    const first = setup()
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(first.onSignOut).toHaveBeenCalledOnce())
+    expect(first.onDiscard).not.toHaveBeenCalled()
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Discard and continue' }),
+      ).toBeEnabled(),
+    )
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Discard and continue' }),
+    )
+    await waitFor(() => expect(first.onDiscard).toHaveBeenCalledOnce())
+  })
+
+  // FR-SESSION-021
+  it('disables both choices while one runs', async () => {
+    setup({ onSignOut: vi.fn(() => new Promise(() => {})) })
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toBeDisabled()
+    }
+  })
+
+  // FR-SESSION-005, FR-SESSION-021
+  it('says when signing out failed', () => {
+    setup({ signOutError: 'Signing out failed. Try again.' })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Signing out failed. Try again.',
+    )
   })
 })
 

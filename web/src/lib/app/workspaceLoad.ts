@@ -3,6 +3,8 @@ import { graphqlUsers } from '@/lib/api/graphql'
 import {
   cacheJson,
   readJson,
+  readPropertyPatches,
+  readTrashMutations,
   unsyncedDocumentIds,
   writeOfflineDependencyIds,
   writeOfflinePagePolicies,
@@ -37,6 +39,7 @@ import {
 import { refreshCollaborationIdentity } from './pageDocument.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import { routingState } from './routing.svelte'
+import { confirmSignedInAccount, sessionState } from './session.svelte'
 import { settingsState } from './settings.svelte'
 import { loadTrash } from './trash.svelte'
 import {
@@ -112,8 +115,12 @@ export async function loadWorkspace(): Promise<void> {
  */
 async function cleanupDanglingWorkspaceData(): Promise<void> {
   if (danglingWorkspaceCleanupStarted) return
+  // An ended session's lists are not the member's; never prune from them
+  // (FR-SESSION-012).
   if (
     authState.publicMode ||
+    !authState.session ||
+    sessionState.ended ||
     !connectionState.networkOnline ||
     !workspaceIndexState.indexReady
   )
@@ -125,8 +132,13 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
       fetchAllPages({}, true, true),
     ])
     // WorkspaceClient falls back to the local cache on a network error. Never
-    // prune from that partial snapshot.
-    if (!connectionState.networkOnline) return
+    // prune from that partial snapshot, nor after the session ended.
+    if (
+      !connectionState.networkOnline ||
+      !authState.session ||
+      sessionState.ended
+    )
+      return
     const keepDocumentIds = new Set<string>()
     for (const document of [...active, ...trashed]) {
       keepDocumentIds.add(document.id)
@@ -136,6 +148,9 @@ async function cleanupDanglingWorkspaceData(): Promise<void> {
     if (routingState.selectedId) keepDocumentIds.add(routingState.selectedId)
     // Not on the server yet, so absent from its list; they are not stale.
     for (const id of unsyncedDocumentIds()) keepDocumentIds.add(id)
+    // FR-SESSION-011: queued changes keep their document until they are sent.
+    for (const { id } of [...readTrashMutations(), ...readPropertyPatches()])
+      keepDocumentIds.add(id)
     const folderKeys = new Set(
       collectFolderKeys(workspaceIndexState.indexTree.nodes),
     )
@@ -273,6 +288,9 @@ export async function finishSignIn(
   user: WhoAmI,
   password?: string,
 ): Promise<void> {
+  // FR-SESSION-020, FR-SESSION-021: nothing replays or loads before the
+  // account is known to own the device data.
+  if ((await confirmSignedInAccount(user)) === 'blocked') return
   authState.session = user
   connectionState.networkOnline = true
   authState.publicMode = false

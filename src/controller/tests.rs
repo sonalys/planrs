@@ -44,7 +44,7 @@
 
 use axum::{
     Json,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{
         StatusCode,
         header::{COOKIE, SET_COOKIE},
@@ -64,8 +64,9 @@ use super::documents::{
 };
 use super::error::ServiceError;
 use super::events::{
-    AwarenessEvent, HubEvent, access_document_key, publish_subject_relations, publish_update,
-    subscribe_access_events, subscribe_awareness, subscribe_updates,
+    AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
+    publish_subject_relations, publish_update, subscribe_access_events, subscribe_awareness,
+    subscribe_updates,
 };
 use super::graphql::{GraphqlRequest, execute_graphql};
 use super::invitations::{
@@ -75,7 +76,7 @@ use super::invitations::{
 use super::password;
 use super::router::{AppState, Dependencies, app_with_state, with_web_dir};
 use super::session::{
-    AuthenticatedUser, LoginRequest, SessionHash, hash_session_token, login, logout,
+    AuthenticatedUser, LoginRequest, LogoutParams, SessionHash, hash_session_token, login, logout,
 };
 use super::setup::{SetupRequest, create_initial_admin, setup_status};
 use super::users::{
@@ -797,7 +798,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("SameSite=Lax"));
     assert!(cookie.contains("Path=/"));
-    assert!(cookie.contains("Max-Age=2592000"));
+    assert!(cookie.contains("Max-Age=34560000"));
     assert!(cookie.contains("Secure"));
     let session_id = cookie
         .split(';')
@@ -1353,7 +1354,7 @@ fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
     assert!(next.is_some());
 }
 
-// FR-AUTH-012
+// FR-AUTH-012, FR-AUTH-015
 #[tokio::test]
 async fn logout_ends_the_session_and_clears_the_cookie() {
     let state = test_state();
@@ -1379,10 +1380,25 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
             .is_some()
     };
 
+    let mut connections =
+        subscribe_access_events(&state, access_subject_key(&SubjectId::user(user.id)));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(COOKIE, "theme=dark; session=this-device".parse().unwrap());
-    let response = logout(State(state.clone()), headers).await;
+    let response = logout(
+        State(state.clone()),
+        Query(LogoutParams::default()),
+        headers,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    // A plain logout keeps the device's data (FR-AUTH-018).
+    assert!(response.headers().get("clear-site-data").is_none());
+    // Only the connections opened with the signed-out session end.
+    assert!(matches!(
+        connections.try_recv(),
+        Ok(AccessEvent::SessionEnded { session }) if session == hash_session_token("this-device")
+    ));
+    assert!(connections.try_recv().is_err());
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("session=;"), "{cookie}");
     assert!(cookie.contains("Max-Age=0"), "{cookie}");
@@ -1395,8 +1411,187 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     );
 
     // Without a session there is nothing to end, and nothing to reveal.
-    let response = logout(State(state.clone()), axum::http::HeaderMap::new()).await;
+    let response = logout(
+        State(state.clone()),
+        Query(LogoutParams::default()),
+        axum::http::HeaderMap::new(),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+// FR-AUTH-018
+#[tokio::test]
+async fn a_logout_that_forgets_the_device_clears_storage_but_not_cookies() {
+    let state = test_state();
+    let user = test_user("alice".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    for token in ["mine", "forged", "lax"] {
+        state
+            .dependencies
+            .session_repository
+            .create_session(&hash_session_token(token), user.id, &user.password_hash)
+            .await
+            .unwrap();
+    }
+    let forget = |token: Option<&str>, site: Option<&str>| {
+        let state = state.clone();
+        let mut headers = axum::http::HeaderMap::new();
+        if let Some(token) = token {
+            headers.insert(COOKIE, format!("session={token}").parse().unwrap());
+        }
+        if let Some(site) = site {
+            headers.insert("sec-fetch-site", site.parse().unwrap());
+        }
+        async move {
+            logout(
+                State(state),
+                Query(LogoutParams {
+                    forget_device: true,
+                }),
+                headers,
+            )
+            .await
+        }
+    };
+
+    // The member's own sign-out ends its session and clears the site's
+    // storage, never cookies of other sites under the same domain.
+    let response = forget(Some("mine"), Some("same-origin")).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let directives = response.headers()["clear-site-data"].to_str().unwrap();
+    assert_eq!(directives, "\"storage\"");
+    let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("session=;"), "{cookie}");
+    // A browser that does not say where the request came from still gets it.
+    let response = forget(Some("lax"), None).await;
+    assert!(response.headers().get("clear-site-data").is_some());
+
+    // A request from another site, or one that ended no session (a
+    // cross-site form carries no `SameSite=Lax` cookie), wipes nothing.
+    let response = forget(Some("forged"), Some("cross-site")).await;
+    assert!(response.headers().get("clear-site-data").is_none());
+    let response = forget(None, Some("same-origin")).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(response.headers().get("clear-site-data").is_none());
+}
+
+// FR-API-008
+#[tokio::test]
+async fn api_responses_are_never_stored_by_the_browser() {
+    let app = app_with_state(test_state());
+    for (method, uri) in [("GET", "/api/setup"), ("GET", "/api/missing")] {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()["cache-control"].to_str().unwrap(),
+            "no-store",
+            "{uri}"
+        );
+    }
+}
+
+// FR-AUTH-016
+#[tokio::test]
+async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
+    let state = test_state();
+    let user = test_user("alice".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .session_repository
+        .create_session(&hash_session_token("live"), user.id, &user.password_hash)
+        .await
+        .unwrap();
+    let app = app_with_state(state);
+    let send = async |method: &str, uri: &str, cookie: Option<&str>, body: Value| {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        if let Some(token) = cookie {
+            request = request.header(COOKIE, format!("session={token}"));
+        }
+        let request = request
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap()
+    };
+    let me = json!({ "query": "{ me { id } }" });
+
+    // Data routes refuse the cookie of an ended session, and keep it.
+    for uri in ["/api/graphql", "/api/users"] {
+        let method = if uri == "/api/graphql" { "POST" } else { "GET" };
+        let response = send(method, uri, Some("ended"), me.clone()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        assert!(response.headers().get(SET_COOKIE).is_none(), "{uri}");
+    }
+    // A live session and no cookie at all are served as before.
+    let response = send("POST", "/api/graphql", Some("live"), me.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send("POST", "/api/graphql", None, me.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The endpoints that work signed out ignore the stale cookie.
+    for (method, uri, body) in [
+        ("GET", "/api/setup", Value::Null),
+        ("GET", "/api/auth/methods", Value::Null),
+        ("GET", "/api/invitations/code/unknown", Value::Null),
+        ("POST", "/api/logout", Value::Null),
+        (
+            "POST",
+            "/api/login",
+            json!({ "username": "alice", "password": "secret" }),
+        ),
+    ] {
+        let response = send(method, uri, Some("ended"), body).await;
+        assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
+// FR-AUTH-017
+#[tokio::test]
+async fn an_ended_session_closes_the_websocket_with_4401() {
+    let server = TestServer::start().await;
+    let (_, token) = server.session("alice", "member").await;
+    server
+        .state
+        .dependencies
+        .session_repository
+        .delete_session(&hash_session_token(&token))
+        .await
+        .unwrap();
+
+    let mut socket = server.connect(&token).await;
+    match next_message(&mut socket).await {
+        ClientMessage::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 4401),
+        other => panic!("expected a 4401 close, got {other:?}"),
+    }
+
+    // Without a cookie the connection is the public user, as before.
+    let mut public = server.connect_anonymous().await;
+    assert!(matches!(
+        next_message(&mut public).await,
+        ClientMessage::Text(_)
+    ));
 }
 
 // FR-MEMBER-007

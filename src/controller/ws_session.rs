@@ -13,7 +13,7 @@ use super::events::{
     subscribe_updates,
 };
 use super::router::AppState;
-use super::session::{AuthenticatedUser, SessionHash};
+use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
     DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE, WsClientMessage,
     WsReply, WsServerMessage, WsSubscriptionMode, section_event, send_doc_update, send_error,
@@ -29,7 +29,7 @@ use crate::{
 use axum::{
     extract::{
         Extension, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
     response::{IntoResponse, Response},
 };
@@ -91,8 +91,23 @@ pub(super) async fn websocket(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     session: Option<Extension<SessionHash>>,
+    ended: Option<Extension<EndedSession>>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if ended.is_some() {
+        // The cookie's session ended: say so and serve nothing as the
+        // public user (FR-AUTH-017).
+        return ws
+            .on_upgrade(|mut socket| async move {
+                let _ = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: ENDED_SESSION_CLOSE_CODE,
+                        reason: "session ended".into(),
+                    })))
+                    .await;
+            })
+            .into_response();
+    }
     let principal = AccessPrincipal::from_extension(user.as_ref());
     let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
     let session = session.map(|Extension(session)| session);
@@ -178,6 +193,24 @@ async fn run_websocket_session(
     // pushed when an admin changes a grant.
     let mut access_events =
         subscribe_access_events(&state, access_subject_key(&principal.subject_id));
+    // A logout between the upgrade and this subscription published its end
+    // before this connection listened (FR-AUTH-015): look once more.
+    if let Some(SessionHash(hash)) = &session {
+        let live = state
+            .dependencies
+            .session_repository
+            .get_session_user(hash)
+            .await?;
+        if live.is_none() {
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: ENDED_SESSION_CLOSE_CODE,
+                    reason: "session ended".into(),
+                })))
+                .await;
+            return Ok(());
+        }
+    }
     let initial_relations = match effective_relations(&state, &principal).await {
         Ok(relations) => relations,
         Err(error) => return Err(error.into()),
@@ -214,7 +247,12 @@ async fn run_websocket_session(
                     if keep_session.is_some()
                         && keep_session.as_deref()
                             == session.as_ref().map(|SessionHash(hash)| hash.as_str()) => {}
-                Ok(AccessEvent::Revoked { .. }) => {
+                // Another session of the account signed out (FR-AUTH-015).
+                Ok(AccessEvent::SessionEnded { session: ended })
+                    if session
+                        .as_ref()
+                        .is_none_or(|SessionHash(hash)| *hash != ended) => {}
+                Ok(AccessEvent::Revoked { .. } | AccessEvent::SessionEnded { .. }) => {
                     let _ = access_events_tx.send(HubEvent::Revoked).await;
                     break;
                 }
@@ -875,7 +913,11 @@ pub(super) fn spawn_subscription_task(
                     }
                     // Subject-relation events are delivered by the session's
                     // own access relay, not the per-document channel.
-                    Ok(AccessEvent::Relations(_) | AccessEvent::Revoked { .. }) => {}
+                    Ok(
+                        AccessEvent::Relations(_)
+                        | AccessEvent::Revoked { .. }
+                        | AccessEvent::SessionEnded { .. },
+                    ) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             }

@@ -747,7 +747,7 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
         .iter()
         .find(|cookie| cookie.starts_with("session="))
         .unwrap();
-    assert!(session_cookie.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000"));
+    assert!(session_cookie.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000"));
 
     let ada = harness.user("ada_lovelace").await.expect("the new account");
     assert_eq!(ada.role, "member");

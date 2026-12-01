@@ -2,6 +2,7 @@ import { syncPendingUpdates } from '@/lib/api/documentSockets'
 import {
   cacheJson,
   forgetDocument,
+  onDeviceDataClear,
   pendingDocumentUpdateCount,
   readPropertyPatches,
 } from '@/lib/api/offline'
@@ -10,6 +11,7 @@ import {
   markTransportOnline,
   type SocketStatus,
 } from '@/lib/api/socket'
+import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { errorText } from '@/lib/api/wasm'
 import { WorkspaceClient } from '@/lib/api/workspaceSocket'
 import {
@@ -25,6 +27,7 @@ import {
   warmOfflineCache,
 } from './offline.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
+import { confirmAccountAfterReconnect, replayAllowed } from './session.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 
 class ConnectionState {
@@ -54,9 +57,19 @@ class ConnectionState {
 
 export const connectionState = new ConnectionState()
 
+// A cleared device keeps no workspace cache the timer would write back
+// (FR-SESSION-004).
+onDeviceDataClear(() => {
+  if (connectionState.workspaceCacheTimer) {
+    clearTimeout(connectionState.workspaceCacheTimer)
+    connectionState.workspaceCacheTimer = null
+  }
+})
+
 // Feature code uses this socket; it never branches on connectivity itself.
 export const workspace = new WorkspaceClient({
   isOnline: () => connectionState.networkOnline,
+  canReplay: () => replayAllowed(),
   onOffline: () => {
     connectionState.networkOnline = false
   },
@@ -79,6 +92,9 @@ export const workspace = new WorkspaceClient({
     )
   },
   onDocumentRejected: (id, error) => {
+    // FR-SESSION-011: a refusal because the session ended says nothing about
+    // the document; the queue keeps it, and so must the device.
+    if (isSessionEndedError(error)) return
     // The server will never hold this document, so its local copy and the
     // edits queued for it cannot be kept.
     documentsState.documents = documentsState.documents.filter(
@@ -121,17 +137,33 @@ export function requireOnline(action: string): boolean {
 
 /**
  * Count every local operation that still needs to reach the server: CRDT
- * updates, queued property patches, and relation mutations. The connection
- * popover reads this on demand so watching it does not add background work.
+ * updates, queued page creations and trash changes, queued property patches,
+ * and relation mutations (FR-SESSION-003, FR-SESSION-010). Offline storage
+ * that cannot be read counts no document updates, unless `strict` asks for
+ * the failure instead: deleting the device data needs a count it can trust
+ * (FR-SESSION-021).
+ */
+export async function countUnsentChanges({
+  strict = false,
+}: { strict?: boolean } = {}): Promise<number> {
+  const counted = pendingDocumentUpdateCount()
+  const documentUpdates = await (strict ? counted : counted.catch(() => 0))
+  return (
+    documentUpdates +
+    workspace.pendingDocuments() +
+    workspace.pendingMutations() +
+    readPropertyPatches().length
+  )
+}
+
+/**
+ * The connection popover reads the unsent-change count on demand so watching
+ * it does not add background work.
  */
 export async function refreshPendingSyncCount(): Promise<void> {
   if (!pendingSyncLoaded) pendingSyncLoading = true
   try {
-    const documentUpdates = await pendingDocumentUpdateCount().catch(() => 0)
-    pendingSyncCount =
-      documentUpdates +
-      workspace.pendingMutations() +
-      readPropertyPatches().length
+    pendingSyncCount = await countUnsentChanges()
     pendingSyncLoaded = true
   } finally {
     pendingSyncLoading = false
@@ -180,6 +212,9 @@ export function scheduleWorkspaceCache() {
 export function handleBrowserOnline(): void {
   connectionState.networkOnline = true
   void (async () => {
+    // FR-SESSION-010, FR-SESSION-020: the server names the account first; an
+    // ended, cleared, or other account's session replays nothing.
+    if (!(await confirmAccountAfterReconnect())) return
     await refreshAccessRelations(true)
     await flushQueuedProperties()
     await resolvePageTree(true)

@@ -6,6 +6,7 @@
   import PageView from './lib/components/app/PageView.svelte'
   import WindowEvents from './lib/components/app/WindowEvents.svelte'
   import InvitationScreen from './lib/components/auth/InvitationScreen.svelte'
+  import OtherAccountScreen from './lib/components/auth/OtherAccountScreen.svelte'
   import SettingsPage from './lib/components/auth/SettingsPage.svelte'
   import SetupScreen from './lib/components/auth/SetupScreen.svelte'
   import SignInScreen from './lib/components/auth/SignInScreen.svelte'
@@ -103,6 +104,13 @@
     setSettingsTab,
     settingsState,
   } from './lib/app/settings.svelte'
+  import {
+    discardOtherAccountChanges,
+    endedSignInNotice,
+    requestSignOut,
+    sessionState,
+    signOutKeepingDeviceData,
+  } from './lib/app/session.svelte'
   import { openFolder } from './lib/app/sidebarSelection.svelte'
   import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
   import { startSso } from './lib/app/sso'
@@ -190,7 +198,7 @@
         passwordSignIn={authState.authMethods.password}
         ssoError={authState.ssoError}
         onsubmit={() => void submitSetup()}
-        onsso={startSso}
+        onsso={() => void startSso()}
       />
     {:else if authState.invitationCode}
       <InvitationScreen
@@ -207,6 +215,14 @@
         onjoin={() => void joinWithInvitation()}
         onleave={leaveInvitation}
       />
+    {:else if sessionState.otherAccount}
+      <OtherAccountScreen
+        ownerUsername={sessionState.otherAccount.ownerUsername}
+        unsentCount={sessionState.otherAccount.unsentCount}
+        signOutError={sessionState.signOutError}
+        onSignOut={signOutKeepingDeviceData}
+        onDiscard={discardOtherAccountChanges}
+      />
     {:else if !authState.session && !authState.publicMode}
       <SignInScreen
         bind:loginUsername={authState.loginUsername}
@@ -218,8 +234,9 @@
         ssoName={authState.authMethods.oidc?.name ?? null}
         passwordSignIn={authState.authMethods.password}
         ssoError={authState.ssoError}
+        endedNotice={endedSignInNotice()}
         onsubmit={() => void login()}
-        onsso={startSso}
+        onsso={() => void startSso()}
       />
     {:else if settingsState.settingsOpen}
       <SettingsPage
@@ -230,6 +247,9 @@
         settingsTab={settingsState.settingsTab}
         onSelectTab={setSettingsTab}
         onClose={closeSettings}
+        onSignOut={() => void requestSignOut()}
+        signingOut={sessionState.signingOut}
+        signOutError={sessionState.signOutError}
         offlineStorageLoading={offlineState.offlineStorageLoading}
         offlineStoragePageCount={offlineState.offlineStoragePageCount}
         offlineStorageBytes={offlineState.offlineStorageBytes}

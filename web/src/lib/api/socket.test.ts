@@ -3,6 +3,7 @@ import { documentId } from '@/lib/models/ids'
 import {
   DocumentSocket,
   documentSynced,
+  setReplayEnabled,
   subscribeConnectionStatus,
 } from './socket'
 import { referenceSection, type PageReference } from '@/lib/models/references'
@@ -143,6 +144,8 @@ describe('document sockets', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
+    // The app confirmed the signed-in account owns the device data.
+    setReplayEnabled(true)
   })
 
   afterEach(() => {
@@ -623,6 +626,42 @@ describe('document sockets', () => {
     await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
     const [frame] = transport.binaryFrames()
     expect([...frame.subarray(0, 16)]).toEqual([...documentIdBytes(indexId)])
+    expect([...frame.subarray(16)]).toEqual([...rename.update])
+  })
+
+  // FR-SESSION-020
+  it("holds the device owner's pending updates until the app enables replay", async () => {
+    setReplayEnabled(false)
+    const indexId = documentId('0190a000-0000-7000-8000-000000000213')
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(indexId, newUpdateKey(), rename.update)
+
+    // The transport carries whichever account signed in last; nothing of the
+    // owner's is sent before that account is confirmed.
+    const socket = open(
+      new DocumentSocket(indexId, { kind: 'stream' }, {
+        canWrite: () => true,
+      }),
+    )
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: indexId,
+      scope: 'stream',
+      last_event_id: 0,
+    })
+    transport.receiveBinary(binaryFrame(indexId, rename.initial))
+
+    await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(transport.binaryFrames()).toHaveLength(0)
+    expect(await readPendingUpdates(indexId)).toHaveLength(1)
+
+    setReplayEnabled(true)
+    expect(await socket.replayPendingWhenSubscribed()).toBe(true)
+    await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
+    const [frame] = transport.binaryFrames()
     expect([...frame.subarray(16)]).toEqual([...rename.update])
   })
 
