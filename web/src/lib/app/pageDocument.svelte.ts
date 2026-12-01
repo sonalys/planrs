@@ -13,10 +13,13 @@ import {
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,
+  type AwarenessCanvasSelection,
   type AwarenessPointer,
   type AwarenessPresence,
+  CANVAS_SELECTION_FIELD,
   CELL_FOCUS_FIELD,
   collectAwarenessPresence,
+  MAX_CANVAS_SELECTION,
   POINTER_FIELD,
 } from '@/lib/collab/awareness'
 import {
@@ -94,6 +97,10 @@ class PageDocumentState {
   focusedSections = $state.raw<Record<string, AwarenessPresence[]>>({})
   remoteCellFocus = $state.raw<Record<string, AwarenessPresence[]>>({})
   remotePointers = $state.raw<Record<string, AwarenessPointer[]>>({})
+  /** FR-CANVAS-063: what other people have selected in each canvas. */
+  remoteCanvasSelections = $state.raw<
+    Record<string, AwarenessCanvasSelection[]>
+  >({})
   /** DR-0031: the objects each canvas of the page lists, by block id. */
   canvasOverlays = $state.raw<Record<string, CanvasOverlay>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
@@ -239,6 +246,13 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     pageDocumentState.remoteCellFocus = presence.cells
   if (!sameValue(pageDocumentState.remotePointers, presence.pointers))
     pageDocumentState.remotePointers = presence.pointers
+  if (
+    !sameValue(
+      pageDocumentState.remoteCanvasSelections,
+      presence.canvasSelections,
+    )
+  )
+    pageDocumentState.remoteCanvasSelections = presence.canvasSelections
   if (!sameValue(pageDocumentState.remoteSelections, presence.selections))
     pageDocumentState.remoteSelections = presence.selections
 }
@@ -254,6 +268,32 @@ export function reportCanvasPointer(
   if (!awareness) return
   if (pointer === null && !awareness.getLocalState()?.[POINTER_FIELD]) return
   awareness.setLocalStateField(POINTER_FIELD, pointer)
+}
+
+/**
+ * FR-CANVAS-062: tell the others on the page which objects of a canvas this
+ * client has selected. An empty list clears what that canvas published, and
+ * never what another canvas of the page published since.
+ */
+export function reportCanvasSelection(
+  block: string,
+  ids: readonly string[],
+): void {
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  if (ids.length === 0) {
+    const current = awareness.getLocalState()?.[CANVAS_SELECTION_FIELD] as
+      | { block?: unknown }
+      | null
+      | undefined
+    if (current?.block !== block) return
+    awareness.setLocalStateField(CANVAS_SELECTION_FIELD, null)
+    return
+  }
+  awareness.setLocalStateField(CANVAS_SELECTION_FIELD, {
+    block,
+    ids: ids.slice(0, MAX_CANVAS_SELECTION),
+  })
 }
 
 export function refreshCollaborationIdentity(): void {
@@ -331,6 +371,7 @@ export function destroyCollaboration(): void {
   pageDocumentState.focusedSections = {}
   pageDocumentState.remoteCellFocus = {}
   pageDocumentState.remotePointers = {}
+  pageDocumentState.remoteCanvasSelections = {}
   pageDocumentState.remoteSelections = {}
 }
 

@@ -7,13 +7,18 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, type Snippet, tick } from 'svelte'
+  import { onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ColorPicker from '@/lib/forms/ColorPicker.svelte'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
-  import type { AwarenessPointer } from '@/lib/collab/awareness'
+  import PresenceAvatars from '@/lib/components/common/PresenceAvatars.svelte'
+  import type {
+    AwarenessCanvasSelection,
+    AwarenessPointer,
+    AwarenessPresence,
+  } from '@/lib/collab/awareness'
   import {
     anchorFacing,
     anchorPoint,
@@ -65,7 +70,7 @@
     recenter,
     zoomAt,
   } from '@/lib/models/canvas'
-  import type { DocumentId } from '@/lib/models/ids'
+  import type { DocumentId, UserId } from '@/lib/models/ids'
 
   type Tool = 'hand' | 'select' | CanvasShape
   /** FR-CANVAS-099: where a dragged arrow end would be attached. */
@@ -91,6 +96,11 @@
     loading?: boolean
     /** Other people's pointers inside this canvas. */
     pointers?: AwarenessPointer[]
+    /** FR-CANVAS-063: what other people have selected in this canvas. */
+    selections?: AwarenessCanvasSelection[]
+    /** FR-CANVAS-075: the other people viewing the page. */
+    people?: AwarenessPresence[]
+    onopenuser?: (id: UserId) => void
     linkLabel?: (link: CanvasLink) => string
     oncreate: (values: CanvasObjectInit) => Promise<DocumentId | null>
     onchange: (changes: CanvasChange[]) => void
@@ -106,6 +116,8 @@
     ) => void
     onunlink: (objectId: DocumentId, property: CanvasProperty) => void
     onpointer?: (point: Point | null) => void
+    /** FR-CANVAS-062: the objects this viewer has selected, as they change. */
+    onselection?: (ids: DocumentId[]) => void
     /** Leave the canvas for the block above (-1) or below (1). */
     onexit?: (direction: -1 | 1) => boolean | void
     linkForm?: Snippet
@@ -137,6 +149,10 @@
     canWrite,
     loading = false,
     pointers = [],
+    selections = [],
+    people = [],
+    onopenuser,
+    onselection,
     linkLabel = (link) => link.property,
     oncreate,
     onchange,
@@ -476,12 +492,58 @@
       : null,
   )
   const shownHeight = $derived(heightDraft ?? height)
+  // FR-CANVAS-063: an outline in another person's colour around each object
+  // they have selected, their name beside the first. When several people
+  // select one object, each later outline is a ring outside the one before.
+  const remoteFrames = $derived.by(() => {
+    const rings = new Map<string, number>()
+    const frames: Array<
+      Rect & { key: string; color: string; ring: number; name: string | null }
+    > = []
+    for (const person of selections) {
+      const chosen = new Set<string>(person.ids)
+      let named = false
+      for (const object of shown) {
+        if (!chosen.has(object.id)) continue
+        const box =
+          object.shape === 'arrow'
+            ? pathBounds(paths.get(object.id) ?? [])
+            : object
+        if (!box) continue
+        const ring = rings.get(object.id) ?? 0
+        rings.set(object.id, ring + 1)
+        frames.push({
+          key: `${person.clientId}:${object.id}`,
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          color: person.color,
+          ring,
+          name: named ? null : person.name,
+        })
+        named = true
+      }
+    }
+    return frames
+  })
+
+  // FR-CANVAS-062: the others see what this viewer has selected.
+  let reportedSelection = ''
+  $effect(() => {
+    const ids = [...selection]
+    const key = ids.join(',')
+    if (key === reportedSelection) return
+    reportedSelection = key
+    untrack(() => onselection?.(ids))
+  })
 
   onDestroy(() => {
     if (holdTimer) clearTimeout(holdTimer)
     flushNudge()
     if (pointerTimer) clearTimeout(pointerTimer)
     onpointer?.(null)
+    if (reportedSelection !== '') onselection?.([])
   })
 
   function isLocked(object: CanvasObject, property: CanvasProperty): boolean {
@@ -1801,6 +1863,25 @@
           {/each}
         {/if}
 
+        {#each remoteFrames as frame (frame.key)}
+          <div
+            class="canvas-remote-selection"
+            data-canvas-remote-selection={frame.key}
+            style:left={`${frame.x}px`}
+            style:top={`${frame.y}px`}
+            style:width={`${frame.width}px`}
+            style:height={`${frame.height}px`}
+            style:--person={frame.color}
+            style:--ring={frame.ring}
+          >
+            {#if frame.name}
+              <span class="canvas-remote-name" style:background={frame.color}>
+                {frame.name}
+              </span>
+            {/if}
+          </div>
+        {/each}
+
         {#if selectionBounds && !editing}
           <div
             class="canvas-selection"
@@ -1949,6 +2030,13 @@
         </button>
       {/if}
     </div>
+
+    {#if expanded && people.length > 0}
+      <!-- FR-CANVAS-075: who else is on the page, while the top bar is covered. -->
+      <div class="canvas-presence">
+        <PresenceAvatars users={people} {onopenuser} />
+      </div>
+    {/if}
 
     <button
       type="button"
