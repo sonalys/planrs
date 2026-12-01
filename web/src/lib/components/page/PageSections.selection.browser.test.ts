@@ -988,6 +988,80 @@ describe('PageSections drag selection beside the content', () => {
     )
   })
 
+  // FR-CHECK-053
+  it('keeps the selection out of the checkbox label for a press that moves', async () => {
+    const { labels, paragraph } = await withMargins()
+    const [first] = labels
+    const row = first?.closest<HTMLElement>('.check-row')
+    const boxLabel = row?.querySelector<HTMLElement>(':scope > label')
+    if (!first || !row || !boxLabel) throw new Error('row missing')
+    const top = paragraph('alpha beta gamma delta')
+    await userEvent.click(top)
+
+    // The top edge of the label, above the checkbox; the hand moves a
+    // little before it lifts.
+    await userEvent.pointer([
+      { target: boxLabel, coords: { x: 6, y: 1 }, keys: '[MouseLeft>]' },
+      { target: boxLabel, coords: { x: 8, y: 1 } },
+      { keys: '[/MouseLeft]' },
+    ])
+
+    const selection = window.getSelection()
+    expect(boxLabel.contains(selection?.anchorNode ?? null)).toBe(false)
+    expect(row.contains(selection?.anchorNode ?? null)).toBe(false)
+    // The selection is where it was, in the text.
+    expect(top.contains(selection?.anchorNode ?? null)).toBe(true)
+  })
+
+  // FR-SECTION-074
+  it('keeps a press in the gap above a checklist from the browser', async () => {
+    const { container, labels, paragraph } = await withMargins()
+    const [first] = labels
+    const frame = first?.closest<HTMLElement>('[data-section-widget-frame]')
+    if (!first || !frame) throw new Error('checklist missing')
+    await userEvent.click(paragraph('alpha beta gamma delta'))
+
+    // A point of the page editor's own box, just above the checklist.
+    const flow = container.querySelector<HTMLElement>('[data-flow-editor]')
+    if (!flow) throw new Error('page editor missing')
+    const box = frame.getBoundingClientRect()
+    const origin = flow.getBoundingClientRect()
+    const x = box.left + box.width / 2
+    let y = box.top - 1
+    while (y > box.top - 12 && document.elementFromPoint(x, y) !== flow) y -= 1
+    expect(document.elementFromPoint(x, y)).toBe(flow)
+
+    let prevented: boolean | null = null
+    const watch = (event: MouseEvent): void => {
+      prevented = event.defaultPrevented
+    }
+    window.addEventListener('mousedown', watch)
+    try {
+      await userEvent.pointer([
+        {
+          target: flow,
+          coords: { x: x - origin.left, y: y - origin.top },
+          keys: '[MouseLeft>]',
+        },
+      ])
+      // The browser is not left to answer the press: held, the selection is
+      // not in the checklist below.
+      expect(prevented).toBe(true)
+      expect(frame.contains(window.getSelection()?.anchorNode ?? null)).toBe(
+        false,
+      )
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    } finally {
+      window.removeEventListener('mousedown', watch)
+    }
+    // Released, the caret is in the text above, not in the checklist.
+    await waitFor(() => {
+      const anchor = window.getSelection()?.anchorNode ?? null
+      expect(flow.contains(anchor)).toBe(true)
+      expect(frame.contains(anchor)).toBe(false)
+    })
+  })
+
   // FR-SECTION-070
   it('leaves a press above the content alone', async () => {
     const { container, labels } = await withMargins()

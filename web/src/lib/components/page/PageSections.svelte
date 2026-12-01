@@ -626,6 +626,14 @@
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
     if (!sourceEditor) return
+    if (usePageRoot && event.type === 'mousedown' && bridgeBlank) {
+      // FR-SECTION-074: the press was in the blank space between blocks and
+      // its caret is placed. The browser's own answer to the press would
+      // move it again, into the chrome of the block below, for as long as
+      // the button is held.
+      event.preventDefault()
+      return
+    }
     if (usePageRoot && event.type === 'mousedown' && bridgeStart) return
     const start = caretRangeAtPoint(event.clientX, event.clientY)
     // Remember where the gesture started, but leave the native editors alone
