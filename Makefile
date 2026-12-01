@@ -10,6 +10,22 @@ COMPOSE ?= docker compose
 DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/null \
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
 
+# A linked worktree builds into a Cargo target directory of its own, and
+# shares compiled dependencies through sccache when it is installed
+# (DR-0041). An override already in the environment wins.
+ifeq ($(origin CARGO_TARGET_DIR),undefined)
+WORKTREE_TARGET := $(shell bash scripts/worktree-target.sh --print)
+ifneq ($(WORKTREE_TARGET),)
+export CARGO_TARGET_DIR := $(WORKTREE_TARGET)
+SCCACHE := $(shell command -v sccache)
+ifneq ($(SCCACHE),)
+ifeq ($(origin RUSTC_WRAPPER),undefined)
+export RUSTC_WRAPPER := $(SCCACHE)
+endif
+endif
+endif
+endif
+
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache check verify lsp-check

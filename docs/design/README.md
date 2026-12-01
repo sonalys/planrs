@@ -56,6 +56,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0038](0038-oidc-sign-in.md) | Optional OpenID Connect sign-in configured by environment: `openidconnect` crate, stateless pending-sign-in cookie, accounts linked by issuer and subject (username linking opt-in), and provider groups choosing the one workspace role | `FR-OIDC`, `FR-AUTH`, `FR-MEMBER` |
 | [DR-0039](0039-role-levels-as-relations.md) | A role's level is one relation on the workspace, `admin` or `member`; `admin` there also writes the workspace tree and index; the `is_admin` flag is gone | `FR-WORKSPACE`, `FR-ACCESS`, `FR-MEMBER`, `FR-OIDC` |
 | [DR-0040](0040-session-end-on-the-device.md) | An ended session is refused (`401`, WebSocket `4401`) instead of served as the public user; the device keeps unsent changes for its owner's next sign-in and never sends them as another account; signing out needs a connection, clears the device's workspace data, and stops automatic single sign-on until the next sign-in | `FR-SESSION`, `FR-AUTH`, `FR-SYNC`, `FR-REL`, `FR-OIDC` |
+| [DR-0041](0041-per-worktree-cargo-targets.md) | Each linked worktree builds into a Cargo target directory of its own, with sccache sharing dependencies by content | — |
 
 ## Conventions
 

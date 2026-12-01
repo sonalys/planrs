@@ -71,17 +71,17 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
    session cleans up, and your data in it confuses that session's checks. Use
    a shared server only when the user names one as shared.
 
-2. **Backend binary of your own.** Other worktrees may share the Cargo target
-   directory (check `cargo metadata --format-version 1 --no-deps`). There
-   `debug/planrs` is one file that the last build from any worktree wrote, and
-   `cargo run` happily runs it when your checkout looks fresh. Build with the
-   script, which builds and copies under a lock that every worktree takes:
+2. **Backend binary of your own.** A linked worktree builds into a Cargo
+   target directory of its own (DR-0041) when Cargo runs through `make`,
+   `scripts/cargo`, or the build script. Build with the script, which also
+   copies the binary to a session-owned path, so a later build cannot replace
+   the one that is running:
 
    ```sh
    bash scripts/session-build.sh server   # prints /tmp/opencode/deployments/<worktree>.planrs
    ```
 
-   Run that copy, never `target/debug/planrs` or `cargo run`.
+   Run that copy, not `cargo run` or the target directory's `debug/planrs`.
 
 3. **Backend on a session port.** `web/vite.config.ts` proxies `/api`,
    including the WebSocket upgrade, to `PLANRS_API_TARGET` and defaults to
@@ -104,8 +104,7 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
 4. **WASM core of your own.** A worktree has no `web/src/wasm` until it is
    generated, and the app shows `WASM failed to load` without it. Generate it
    with `bun run --cwd web build:wasm`, which runs
-   `scripts/session-build.sh wasm`. Do not run `wasm-bindgen` on the shared
-   `release/planrs.wasm` by hand: another worktree's build may be in it.
+   `scripts/session-build.sh wasm`.
 
 5. **Vite on a session host and port.** Browsers keep cookies per host, not
    per port, and every session's browser tabs share one cookie jar. Two

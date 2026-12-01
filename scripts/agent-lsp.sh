@@ -24,4 +24,9 @@ if [ -z "$mcpls" ]; then
   exit 1
 fi
 
+# rust-analyzer builds where `make` and scripts/cargo do (DR-0041), so a
+# worktree's diagnostics come from its own code.
+# shellcheck source=scripts/worktree-env.sh
+. "$root/scripts/worktree-env.sh"
+
 exec "$mcpls" --config "$root/.opencode/mcpls.toml"
