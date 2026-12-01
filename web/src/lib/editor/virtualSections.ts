@@ -649,16 +649,15 @@ export interface PageRangeSection {
   widget?: WidgetSectionKind
 }
 
-/** Whether any text or inline node lies between two positions. */
-function hasInlineContent(
-  doc: ProseMirrorNode,
-  from: number,
-  to: number,
-): boolean {
+/**
+ * Whether anything lies between two positions: text, a reference, a line
+ * break, a rule. The blocks that only wrap such content do not count.
+ */
+function hasContent(doc: ProseMirrorNode, from: number, to: number): boolean {
   if (from >= to) return false
   let found = false
   doc.nodesBetween(from, to, (node) => {
-    if (node.isInline) found = true
+    if (node.isLeaf) found = true
     return !found
   })
   return found
@@ -703,7 +702,7 @@ export function pageRangeSections(
     // A section the range merely reaches the edge of holds nothing selected:
     // the range ends before its first character or starts after its last. A
     // wholly covered one is kept even when it is an empty paragraph.
-    if (!whole && !hasInlineContent(doc, start, stop)) return
+    if (!whole && !hasContent(doc, start, stop)) return
     const host = document.createElement('div')
     host.appendChild(
       serializer.serializeFragment(

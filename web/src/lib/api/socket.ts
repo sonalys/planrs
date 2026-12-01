@@ -698,7 +698,11 @@ class DocumentHub {
         socket.hubStatus('open')
         socket.hubStartGraceTimer()
       })
-      for (const group of this.groups.values()) this.sendSubscribe(group)
+      for (const group of this.groups.values()) {
+        // Nothing is due on a new transport until it acknowledges.
+        group.stateDue = false
+        this.sendSubscribe(group)
+      }
     }
     ws.onmessage = (event) => this.handleMessage(event)
     ws.onerror = () => {
@@ -904,6 +908,10 @@ class DocumentHub {
       const message = error instanceof Error ? error.message : String(error)
       this.forEachSocket((socket) => socket.hubError(message))
       this.assemblers.delete(documentId)
+      // If that was the state, it is lost: the frame after it is not one.
+      for (const group of this.groups.values()) {
+        if (group.documentId === documentId) group.stateDue = false
+      }
       return
     }
     if (!update) {
@@ -913,6 +921,17 @@ class DocumentHub {
       return
     }
     const existingReplica = this.replica.get(documentId)
+    // FR-COLLAB-016: with no state of this document here and none due, this
+    // is an update relayed to a subscription that has ended. Nothing can
+    // apply it, and it must not become what the next subscriber starts from.
+    if (
+      !existingReplica &&
+      ![...this.groups.values()].some(
+        (group) => group.documentId === documentId && group.stateDue,
+      )
+    ) {
+      return
+    }
     this.applyReplica(documentId, update)
     const replica = this.replica.get(documentId)
     const coreUpdate =

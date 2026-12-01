@@ -234,7 +234,9 @@ members or public links.
   `document` subscription only the document frame that follows the server's
   acknowledgement of that subscription. A document frame that arrives before
   the acknowledgement, such as an update still being relayed to an earlier
-  subscription to the same document, shall not become that state.
+  subscription to the same document, shall not become that state, the state
+  a later subscriber on the same device starts from, or the copy of the
+  document the device keeps for offline use.
 
 ## Offline and synchronization
 

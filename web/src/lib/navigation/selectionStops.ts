@@ -309,27 +309,62 @@ export function lineSelectionPoint(
  * The caret in `stop` on the line at height `y`, nearest to `x`, found from
  * the layout of its text. Unlike a hit test it also answers for text that
  * something covers (a bar over the page) or that is scrolled out of view.
+ * Null when the stop has no text, or runs right to left: the search below
+ * reads left to right.
  */
 function caretByLayout(
   stop: HTMLElement,
   x: number,
   y: number,
 ): SelectionPoint | null {
+  const style = getComputedStyle(stop)
+  if (style.direction === 'rtl') return null
   const nodes = textNodes(stop)
-  const total = nodes.reduce((sum, node) => sum + node.length, 0)
-  if (total === 0) return null
-  const rectAt = (offset: number): DOMRect =>
-    caretRect(pointAt(stop, nodes, offset))
+  // Every offset of every text node, in reading order. The end of one node
+  // and the start of the next are two carets: a line break may lie between.
+  const carets: SelectionPoint[] = []
+  const firsts: number[] = []
+  let count = 0
+  for (const node of nodes) {
+    firsts.push(count)
+    count += node.length + 1
+  }
+  if (count === 0) return null
+  const pointOf = (index: number): SelectionPoint => {
+    const known = carets[index]
+    if (known) return known
+    let at = nodes.length - 1
+    while (at > 0 && (firsts[at] ?? 0) > index) at -= 1
+    const point = { node: nodes[at] ?? stop, offset: index - (firsts[at] ?? 0) }
+    carets[index] = point
+    return point
+  }
+  // A caret is as tall as its font, a line as tall as its line height: take
+  // the line, so a pointer between two lines of text is still on one.
+  const declared = Number.parseFloat(style.lineHeight)
+  const lineOf = (index: number) => {
+    const rect = caretRect(pointOf(index))
+    const height =
+      Number.isFinite(declared) && declared > rect.height
+        ? declared
+        : rect.height
+    const middle = (rect.top + rect.bottom) / 2
+    return {
+      top: middle - height / 2,
+      bottom: middle + height / 2,
+      left: rect.left,
+    }
+  }
   // Text runs in reading order: a caret comes before the pointer when its
   // line is above it, or it is on the pointer's line and left of it.
-  const before = (offset: number): boolean => {
-    const rect = rectAt(offset)
-    if (rect.bottom <= y) return true
-    if (rect.top > y) return false
-    return rect.left <= x
+  const before = (index: number): boolean => {
+    const line = lineOf(index)
+    if (line.bottom <= y) return true
+    if (line.top > y) return false
+    return line.left <= x
   }
   let low = 0
-  let high = total
+  let high = count - 1
   while (low < high) {
     const middle = (low + high + 1) >> 1
     if (before(middle)) low = middle
@@ -337,16 +372,32 @@ function caretByLayout(
   }
   // `low` is the last caret before the pointer; the one after it is nearer
   // when the pointer is past the middle of the character between them.
-  if (low < total) {
-    const here = rectAt(low)
-    const next = rectAt(low + 1)
+  const nearer = (left: number, right: number): boolean =>
+    Math.abs(right - x) < Math.abs(left - x)
+  if (low < count - 1) {
+    const here = lineOf(low)
+    const next = lineOf(low + 1)
     const sameLine = next.top < here.bottom && next.bottom > here.top
     const onLine = here.top <= y && here.bottom > y
-    if (sameLine && onLine && Math.abs(next.left - x) < Math.abs(here.left - x)) {
-      low += 1
+    if (sameLine && onLine && nearer(here.left, next.left)) low += 1
+  }
+  let point = pointOf(low)
+  // Not inside a character made of several code units, such as an emoji.
+  if (point.node instanceof Text) {
+    const text = point.node.data
+    if (point.offset > 0 && point.offset < text.length) {
+      const rest = characterLength(text, point.offset, 'forward')
+      const end = point.offset + rest
+      const whole = characterLength(text, end, 'backward')
+      if (whole > rest) {
+        const start = { node: point.node, offset: end - whole }
+        const after = { node: point.node, offset: end }
+        point = nearer(caretRect(start).left, caretRect(after).left)
+          ? after
+          : start
+      }
     }
   }
-  const point = pointAt(stop, nodes, low)
   // A reference or mention is one unit: rest beside it, not inside.
   const side = pastAtom(stop, point, 'backward')
   if (side === point) return point

@@ -884,7 +884,13 @@
     const detail = (event as CustomEvent<Partial<PageCoversDetail>>).detail
     if (!detail?.range) return
     const parts = selectedLabelParts(detail.range)
+    // An entry being typed is not saved yet, and not the page's to remove.
+    const typing =
+      (
+        draftElement?.querySelector('.rich-text-content')?.textContent ?? ''
+      ).trim() !== ''
     detail.covered =
+      !typing &&
       items.length > 0 &&
       items.every((item) =>
         parts.some(

@@ -12,6 +12,7 @@ import {
   newUpdateKey,
   queueDocumentMutation,
   removeDocumentMutation,
+  readCachedState,
   readPendingUpdates,
   snapshotFromState,
 } from './offline'
@@ -454,15 +455,28 @@ describe('document sockets', () => {
       ).toHaveLength(2),
     )
     transport.receiveBinary(binaryFrame(target, rename.update))
+    // A third subscriber joins while the second still waits. The update is
+    // not what the hub hands a late joiner either.
+    const third = open(new DocumentSocket(target, { kind: 'stream' }, {}))
+    const joined = third.waitForInitial()
+    await Promise.resolve()
     transport.receiveJSON(acknowledged)
     transport.receiveBinary(binaryFrame(target, rename.renamed))
 
     // The update alone is not a document: it has no shape and no title.
-    const snapshot = await snapshotFromState(await state)
-    expect(snapshot.shape?.name).toBe('workspace-index')
-    expect(snapshot.sections.title).toBe('planrs')
-    expect(folderName(snapshot)).toBe('Programs')
+    for (const bytes of [await state, await joined]) {
+      const snapshot = await snapshotFromState(bytes)
+      expect(snapshot.shape?.name).toBe('workspace-index')
+      expect(snapshot.sections.title).toBe('planrs')
+      expect(folderName(snapshot)).toBe('Programs')
+    }
     expect(updates).toEqual([])
+    // Nor did it replace what this device keeps of the document.
+    const cached = await readCachedState(target)
+    if (!cached) throw new Error('the document is not cached')
+    expect((await snapshotFromState(cached)).shape?.name).toBe(
+      'workspace-index',
+    )
   })
 
   it('sends folder rename updates as binary index document updates', async () => {

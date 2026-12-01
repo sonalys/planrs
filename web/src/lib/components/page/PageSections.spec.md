@@ -176,7 +176,7 @@ action that changes text and blocks is recorded.
   page order with their boundaries: the selected part of each text or heading
   block, the selected entries of each checklist, and each table or view that
   the selection wholly covers. A text or heading block the selection only
-  touches at an edge, holding none of its characters, shall not be among
+  touches at an edge, holding none of its content, shall not be among
   them. It shall also provide the selection as plain text.
 - **FR-SECTION-058** When a writer cuts a selection, or presses Backspace or
   Delete over it, the system shall remove every block the selection wholly
@@ -411,8 +411,9 @@ action that changes text and blocks is recorded.
   entry the other session added meanwhile.
 - `FR-SECTION-057` — `virtualSections.test.ts` asserts `pageRangeSections`
   lists the blocks of a range in order with the selected part of the text at
-  both ends and only the wholly covered widgets, and leaves out a heading the
-  range starts at the end of and a paragraph it ends at the start of;
+  both ends and only the wholly covered widgets, leaves out a heading the
+  range starts at the end of and a paragraph it ends at the start of, and
+  keeps a block of which only a rule or a line break is inside the range;
   `pageClipboard.test.ts`
   round-trips every kind of block and rejects a payload with an unknown block,
   a bad id, or a malformed table. `PageSections.structure.browser.test.ts`
@@ -448,7 +449,8 @@ action that changes text and blocks is recorded.
   inside the paragraph above the page's checklist to the end of its last
   entry, cuts, and asserts that the checklist block is gone, that the
   clipboard holds its three entries, and that one undo restores the
-  structure (`widenOverCoveredChecklists` in `PageSections.svelte`, answered
+  structure; the same drag ending at the second entry leaves the block with
+  its third entry (`widenOverCoveredChecklists` in `PageSections.svelte`, answered
   by `handlePageCovers` in `ChecklistBlock.svelte`). Verified against the
   running app on the seeded "Welcome to planrs" page: cutting everything
   after the "Sharing model" heading leaves the heading as the last block,

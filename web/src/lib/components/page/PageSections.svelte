@@ -1332,7 +1332,8 @@
    * inside it. Widen the range over the block, so the block goes as one
    * (FR-SECTION-058) and is not left without entries.
    */
-  function widenOverCoveredChecklists(range: Range): void {
+  function widenOverCoveredChecklists(range: Range): Element[] {
+    const widened: Element[] = []
     for (const end of ['start', 'end'] as const) {
       const node = end === 'start' ? range.startContainer : range.endContainer
       const frame = (
@@ -1348,7 +1349,9 @@
       if (!detail.covered) continue
       if (end === 'start') range.setStartBefore(frame)
       else range.setEndAfter(frame)
+      widened.push(checklist)
     }
+    return widened
   }
 
   /**
@@ -1357,8 +1360,9 @@
    * view has no partial cut: it goes only when the selection covers it wholly.
    */
   function cutBridgedSelection(selection: Selection): void {
-    const range = selection.getRangeAt(0).cloneRange()
-    widenOverCoveredChecklists(range)
+    const selected = selection.getRangeAt(0).cloneRange()
+    const range = selected.cloneRange()
+    const widened = widenOverCoveredChecklists(range)
     const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
       '[data-flow-editor]',
     )
@@ -1393,7 +1397,18 @@
       )
     }
     const undo = handle?.cutPageRange?.(range)
-    if (undo) registerPageCutUndo(undo)
+    if (undo) {
+      registerPageCutUndo(undo)
+    } else if (wholeBlocks.size > 0) {
+      // The page removed nothing, so no block went with it: the entries of a
+      // checklist the range was widened over are still that checklist's to
+      // cut.
+      for (const checklist of widened) {
+        checklist.dispatchEvent(
+          new CustomEvent(PAGE_CUT_EVENT, { detail: { range: selected } }),
+        )
+      }
+    }
     // Leave one caret where the cut started, as a cut inside one editor does.
     // The page editor already holds it when the cut started in page text; the
     // rendered range cannot be trusted once the cut content is gone.

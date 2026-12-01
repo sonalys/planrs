@@ -939,7 +939,7 @@ describe('PageSections drag selection beside the content', () => {
       }
       await userEvent.pointer([{ keys: '[/MouseLeft]' }])
       expect(lengths[2]).toBe(lengths[0])
-      expect(lengths[0] - lengths[1]).toBeLessThanOrEqual(1)
+      expect(Math.abs(lengths[0] - lengths[1])).toBeLessThanOrEqual(1)
       expect(selected()).toContain('gamma delta')
       expect(selected()).not.toContain('beta')
     } finally {

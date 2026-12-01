@@ -565,6 +565,36 @@ describe('pageRangeSections', () => {
   })
 
   // FR-SECTION-057
+  it('keeps a section the range holds only a rule or a line break of', () => {
+    const ruled = documentFrom([
+      { id: 'r', type: 'text', value: '<p>Before</p><hr>' },
+      { id: 'k', type: 'text', value: '<p>Line<br></p>' },
+      { id: 'z', type: 'text', value: '<p>After</p>' },
+    ])
+    const end = (needle: string): number => {
+      let found = -1
+      ruled.descendants((node, position) => {
+        if (found < 0 && node.isText && node.text === needle) {
+          found = position + needle.length
+        }
+      })
+      return found
+    }
+    // From after "Before" to the start of "After": the rule and the break
+    // are the only content of the two sections in between the ends.
+    expect(
+      pageRangeSections(ruled, end('Before'), end('After') - 'After'.length)
+        .map((section) => section.id),
+    ).toEqual(['r', 'k'])
+    // From after "Line": only its break is selected, and it is kept.
+    expect(
+      pageRangeSections(ruled, end('Line'), end('After') - 'After'.length).map(
+        (section) => section.id,
+      ),
+    ).toEqual(['k'])
+  })
+
+  // FR-SECTION-057
   it('leaves out a section the range holds no character of', () => {
     // From the end of the heading's text to the start of the last
     // paragraph's: neither holds anything selected.
