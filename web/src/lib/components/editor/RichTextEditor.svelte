@@ -117,7 +117,7 @@
   } from '@/lib/editor/virtualSections'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-import { isDocumentId, isUserId } from '@/lib/models/ids'
+import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
@@ -1413,6 +1413,11 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
      */
     onRemoveCoveredSections?: (
       sections: SerializedFlowSection[],
+      /**
+       * `placeholder`: the sections were the whole page, and the editor put
+       * one empty text section with this id in their place.
+       */
+      options?: { placeholder?: string },
     ) => (() => void) | undefined
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
@@ -2386,19 +2391,58 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       // Inside one block: an ordinary edit of that block.
       return false
     }
+    const undo = removeAcrossBlocks(view, from, to)
+    if (!undo) return false
+    coveredSectionsUndo = undo
+    return true
+  }
+
+  /**
+   * Remove what a range of the page covers: the text inside it, and every
+   * block it wholly covers. Returns the callback that takes it all back, or
+   * null when the range held nothing to remove.
+   */
+  function removeAcrossBlocks(
+    view: EditorView,
+    from: number,
+    to: number,
+    uiEvent?: string,
+  ): (() => void) | null {
+    const before = view.state.doc
     const transaction = view.state.tr
-    const result = deleteTextAcrossSections(transaction, from, to)
-    if (!result) return false
-    const covered = [...result.covered, ...(result.widgets ?? [])]
-    if (covered.length > 0 && !onRemoveCoveredSections) return false
-    const changed = transaction.docChanged
-    const restore = applyCrossSectionDeletion(view, doc, transaction, covered)
-    if (!changed && !restore) return false
-    coveredSectionsUndo = () => {
-      if (changed) editor?.commands.undo()
+    if (uiEvent) transaction.setMeta('uiEvent', uiEvent)
+    const result = deleteTextAcrossSections(
+      transaction,
+      from,
+      to,
+      onRemoveCoveredSections ? newSectionId : undefined,
+    )
+    if (!result) return null
+    // FR-SECTION-058: a block the range wholly covers goes with the text.
+    let covered = [...result.covered, ...(result.widgets ?? [])]
+    if (covered.length > 0 && !onRemoveCoveredSections) covered = []
+    if (result.placeholder) {
+      // The whole page went: the transaction only adds the empty block that
+      // takes its place. That block is the app's as much as this editor's,
+      // and the app restores every original block, so this is not an edit
+      // for this editor's history.
+      transaction
+        .setMeta(flowStructureUpdate, true)
+        .setMeta('addToHistory', false)
+    }
+    const textChanged = transaction.docChanged && !result.placeholder
+    const restore = applyCrossSectionDeletion(
+      view,
+      before,
+      transaction,
+      covered,
+      result.placeholder,
+    )
+    if (!transaction.docChanged && !restore) return null
+    return () => {
+      if (textChanged) editor?.commands.undo()
       restore?.()
     }
-    return true
   }
 
   /**
@@ -2411,6 +2455,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     before: ProseMirrorNode,
     transaction: Transaction,
     coveredIds: readonly string[],
+    placeholder?: string,
   ): (() => void) | null {
     const ids = new Set(coveredIds)
     const covered = serializeFlowSections(before).filter((section) =>
@@ -2420,7 +2465,9 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
     coveredSectionsUndo = null
     if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
     if (covered.length === 0) return null
-    const restore = onRemoveCoveredSections?.(covered)
+    const restore = placeholder
+      ? onRemoveCoveredSections?.(covered, { placeholder })
+      : onRemoveCoveredSections?.(covered)
     if (!restore) return null
     // External flow updates wait while the editor keeps focus.
     pruneFlowSections(ids)
@@ -2477,25 +2524,7 @@ import { isDocumentId, isUserId } from '@/lib/models/ids'
       'end',
     )
     if (from === null || to === null) return null
-    const before = view.state.doc
-    const transaction = view.state.tr.setMeta('uiEvent', 'cut')
-    const result = deleteTextAcrossSections(transaction, from, to)
-    if (!result) return null
-    // FR-SECTION-058: a block the range wholly covers goes with the text.
-    let covered = [...result.covered, ...(result.widgets ?? [])]
-    if (covered.length > 0 && !onRemoveCoveredSections) covered = []
-    const changed = transaction.docChanged
-    const restore = applyCrossSectionDeletion(
-      view,
-      before,
-      transaction,
-      covered,
-    )
-    if (!changed && !restore) return null
-    return () => {
-      if (changed) editor?.commands.undo()
-      restore?.()
-    }
+    return removeAcrossBlocks(view, from, to, 'cut')
   }
 
   /**

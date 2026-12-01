@@ -5,9 +5,14 @@
     pageSectionsFromClipboard,
     type PageClipboardBlock,
   } from '@/lib/editor/pageClipboard'
+  import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { ChecklistItemState } from '@/lib/models/checklist'
-  import { newDocumentId, newSectionId } from '@/lib/models/ids'
+  import {
+    newDocumentId,
+    newSectionId,
+    type SectionId,
+  } from '@/lib/models/ids'
   import type {
     PageSectionEntry,
     TableSectionConfig,
@@ -64,7 +69,10 @@
 
   const removeCoveredSections: ComponentProps<
     typeof PageSectionsHarness
-  >['onRemoveCoveredSections'] = (covered: SerializedFlowSection[]) => {
+  >['onRemoveCoveredSections'] = (
+    covered: SerializedFlowSection[],
+    options?: { placeholder?: string },
+  ) => {
     const removed = covered
       .flatMap((entry) => {
         const index = sections.findIndex((section) => section.id === entry.id)
@@ -77,9 +85,22 @@
       .sort((left, right) => left.index - right.index)
     if (removed.length === 0) return undefined
     const ids = new Set(removed.map((entry) => entry.restored.id))
-    sections = sections.filter((section) => !ids.has(section.id))
+    // The whole page went: the editor put one empty text block in its place.
+    const placeholder: PageSectionEntry | null = options?.placeholder
+      ? { id: options.placeholder as SectionId, type: 'text', value: '' }
+      : null
+    sections = [
+      ...(placeholder ? [placeholder] : []),
+      ...sections.filter((section) => !ids.has(section.id)),
+    ]
     return () => {
-      const next = [...sections]
+      // The block that stood in for the page goes again, unless the writer
+      // has typed into it.
+      const next = sections.filter(
+        (section) =>
+          section.id !== placeholder?.id ||
+          !isRichTextEmpty(section.value ?? ''),
+      )
       for (const { index, restored } of removed) {
         next.splice(Math.min(index, next.length), 0, restored)
       }
@@ -106,6 +127,21 @@
           ),
       ]),
     )
+  }
+
+  // As the app does: the parts of one cut join the undo that the next undo
+  // shortcut on the page runs.
+  let cutUndo: Array<() => void> | null = null
+  function registerPageCutUndo(undo: () => void): void {
+    cutUndo = [...(cutUndo ?? []), undo]
+  }
+  function undoPageCut(event: KeyboardEvent): void {
+    if (!cutUndo || !event.ctrlKey || event.key.toLowerCase() !== 'z') return
+    event.preventDefault()
+    event.stopPropagation()
+    const parts = cutUndo
+    cutUndo = null
+    for (const undo of parts) undo()
   }
 
   function pastedItems(
@@ -154,6 +190,8 @@
   }
 </script>
 
+<svelte:window onkeydowncapture={undoPageCut} />
+
 <PageSectionsHarness
   {sections}
   {flowRevision}
@@ -167,6 +205,7 @@
     section.type === 'view' && owned.has(section.view?.$ref ?? '')}
   onRemoveCoveredSections={removeCoveredSections}
   onCutChecklistSelection={cutChecklist}
+  onRegisterPageCutUndo={registerPageCutUndo}
   onPastePageBlocks={pastePageBlocks}
   onScheduleSectionSave={saveText}
 />

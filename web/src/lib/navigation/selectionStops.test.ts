@@ -157,6 +157,18 @@ describe('stepSelectionPoint', () => {
       'abLinked pagecd|2',
       'abLinked pagecd|1',
     ])
+    // A step that ends beside the reference does not end inside it.
+    const reference = paragraph.querySelector('[data-doc-ref]')
+    const beside = stepSelectionPoint(
+      stops,
+      { node: after, offset: 1 },
+      'backward',
+    )
+    expect(reference?.contains(beside?.node ?? null)).toBe(false)
+    const over = beside
+      ? stepSelectionPoint(stops, beside, 'backward')
+      : null
+    expect(reference?.contains(over?.node ?? null)).toBe(false)
     expect(walk(stops, { node: before, offset: 1 }, 'forward', 3)).toEqual([
       'abLinked pagecd|2',
       `abLinked pagecd|${total - 2}`,

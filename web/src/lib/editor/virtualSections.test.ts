@@ -449,30 +449,58 @@ describe('deleteTextAcrossSections', () => {
   })
 
   // FR-SECTION-058
-  it('keeps one empty text section when the range covers the whole page', () => {
+  it('puts one empty text section in place of a wholly covered page', () => {
     const state = EditorState.create({ schema, doc })
     const transaction = state.tr
-    const result = deleteTextAcrossSections(transaction, 0, doc.content.size)
-    expect(result).toEqual({ covered: ['h', 'b'], widgets: ['w', 'v'] })
-    const first = serializeFlowSections(transaction.doc)[0]
-    expect(first?.id).toBe('a')
-    expect(first?.value).toBe('<p></p>')
-    // The caret is in the section that stays.
+    const result = deleteTextAcrossSections(
+      transaction,
+      0,
+      doc.content.size,
+      () => 'new',
+    )
+    // Every original block is reported, so the app restores each with its
+    // own content; the transaction only adds the block that takes their place.
+    expect(result).toEqual({
+      covered: ['a', 'h', 'b'],
+      widgets: ['w', 'v'],
+      placeholder: 'new',
+    })
+    expect(values(transaction.doc)).toEqual([
+      'new:text:<p></p>',
+      'a:text:<p>Alpha one two</p>',
+      'w:widget:',
+      'h:heading:Heading here',
+      'v:widget:',
+      'b:text:<p>Beta five</p><p>six seven</p>',
+    ])
+    // The caret is in the new section.
     expect(transaction.selection.empty).toBe(true)
-    expect(sectionIdAt(transaction.doc, transaction.selection.from)).toBe('a')
-    expect(guard()?.spec.filterTransaction?.(transaction, state)).toBe(true)
+    expect(sectionIdAt(transaction.doc, transaction.selection.from)).toBe('new')
   })
 
   // FR-SECTION-058
-  it('keeps the first widget of a page that has no text', () => {
+  it('does the same for a page that has no text', () => {
     const widgetsOnly = documentFrom([
       { id: 'w', type: 'widget', widget: 'table' },
       { id: 'v', type: 'widget', widget: 'view' },
     ])
     const transaction = EditorState.create({ schema, doc: widgetsOnly }).tr
     expect(
-      deleteTextAcrossSections(transaction, 0, widgetsOnly.content.size),
-    ).toEqual({ covered: [], widgets: ['v'] })
+      deleteTextAcrossSections(
+        transaction,
+        0,
+        widgetsOnly.content.size,
+        () => 'new',
+      ),
+    ).toEqual({ covered: [], widgets: ['w', 'v'], placeholder: 'new' })
+    expect(values(transaction.doc)[0]).toBe('new:text:<p></p>')
+  })
+
+  it('declines a whole-page range when it cannot name a new section', () => {
+    const transaction = EditorState.create({ schema, doc }).tr
+    expect(
+      deleteTextAcrossSections(transaction, 0, doc.content.size),
+    ).toBeNull()
     expect(transaction.docChanged).toBe(false)
   })
 })

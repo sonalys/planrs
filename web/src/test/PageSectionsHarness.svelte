@@ -212,7 +212,10 @@
     setChecklistDraftLabel: () => {},
     commitNewSection: async () => {},
     removeEmptyTextSection: (id) => onRemoveEmptyTextSection?.(id),
-    removeCoveredSections: (covered) => onRemoveCoveredSections?.(covered),
+    removeCoveredSections: (covered, options) =>
+      options
+        ? onRemoveCoveredSections?.(covered, options)
+        : onRemoveCoveredSections?.(covered),
     dragOverChecklistSlot: () => {},
     dragOverTableColumn: () => {},
     dragOverTableRow: () => {},

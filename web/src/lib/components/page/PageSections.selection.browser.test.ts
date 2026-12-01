@@ -745,6 +745,58 @@ describe('PageSections keyboard selection from a checklist', () => {
   })
 })
 
+describe('PageSections ending a selection that spans editors', () => {
+  const selected = (): string =>
+    (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()
+
+  async function selectUpIntoText(container: HTMLElement) {
+    const { flow, labels } = await flowAndLabels(container)
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    await userEvent.click(first)
+    await userEvent.keyboard('{End}')
+    await userEvent.keyboard('{Shift>}{ArrowUp}{ArrowUp}{/Shift}')
+    await waitFor(() => {
+      expect(selected()).toContain('first checklist label')
+      expect(selected()).toMatch(/^[a-z ]+ first checklist label$/)
+    })
+    return { flow, first }
+  }
+
+  // FR-CHECK-052
+  it('puts the caret at the end of the selection with ArrowRight', async () => {
+    const { first } = await selectUpIntoText(setup())
+
+    await userEvent.keyboard('{ArrowRight}')
+    await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+    expect(document.activeElement).toBe(first)
+
+    // The entry has the caret again: a key typed now lands at its end.
+    await userEvent.keyboard('!')
+    await waitFor(() =>
+      expect(first.textContent).toBe('first checklist label!'),
+    )
+  })
+
+  // FR-CHECK-052
+  it('puts the caret at the start of the selection with ArrowLeft', async () => {
+    const { flow } = await selectUpIntoText(setup())
+    const before = selected()
+
+    await userEvent.keyboard('{ArrowLeft}')
+    await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(true))
+    expect(document.activeElement).toBe(flow)
+
+    // The page text has the caret: a key typed now lands where the
+    // selection started, in front of what was selected there.
+    await userEvent.keyboard('!')
+    const kept = before.replace(' first checklist label', '')
+    await waitFor(() =>
+      expect(flow.querySelector('p')?.textContent).toContain(`!${kept}`),
+    )
+  })
+})
+
 describe('PageSections drag selection beside the content', () => {
   const selected = (): string =>
     (window.getSelection()?.toString() ?? '').replace(/\s+/g, ' ').trim()

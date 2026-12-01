@@ -633,6 +633,11 @@ export interface CrossSectionReplace {
   covered: string[]
   /** Opaque widget sections wholly inside the range, in page order. */
   widgets?: string[]
+  /**
+   * Set when the range covered every block of the page: the id of the empty
+   * text section the transaction added in their place.
+   */
+  placeholder?: string
 }
 
 /** One block of the page inside a range of the page document. */
@@ -751,6 +756,10 @@ export function replaceAcrossSections(
  * one that lies wholly between the endpoints is reported for the app to
  * remove, and so is a widget the range wholly covers.
  *
+ * A range that covers the whole page needs `newSectionId`: the transaction
+ * then only adds one empty text section, named in the result, and every
+ * original block is reported as covered.
+ *
  * Returns null, leaving the transaction untouched, when the range holds no
  * page text and covers no widget.
  */
@@ -758,15 +767,13 @@ export function deleteTextAcrossSections(
   transaction: Transaction,
   from: number,
   to: number,
+  newSectionId?: () => string,
 ): CrossSectionReplace | null {
   const doc = transaction.doc
   if (from < 0 || to > doc.content.size || from >= to) return null
   const covered: string[] = []
   const widgets: string[] = []
   const trims: Array<{ from: number; to: number }> = []
-  // The first wholly covered text section: the one that stays, emptied, when
-  // the range would otherwise leave the page without a block.
-  const kept: Array<{ from: number; to: number }> = []
   let outside = 0
   doc.forEach((section, offset) => {
     const end = offset + section.nodeSize
@@ -794,7 +801,6 @@ export function deleteTextAcrossSections(
     const holdsEndpoint = (from > offset && from < end) || (to > offset && to < end)
     if (!holdsEndpoint) {
       covered.push(String(section.attrs.id ?? ''))
-      if (kept.length === 0) kept.push({ from: offset + 1, to: end - 1 })
       return
     }
     outside += 1
@@ -805,26 +811,28 @@ export function deleteTextAcrossSections(
   if (trims.length === 0 && covered.length === 0 && widgets.length === 0) {
     return null
   }
-  // A page never has zero blocks. When the range covers every one of them,
-  // the first text section stays as one empty paragraph, which is also where
-  // the caret goes; a page of widgets only keeps its first widget.
-  const keep = outside === 0 ? (kept[0] ?? null) : null
+  // A page never has zero blocks. When the range covers every one of them, a
+  // new empty text section takes their place and holds the caret. Every
+  // original block is reported, so the app restores each one with its own
+  // content and nothing depends on this editor's history for it.
   if (outside === 0) {
-    if (keep) covered.shift()
-    else widgets.shift()
+    const { flowSection, paragraph } = doc.type.schema.nodes
+    if (!newSectionId || !flowSection || !paragraph) return null
+    const placeholder = newSectionId()
+    transaction.insert(
+      0,
+      flowSection.create(
+        { id: placeholder, kind: 'text', level: null },
+        paragraph.create(),
+      ),
+    )
+    const caret = Selection.findFrom(transaction.doc.resolve(1), 1, true)
+    if (caret) transaction.setSelection(caret)
+    return { covered, widgets, placeholder }
   }
   // Trim later sections first so the earlier positions stay valid.
   for (const trim of trims.reverse()) transaction.delete(trim.from, trim.to)
-  const paragraph = doc.type.schema.nodes.paragraph
-  if (keep && paragraph) {
-    transaction.replaceWith(keep.from, keep.to, paragraph.create())
-    const caret = Selection.findFrom(
-      transaction.doc.resolve(keep.from),
-      1,
-      true,
-    )
-    if (caret) transaction.setSelection(caret)
-  } else if (from <= transaction.doc.content.size) {
+  if (from <= transaction.doc.content.size) {
     const $from = transaction.doc.resolve(from)
     if ($from.parent.inlineContent) {
       transaction.setSelection(TextSelection.create(transaction.doc, from))

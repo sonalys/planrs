@@ -290,6 +290,27 @@ describe('PageSections whole-page structure', () => {
   })
 
   // FR-SECTION-058
+  it('gives the same structure after select all, cut, and undo', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+
+    flowEditor(container).dispatchEvent(
+      clipboardEvent('cut', new DataTransfer()),
+    )
+    await waitFor(() =>
+      expect(structure(container)).toEqual(['text: p()']),
+    )
+
+    // A checklist the cut wholly covered went as one block, entries included:
+    // the one undo brings it back with every entry it had.
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+  })
+
+  // FR-SECTION-058
   it('gives the same structure after select all, Backspace, and undo', async () => {
     const container = setup()
     const before = await settled(container)

@@ -73,6 +73,11 @@ remain references.
   and a selection shrunk to nothing shall leave the caret in the entry it
   started in. A reference or mention counts as one character, and a table is
   passed over.
+- **FR-CHECK-052** When a user presses an arrow key without a modifier while
+  a selection spans a checklist entry and another entry or text block, the
+  system shall end the selection and place the caret at its start for
+  ArrowLeft and ArrowUp and at its end for ArrowRight and ArrowDown, in the
+  entry or text block that holds that position, ready for typing.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -322,6 +327,11 @@ remain references.
   the checklist, then back until the caret is in the entry again
   (`extendSelectionWithKeyboard` in `PageSections.svelte`). Verified in the
   running app on the "All features" page, including a paragraph that wraps.
+- `FR-CHECK-052` — `PageSections.selection.browser.test.ts` selects from a
+  checklist entry up into the page text with Shift+ArrowUp, releases Shift,
+  presses ArrowRight or ArrowLeft, and asserts one caret, the focused editor,
+  and that a typed character lands at the end of the entry or in front of the
+  selected page text (`collapseCrossEditorSelection` in `PageSections.svelte`).
 - `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
   "All features" structure and pastes it: the page's checklist comes back as an
   editable checklist block after the same paragraph with its three entries and

@@ -142,6 +142,7 @@
     newLocalRowId,
     newSectionId,
     tryDocumentId,
+    trySectionId,
     tryFolderKey,
     tryTableRowKey,
     tryUserId,
@@ -902,9 +903,11 @@
   // multi-part operation can record them as one step.
   let pageHistoryGroup: PageHistoryEntry[] | null = null
   const pageHistoryOwner = {}
-  function pushPageHistory(entry: PageHistoryEntry): void {
+  function pushPageHistory(entry: PageHistoryEntry, own = false): void {
     if (replayingPageHistory) return
-    if (pageHistoryGroup) {
+    // `own`: a step that is not part of the operation being gathered, even
+    // when it is recorded while that operation is still under way.
+    if (pageHistoryGroup && !own) {
       pageHistoryGroup.push(entry)
       return
     }
@@ -8631,6 +8634,7 @@
     insertIndex: number,
     sectionId?: string,
   ): void {
+    if (isReadOnlyView(sectionId)) return
     if (sectionId && blockChecklistForSection(sectionId)) {
       void reorderBlockChecklist(sectionId, sourceKey, (list, index) =>
         moveChecklistSubtree(list, index, insertIndex),
@@ -9989,6 +9993,17 @@
     )
   }
 
+  /**
+   * FR-SECTION-014: unlinking copies the source's list, which takes write
+   * access to the source; a writer without it is not offered the action.
+   */
+  function viewSourceCanUnlink(
+    editor: NonNullable<typeof viewSourceEditor>,
+  ): boolean {
+    const link = viewEditorLink(editor)
+    return link?.section === 'checklist' && canWriteReference(link.$ref)
+  }
+
   function viewSourceEditorUnpublished(
     editor: NonNullable<typeof viewSourceEditor>,
   ): boolean {
@@ -10076,6 +10091,7 @@
    */
   function removeCoveredSections(
     covered: SerializedFlowSection[],
+    options?: { placeholder?: string },
   ): (() => void) | undefined {
     if (!requirePageWrite()) return undefined
     const removed = covered.flatMap((entry) => {
@@ -10096,31 +10112,75 @@
     if (removed.length === 0) return undefined
     removed.sort((left, right) => left.index - right.index)
     // A page never has zero blocks. When everything goes, an empty text block
-    // takes its place; the restore removes that block again.
+    // takes its place; the restore removes that block again. The page editor
+    // has put that block in its document already and names it here.
     const removedIds = new Set(removed.map((entry) => entry.section.id))
-    const placeholder: PageSectionEntry | null = pageSections.every(
-      (section) => removedIds.has(section.id),
-    )
-      ? { id: newSectionId(), type: 'text', value: '' }
-      : null
-    const removal = (async () => {
-      if (placeholder) await insertPageSection(0, placeholder)
-      for (const { section } of removed) await removeSection(section)
-    })()
+    const placeholderId = trySectionId(options?.placeholder)
+    const placeholder: PageSectionEntry | null =
+      placeholderId ||
+      pageSections.every((section) => removedIds.has(section.id))
+        ? { id: placeholderId ?? newSectionId(), type: 'text', value: '' }
+        : null
+    // Removing, restoring, and removing again each take several writes; they
+    // run one after another, never interleaved.
+    let work: Promise<void> = Promise.resolve()
+    const queue = (step: () => Promise<void>): Promise<void> => {
+      work = work.then(step, step)
+      return work
+    }
+    const remove = async (): Promise<void> => {
+      if (placeholder && !findPageSection(placeholder.id)) {
+        await insertPageSection(0, placeholder)
+      }
+      for (const { restored } of removed) {
+        const current = findPageSection(restored.id)
+        if (current) await removeSection(current)
+      }
+      flowRevision += 1
+    }
+    const restore = async (): Promise<void> => {
+      for (const { index, restored } of removed) {
+        if (findPageSection(restored.id)) continue
+        await insertPageSection(Math.min(index, pageSections.length), restored)
+      }
+      const filler = placeholder ? findPageSection(placeholder.id) : null
+      if (
+        filler &&
+        isRichTextEmpty(sectionDrafts.value[filler.id] ?? filler.value ?? '')
+      ) {
+        await removeSection(filler)
+      }
+      flowRevision += 1
+    }
+    void queue(remove)
+    // The removal is a step of the page history, so it can still be undone
+    // after the writer went on editing (FR-SECTION-011, FR-SECTION-051).
+    // Set when the blocks were restored without stepping the history; the
+    // step is then spent and must not remove them again.
+    let spent = false
+    const entry: PageHistoryEntry = {
+      undo: async () => {
+        if (!spent) await queue(restore)
+      },
+      redo: async () => {
+        if (!spent) await queue(remove)
+      },
+    }
+    // A cut that also takes checklist entries gathers their removals into one
+    // step while they are saved; this step stays its own, below that one.
+    pushPageHistory(entry, true)
     return () => {
-      void removal.then(async () => {
-        for (const { index, restored } of removed) {
-          if (findPageSection(restored.id)) continue
-          await insertPageSection(
-            Math.min(index, pageSections.length),
-            restored,
-          )
-        }
-        const filler = placeholder ? findPageSection(placeholder.id) : null
-        if (filler && isRichTextEmpty(sectionDrafts.value[filler.id] ?? filler.value ?? '')) {
-          await removeSection(filler)
-        }
-        flowRevision += 1
+      // The undo used directly after the removal restores the blocks together
+      // with the text the editor takes back. That is this step, undone.
+      if (pageHistory.at(-1) === entry) {
+        void stepPageHistory('undo').catch((error) => {
+          editorError = errorText(error)
+        })
+        return
+      }
+      spent = true
+      void queue(restore).catch((error) => {
+        editorError = errorText(error)
       })
     }
   }
@@ -10220,8 +10280,17 @@
         index += 1
       }
       if (inserted.length === 0) return null
+      // The blocks took a moment to make (a checklist, a table's rows): the
+      // writer may have typed into the block meanwhile. Only an empty one goes.
+      const stillThere = anchor ? findPageSection(anchor.id) : null
       const replaced =
-        replaceEmpty && anchor?.type === 'text' ? anchor : null
+        replaceEmpty &&
+        stillThere?.type === 'text' &&
+        isRichTextEmpty(
+          sectionDrafts.value[stillThere.id] ?? stillThere.value ?? '',
+        )
+          ? stillThere
+          : null
       if (replaced) await removeSection(replaced)
       flowRevision += 1
       return { inserted, replaced, anchorIndex }
@@ -10246,7 +10315,8 @@
         },
         redo: async () => {
           if (selectedId !== pageId) return
-          const at = replaced ? pageSectionIndex(replaced.id) : -1
+          // After the block the paste went after, wherever it is by now.
+          const at = pageSectionIndex(sectionId)
           let index =
             at >= 0
               ? at + 1
@@ -15029,7 +15099,7 @@
     <ViewSourceEditorPanel
       editor={viewSourceEditor}
       pageOptions={viewSourcePageOptions}
-      showUnlink={viewEditorLink(viewSourceEditor)?.section === 'checklist'}
+      showUnlink={viewSourceCanUnlink(viewSourceEditor)}
       unlinkTitle="Copy the entries into this page and stop following the source"
       unpublished={viewSourceEditorUnpublished(viewSourceEditor)}
       onclose={() => closeViewSourceEditor()}

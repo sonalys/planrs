@@ -170,13 +170,16 @@ the editor-side section nodes. Design: DR-0013.
 - **FR-SECTION-058** When a writer cuts a selection, or presses Backspace or
   Delete over it, the system shall remove every block the selection wholly
   covers, whether text, heading, checklist, table, or view. When the selection
-  covers the whole page, the system shall leave one empty text block holding
-  the caret. The undo shortcut used directly afterwards shall restore every
-  removed block with its content at its former place.
+  covers the whole page, the system shall leave one block: a text block,
+  emptied and holding the caret, or the first block of a page that has no
+  text. The undo shortcut used directly afterwards shall restore every
+  removed block with its content at its former place, and the removal shall
+  stay in the page's undo order (`FR-SECTION-051`), so the blocks can still
+  be restored after the writer went on editing.
 - **FR-SECTION-059** When a writer pastes blocks copied under
   `FR-SECTION-057` into page text, the system shall rebuild them as blocks
   after the block that holds the caret, in the copied order, and shall replace
-  that block when it is empty: text as text blocks, checklist entries as a
+  that block when it is empty and still empty once the pasted blocks exist: text as text blocks, checklist entries as a
   checklist of the page with entries independent of the copied ones
   (`FR-CHECK-040`, `FR-CHECK-041`), a table as a table with its own copies of
   the rows the copied table owned, and a view as a view of the same source.
@@ -242,8 +245,6 @@ the editor-side section nodes. Design: DR-0013.
   keeps them as opaque widgets.
 - Removing table rows, table cell text, or view content with a cut that spans
   blocks (`FR-SECTION-032`), and redo of a cut that spans blocks.
-- Undoing a removal under `FR-SECTION-058` after another edit: the restore
-  belongs to the undo used directly after it (`FR-SECTION-033`).
 - Splitting a text block at the caret for a paste under `FR-SECTION-059`: the
   pasted blocks land after the block that holds the caret, as a pasted
   checklist does (`FR-CHECK-007`).
@@ -379,8 +380,14 @@ the editor-side section nodes. Design: DR-0013.
   (b) presses Backspace and then the undo shortcut, asserting the rendered
   structure equals the original. Verified in the running app on the seeded
   "All features" page with real `Ctrl+A`, `Ctrl+X` or Backspace, and `Ctrl+Z`:
-  the page returns to its fourteen blocks with the same content
-  (`removeCoveredSections` in `App.svelte`, `deleteSelectionAcrossBlocks` and
+  the page returns to its fourteen blocks with the same content, and does the
+  same for a cut followed by one undo: a checklist the cut wholly covers goes
+  as one block and its entries are not also cut one by one
+  (`cutBridgedSelection` in `PageSections.svelte`). After a
+  Backspace and a typed character, and after a cut, a paste, and an undo of
+  that paste, further undos still bring the fourteen blocks and their content
+  back (`removeCoveredSections` in `App.svelte`, which records the removal in
+  the page history, `deleteSelectionAcrossBlocks` and
   `cutPageRange` in `RichTextEditor.svelte`).
 - `FR-SECTION-059` — `pageClipboard.test.ts` asserts `pageSectionsFromClipboard`
   rebuilds each kind of block in order with new ids; `tableClone.test.ts`

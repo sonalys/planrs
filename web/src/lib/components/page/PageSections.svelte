@@ -192,6 +192,7 @@
      */
     removeCoveredSections: (
       sections: SerializedFlowSection[],
+      options?: { placeholder?: string },
     ) => (() => void) | undefined
     dragOverChecklistSlot: (
       event: DragEvent,
@@ -766,6 +767,7 @@
     if (!step || event.ctrlKey || event.metaKey || event.altKey) {
       // Any other key ends a run of vertical steps.
       if (event.key !== 'Shift') keyboardSelectionColumn = null
+      collapseCrossEditorSelection(event)
       return
     }
     if (!usePageRoot) return
@@ -795,8 +797,9 @@
     const inLabel = (editor: Element | null): boolean =>
       editor?.closest('[data-section-widget-frame] .check-row') != null
     const crossed = anchorEditor !== focusEditor
-    // Page text, table cells, and a selection that never left its label keep
-    // their own key handling until it reaches the label's edge.
+    // Page text and table cells keep their own key handling. Inside a label
+    // every step is taken here, so the step at the label's edge and the ones
+    // before it follow the same rule.
     if (!crossed && !inLabel(focusEditor)) return
     if (crossed && !inLabel(anchorEditor) && !inLabel(focusEditor)) return
     const { anchorOffset, focusOffset } = selection
@@ -870,6 +873,58 @@
     deactivatePageSelectionBridge()
   }
 
+  /**
+   * FR-CHECK-052: a plain arrow key ends a selection that spans editors, as
+   * it ends any selection: the caret goes to the start of the selection for
+   * Left and Up and to its end for Right and Down, in the editor that holds
+   * that position. While such a selection stands, focus rests on the page and
+   * no editor would hear the key.
+   */
+  function collapseCrossEditorSelection(event: KeyboardEvent): void {
+    if (!usePageRoot || !selectionBridgeActive) return
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+    const step = KEYBOARD_SELECTION_STEPS[event.key]
+    const selection = window.getSelection()
+    const bridge = selectionBridgeElement
+    if (!step || !selection || selection.rangeCount === 0 || !bridge) return
+    if (selection.isCollapsed) return
+    const keyTarget = event.target
+    if (
+      keyTarget instanceof Element &&
+      keyTarget !== document.body &&
+      !bridge.contains(keyTarget)
+    ) {
+      return
+    }
+    const range = selection.getRangeAt(0)
+    if (
+      !bridge.contains(range.startContainer) ||
+      !bridge.contains(range.endContainer)
+    ) {
+      return
+    }
+    const editorOf = (node: Node): HTMLElement | null =>
+      (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(
+        '.rich-text-content',
+      ) ?? null
+    if (editorOf(range.startContainer) === editorOf(range.endContainer)) {
+      return
+    }
+    const forward = step.direction === 'forward'
+    const node = forward ? range.endContainer : range.startContainer
+    const offset = forward ? range.endOffset : range.startOffset
+    event.preventDefault()
+    event.stopPropagation()
+    deactivatePageSelectionBridge(true)
+    const editor = editorOf(node)
+    if (editor?.isContentEditable) editor.focus({ preventScroll: true })
+    try {
+      selection.collapse(node, offset)
+    } catch {
+      // The node was replaced under the key; the editor keeps its own caret.
+    }
+  }
+
   function caretRangeRect(point: SelectionPoint): DOMRect | null {
     const range = document.createRange()
     try {
@@ -912,6 +967,33 @@
 
   /** The pointer of a drag that is outside the content, for scroll updates. */
   let dragBesideContent: { x: number; y: number } | null = null
+
+  /**
+   * A press anywhere starts a new gesture. One that lands outside the content
+   * (the title, a dialog, the sidebar) is not a selection of the page, and a
+   * drag start left over from an earlier, cancelled gesture must not take it.
+   */
+  function beginPointerGesture(event: PointerEvent): void {
+    keyboardSelectionColumn = null
+    dragBesideContent = null
+    const target = event.target
+    if (
+      !selectionBridgeActive &&
+      !(target instanceof Node && selectionBridgeElement?.contains(target))
+    ) {
+      bridgeStart = null
+    }
+  }
+
+  /** The gesture is over, however it ended. */
+  function endPointerGesture(event: PointerEvent): void {
+    dragBesideContent = null
+    if (event.type === 'pointercancel' && !selectionBridgeActive) {
+      // A cancelled press (the browser took it for a drag or a scroll) gets
+      // no pointerup, which is where a press normally lets go of its start.
+      bridgeStart = null
+    }
+  }
 
   function selectBesideContent(): void {
     const point = dragBesideContent
@@ -1220,6 +1302,22 @@
    */
   function cutBridgedSelection(selection: Selection): void {
     const range = selection.getRangeAt(0).cloneRange()
+    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    const handle = [...flowSelectionHandles.values()].find(
+      (entry) => entry.dom === pageEditor,
+    )
+    // A block the selection wholly covers goes as one block, with everything
+    // in it (FR-SECTION-058). Its entries are not also cut one by one: that
+    // would be a second step to undo, taken from a block that is gone.
+    const wholeBlocks = new Set(
+      handle?.cutPageRange
+        ? (handle.copyPageRange?.(range) ?? [])
+            .filter((part) => part.widget !== undefined)
+            .map((part) => part.id)
+        : [],
+    )
     for (const checklist of selectionBridgeElement?.querySelectorAll(
       '.checklist',
     ) ?? []) {
@@ -1229,6 +1327,7 @@
       const sectionId = checklist.closest<HTMLElement>(
         '[data-section-widget-frame]',
       )?.dataset.sectionWidgetFrame
+      if (sectionId && wholeBlocks.has(sectionId)) continue
       const owner = pageSections.find((section) => section.id === sectionId)
       if (
         owner?.type !== 'checklist' &&
@@ -1240,12 +1339,6 @@
         new CustomEvent(PAGE_CUT_EVENT, { detail: { range } }),
       )
     }
-    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
-      '[data-flow-editor]',
-    )
-    const handle = [...flowSelectionHandles.values()].find(
-      (entry) => entry.dom === pageEditor,
-    )
     const undo = handle?.cutPageRange?.(range)
     if (undo) registerPageCutUndo(undo)
     // Leave one caret where the cut started, as a cut inside one editor does.
@@ -1971,6 +2064,9 @@
 {/snippet}
 
 <svelte:window
+  onpointerdowncapture={beginPointerGesture}
+  onpointerupcapture={endPointerGesture}
+  onpointercancelcapture={endPointerGesture}
   onpointerup={releasePageSelectionBridge}
   onpointercancel={deactivatePageSelectionBridge}
   oncopycapture={finishPageSelectionClipboard}

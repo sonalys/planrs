@@ -85,6 +85,24 @@ describe('page clipboard format', () => {
     expect(parsePageClipboard(payload({ type: 'text', html: 7 }))).toBeNull()
   })
 
+  // FR-SECTION-063
+  it('rejects a table whose cells are not named by a row and a column', () => {
+    const payload = (cells: string) =>
+      `{"version":1,"blocks":[{"type":"table","table":{"columns":[],"rows":[],"cells":${cells}}}]}`
+    const cell = `{"$ref":"${ROW}","path":"title"}`
+    expect(parsePageClipboard(payload(`{"__proto__":${cell}}`))).toBeNull()
+    expect(parsePageClipboard(payload(`{"${ROW}":${cell}}`))).toBeNull()
+    const parsed = parsePageClipboard(payload(`{"${ROW}|${COLUMN}":${cell}}`))
+    expect(parsed?.[0]).toEqual({
+      type: 'table',
+      table: {
+        columns: [],
+        rows: [],
+        cells: { [`${ROW}|${COLUMN}`]: { $ref: ROW, path: 'title' } },
+      },
+    })
+  })
+
   it('rejects other versions, empty payloads, and broken JSON', () => {
     expect(parsePageClipboard('')).toBeNull()
     expect(parsePageClipboard('{')).toBeNull()

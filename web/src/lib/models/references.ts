@@ -1,6 +1,6 @@
 import { isDocumentId, type DocumentId } from './ids'
 import { propertyEntry } from './properties'
-import { richTextToPlainText } from '@/lib/editor/richText'
+import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import type { ReferenceAnnotation } from './types'
 
 export interface PageReference {
@@ -43,8 +43,7 @@ export function nestedReferences(value: unknown): PageReference[] {
   if (typeof value !== 'string' || !value.includes('data-doc-ref')) {
     return []
   }
-  const container = document.createElement('div')
-  container.innerHTML = value
+  const container = inertHtml(value)
   const references: PageReference[] = []
   const seen = new Set<string>()
   for (const element of container.querySelectorAll('[data-doc-ref]')) {

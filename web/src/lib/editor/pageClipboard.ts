@@ -3,6 +3,7 @@ import {
   serializeChecklistClipboard,
   type ChecklistClipboardEntry,
 } from '@/lib/editor/checklistClipboard'
+import { inertHtml } from '@/lib/editor/richText'
 import {
   tryColumnId,
   tryDocumentId,
@@ -85,17 +86,26 @@ function parseTable(value: unknown): TableSectionConfig | null {
     if (!ref) return null
     rows.push({ $ref: ref })
   }
-  const cells: TableSectionConfig['cells'] = {}
+  const cells: Array<[string, TableSectionConfig['cells'][string]]> = []
   if (value.cells !== undefined) {
     if (!isRecord(value.cells)) return null
     for (const [key, cell] of Object.entries(value.cells)) {
       if (!isRecord(cell)) return null
+      // A cell is named `<row>|<column>`; nothing else is a cell of a table.
+      const separator = key.indexOf('|')
+      if (
+        separator < 0 ||
+        !tryTableRowKey(key.slice(0, separator)) ||
+        !tryColumnId(key.slice(separator + 1))
+      ) {
+        return null
+      }
       const ref = tryDocumentId(cell.$ref)
       if (!ref || typeof cell.path !== 'string') return null
-      cells[key] = { $ref: ref, path: cell.path }
+      cells.push([key, { $ref: ref, path: cell.path }])
     }
   }
-  return { columns, rows, cells }
+  return { columns, rows, cells: Object.fromEntries(cells) }
 }
 
 function parseBlock(value: unknown): PageClipboardBlock | null {
@@ -165,8 +175,7 @@ export function pageClipboardHasStructure(
 }
 
 function htmlToText(html: string): string {
-  const host = document.createElement('div')
-  host.innerHTML = html
+  const host = inertHtml(html)
   const parts: string[] = []
   for (const child of host.children) {
     const text = (child.textContent ?? '').trim()

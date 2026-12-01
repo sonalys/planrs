@@ -213,7 +213,11 @@ export function stepSelectionPoint(
       const length = characterLength(text, offset, direction)
       const inside = pointAt(stop, nodes, offset - length + 1)
       const moved = pastAtom(stop, inside, direction)
-      return moved === inside ? pointAt(stop, nodes, offset - length) : moved
+      if (moved !== inside) return moved
+      // The step ended right after a reference: `pointAt` names the earlier
+      // node at a boundary, which is the reference's own text. Stay outside
+      // it, or a copy or cut would take a reference that is not selected.
+      return pastAtom(stop, pointAt(stop, nodes, offset - length), 'forward')
     }
     const previous = stops[index - 1]
     return previous ? endOf(previous) : null

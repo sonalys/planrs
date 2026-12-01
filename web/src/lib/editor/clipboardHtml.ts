@@ -3,6 +3,7 @@ import { generateJSON } from '@tiptap/html'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
 import type { PageClipboardBlock } from '@/lib/editor/pageClipboard'
+import { inertHtml } from '@/lib/editor/richText'
 
 /**
  * Clipboard content is untrusted: any page can put HTML under this app's
@@ -57,10 +58,7 @@ export function sanitizeInlineHtml(
 }
 
 function plainText(html: string): string {
-  // Parsed, never assigned to a live element.
-  return (
-    new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
-  )
+  return inertHtml(html).textContent ?? ''
 }
 
 function escapeText(text: string): string {
