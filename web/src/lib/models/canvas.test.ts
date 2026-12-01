@@ -6,6 +6,7 @@ import {
   canvasLinkValue,
   canvasObjectAt,
   canvasStoredValue,
+  diamondClipPaths,
   linkedStoredValue,
   readCanvasValue,
   rectContains,
@@ -279,5 +280,26 @@ describe('canvas geometry', () => {
     ])
     expect(reorderCanvasObjects(order, pick('d'), 'forward')).toEqual(order)
     expect(reorderCanvasObjects(order, pick(), 'front')).toEqual(order)
+  })
+})
+
+describe('diamond outline', () => {
+  it('draws an even stroke as the band between two outlines', () => {
+    // A 3-4-5 triangle per quadrant: half diagonals 40 and 30, side 50.
+    const paths = diamondClipPaths(80, 60, 3)
+    expect(paths.fill).toBe('polygon(40px 3.75px, 75px 30px, 40px 56.25px, 5px 30px)')
+    expect(paths.stroke).toBe(
+      'polygon(evenodd, 40px 0px, 80px 30px, 40px 60px, 0px 30px, 40px 0px, 40px 3.75px, 75px 30px, 40px 56.25px, 5px 30px, 40px 3.75px)',
+    )
+  })
+
+  it('fills the whole diamond with the stroke when nothing is left inside', () => {
+    expect(diamondClipPaths(8, 8, 6)).toEqual({
+      stroke: 'polygon(4px 0px, 8px 4px, 4px 8px, 0px 4px)',
+      fill: null,
+    })
+    expect(diamondClipPaths(80, 60, 0).fill).toBe(
+      'polygon(40px 0px, 80px 30px, 40px 60px, 0px 30px)',
+    )
   })
 })

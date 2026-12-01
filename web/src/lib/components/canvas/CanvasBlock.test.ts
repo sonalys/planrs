@@ -101,7 +101,7 @@ describe('CanvasBlock', () => {
     ])
     expect(drawn[1]?.style.left).toBe('300px')
     expect(drawn[1]?.style.width).toBe('100px')
-    expect(drawn[1]?.querySelector('ellipse')).not.toBeNull()
+    expect(drawn[1]?.querySelector('.canvas-shape.ellipse')).not.toBeNull()
     expect(screen.getByRole('img', { name: 'Ship' })).toBeTruthy()
   })
 

@@ -29,6 +29,7 @@
     type CanvasShape,
     type CanvasValues,
     canvasObjectAt,
+    diamondClipPaths,
     type Point,
     type Rect,
     rectContains,
@@ -781,107 +782,28 @@
   stroke: string,
   strokeWidth: number,
 )}
-  {@const inset = strokeWidth / 2}
-  {#if shape !== 'text'}
-    <svg
-      class="canvas-shape"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      {#if shape === 'ellipse'}
-        <ellipse
-          cx={width / 2}
-          cy={height / 2}
-          rx={Math.max(0, width / 2 - inset)}
-          ry={Math.max(0, height / 2 - inset)}
-          {fill}
-          {stroke}
-          stroke-width={strokeWidth}
-        />
-      {:else if shape === 'diamond'}
-        <polygon
-          points={`${width / 2},${inset} ${width - inset},${height / 2} ${width / 2},${height - inset} ${inset},${height / 2}`}
-          {fill}
-          {stroke}
-          stroke-width={strokeWidth}
-          stroke-linejoin="round"
-        />
-      {:else}
-        <rect
-          x={inset}
-          y={inset}
-          width={Math.max(0, width - strokeWidth)}
-          height={Math.max(0, height - strokeWidth)}
-          rx="6"
-          {fill}
-          {stroke}
-          stroke-width={strokeWidth}
-        />
-      {/if}
-    </svg>
-  {/if}
-{/snippet}
-
-{#snippet toolIcon(entry: Tool)}
-  <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-    {#if entry === 'hand'}
-      <path
-        d="M7 10V4.5a1.2 1.2 0 0 1 2.4 0V9m0-4.8V3.4a1.2 1.2 0 0 1 2.4 0V9m0-4.6a1.2 1.2 0 0 1 2.4 0V10m0-3.2a1.2 1.2 0 0 1 2.3 0v5.4c0 3-2 5.3-5 5.3-2.3 0-3.5-.9-4.700-2.800L4.2 11.7a1.2 1.2 0 0 1 2-1.300L7 11.5"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.4"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-    {:else if entry === 'select'}
-      <path
-        d="M5 3l10 7-4.4.9L13 16l-2 .9-2.3-5L5.5 15z"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.4"
-        stroke-linejoin="round"
-      />
-    {:else if entry === 'rectangle'}
-      <rect
-        x="3.5"
-        y="4.5"
-        width="13"
-        height="11"
-        rx="2"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-      />
-    {:else if entry === 'diamond'}
-      <path
-        d="M10 3l7 7-7 7-7-7z"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linejoin="round"
-      />
-    {:else if entry === 'ellipse'}
-      <ellipse
-        cx="10"
-        cy="10"
-        rx="7"
-        ry="6"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-      />
-    {:else}
-      <path
-        d="M4.5 6V4.5h11V6M10 4.5v11m-2 0h4"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
+  {#if shape === 'diamond'}
+    {@const paths = diamondClipPaths(width, height, strokeWidth)}
+    {#if paths.fill}
+      <span
+        class="canvas-shape"
+        style:background={fill}
+        style:clip-path={paths.fill}
+      ></span>
     {/if}
-  </svg>
+    <span
+      class="canvas-shape"
+      style:background={stroke}
+      style:clip-path={paths.stroke}
+    ></span>
+  {:else if shape !== 'text'}
+    <span
+      class="canvas-shape"
+      class:ellipse={shape === 'ellipse'}
+      style:background={fill}
+      style:border={`${strokeWidth}px solid ${stroke}`}
+    ></span>
+  {/if}
 {/snippet}
 
 <div
@@ -1043,9 +965,7 @@
           style:top={`${pointer.y}px`}
           style:color={pointer.color}
         >
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path d="M2 1l11 6.5-5 1.2L6 14z" fill="currentColor" />
-          </svg>
+          <Icon name="cursor" />
           <span class="canvas-pointer-name" style:background={pointer.color}>
             {pointer.name}
           </span>
@@ -1077,7 +997,7 @@
           data-canvas-tool={entry.tool}
           onclick={() => chooseTool(entry.tool)}
         >
-          {@render toolIcon(entry.tool)}
+          <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
           {#if entry.digit}
             <span class="canvas-tool-key" aria-hidden="true">{entry.digit}</span>
           {/if}
@@ -1107,27 +1027,7 @@
     aria-pressed={expanded}
     onclick={toggleExpanded}
   >
-    <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-      {#if expanded}
-        <path
-          d="M8 3v5H3m14 0h-5V3M3 12h5v5m4 0v-5h5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      {:else}
-        <path
-          d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      {/if}
-    </svg>
+    <Icon name={expanded ? 'collapse' : 'expand'} />
   </button>
 
   {#if canWrite && (selected.length > 0 || shapeTool)}

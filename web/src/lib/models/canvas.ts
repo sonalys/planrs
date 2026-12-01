@@ -391,6 +391,47 @@ export function canvasObjectAt<T extends Rect & { shape: CanvasShape }>(
   return null
 }
 
+/**
+ * The CSS clip paths that draw a diamond of a size with an even stroke: the
+ * band between the outline and the same outline moved in by the stroke
+ * width, and what is left inside it. `fill` is null when the stroke leaves
+ * nothing inside.
+ */
+export function diamondClipPaths(
+  width: number,
+  height: number,
+  strokeWidth: number,
+): { stroke: string; fill: string | null } {
+  const a = width / 2
+  const b = height / 2
+  const point = (x: number, y: number) =>
+    `${roundCanvas(x)}px ${roundCanvas(y)}px`
+  const outline = (inset: { x: number; y: number }) => [
+    point(a, inset.y),
+    point(width - inset.x, b),
+    point(a, height - inset.y),
+    point(inset.x, b),
+  ]
+  const outer = outline({ x: 0, y: 0 })
+  const side = Math.hypot(a, b)
+  // Moving an edge in by the stroke width moves each corner along its axis.
+  const inset =
+    a > 0 && b > 0
+      ? { x: (strokeWidth * side) / b, y: (strokeWidth * side) / a }
+      : { x: a, y: b }
+  if (strokeWidth <= 0) {
+    return { stroke: 'polygon(0 0)', fill: `polygon(${outer.join(', ')})` }
+  }
+  if (inset.x >= a || inset.y >= b) {
+    return { stroke: `polygon(${outer.join(', ')})`, fill: null }
+  }
+  const inner = outline(inset)
+  return {
+    stroke: `polygon(evenodd, ${[...outer, outer[0], ...inner, inner[0]].join(', ')})`,
+    fill: `polygon(${inner.join(', ')})`,
+  }
+}
+
 export const CANVAS_HANDLES = [
   'nw',
   'n',

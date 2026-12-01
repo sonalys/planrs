@@ -7918,9 +7918,16 @@ th {
 .canvas-shape {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
+  box-sizing: border-box;
+  border-radius: 6px;
+}
+
+.canvas-shape.ellipse {
+  border-radius: 50%;
+}
+
+.canvas-shape[style*="clip-path"] {
+  border-radius: 0;
 }
 
 .canvas-object-text,
@@ -8071,6 +8078,7 @@ th {
   position: absolute;
   top: 0;
   left: 0;
+  max-width: none;
 }
 
 .canvas-pointer-name {
