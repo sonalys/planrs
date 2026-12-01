@@ -477,6 +477,22 @@ export function zoomAt(
   }
 }
 
+/**
+ * FR-CANVAS-074: the viewport that keeps the point at the centre of a view
+ * at its centre when the view changes size from `from` to `to`.
+ */
+export function recenter(
+  viewport: Viewport,
+  from: { width: number; height: number },
+  to: { width: number; height: number },
+): Viewport {
+  return {
+    ...viewport,
+    x: viewport.x + (to.width - from.width) / 2,
+    y: viewport.y + (to.height - from.height) / 2,
+  }
+}
+
 /** The next zoom level a zoom button moves to, in steps of ten percent. */
 export function stepZoom(zoom: number, direction: 1 | -1): number {
   const steps = Math.round(zoom * 10)

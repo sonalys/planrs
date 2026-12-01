@@ -51,6 +51,7 @@
     stepZoom,
     toCanvasPoint,
     withGroups,
+    recenter,
     zoomAt,
   } from '@/lib/models/canvas'
   import type { DocumentId } from '@/lib/models/ids'
@@ -217,6 +218,27 @@
 
   $effect.pre(() => {
     viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 }
+  })
+
+  // FR-CANVAS-074: when the view changes size (full screen in and out, and
+  // every frame of its animation, or the page getting wider) the point at
+  // its centre stays there. Dragging the bottom edge keeps the top instead.
+  $effect(() => {
+    const node = surface
+    if (!node || typeof ResizeObserver === 'undefined') return
+    let size = { width: node.clientWidth, height: node.clientHeight }
+    const observer = new ResizeObserver(() => {
+      const next = { width: node.clientWidth, height: node.clientHeight }
+      if (next.width === size.width && next.height === size.height) return
+      const from = size
+      size = next
+      // A surface that was hidden has no centre to keep.
+      if (from.width === 0 || from.height === 0) return
+      if (gesture?.kind === 'height') return
+      setViewport(recenter(viewport, from, next))
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
   })
 
   function setViewport(next: Viewport): void {
@@ -1069,19 +1091,14 @@
   // passive, which an element attribute does not do.
   function wheel(node: HTMLElement) {
     const listener = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey) {
-        // FR-CANVAS-021: zoom about the pointer.
-        event.preventDefault()
-        const factor = Math.exp(-event.deltaY * 0.0015)
-        setViewport(zoomAt(viewport, screenPoint(event), viewport.zoom * factor))
-        return
-      }
       // FR-CANVAS-070: a canvas that fills the window zooms with the wheel
-      // alone; one in the page leaves the wheel to the page.
-      if (!expanded) return
+      // alone; one in the page leaves the wheel to the page unless Ctrl or
+      // Meta is held.
+      if (!expanded && !event.ctrlKey && !event.metaKey) return
+      // FR-CANVAS-021: zoom about the centre of the view.
       event.preventDefault()
       const factor = Math.exp(-event.deltaY * 0.0015)
-      setViewport(zoomAt(viewport, screenPoint(event), viewport.zoom * factor))
+      setViewport(zoomAt(viewport, viewCenter(), viewport.zoom * factor))
     }
     node.addEventListener('wheel', listener, { passive: false })
     return { destroy: () => node.removeEventListener('wheel', listener) }
@@ -1093,24 +1110,20 @@
     surface?.focus({ preventScroll: true })
   }
 
-  function zoomBy(direction: 1 | -1): void {
+  /** The centre of the view, in the surface's own pixels. */
+  function viewCenter(): Point {
     const rect = surface?.getBoundingClientRect()
-    const center = {
-      x: (rect?.width ?? 0) / 2,
-      y: (rect?.height ?? 0) / 2,
-    }
-    setViewport(zoomAt(viewport, center, stepZoom(viewport.zoom, direction)))
+    return { x: (rect?.width ?? 0) / 2, y: (rect?.height ?? 0) / 2 }
+  }
+
+  function zoomBy(direction: 1 | -1): void {
+    setViewport(
+      zoomAt(viewport, viewCenter(), stepZoom(viewport.zoom, direction)),
+    )
   }
 
   function resetZoom(): void {
-    const rect = surface?.getBoundingClientRect()
-    setViewport(
-      zoomAt(
-        viewport,
-        { x: (rect?.width ?? 0) / 2, y: (rect?.height ?? 0) / 2 },
-        1,
-      ),
-    )
+    setViewport(zoomAt(viewport, viewCenter(), 1))
   }
 
   // FR-CANVAS-071: the canvas grows out of its place in the page and
@@ -1162,7 +1175,12 @@
     if (!canWrite || expanded) return
     event.preventDefault()
     gesture = { kind: 'height', startY: event.clientY, origin: height }
-    ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+    try {
+      ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+    } catch {
+      // A pointer the browser does not track cannot be captured; the drag
+      // still follows it while it stays over the handle.
+    }
   }
 
   function moveHeightDrag(event: PointerEvent): void {

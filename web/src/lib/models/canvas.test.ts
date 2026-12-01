@@ -15,6 +15,7 @@ import {
   pointsStoredValue,
   linkedStoredValue,
   readCanvasValue,
+  recenter,
   rectContains,
   rectFromPoints,
   remappedArrowEnds,
@@ -271,6 +272,20 @@ describe('canvas geometry', () => {
     expect(stepZoom(1, 1)).toBe(1.1)
     expect(stepZoom(1.04, -1)).toBe(0.9)
     expect(stepZoom(4, 1)).toBe(4)
+  })
+
+  // FR-CANVAS-074
+  it('keeps the centre of the view where it is when the view grows or shrinks', () => {
+    const viewport = { x: -40, y: 10, zoom: 2 }
+    const small = { width: 400, height: 300 }
+    const large = { width: 1000, height: 700 }
+    const grown = recenter(viewport, small, large)
+    expect(grown).toEqual({ x: 260, y: 210, zoom: 2 })
+    // The canvas point at the centre is the same before and after.
+    expect(toCanvasPoint(viewport, { x: 200, y: 150 })).toEqual(
+      toCanvasPoint(grown, { x: 500, y: 350 }),
+    )
+    expect(recenter(grown, large, small)).toEqual(viewport)
   })
 
   // FR-CANVAS-034

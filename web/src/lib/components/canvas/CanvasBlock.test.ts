@@ -532,6 +532,82 @@ describe('CanvasBlock', () => {
     expect(world()).toContain('scale(1)')
   })
 
+  // FR-CANVAS-021
+  it('zooms with Ctrl and the wheel about the centre of the view, not the pointer', async () => {
+    const { container, surface } = setup()
+    surface.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 400, height: 300 }) as DOMRect
+    await fireEvent.wheel(surface, {
+      deltaY: -200,
+      ctrlKey: true,
+      clientX: 30,
+      clientY: 40,
+    })
+    const zoom = Math.exp(0.3)
+    const transform =
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform ??
+      ''
+    const [x, y, scale] = (transform.match(/-?[\d.]+/g) ?? []).map(Number)
+    expect(scale).toBeCloseTo(zoom)
+    // The canvas point at the centre (200, 150) is still drawn there.
+    expect(x).toBeCloseTo(200 - 200 * zoom)
+    expect(y).toBeCloseTo(150 - 150 * zoom)
+  })
+
+  // FR-CANVAS-074
+  it('keeps the centre of the view in place when the view changes size', async () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          observers.push(callback)
+        }
+        observe() {}
+        disconnect() {}
+      },
+    )
+    try {
+      const { container, surface } = setup()
+      const resize = (width: number, height: number) => {
+        Object.defineProperty(surface, 'clientWidth', {
+          configurable: true,
+          value: width,
+        })
+        Object.defineProperty(surface, 'clientHeight', {
+          configurable: true,
+          value: height,
+        })
+        for (const observer of observers) observer()
+      }
+      // x, y, and zoom of the drawn world; `translate(0px)` means 0, 0.
+      const world = () => {
+        const [x = 0, y = 0, zoom = 1] = (
+          container
+            .querySelector<HTMLElement>('.canvas-world')
+            ?.style.transform.match(/-?[\d.]+/g) ?? []
+        ).map(Number)
+        const flat = /translate\([^,]*\)/.test(
+          container.querySelector<HTMLElement>('.canvas-world')?.style
+            .transform ?? '',
+        )
+        return flat ? [x, 0, y] : [x, y, zoom]
+      }
+      // The first size the view gets is where it starts from.
+      resize(400, 300)
+      await tick()
+      expect(world()).toEqual([0, 0, 1])
+      resize(800, 500)
+      await tick()
+      expect(world()).toEqual([200, 100, 1])
+      resize(400, 300)
+      await tick()
+      expect(world()).toEqual([0, 0, 1])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   // FR-CANVAS-070
   it('zooms with the wheel alone only while it fills the window', async () => {
     const { container, surface } = setup()

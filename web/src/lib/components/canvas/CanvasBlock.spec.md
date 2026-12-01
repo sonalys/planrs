@@ -117,8 +117,8 @@ style panel for the selection, and zoom controls in a corner.
   while the canvas has the focus; Escape shall return to the selection tool.
 - **FR-CANVAS-021** When the viewer turns the wheel with Ctrl or Meta held, or
   uses the zoom buttons, the system shall zoom between 10% and 400%, keeping
-  the point under the pointer (or the centre, for a button) in place; the zoom
-  value button shall return to 100%.
+  the point at the centre of the view in place; the zoom value button shall
+  return to 100% the same way.
 - **FR-CANVAS-022** When the viewer drags with the hand tool, with Space held,
   or with the middle button, the system shall scroll the canvas without
   changing any object; where a canvas is scrolled and zoomed to shall be kept
@@ -197,6 +197,11 @@ style panel for the selection, and zoom controls in a corner.
   place the object's text at the left, centre, or right and at the top,
   middle, or bottom of the object; a shape shall start centred both ways and a
   text object at the top left.
+- **FR-CANVAS-074** When the canvas view changes size, as when it expands to
+  full screen, returns to the page, or the page gets wider or narrower, the
+  system shall keep the point at the centre of the view at the centre,
+  throughout the expand and return animations; while a writer drags the
+  bottom edge of the canvas, the top of the view shall stay in place instead.
 - **FR-CANVAS-072** The canvas sheet and its controls shall follow the colour
   scheme; in the dark scheme the system shall draw objects, and the colour
   choices that stand for them, so that a dark stored colour reads light and a
@@ -322,8 +327,8 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-070** When the viewer uses the expand control in the top right
   corner, the system shall make the canvas fill the window; the same control
   or Escape (with nothing selected) shall return it to its place in the page.
-  While expanded, the wheel alone shall zoom about the pointer; in the page,
-  the wheel without Ctrl or Meta shall scroll the page.
+  While expanded, the wheel alone shall zoom about the centre of the view; in
+  the page, the wheel without Ctrl or Meta shall scroll the page.
 - **FR-CANVAS-071** When the canvas expands, the system shall animate it
   growing from its place in the page to the window, and when it returns, back
   into that place; with reduced motion requested the change shall be
@@ -405,6 +410,9 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-060`, `FR-CANVAS-061` — `awareness.test.ts` groups pointers by
   canvas, one per person; `CanvasBlock.test.ts` reports and draws them;
   running app: a second tab's pointer appears in the first.
+- `FR-CANVAS-021`, `FR-CANVAS-074` — `canvas.test.ts` (`recenter`, `zoomAt`);
+  `CanvasBlock.test.ts` zooms with the wheel and the buttons and resizes the
+  view; running app: expanding and returning keep the centre object centred.
 - `FR-CANVAS-070` — `CanvasBlock.test.ts`; running app: the expanded canvas
   covers the window.
 - `NFR-CANVAS-001` — `CanvasBlock.test.ts` asserts one change request per drag
