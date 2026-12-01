@@ -907,7 +907,8 @@ function routeCost(
   incoming: Side | null,
 ): number {
   const count = route.length - 1
-  if (count < 1) return ROUTE_FAULT
+  // A route with nothing to draw loses to any route that can be seen.
+  if (count < 1) return ROUTE_FAULT * 10
   let cost = ROUTE_TURN * (count - 1)
   let previous: Side | null = incoming
   for (let index = 0; index < count; index += 1) {
@@ -1019,18 +1020,10 @@ export function arrowRoute(
   if (!start || !end || start.shape === 'arrow' || end.shape === 'arrow') {
     return null
   }
-  const startAnchor = arrow.start_anchor ?? null
-  const endAnchor = arrow.end_anchor ?? null
-  // Two objects on the same spot have no direction to draw a line in.
-  if (arrow.points.length === 0 && !startAnchor && !endAnchor) {
-    const from = centerOf(start)
-    const to = centerOf(end)
-    if (from.x === to.x && from.y === to.y) return null
-  }
   return routeArrow(
-    { object: start, anchor: startAnchor },
+    { object: start, anchor: arrow.start_anchor ?? null },
     arrow.points,
-    { object: end, anchor: endAnchor },
+    { object: end, anchor: arrow.end_anchor ?? null },
   )
 }
 

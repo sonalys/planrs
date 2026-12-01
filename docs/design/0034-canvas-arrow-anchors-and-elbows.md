@@ -26,8 +26,8 @@ one box must not write the arrows attached to it.
 - An arrow's document may name the point at each end in `start_anchor` and
   `end_anchor`, stored as `string` values holding one of those names. A
   missing or unknown value means the end is attached to the object without a
-  point; the side that gives the shortest path is then chosen each time the
-  arrow is drawn. Arrows made before this record therefore keep drawing.
+  point; the side whose route costs least (below) is then chosen each time
+  the arrow is drawn. Arrows made before this record therefore keep drawing.
 - Points are named, never stored as coordinates, so an end follows its object
   through moves and resizes without a write.
 - The line is still computed when drawn and never stored. It is made of
@@ -38,7 +38,9 @@ one box must not write the arrows attached to it.
   shapes — a straight line, an L, a Z through a middle channel, and a U
   around both objects — scored by length, a cost per turn, and a large cost
   for leaving into the object, turning back on itself, or crossing either of
-  the arrow's two objects. Other objects of the canvas are not obstacles.
+  the arrow's two objects; a route with nothing to draw costs more than any
+  other, so an arrow can always be seen and selected. Other objects of the
+  canvas are not obstacles.
 - Every arrow is drawn this way; there is no straight-line arrow style.
 - While an end is dragged, it catches on the nearest connection point within
   16 screen pixels of the pointer; the reach is in screen pixels so it feels

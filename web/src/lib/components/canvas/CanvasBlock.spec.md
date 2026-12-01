@@ -228,7 +228,8 @@ style panel for the selection, and zoom controls in a corner.
   the system shall draw that end at that point of the object's outline,
   wherever the object is moved or resized; an end attached to an object
   without a point shall be drawn at the middle of whichever side of the object
-  gives the shortest path.
+  gives the best route under `FR-CANVAS-098`: shorter, with fewer turns, and
+  clear of both objects.
 - **FR-CANVAS-098** The system shall draw every stretch of an arrow
   horizontally or vertically, turning at right angles only where its ends and
   dots are not in line; the line shall leave and reach each object straight
@@ -237,15 +238,16 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-091** When a writer drags with the arrow tool from one object to
   another, the system shall create an arrow between them and return to the
   selection tool; a press within reach of a connection point (`FR-CANVAS-099`)
-  shall start the arrow at that point. A drag that does not start and end on
-  two different objects shall create nothing.
+  shall start the arrow at that point. A click, or a drag that does not start
+  and end on two different objects, shall create nothing.
 - **FR-CANVAS-096** While one shape is selected by a writer, the system shall
   show a dot outside each of its connection points; dragging from a dot to
   another object shall create an arrow from the shape that starts at that
   dot's connection point.
 - **FR-CANVAS-099** While a writer drags an end of an arrow, new or existing,
-  the system shall show the connection points of the shape under or nearest
-  the pointer; when the pointer comes within 16 pixels on screen of a
+  or moves the pointer with the arrow tool, the system shall show the
+  connection points of the shape under or nearest the pointer; while an end
+  is dragged and the pointer comes within 16 pixels on screen of a
   connection point of a shape other than the one at the arrow's other end,
   the system shall draw the end at that point and attach it there on release.
   Released over such a shape away from its points, the end shall be attached
@@ -253,8 +255,8 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-102** While one arrow is selected by a writer, the system shall
   show a handle on each of its two ends; dragging a handle to another shape,
   or to another point of the same shape, shall attach that end there as one
-  step of the page's history, and releasing it anywhere else shall leave the
-  arrow as it was.
+  step of the page's history, and releasing it anywhere else, or clicking it
+  without a drag, shall leave the arrow as it was.
 - **FR-CANVAS-092** While one arrow is selected by a writer, the system shall
   show its dots and a faint dot in the middle of each stretch; dragging a dot
   shall move it, dragging a faint dot shall add a dot there, and

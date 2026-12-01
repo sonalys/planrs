@@ -773,6 +773,40 @@ describe('CanvasBlock', () => {
     await dragEnd(600, 400)
     await dragEnd(350, 130)
     expect(onchange).toHaveBeenCalledTimes(2)
+    // A click on the handle, on the point it already sits on, is no drag.
+    await fireEvent(
+      end(),
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 300, clientY: 130 }),
+    )
+    await pointer('pointerup', 300, 130)
+    expect(onchange).toHaveBeenCalledTimes(2)
+  })
+
+  // FR-CANVAS-091, FR-CANVAS-096
+  it('makes no arrow from a click, however near a point it is', async () => {
+    const { pointer, oncreate, container, surface } = setup({
+      objects: [shape(first), shape(second, { x: 210, y: 100 })],
+    })
+    // The second box's left point is within reach of the first's right.
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    const east = container.querySelector('[data-canvas-connector="e"]')
+    if (!east) throw new Error('no east dot')
+    await fireEvent(
+      east,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 130 }),
+    )
+    await pointer('pointerup', 220, 130)
+    await fireEvent.keyDown(surface, { key: 'a' })
+    await pointer('pointerdown', 205, 130)
+    await pointer('pointermove', 206, 131)
+    await pointer('pointerup', 206, 131)
+    expect(oncreate).not.toHaveBeenCalled()
+    // The same press, dragged, does.
+    await pointer('pointerdown', 205, 130)
+    await pointer('pointermove', 212, 131)
+    await pointer('pointerup', 212, 131)
+    expect(oncreate).toHaveBeenCalledTimes(1)
   })
 
   // FR-CANVAS-092
@@ -811,6 +845,32 @@ describe('CanvasBlock', () => {
         }),
       ],
     })
+    // A dot pulled out of a stretch after the first dot goes after it.
+    const later = [
+      ...container.querySelectorAll<HTMLElement>('[data-canvas-midpoint="1"]'),
+    ].at(-1)
+    if (!later) throw new Error('no later midpoint')
+    const at = {
+      x: Number.parseFloat(later.style.left),
+      y: Number.parseFloat(later.style.top),
+    }
+    await fireEvent(
+      later,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: at.x, clientY: at.y }),
+    )
+    await pointer('pointermove', 330, 220)
+    await pointer('pointerup', 330, 220)
+    expect(onchange).toHaveBeenLastCalledWith([
+      {
+        id: arrow,
+        values: {
+          points: [
+            { x: 250, y: 220 },
+            { x: 330, y: 220 },
+          ],
+        },
+      },
+    ])
     const dot = container.querySelector('[data-canvas-point="0"]')
     if (!dot) throw new Error('no dot')
     await fireEvent(

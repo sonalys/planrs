@@ -212,8 +212,10 @@
         kind: 'arrow'
         from: DocumentId
         anchor: CanvasAnchor | null
+        start: Point
         current: Point
         target: Attachment | null
+        moved: boolean
       }
     | {
         // FR-CANVAS-102: one end of a selected arrow moved elsewhere.
@@ -221,8 +223,10 @@
         id: DocumentId
         end: 'start' | 'end'
         fixed: DocumentId
+        start: Point
         current: Point
         target: Attachment | null
+        moved: boolean
       }
     | { kind: 'point'; id: DocumentId; index: number; points: Point[] }
     | {
@@ -393,6 +397,7 @@
   const arrowPreview = $derived.by(() => {
     const active = gesture
     if (active?.kind !== 'arrow' && active?.kind !== 'end') return null
+    if (!active.moved) return null
     const target = active.target ? outlines.get(active.target.id) : undefined
     const moving: ArrowEnd = target
       ? { object: target, anchor: active.target?.anchor ?? null }
@@ -412,6 +417,11 @@
     const arrow = shown.find((object) => object.id === active.id)
     const fixed = outlines.get(active.fixed)
     if (!arrow || !fixed) return null
+    // Over the shape at its other end, a release changes nothing: the arrow
+    // is shown as it is.
+    if (!target && canvasObjectAt([fixed], active.current)) {
+      return { ...arrow, path: paths.get(arrow.id) ?? [] }
+    }
     const other: ArrowEnd = {
       object: fixed,
       anchor: active.end === 'start' ? arrow.end_anchor : arrow.start_anchor,
@@ -521,6 +531,7 @@
   function chooseTool(next: Tool): void {
     if (next !== 'hand' && next !== 'select' && !canWrite) return
     tool = next
+    hover = null
     if (next !== 'select') selection = []
     surface?.focus({ preventScroll: true })
   }
@@ -660,8 +671,10 @@
         kind: 'arrow',
         from: from.id,
         anchor: from.anchor,
+        start: point,
         current: point,
         target: null,
+        moved: false,
       }
       capture()
       return
@@ -677,8 +690,10 @@
         id: editedArrow.id,
         end,
         fixed,
+        start: point,
         current: point,
         target: null,
+        moved: false,
       }
       capture()
       return
@@ -718,8 +733,10 @@
         kind: 'arrow',
         from: single.id,
         anchor,
+        start: point,
         current: point,
         target: null,
+        moved: false,
       }
       capture()
       return
@@ -819,6 +836,16 @@
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
     if (active.kind === 'arrow' || active.kind === 'end') {
+      // FR-CANVAS-091, FR-CANVAS-102: only a drag makes or moves an arrow.
+      if (
+        !active.moved &&
+        Math.hypot(point.x - active.start.x, point.y - active.start.y) *
+          viewport.zoom <
+          DRAG_THRESHOLD
+      ) {
+        return
+      }
+      active.moved = true
       // FR-CANVAS-099: the end catches on a point within reach.
       active.current = point
       active.target = attachAt(
@@ -925,6 +952,7 @@
       surface.releasePointerCapture(event.pointerId)
     }
     if (active.kind === 'arrow') {
+      if (!active.moved) return
       const to = attachAt(canvasPoint(event), active.from)
       if (!to) return
       void create({
@@ -941,7 +969,9 @@
       return
     }
     if (active.kind === 'end') {
-      // FR-CANVAS-102: released away from any shape, the arrow stays.
+      // FR-CANVAS-102: released away from any shape, or not dragged at all,
+      // the arrow stays.
+      if (!active.moved) return
       const to = attachAt(canvasPoint(event), active.fixed)
       const arrow = shown.find((object) => object.id === active.id)
       if (!to || !arrow) return
@@ -972,6 +1002,7 @@
     holdTimer = null
     // The browser took the gesture (a touch scroll): nothing is stored.
     gesture = null
+    hover = null
     drafts = {}
   }
 
@@ -1624,7 +1655,7 @@
         {#each shown as object (object.id)}
           {#if object.shape === 'arrow'}
             {@const path = paths.get(object.id)}
-            {#if path && !(gesture?.kind === 'end' && gesture.id === object.id)}
+            {#if path && !(gesture?.kind === 'end' && gesture.moved && gesture.id === object.id)}
               <div
                 class="canvas-object canvas-arrow"
                 class:selected={selection.includes(object.id)}
@@ -1805,7 +1836,7 @@
           </div>
         {/if}
 
-        {#if editedArrow && gesture?.kind !== 'end'}
+        {#if editedArrow && !(gesture?.kind === 'end' && gesture.moved)}
           {@const route = routes.get(editedArrow.id)}
           {@const path = route?.path ?? []}
           {#each path.slice(0, -1) as from, index (index)}

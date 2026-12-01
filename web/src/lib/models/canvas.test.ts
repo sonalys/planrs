@@ -512,11 +512,18 @@ describe('arrows', () => {
     const facing = (from: Point, to: Point) =>
       from.x === to.x ? (to.y > from.y ? 's' : 'n') : to.x > from.x ? 'e' : 'w'
     const opposite = { n: 's', e: 'w', s: 'n', w: 'e' } as const
-    const inside = (point: Point, box: { x: number; y: number; width: number; height: number }) =>
-      point.x > box.x + 0.5 &&
-      point.x < box.x + box.width - 0.5 &&
-      point.y > box.y + 0.5 &&
-      point.y < box.y + box.height - 0.5
+    type Shape = 'rectangle' | 'ellipse' | 'diamond'
+    const inside = (
+      point: Point,
+      box: { shape: Shape; x: number; y: number; width: number; height: number },
+    ) => {
+      const dx = Math.abs(point.x - (box.x + box.width / 2)) / (box.width / 2)
+      const dy = Math.abs(point.y - (box.y + box.height / 2)) / (box.height / 2)
+      const slack = 0.01
+      if (box.shape === 'ellipse') return dx * dx + dy * dy < 1 - slack
+      if (box.shape === 'diamond') return dx + dy < 1 - slack
+      return dx < 1 - slack && dy < 1 - slack
+    }
     const layouts = [
       { x: 300, y: 0 },
       { x: 300, y: 200 },
@@ -524,25 +531,33 @@ describe('arrows', () => {
       { x: -300, y: -200 },
       { x: 160, y: 90 },
     ]
-    for (const at of layouts) {
-      const start = { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }
-      const end = { shape: 'rectangle' as const, ...at, width: 100, height: 60 }
-      for (const startAnchor of CANVAS_ANCHORS) {
-        for (const endAnchor of CANVAS_ANCHORS) {
+    const pairs: Array<[Shape, Shape]> = [
+      ['rectangle', 'rectangle'],
+      ['ellipse', 'diamond'],
+      ['diamond', 'ellipse'],
+    ]
+    const ends = [...CANVAS_ANCHORS, null]
+    for (const at of layouts) for (const [from, to] of pairs) {
+      const start = { shape: from, x: 0, y: 0, width: 100, height: 60 }
+      const end = { shape: to, ...at, width: 100, height: 60 }
+      for (const startAnchor of ends) {
+        for (const endAnchor of ends) {
           const { path } = routeArrow(
             { object: start, anchor: startAnchor },
             [],
             { object: end, anchor: endAnchor },
           )
-          const label = `${JSON.stringify(at)} ${startAnchor}->${endAnchor}`
+          const label = `${JSON.stringify(at)} ${from}:${startAnchor}->${to}:${endAnchor}`
           const sides = path.slice(1).map((point, index) => {
             const from = path[index] as Point
             expect(from.x === point.x || from.y === point.y, label).toBe(true)
             return facing(from, point)
           })
-          expect(startAnchor.split(''), label).toContain(sides[0])
+          expect(sides.length, label).toBeGreaterThan(0)
+          // An end without a point may leave or arrive through any side.
+          if (startAnchor) expect(startAnchor.split(''), label).toContain(sides[0])
           const last = sides.at(-1) as keyof typeof opposite
-          expect(endAnchor.split(''), label).toContain(opposite[last])
+          if (endAnchor) expect(endAnchor.split(''), label).toContain(opposite[last])
           sides.slice(1).forEach((side, index) => {
             expect(side, label).not.toBe(opposite[sides[index] as keyof typeof opposite])
           })
@@ -732,17 +747,30 @@ describe('groups', () => {
     expect(withGroups(objects, [])).toEqual([])
   })
 
-  it('draws no arrow between two objects on the same spot', () => {
-    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 10, height: 10 }
-    expect(
-      arrowPath(
-        { start: 'a', end: 'b', points: [] },
-        new Map([
-          ['a', box],
-          ['b', { ...box }],
-        ]),
-      ),
-    ).toBeNull()
+  // FR-CANVAS-098
+  it('still draws an arrow that can be seen between shapes that touch or overlap', () => {
+    const length = (path: readonly Point[] | null) =>
+      (path ?? []).slice(1).reduce((sum, point, index) => {
+        const from = (path ?? [])[index] as Point
+        return sum + Math.abs(point.x - from.x) + Math.abs(point.y - from.y)
+      }, 0)
+    const box = { shape: 'rectangle' as const, x: 0, y: 0, width: 100, height: 60 }
+    // Two shapes on the same spot.
+    const same = new Map([
+      ['a', box],
+      ['b', { ...box }],
+    ])
+    expect(length(arrowPath({ start: 'a', end: 'b', points: [] }, same))).toBeGreaterThan(0)
+    // Side by side with no gap, joined at the one point they share.
+    const flush = new Map([
+      ['a', box],
+      ['b', { ...box, x: 100 }],
+    ])
+    const joined = arrowPath(
+      { start: 'a', end: 'b', points: [], start_anchor: 'e', end_anchor: 'w' },
+      flush,
+    )
+    expect(length(joined)).toBeGreaterThan(0)
   })
 })
 
