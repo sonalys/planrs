@@ -4108,6 +4108,24 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           dragover: (_view, event) =>
             isInternalDrag(event.dataTransfer ?? null),
           drop: (_view, event) => suppressInternalDrag(event as DragEvent),
+          // FR-SECTION-066: undo and redo the browser starts itself (its Edit
+          // menu) would only take back its own edits of the editable text.
+          // They walk the page's history, as the shortcuts do.
+          beforeinput: (view, event) => {
+            const { inputType } = event as InputEvent
+            if (inputType !== 'historyUndo' && inputType !== 'historyRedo') {
+              return false
+            }
+            event.preventDefault()
+            if (!view.editable) return true
+            const direction = inputType === 'historyUndo' ? 'undo' : 'redo'
+            if (pageUndoTimeline.can(direction)) {
+              void pageUndoTimeline.step(direction)
+            } else {
+              stepOwnHistory(direction)
+            }
+            return true
+          },
         },
         handlePaste: (view, event, slice) => {
           // A paste command hands over what it read; a paste the editor took

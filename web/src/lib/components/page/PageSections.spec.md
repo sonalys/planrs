@@ -149,6 +149,10 @@ paste; DR-0026 for how an action that changes text and blocks is recorded.
 - **FR-SECTION-053** Undo and redo shall affect only the changes made by the
   writer who presses the shortcut in this session: text, entries, and order
   that other writers changed in the meantime shall stay as they are.
+- **FR-SECTION-066** When the browser itself asks to undo or redo while the
+  caret is in page text or a checklist entry (its Edit menu, not the keyboard
+  shortcut), the system shall undo or redo as the shortcut would
+  (`FR-SECTION-051`, `FR-SECTION-052`).
 - **FR-SECTION-054** When a writer of the page activates a view's source
   control, the system shall open the source picker for that view with its
   current source selected; choosing another source document and section shall
@@ -404,6 +408,13 @@ paste; DR-0026 for how an action that changes text and blocks is recorded.
   list as one step of its own history (`applyCrossSectionDeletion`,
   `deleteSelectionAcrossBlocks`, and `cutPageRange` in
   `RichTextEditor.svelte`; DR-0026).
+- `FR-SECTION-066` — `PageSections.structure.browser.test.ts` removes the
+  whole page, then sends the `historyUndo` and `historyRedo` requests a
+  browser sends from its menu, with no key pressed, and asserts each is
+  called off and the page is restored and emptied again (`beforeinput` in
+  `RichTextEditor.svelte`). Firefox 161 and Chromium 158 were measured to
+  send these requests for the undo and redo shortcuts when the page does not
+  take the key; the menu itself was not driven.
 - `FR-SECTION-065` — `PageSections.structure.browser.test.ts` selects all,
   presses Backspace, then undo, redo, and undo, asserting the original
   structure, the one empty paragraph, and the original structure again; and
