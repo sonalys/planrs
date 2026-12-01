@@ -13,7 +13,7 @@ use super::events::{
     subscribe_updates,
 };
 use super::router::AppState;
-use super::session::{AuthenticatedUser, SessionHash};
+use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
     DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE, WsClientMessage,
     WsReply, WsServerMessage, WsSubscriptionMode, section_event, send_doc_update, send_error,
@@ -29,7 +29,7 @@ use crate::{
 use axum::{
     extract::{
         Extension, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
     response::{IntoResponse, Response},
 };
@@ -91,8 +91,23 @@ pub(super) async fn websocket(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     session: Option<Extension<SessionHash>>,
+    ended: Option<Extension<EndedSession>>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if ended.is_some() {
+        // The cookie's session ended: say so and serve nothing as the
+        // public user (FR-AUTH-017).
+        return ws
+            .on_upgrade(|mut socket| async move {
+                let _ = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: ENDED_SESSION_CLOSE_CODE,
+                        reason: "session ended".into(),
+                    })))
+                    .await;
+            })
+            .into_response();
+    }
     let principal = AccessPrincipal::from_extension(user.as_ref());
     let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
     let session = session.map(|Extension(session)| session);

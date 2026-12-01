@@ -1408,6 +1408,98 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
+// FR-AUTH-016
+#[tokio::test]
+async fn an_ended_session_is_refused_rather_than_served_as_the_public_user() {
+    let state = test_state();
+    let user = test_user("alice".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .session_repository
+        .create_session(&hash_session_token("live"), user.id, &user.password_hash)
+        .await
+        .unwrap();
+    let app = app_with_state(state);
+    let send = async |method: &str, uri: &str, cookie: Option<&str>, body: Value| {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        if let Some(token) = cookie {
+            request = request.header(COOKIE, format!("session={token}"));
+        }
+        let request = request
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap()
+    };
+    let me = json!({ "query": "{ me { id } }" });
+
+    // Data routes refuse the cookie of an ended session, and keep it.
+    for uri in ["/api/graphql", "/api/users"] {
+        let method = if uri == "/api/graphql" { "POST" } else { "GET" };
+        let response = send(method, uri, Some("ended"), me.clone()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        assert!(response.headers().get(SET_COOKIE).is_none(), "{uri}");
+    }
+    // A live session and no cookie at all are served as before.
+    let response = send("POST", "/api/graphql", Some("live"), me.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send("POST", "/api/graphql", None, me.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The endpoints that work signed out ignore the stale cookie.
+    for (method, uri, body) in [
+        ("GET", "/api/setup", Value::Null),
+        ("GET", "/api/auth/methods", Value::Null),
+        ("GET", "/api/invitations/code/unknown", Value::Null),
+        ("POST", "/api/logout", Value::Null),
+        (
+            "POST",
+            "/api/login",
+            json!({ "username": "alice", "password": "secret" }),
+        ),
+    ] {
+        let response = send(method, uri, Some("ended"), body).await;
+        assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
+// FR-AUTH-017
+#[tokio::test]
+async fn an_ended_session_closes_the_websocket_with_4401() {
+    let server = TestServer::start().await;
+    let (_, token) = server.session("alice", "member").await;
+    server
+        .state
+        .dependencies
+        .session_repository
+        .delete_session(&hash_session_token(&token))
+        .await
+        .unwrap();
+
+    let mut socket = server.connect(&token).await;
+    match next_message(&mut socket).await {
+        ClientMessage::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 4401),
+        other => panic!("expected a 4401 close, got {other:?}"),
+    }
+
+    // Without a cookie the connection is the public user, as before.
+    let mut public = server.connect_anonymous().await;
+    assert!(matches!(
+        next_message(&mut public).await,
+        ClientMessage::Text(_)
+    ));
+}
+
 // FR-MEMBER-007
 #[tokio::test]
 async fn the_last_administrator_keeps_the_role_and_the_account() {

@@ -97,6 +97,31 @@ pub(super) async fn logout(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionHash(pub String);
 
+/// The WebSocket upgrade presented a session cookie that belongs to no live
+/// session. The connection is accepted and closed with `4401` at once
+/// (`FR-AUTH-017`), because a browser cannot read the status of a refused
+/// upgrade.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EndedSession;
+
+/// The WebSocket close code for an ended session (`FR-AUTH-017`).
+pub(super) const ENDED_SESSION_CLOSE_CODE: u16 = 4401;
+
+/// The endpoints that work signed out, and so ignore the cookie of an ended
+/// session (`FR-AUTH-016`): a stale cookie must not stop anyone from setting
+/// up, signing in, signing out, or opening an invitation.
+fn works_signed_out(path: &str) -> bool {
+    matches!(path, "/setup" | "/login" | "/logout")
+        || path.starts_with("/auth/")
+        || path.starts_with("/invitations/code/")
+}
+
+/// Turns the session cookie into the request's user. A cookie whose session
+/// has ended is refused with `401` rather than served as the public user
+/// (`FR-AUTH-016`), so a device with unsent changes learns that it must sign
+/// in again instead of replaying them as the public user. The cookie stays:
+/// clearing it here would let the next request of a burst go out as the
+/// public user after all (DR-0040).
 pub(super) async fn recover_session(
     State(state): State<Arc<AppState>>,
     mut request: Request,
@@ -122,7 +147,17 @@ pub(super) async fn recover_session(
                 });
                 extensions.insert(SessionHash(token_hash));
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // Routing inside `/api` sees the path without the prefix;
+                // strip it anyway so the rule does not depend on nesting.
+                let path = request.uri().path();
+                let path = path.strip_prefix("/api").unwrap_or(path);
+                if path == "/ws" {
+                    request.extensions_mut().insert(EndedSession);
+                } else if !works_signed_out(path) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+            }
             Err(error) => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
