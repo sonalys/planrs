@@ -191,8 +191,9 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - Enter, paste, drop, and composition input over a spanning selection, and
   any replacement of a selection that is not a text selection (such as select
   all); these still leave the page unchanged.
-- Redo of the section removal in `FR-EDITOR-025`: redo reapplies the text
-  deletion only.
+- Redo of the section removal in `FR-EDITOR-025` in an editor that is not
+  bound to a page document: redo reapplies the text deletion only. On a page,
+  the removal is one step that redo repeats (`FR-SECTION-065`).
 
 ## Acceptance criteria
 

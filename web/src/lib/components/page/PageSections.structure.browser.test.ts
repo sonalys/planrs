@@ -330,6 +330,83 @@ describe('PageSections whole-page structure', () => {
 })
 
 /*
+ * DR-0026: an action that changes text and blocks is one step of the page
+ * editor's history. Undo and redo walk those steps; nothing else is involved.
+ */
+describe('PageSections whole-page undo and redo', () => {
+  const undo = () => userEvent.keyboard('{Control>}z{/Control}')
+  const redo = () => userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
+  const emptyPage = ['text: p()']
+
+  async function becomes(
+    container: HTMLElement,
+    expected: string[],
+  ): Promise<void> {
+    await waitFor(() => expect(structure(container)).toEqual(expected), {
+      timeout: 5000,
+    })
+  }
+
+  // FR-SECTION-065
+  it('redoes and undoes again a removal of the whole page', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+
+    await userEvent.keyboard('{Backspace}')
+    await becomes(container, emptyPage)
+    await undo()
+    await becomes(container, before)
+    await redo()
+    await becomes(container, emptyPage)
+    await undo()
+    await becomes(container, before)
+  })
+
+  // FR-SECTION-058
+  it('restores the page after the writer typed into the emptied block', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+
+    await userEvent.keyboard('{Backspace}')
+    await becomes(container, emptyPage)
+    await userEvent.keyboard('typed')
+    await becomes(container, ['text: p(typed)'])
+
+    await undo()
+    await becomes(container, emptyPage)
+    await undo()
+    await becomes(container, before)
+  })
+
+  // FR-SECTION-058, FR-SECTION-060, FR-SECTION-065
+  it('walks a cut and a paste back and forward, one step each', async () => {
+    const container = setup()
+    const before = await settled(container)
+    await selectAll(container)
+    const data = new DataTransfer()
+
+    flowEditor(container).dispatchEvent(clipboardEvent('cut', data))
+    await becomes(container, emptyPage)
+    flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
+    await becomes(container, before)
+
+    // The paste, then the cut.
+    await userEvent.click(flowEditor(container).querySelector('h2') as Element)
+    await undo()
+    await becomes(container, emptyPage)
+    await undo()
+    await becomes(container, before)
+    // And forward again: the cut, then the paste.
+    await redo()
+    await becomes(container, emptyPage)
+    await redo()
+    await becomes(container, before)
+  })
+})
+
+/*
  * FR-SECTION-064: copy, cut, and paste do not depend on the browser's
  * clipboard events. The shortcuts are answered directly, and a browser that
  * withholds the events (Firefox with `dom.event.clipboardevents.enabled` off)

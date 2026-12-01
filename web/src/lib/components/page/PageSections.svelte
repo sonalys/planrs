@@ -122,6 +122,15 @@
       sectionId: PageSectionKey,
       blocks: PageClipboardBlock[],
       replaceEmpty: boolean,
+      /**
+       * Add the blocks made for the paste after `sectionId`, as one step of
+       * the page editor's history (DR-0026). Null when the editor is not
+       * bound to a page document.
+       */
+      insert: (
+        sections: PageSectionEntry[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
     ) => void
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
@@ -196,8 +205,8 @@
      */
     removeCoveredSections: (
       sections: SerializedFlowSection[],
-      options?: { placeholder?: string },
-    ) => (() => void) | undefined
+      options?: { placeholder?: string; recorded?: boolean },
+    ) => (() => void) | boolean | undefined
     dragOverChecklistSlot: (
       event: DragEvent,
       sectionId: string,
@@ -2060,8 +2069,18 @@
               entries,
             )}
           onpastepage={pastePageBlocks
-            ? (blocks, target) =>
-                pastePageBlocks(target.sectionId, blocks, target.empty)
+            ? (blocks, target, insert) =>
+                pastePageBlocks(
+                  target.sectionId,
+                  blocks,
+                  target.empty,
+                  (sections, replaceEmpty) =>
+                    insert(
+                      sections.map(sectionFlowInput),
+                      sections,
+                      replaceEmpty,
+                    ),
+                )
             : undefined}
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}

@@ -51,6 +51,11 @@
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
   import {
+    insertPageBlock,
+    pageBlocksOf,
+    removePageBlock,
+  } from '@/lib/collab/pageBlocks'
+  import {
     MAX_SELECTION_PARTS,
     SELECTION_FIELD,
     normalizeSelectionReport,
@@ -1422,9 +1427,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       /**
        * `placeholder`: the sections were the whole page, and the editor put
        * one empty text section with this id in their place.
+       * `recorded`: the editor removes the sections itself, as one step of
+       * its history; the answer is only whether it may.
        */
-      options?: { placeholder?: string },
-    ) => (() => void) | undefined
+      options?: { placeholder?: string; recorded?: boolean },
+    ) => (() => void) | boolean | undefined
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
     onfocus?: () => void
@@ -1437,6 +1444,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onpastepage?: (
       blocks: PageClipboardBlock[],
       target: { sectionId: string; empty: boolean },
+      /**
+       * Add sections after the target as one step of this editor's history,
+       * together with their entries (`blocks`) in the page's block list
+       * (DR-0026). `replaceEmpty` removes the target if it is still an empty
+       * text section. Null when this editor is not bound to a page document.
+       */
+      insert: (
+        sections: FlowSectionInput[],
+        blocks: readonly object[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
     ) => void
     onpastechecklist?: (
       entries: ChecklistClipboardEntry[],
@@ -2325,7 +2343,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    * not enter the undo stack, or Ctrl+Z after a paste brings removed sections
    * back as empty blocks.
    */
-  function pruneFlowSections(prune: ReadonlySet<string>): boolean {
+  function pruneFlowSections(
+    prune: ReadonlySet<string>,
+    recorded = false,
+  ): boolean {
     if (!editor || prune.size === 0) return false
     const ranges: Array<{ from: number; to: number }> = []
     editor.state.doc.forEach((section, offset) => {
@@ -2340,9 +2361,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       ranges.push({ from: offset, to: offset + section.nodeSize })
     })
     if (ranges.length === 0) return false
-    const transaction = editor.state.tr
-      .setMeta('addToHistory', false)
-      .setMeta(flowStructureUpdate, true)
+    const transaction = editor.state.tr.setMeta(flowStructureUpdate, true)
+    // A removal the writer made is theirs to undo; one that only follows the
+    // app's block list is not.
+    if (!recorded) transaction.setMeta('addToHistory', false)
     for (const range of ranges.reverse()) {
       transaction.delete(range.from, range.to)
     }
@@ -2370,18 +2392,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     // Without the app there is no way to remove the sections in between.
     if (result.covered.length > 0 && !onRemoveCoveredSections) return false
     const changed = transaction.docChanged
-    const restore = applyCrossSectionDeletion(
+    const removal = applyCrossSectionDeletion(
       view,
       before,
       transaction,
       result.covered,
     )
-    coveredSectionsUndo = restore
-      ? () => {
-          if (changed) editor?.commands.undo()
-          restore()
-        }
-      : null
+    const restore = removal.restore
+    coveredSectionsUndo =
+      restore && !removal.recorded
+        ? () => {
+            if (changed) editor?.commands.undo()
+            restore()
+          }
+        : null
     return true
   }
 
@@ -2417,7 +2441,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const undo = removeAcrossBlocks(view, from, to)
     if (!undo) return false
-    coveredSectionsUndo = undo
+    // A removal the editor's history holds is undone like any other edit.
+    coveredSectionsUndo = recordsPageStructure() ? null : undo
     return true
   }
 
@@ -2446,16 +2471,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     let covered = [...result.covered, ...(result.widgets ?? [])]
     if (covered.length > 0 && !onRemoveCoveredSections) covered = []
     if (result.placeholder) {
-      // The whole page went: the transaction only adds the empty block that
-      // takes its place. That block is the app's as much as this editor's,
-      // and the app restores every original block, so this is not an edit
-      // for this editor's history.
-      transaction
-        .setMeta(flowStructureUpdate, true)
-        .setMeta('addToHistory', false)
+      // The whole page went: the transaction adds the empty block that takes
+      // its place.
+      transaction.setMeta(flowStructureUpdate, true)
+      // Without a history that also holds the block list, the app restores
+      // every original block, so this is not an edit for this editor's
+      // history.
+      if (!recordsPageStructure()) transaction.setMeta('addToHistory', false)
     }
     const textChanged = transaction.docChanged && !result.placeholder
-    const restore = applyCrossSectionDeletion(
+    const { restore, recorded } = applyCrossSectionDeletion(
       view,
       before,
       transaction,
@@ -2463,6 +2488,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       result.placeholder,
     )
     if (!transaction.docChanged && !restore) return null
+    // One step of the editor's history holds the text and the blocks.
+    if (recorded) return () => editor?.commands.undo()
     return () => {
       if (textChanged) editor?.commands.undo()
       restore?.()
@@ -2470,9 +2497,28 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   /**
-   * Dispatch a cross-section deletion and have the app remove the sections it
-   * wholly covered. Returns the callback that restores those sections, which
-   * the editor's own history cannot do.
+   * The page document and the history that undoes it, when that history also
+   * holds the page's block list (DR-0026). Null for an editor that is not
+   * bound to a page document.
+   */
+  function pageStructureHistory(): { doc: Y.Doc; manager: Y.UndoManager } | null {
+    if (!flowMode || !editor || !collaboration) return null
+    const manager = yUndoPluginKey.getState(editor.state)?.undoManager
+    return manager ? { doc: collaboration.doc, manager } : null
+  }
+
+  function recordsPageStructure(): boolean {
+    return pageStructureHistory() !== null
+  }
+
+  /**
+   * Dispatch a cross-section deletion and remove the sections it wholly
+   * covered.
+   *
+   * Bound to a page document, the editor removes them itself: the text, the
+   * section nodes, and their entries in the block list become one step of its
+   * history (`recorded`). Otherwise the app removes them and returns the
+   * callback that restores them, which the editor's own history cannot do.
    */
   function applyCrossSectionDeletion(
     view: EditorView,
@@ -2480,22 +2526,121 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     transaction: Transaction,
     coveredIds: readonly string[],
     placeholder?: string,
-  ): (() => void) | null {
+  ): { restore: (() => void) | null; recorded: boolean } {
     const ids = new Set(coveredIds)
     const covered = serializeFlowSections(before).filter((section) =>
       ids.has(section.id),
     )
     commandUndo = null
     coveredSectionsUndo = null
+    const page = pageStructureHistory()
+    if (page && covered.length > 0) {
+      // The app may refuse, and forgets what it kept for these sections.
+      const allowed = placeholder
+        ? onRemoveCoveredSections?.(covered, { placeholder, recorded: true })
+        : onRemoveCoveredSections?.(covered, { recorded: true })
+      if (!allowed) {
+        // Only the text inside the range goes.
+        if (transaction.docChanged && !placeholder) {
+          view.dispatch(transaction.scrollIntoView())
+        }
+        return { restore: null, recorded: true }
+      }
+      // Everything from here to the second call is one step to undo.
+      page.manager.stopCapturing()
+      if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
+      pruneFlowSections(ids, true)
+      page.doc.transact(() => {
+        const blocks = pageBlocksOf(page.doc)
+        const entries = blocks.toArray()
+        for (let index = entries.length - 1; index >= 0; index -= 1) {
+          if (ids.has(pageBlockId(entries[index]))) {
+            removePageBlock(blocks, index)
+          }
+        }
+        if (placeholder) {
+          insertPageBlock(blocks, 0, { id: placeholder, type: 'text', value: '' })
+        }
+      }, ySyncPluginKey)
+      page.manager.stopCapturing()
+      return { restore: () => editor?.commands.undo(), recorded: true }
+    }
     if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
-    if (covered.length === 0) return null
+    if (covered.length === 0) return { restore: null, recorded: page !== null }
     const restore = placeholder
       ? onRemoveCoveredSections?.(covered, { placeholder })
       : onRemoveCoveredSections?.(covered)
-    if (!restore) return null
+    if (typeof restore !== 'function') return { restore: null, recorded: false }
     // External flow updates wait while the editor keeps focus.
     pruneFlowSections(ids)
-    return restore
+    return { restore, recorded: false }
+  }
+
+  /**
+   * Add sections after the section `afterId`, with their entries in the
+   * page's block list, as one step of this editor's history (DR-0026).
+   * `replaceEmpty` takes the section `afterId` away if it is a text section
+   * that still holds nothing.
+   */
+  function insertPageSections(
+    afterId: string,
+    sections: FlowSectionInput[],
+    blocks: readonly object[],
+    replaceEmpty: boolean,
+  ): { replaced: boolean } | null {
+    const page = pageStructureHistory()
+    if (!page || !editor || sections.length === 0) return null
+    const view = editor.view
+    const { doc, schema } = view.state
+    let anchor: { from: number; to: number } | null = null
+    doc.forEach((node, offset) => {
+      if (String(node.attrs.id ?? '') === afterId) {
+        anchor = { from: offset, to: offset + node.nodeSize }
+      }
+    })
+    const target = anchor as { from: number; to: number } | null
+    const held = currentFlowSections().find((entry) => entry.id === afterId)
+    const replaced =
+      replaceEmpty &&
+      target !== null &&
+      held?.type === 'text' &&
+      flowSectionValueEmpty(held)
+    const added = schema.nodeFromJSON(
+      flowDocumentJSON(sections, flowContentExtensions()),
+    ).content
+    // Everything from here to the second call is one step to undo.
+    page.manager.stopCapturing()
+    const transaction = view.state.tr.setMeta(flowStructureUpdate, true)
+    transaction.insert(target ? target.to : doc.content.size, added)
+    if (replaced && target) transaction.delete(target.from, target.to)
+    view.dispatch(transaction)
+    page.doc.transact(() => {
+      const list = pageBlocksOf(page.doc)
+      const at = list
+        .toArray()
+        .findIndex((entry) => pageBlockId(entry) === afterId)
+      let index = at < 0 ? list.length : at + 1
+      for (const block of blocks) {
+        insertPageBlock(list, index, block)
+        index += 1
+      }
+      if (replaced && at >= 0) removePageBlock(list, at)
+    }, ySyncPluginKey)
+    page.manager.stopCapturing()
+    return { replaced }
+  }
+
+  /** The id of a block as the page's block list stores it. */
+  function pageBlockId(encoded: string | undefined): string {
+    if (encoded === undefined) return ''
+    try {
+      const block: unknown = JSON.parse(encoded)
+      return block && typeof block === 'object' && 'id' in block
+        ? String(block.id)
+        : ''
+    } catch {
+      return ''
+    }
   }
 
   /**
@@ -3990,11 +4135,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               event.preventDefault()
               commandUndo = null
               // FR-SECTION-063: the clipboard is not trusted.
-              onpastepage(sanitizePageBlocks(pageBlocks, flowContentExtensions()), {
-                sectionId,
-                empty:
-                  section.type !== 'widget' && flowSectionValueEmpty(section),
-              })
+              onpastepage(
+                sanitizePageBlocks(pageBlocks, flowContentExtensions()),
+                {
+                  sectionId,
+                  empty:
+                    section.type !== 'widget' &&
+                    flowSectionValueEmpty(section),
+                },
+                (sections, blocks, replaceEmpty) =>
+                  insertPageSections(sectionId, sections, blocks, replaceEmpty),
+              )
               return true
             }
           }
@@ -4891,6 +5042,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
+    // DR-0026: this editor's history also holds the page's block list, so an
+    // action that changes text and blocks is one step to undo and to redo.
+    if (flowMode && collaboration) {
+      yUndoPluginKey
+        .getState(editor.state)
+        ?.undoManager.addToScope([pageBlocksOf(collaboration.doc)])
+    }
     const clipboardView = editor.view
     const releaseClipboard = registerClipboardOwner(clipboardView.dom, {
       order: 'target',

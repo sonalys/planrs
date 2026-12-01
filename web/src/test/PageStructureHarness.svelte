@@ -1,18 +1,17 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
+  import { onDestroy } from 'svelte'
+  import { Awareness } from 'y-protocols/awareness'
+  import * as Y from 'yjs'
+  import {
+    pageBlocksOf,
+    REMOTE_ORIGIN,
+    setPageBlocks,
+  } from '@/lib/collab/pageBlocks'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
-  import {
-    pageSectionsFromClipboard,
-    type PageClipboardBlock,
-  } from '@/lib/editor/pageClipboard'
-  import { isRichTextEmpty } from '@/lib/editor/richText'
-  import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
+  import { pageSectionsFromClipboard } from '@/lib/editor/pageClipboard'
   import type { ChecklistItemState } from '@/lib/models/checklist'
-  import {
-    newDocumentId,
-    newSectionId,
-    type SectionId,
-  } from '@/lib/models/ids'
+  import { newDocumentId, newSectionId } from '@/lib/models/ids'
   import type {
     PageSectionEntry,
     TableSectionConfig,
@@ -20,11 +19,12 @@
   import PageSectionsHarness from './PageSectionsHarness.svelte'
 
   /*
-   * A page model in miniature for browser tests that change the block list:
-   * it applies what `PageSections` asks of the app (remove the blocks a
-   * deletion covered and restore them, remove cut checklist entries, rebuild
-   * pasted blocks) to a block list held in memory, the way `App.svelte`
-   * applies it to the page document.
+   * A page in miniature for browser tests that change the block list. Like
+   * `App.svelte`, it holds a page document: the block list is its
+   * `page_blocks`, the text its `page-body` fragment, and the page editor is
+   * bound to it. So the editor removes and adds blocks itself, as steps of its
+   * own history (DR-0026), and the tests run the code the app runs. What lives
+   * in other documents (checklist entries) is held in memory here.
    */
   interface Props {
     sections: PageSectionEntry[]
@@ -36,11 +36,26 @@
   let { sections: initial, lists: initialLists, viewTables = {} }: Props =
     $props()
 
+  const doc = new Y.Doc()
+  const awareness = new Awareness(doc)
+  const blocks = pageBlocksOf(doc)
   // svelte-ignore state_referenced_locally
-  let sections = $state.raw(initial)
+  doc.transact(() => setPageBlocks(blocks, initial), REMOTE_ORIGIN)
+  const readBlocks = (): PageSectionEntry[] =>
+    blocks.toArray().map((block) => JSON.parse(block) as PageSectionEntry)
+  // The app reads the block list back from the page document.
+  let sections = $state.raw(readBlocks())
+  const showBlocks = (): void => {
+    sections = readBlocks()
+  }
+  blocks.observe(showBlocks)
+  onDestroy(() => {
+    blocks.unobserve(showBlocks)
+    awareness.destroy()
+    doc.destroy()
+  })
   // svelte-ignore state_referenced_locally
   let lists = $state.raw(initialLists)
-  let flowRevision = $state(0)
   // Lists made by a paste belong to the page (FR-CHECK-041).
   const owned = new Set<string>()
 
@@ -61,53 +76,11 @@
     return section ? (lists[listKey(section)] ?? []) : []
   }
 
-  function saveText(id: string, html: string): void {
-    sections = sections.map((section) =>
-      section.id === id ? { ...section, value: html } : section,
-    )
-  }
-
+  // The page editor removes the blocks itself; the app only says it may.
   const removeCoveredSections: ComponentProps<
     typeof PageSectionsHarness
-  >['onRemoveCoveredSections'] = (
-    covered: SerializedFlowSection[],
-    options?: { placeholder?: string },
-  ) => {
-    const removed = covered
-      .flatMap((entry) => {
-        const index = sections.findIndex((section) => section.id === entry.id)
-        const section = sections[index]
-        if (!section) return []
-        const restored: PageSectionEntry =
-          section.type === 'text' ? { ...section, value: entry.value } : section
-        return [{ index, restored }]
-      })
-      .sort((left, right) => left.index - right.index)
-    if (removed.length === 0) return undefined
-    const ids = new Set(removed.map((entry) => entry.restored.id))
-    // The whole page went: the editor put one empty text block in its place.
-    const placeholder: PageSectionEntry | null = options?.placeholder
-      ? { id: options.placeholder as SectionId, type: 'text', value: '' }
-      : null
-    sections = [
-      ...(placeholder ? [placeholder] : []),
-      ...sections.filter((section) => !ids.has(section.id)),
-    ]
-    return () => {
-      // The block that stood in for the page goes again, unless the writer
-      // has typed into it.
-      const next = sections.filter(
-        (section) =>
-          section.id !== placeholder?.id ||
-          !isRichTextEmpty(section.value ?? ''),
-      )
-      for (const { index, restored } of removed) {
-        next.splice(Math.min(index, next.length), 0, restored)
-      }
-      sections = next
-      flowRevision += 1
-    }
-  }
+  >['onRemoveCoveredSections'] = (_covered, options) =>
+    options?.recorded === true ? true : undefined
 
   function cutChecklist(
     removed: ChecklistItemState[],
@@ -163,12 +136,10 @@
     }))
   }
 
-  function pastePageBlocks(
-    sectionId: string,
-    blocks: PageClipboardBlock[],
-    replaceEmpty: boolean,
-  ): void {
-    void pageSectionsFromClipboard(blocks, {
+  const pastePageBlocks: ComponentProps<
+    typeof PageSectionsHarness
+  >['onPastePageBlocks'] = (_sectionId, pasted, replaceEmpty, insert) => {
+    void pageSectionsFromClipboard(pasted, {
       newSectionId,
       cloneTable: async (table) => table,
       createChecklist: async (entries) => {
@@ -177,15 +148,9 @@
         lists = { ...lists, [id]: pastedItems(id, entries) }
         return id
       },
-    }).then((pasted) => {
-      const at = sections.findIndex((section) => section.id === sectionId)
-      const next = [...sections]
-      next.splice(at < 0 ? next.length : at + 1, 0, ...pasted)
-      sections =
-        replaceEmpty && at >= 0
-          ? next.filter((section) => section.id !== sectionId)
-          : next
-      flowRevision += 1
+    }).then((made) => {
+      // The page editor adds them, as one step of its history.
+      insert(made, replaceEmpty)
     })
   }
 </script>
@@ -194,7 +159,13 @@
 
 <PageSectionsHarness
   {sections}
-  {flowRevision}
+  flowRevision={0}
+  collaborationFor={(section) => ({
+    doc,
+    section,
+    awareness,
+    user: { name: 'Writer', color: '#3366cc' },
+  })}
   newSectionAfterKey={null}
   pageCanWrite={true}
   checklistSupported={true}
@@ -207,5 +178,4 @@
   onCutChecklistSelection={cutChecklist}
   onRegisterPageCutUndo={registerPageCutUndo}
   onPastePageBlocks={pastePageBlocks}
-  onScheduleSectionSave={saveText}
 />

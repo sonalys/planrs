@@ -40,12 +40,17 @@ a block a collaborator added in between is kept.
 - **Replicas stay equal.** A write the WASM replica still makes to the open
   page (section values, properties) is also applied to the JavaScript replica,
   as an update from elsewhere.
-- **One transaction per action.** An action that changes text and structure
-  makes its changes in a single transaction on the JavaScript replica.
-- **One undo manager for the page document.** The editor's Yjs undo manager
-  covers `page_blocks` and `sections` as well as the fragment. An action
-  recorded there is undone and redone as one step, by inverse operations that
-  leave other writers' changes alone.
+- **One step per action.** An action that changes text and structure makes
+  its changes back to back, with nothing running in between: the editor's
+  transaction for the text and the section nodes, then a transaction for the
+  block list. They leave as one update and are one step of the history. (A
+  single enclosing transaction would make the editor binding rebuild the
+  editor from the fragment after every such action.)
+- **One undo manager for the page document.** The page editor's Yjs undo
+  manager covers `page_blocks` as well as the fragment. An action recorded
+  there is undone and redone as one step, by inverse operations that leave
+  other writers' changes alone; the block that comes back is the block that
+  was removed.
 - **Changes in other documents** (an entry's label or checked state, a pasted
   list's entries, a table row) cannot be part of that transaction. They are
   recorded as data, the inverse operations to apply, attached to the step of
@@ -66,10 +71,14 @@ a block a collaborator added in between is kept.
 - **Invariants** — only the JavaScript replica writes `page_blocks`. Both
   replicas hold the same state after every local write. Text edits and
   structural edits reach the server in the order they were made.
-- **Follow-up** — the migration is incremental. Done: `page_blocks` writes
-  and the mirroring of WASM writes. Next: record structural actions in the
-  editor's undo manager and remove the closure stack and the one-shot undo
-  slots; write `sections.checklist` through the JavaScript replica.
+- **Follow-up** — the migration is incremental. Done: `page_blocks` writes,
+  the mirroring of WASM writes, and two recorded actions: removing what a
+  deletion or cut across blocks covers, and pasting blocks. Still on the app's
+  closure stack and its one-shot slots: adding, removing, and re-binding a
+  single block; slash commands; a paste of checklist entries; and everything
+  kept in other documents (entries, labels, checked state), which also needs
+  `sections.checklist` written through the JavaScript replica. Table edits
+  have no undo yet.
 
 ## Alternatives considered
 
@@ -83,6 +92,11 @@ a block a collaborator added in between is kept.
 ## Code anchors
 
 - `web/src/lib/collab/pageBlocks.ts` — the block list in the page document.
-- `web/src/App.svelte` — `applyPageSectionUpdate` and `sendPageUpdate`.
+- `web/src/App.svelte` — `applyPageSectionUpdate`, `sendPageUpdate`, and the
+  update listener in `createCollaboration`.
+- `web/src/lib/components/editor/RichTextEditor.svelte` —
+  `applyCrossSectionDeletion` and `insertPageSections`, the recorded actions.
 - `web/src/lib/collab/pageBlocks.test.ts` — both replicas agree after every
   operation, whichever made it.
+- `web/src/lib/components/page/PageSections.structure.browser.test.ts` — a
+  whole page removed, pasted, undone, and redone on a page document.

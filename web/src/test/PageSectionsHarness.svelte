@@ -140,8 +140,8 @@
     checklistItems,
     checklistItemsFor: (sectionId) =>
       checklistItemsFor?.(sectionId) ?? checklistItems,
-    pastePageBlocks: (sectionId, blocks, replaceEmpty) =>
-      onPastePageBlocks?.(sectionId, blocks, replaceEmpty),
+    pastePageBlocks: (sectionId, blocks, replaceEmpty, insert) =>
+      onPastePageBlocks?.(sectionId, blocks, replaceEmpty, insert),
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
     checklistDraft: null,
     checklistDraftIndent: () => {},
