@@ -15,9 +15,22 @@ pub trait UserRepository: Sync + Send {
     async fn get_user_by_username(&self, username: &str) -> RepositoryResult<Option<User>>;
     async fn get_user_by_id(&self, id: UserId) -> RepositoryResult<Option<User>>;
     async fn list_users(&self) -> RepositoryResult<Vec<UserSummary>>;
-    async fn update_user(&self, user: &User) -> RepositoryResult<()>;
+    /// Writes the account's username and role.
+    ///
+    /// Fails with [`RepositoryError::LastAdministrator`], writing nothing, when
+    /// the change would leave no live account whose role administers the
+    /// workspace (`RoleSummary::is_admin`). The check and the write are one
+    /// unit, and changes that can affect administrators are serialized, so two
+    /// administrators demoting each other cannot both succeed.
+    ///
+    /// The password is not part of it: it changes only through
+    /// [`SessionRepository::change_password`], so a write based on an older
+    /// read cannot put back a password changed since, nor revive the
+    /// sessions that change ended.
+    async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()>;
     /// Soft-deletes a user. The row, its relations, and document references are
     /// retained; only lookup, login, and listing treat the account as gone.
+    /// Fails with [`RepositoryError::LastAdministrator`] like `update_user`.
     async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool>;
 }
 
@@ -152,21 +165,41 @@ pub trait InvitationRepository: Sync + Send {
 
 #[async_trait::async_trait]
 pub trait SessionRepository: Sync + Send {
-    async fn create_session(&self, token_hash: &str, user_id: UserId) -> RepositoryResult<()>;
-    /// The user id of a session that has not expired. The account may be
-    /// soft-deleted; `get_session_user` checks that too.
-    async fn get_user_id(&self, token_hash: &str) -> RepositoryResult<Option<UserId>>;
-    /// The account a session belongs to, in one lookup. `None` when the
-    /// session does not exist or has expired, or the account is soft-deleted.
+    /// Stores a session for `user_id`, bound to `password_hash`: the hash the
+    /// password was verified against, or was just set to. The session is
+    /// valid only while the account still has that hash, so a password change
+    /// ends every session made before it, including one whose login was
+    /// still being verified when the password changed.
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: UserId,
+        password_hash: &str,
+    ) -> RepositoryResult<()>;
+    /// The account a valid session belongs to, in one lookup. `None` when the
+    /// session does not exist or has expired, the account is soft-deleted, or
+    /// the account's password changed after the session was made.
     async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>>;
+    /// Sets the account's password hash and, in the same step, ends its
+    /// sessions except `keep_session`, which is bound to the new hash. The
+    /// session a user changes their own password with therefore stays valid
+    /// without a moment in which it is not. Returns whether the account
+    /// exists and is live.
+    async fn change_password(
+        &self,
+        user_id: UserId,
+        password_hash: &str,
+        keep_session: Option<&str>,
+    ) -> RepositoryResult<bool>;
     /// Revokes one session, for example on logout. Returns whether it
     /// existed, expired or not.
     async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool>;
     /// Invalidates every session for a user, for example when the account is
     /// soft-deleted.
     async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64>;
-    /// Deletes the sessions that have expired and returns how many. Expired
-    /// sessions are already unusable; this only bounds the table.
+    /// Deletes the sessions that can no longer be used, because they expired
+    /// or their account's password changed, and returns how many. This only
+    /// bounds the table; such sessions are already refused.
     async fn purge_expired_sessions(&self) -> RepositoryResult<u64>;
 }
 
@@ -504,6 +537,15 @@ impl User {
             username,
             password_hash,
             role: "member".to_string(),
+        }
+    }
+
+    /// The account without its password hash: what `update_user` writes.
+    pub fn summary(&self) -> UserSummary {
+        UserSummary {
+            id: self.id,
+            username: self.username.clone(),
+            role: self.role.clone(),
         }
     }
 

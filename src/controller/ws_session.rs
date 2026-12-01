@@ -12,7 +12,7 @@ use super::events::{
     subscribe_access_events, subscribe_awareness, subscribe_updates,
 };
 use super::router::AppState;
-use super::session::AuthenticatedUser;
+use super::session::{AuthenticatedUser, SessionHash};
 use super::ws_protocol::{
     DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE, WsClientMessage,
     WsReply, WsServerMessage, WsSubscriptionMode, section_event, send_doc_update, send_error,
@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 const INDEX_TREE_SECTION: &str = "tree";
 
-struct Subscription {
+pub(super) struct Subscription {
     document_id: DocumentId,
     mode: WsSubscriptionMode,
     can_write: bool,
@@ -53,25 +53,57 @@ struct Subscription {
     /// re-evaluated in memory without another query per subscription.
     metas: Vec<DocumentMeta>,
     task: tokio::task::JoinHandle<()>,
+    /// The newest update the subscriber's state already holds: the first
+    /// state's, raised by every resync. An update relayed after that state
+    /// but no newer than it is skipped. After a resync the relay can still
+    /// hold older updates it queued while it lagged, and in sections mode
+    /// one of them would put an old value after the current one.
+    state_through: i64,
+}
+
+impl Subscription {
+    #[cfg(test)]
+    pub(super) fn for_test(state_through: i64) -> Self {
+        Self {
+            document_id: DocumentId::new(),
+            mode: WsSubscriptionMode::Stream,
+            can_write: false,
+            deleted: false,
+            last_access_check: Instant::now(),
+            metas: Vec::new(),
+            task: tokio::spawn(async {}),
+            state_through,
+        }
+    }
+
+    pub(super) fn already_holds(&self, event_id: i64) -> bool {
+        event_id <= self.state_through
+    }
+
+    pub(super) fn holds_through(&mut self, event_id: i64) {
+        self.state_through = self.state_through.max(event_id);
+    }
 }
 
 #[tracing::instrument(name = "http.websocket_upgrade", skip_all)]
 pub(super) async fn websocket(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
+    session: Option<Extension<SessionHash>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let principal = AccessPrincipal::from_extension(user.as_ref());
     let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
+    let session = session.map(|Extension(session)| session);
     ws.max_message_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
         .max_frame_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
-        .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id))
+        .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id, session))
         .into_response()
 }
 
 #[tracing::instrument(
     name = "websocket.session",
-    skip(socket, state, principal),
+    skip(socket, state, principal, session),
     fields(actor_id = ?actor_id, session_id = tracing::field::Empty)
 )]
 async fn websocket_session(
@@ -79,6 +111,7 @@ async fn websocket_session(
     state: Arc<AppState>,
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
+    session: Option<SessionHash>,
 ) {
     let session_id = Uuid::now_v7().to_string();
     tracing::Span::current().record("session_id", session_id.as_str());
@@ -92,8 +125,15 @@ async fn websocket_session(
         subject_id = %principal.subject_id,
         "WebSocket session opened"
     );
-    let result =
-        run_websocket_session(socket, state, principal.clone(), actor_id, &session_id).await;
+    let result = run_websocket_session(
+        socket,
+        state,
+        principal.clone(),
+        actor_id,
+        session,
+        &session_id,
+    )
+    .await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match result {
         Ok(()) => tracing::info!(
@@ -125,6 +165,7 @@ async fn run_websocket_session(
     state: Arc<AppState>,
     principal: AccessPrincipal,
     actor_id: Option<UserId>,
+    session: Option<SessionHash>,
     session_id: &str,
 ) -> Result<(), HandlerError> {
     let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<HubEvent>(512);
@@ -168,11 +209,33 @@ async fn run_websocket_session(
                     }
                 }
                 Ok(AccessEvent::DocumentChanged) => {}
-                Ok(AccessEvent::Revoked) => {
+                Ok(AccessEvent::Revoked { keep_session })
+                    if keep_session.is_some()
+                        && keep_session.as_deref()
+                            == session.as_ref().map(|SessionHash(hash)| hash.as_str()) => {}
+                Ok(AccessEvent::Revoked { .. }) => {
                     let _ = access_events_tx.send(HubEvent::Revoked).await;
                     break;
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // A revocation may have been among the dropped events:
+                    // end the connection unless its session still resolves
+                    // to the same account in the same role.
+                    if let Some(SessionHash(hash)) = &session {
+                        let current = access_state
+                            .dependencies
+                            .session_repository
+                            .get_session_user(hash)
+                            .await;
+                        let unchanged = matches!(
+                            &current,
+                            Ok(Some(user)) if user.role == access_role_name
+                        );
+                        if !unchanged {
+                            let _ = access_events_tx.send(HubEvent::Revoked).await;
+                            break;
+                        }
+                    }
                     // The relay fell behind and dropped snapshots, so read
                     // the current relations. When that fails, send nothing:
                     // an empty list would tell the client it lost all access.
@@ -567,14 +630,39 @@ impl WsSession<'_> {
                 false
             }
             event => {
-                if let Err(error) = deliver_hub_event(self.state, socket, event).await {
-                    tracing::debug!(
-                        error = &error as &dyn std::error::Error,
-                        "WebSocket send failed"
-                    );
-                    return false;
+                let key = match &event {
+                    HubEvent::Update {
+                        document_id, mode, ..
+                    }
+                    | HubEvent::Resync { document_id, mode } => Some((*document_id, mode.clone())),
+                    _ => None,
+                };
+                if let HubEvent::Update { event: update, .. } = &event
+                    && key
+                        .as_ref()
+                        .and_then(|key| self.subscriptions.get(key))
+                        .is_some_and(|subscription| subscription.already_holds(update.id))
+                {
+                    return true;
                 }
-                true
+                match deliver_hub_event(self.state, socket, event).await {
+                    Ok(resynced_through) => {
+                        if let (Some(event_id), Some(subscription)) = (
+                            resynced_through,
+                            key.and_then(|key| self.subscriptions.get_mut(&key)),
+                        ) {
+                            subscription.holds_through(event_id);
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            error = &error as &dyn std::error::Error,
+                            "WebSocket send failed"
+                        );
+                        false
+                    }
+                }
             }
         }
     }
@@ -652,6 +740,7 @@ async fn activate_subscription(
                 last_access_check: Instant::now(),
                 metas,
                 task,
+                state_through: loaded.last_event_id,
             },
         );
     }
@@ -761,7 +850,7 @@ pub(super) fn spawn_subscription_task(
                     }
                     // Subject-relation events are delivered by the session's
                     // own access relay, not the per-document channel.
-                    Ok(AccessEvent::Relations(_) | AccessEvent::Revoked) => {}
+                    Ok(AccessEvent::Relations(_) | AccessEvent::Revoked { .. }) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             }
@@ -769,11 +858,67 @@ pub(super) fn spawn_subscription_task(
     })
 }
 
+/// Sends an event to the client. For a resync, returns the newest update the
+/// state sent holds.
 async fn deliver_hub_event(
     state: &AppState,
     socket: &mut WebSocket,
     event: HubEvent,
-) -> Result<(), HandlerError> {
+) -> Result<Option<i64>, HandlerError> {
+    match event {
+        HubEvent::Resync { document_id, mode } => {
+            resync(state, socket, document_id, mode).await.map(Some)
+        }
+        event => relay_hub_event(socket, event).await.map(|()| None),
+    }
+}
+
+/// Sends the current state of a document to a subscription that fell behind,
+/// and returns the newest update it holds.
+async fn resync(
+    state: &AppState,
+    socket: &mut WebSocket,
+    document_id: DocumentId,
+    mode: WsSubscriptionMode,
+) -> Result<i64, HandlerError> {
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    match mode {
+        WsSubscriptionMode::Stream => {
+            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+        }
+        WsSubscriptionMode::Document => {
+            send_ws_message(
+                socket,
+                &WsServerMessage::DocumentEvent {
+                    document_id,
+                    id: loaded.last_event_id,
+                    actor_id: None,
+                    created_at: None,
+                    resync: true,
+                },
+            )
+            .await?;
+            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+        }
+        WsSubscriptionMode::Sections { sections } => {
+            for change in initial_section_values(&loaded.document, &sections)? {
+                send_ws_message(
+                    socket,
+                    &section_event(document_id, loaded.last_event_id, change),
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(loaded.last_event_id)
+}
+
+async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), HandlerError> {
     match event {
         HubEvent::Update {
             document_id,
@@ -826,52 +971,9 @@ async fn deliver_hub_event(
             )
             .await?),
         },
-        HubEvent::Resync { document_id, mode } => {
-            let loaded = state
-                .dependencies
-                .document_repository
-                .load_document(document_id)
-                .await?
-                .ok_or_else(|| "Document not found".to_string())?;
-            match mode {
-                WsSubscriptionMode::Stream => {
-                    Ok(
-                        send_doc_update(socket, document_id, &loaded.document.encode_state())
-                            .await?,
-                    )
-                }
-                WsSubscriptionMode::Document => {
-                    send_ws_message(
-                        socket,
-                        &WsServerMessage::DocumentEvent {
-                            document_id,
-                            id: loaded.last_event_id,
-                            actor_id: None,
-                            created_at: None,
-                            resync: true,
-                        },
-                    )
-                    .await?;
-                    Ok(
-                        send_doc_update(socket, document_id, &loaded.document.encode_state())
-                            .await?,
-                    )
-                }
-                WsSubscriptionMode::Sections { sections } => {
-                    for change in initial_section_values(&loaded.document, &sections)? {
-                        send_ws_message(
-                            socket,
-                            &section_event(document_id, loaded.last_event_id, change),
-                        )
-                        .await?;
-                    }
-                    Ok(())
-                }
-            }
-        }
-        // Access events need the subscription map and are handled directly in
-        // the session loop.
-        HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
+        // Resyncs need the store, and access events the subscription map;
+        // both are handled before this.
+        HubEvent::Resync { .. } | HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
     }
 }
 

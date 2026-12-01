@@ -430,7 +430,7 @@ pub(super) async fn accept_invitation(
         "Accepted invitation"
     );
 
-    let cookie = match issue_session_cookie(&state, user_id).await {
+    let cookie = match issue_session_cookie(&state, &user).await {
         Ok(cookie) => cookie,
         Err(error) => {
             tracing::error!(

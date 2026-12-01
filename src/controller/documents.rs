@@ -12,7 +12,7 @@ use super::router::AppState;
 use crate::{
     auth::DocumentMeta,
     ports::repository::{
-        DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId,
+        DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId, clone_properties,
     },
     ports::{self},
 };
@@ -292,7 +292,6 @@ pub(super) async fn clone_document_with_id_service(
             };
         }
     }
-    validate_document_placement(state, principal, &properties).await?;
     let source = state
         .dependencies
         .document_repository
@@ -306,6 +305,15 @@ pub(super) async fn clone_document_with_id_service(
     if !access.can_read() {
         return Err(ServiceError::NotFound);
     }
+    // The copy is stored with the source's properties under the requested
+    // ones, so that is what is placed: a content type or placement the
+    // request leaves out comes from the source.
+    validate_document_placement(
+        state,
+        principal,
+        &clone_properties(&source.properties, &properties),
+    )
+    .await?;
     let clone = state
         .dependencies
         .document_repository
@@ -467,44 +475,23 @@ pub(super) async fn apply_document_batch_service(
     // source.
     let mut pending = HashMap::new();
     let mut relations: HashMap<DocumentId, Vec<(SubjectId, String)>> = HashMap::new();
+    // What each earlier operation stores as its properties, so a clone of it
+    // is placed by what it will hold.
+    let mut stored_properties: HashMap<DocumentId, Value> = HashMap::new();
     let mut admin_subjects = None;
     let mut entries = Vec::with_capacity(operations.len());
     for operation in operations {
-        validate_document_placement_among(
-            state,
-            principal,
-            &operation.properties,
-            &pending,
-            operation.source_id.is_some(),
-        )
-        .await?;
-        let (parent, direct) = match operation.source_id {
-            None => {
-                // The caller owns what they create.
-                let mut direct = vec![(principal.subject_id.clone(), "owner".to_string())];
-                if operation
-                    .properties
-                    .get("content_type")
-                    .and_then(Value::as_str)
-                    == Some("workspace-index")
-                {
-                    if admin_subjects.is_none() {
-                        admin_subjects =
-                            Some(admin_role_subjects(state).await.map_err(service_backend)?);
-                    }
-                    for subject in admin_subjects.iter().flatten() {
-                        direct.push((subject.clone(), "editor".to_string()));
-                    }
-                }
-                (PendingParent::Writable, direct)
-            }
-            // A clone mirrors its source's direct grants, so it is writable
-            // exactly when the source is.
-            Some(source_id) => {
-                if let (Some(parent), Some(direct)) =
-                    (pending.get(&source_id), relations.get(&source_id))
-                {
-                    (*parent, direct.clone())
+        // A clone mirrors its source's direct grants, so it is writable
+        // exactly when the source is.
+        let source = match operation.source_id {
+            None => None,
+            Some(source_id) => Some(
+                if let (Some(parent), Some(direct), Some(properties)) = (
+                    pending.get(&source_id),
+                    relations.get(&source_id),
+                    stored_properties.get(&source_id),
+                ) {
+                    (*parent, direct.clone(), properties.clone())
                 } else {
                     let source = state
                         .dependencies
@@ -533,10 +520,49 @@ pub(super) async fn apply_document_batch_service(
                     } else {
                         PendingParent::ReadOnlyCopy
                     };
-                    (parent, direct)
-                }
+                    (parent, direct, source.properties)
+                },
+            ),
+        };
+        // A copy is stored with its source's properties under the requested
+        // ones, so that is what is placed (FR-DOC-013).
+        let properties = match &source {
+            None => operation.properties.clone(),
+            Some((_, _, source_properties)) => {
+                clone_properties(source_properties, &operation.properties)
             }
         };
+        validate_document_placement_among(
+            state,
+            principal,
+            &properties,
+            &pending,
+            operation.source_id.is_some(),
+        )
+        .await?;
+        let (parent, direct) = match source {
+            None => {
+                // The caller owns what they create.
+                let mut direct = vec![(principal.subject_id.clone(), "owner".to_string())];
+                if operation
+                    .properties
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    == Some("workspace-index")
+                {
+                    if admin_subjects.is_none() {
+                        admin_subjects =
+                            Some(admin_role_subjects(state).await.map_err(service_backend)?);
+                    }
+                    for subject in admin_subjects.iter().flatten() {
+                        direct.push((subject.clone(), "editor".to_string()));
+                    }
+                }
+                (PendingParent::Writable, direct)
+            }
+            Some((parent, direct, _)) => (parent, direct),
+        };
+        stored_properties.insert(operation.id, properties);
         pending.insert(operation.id, parent);
         relations.insert(operation.id, direct.clone());
         entries.push(ports::repository::DocumentBatchEntry {
@@ -678,6 +704,41 @@ pub(super) async fn update_document_properties_service(
     Ok(document)
 }
 
+/// Whether `candidate` is `start` or one of its ancestors, following `parent`
+/// links as far as access is resolved (`MAX_ANCESTORS`). Giving `candidate`
+/// the parent `start` would then close a loop.
+async fn is_ancestor_or_self(
+    state: &AppState,
+    candidate: DocumentId,
+    start: DocumentId,
+) -> Result<bool, ServiceError> {
+    let mut current = Some(start);
+    for _ in 0..=crate::auth::MAX_ANCESTORS {
+        let Some(id) = current else {
+            return Ok(false);
+        };
+        if id == candidate {
+            return Ok(true);
+        }
+        current = state
+            .dependencies
+            .document_repository
+            .get_document_summary(id)
+            .await
+            .map_err(service_backend)?
+            .and_then(|document| {
+                document
+                    .properties
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .and_then(|parent| DocumentId::parse(parent).ok())
+            });
+    }
+    // A chain longer than access resolves; the document is not inside it as
+    // far as anyone can inherit from it.
+    Ok(false)
+}
+
 /// Content types whose documents every member reads, or that hold workspace
 /// structure. Only an administrator makes one or turns one into something
 /// else.
@@ -741,6 +802,11 @@ async fn validate_structural_update(
             Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
             Ok(Some(_) | None) => return Err(ServiceError::NotFound),
             Err(error) => return Err(service_backend(error)),
+        }
+        if is_ancestor_or_self(state, document_id, parent_id).await? {
+            return Err(ServiceError::BadRequest(
+                "A document cannot be placed under itself or a document inside it".to_string(),
+            ));
         }
     }
 

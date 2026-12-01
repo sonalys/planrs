@@ -18,6 +18,10 @@ pub enum RepositoryError {
     DocumentIdTaken(DocumentId),
     #[error("Document is in the trash")]
     DocumentTrashed,
+    /// The change would leave no live account whose role administers the
+    /// workspace.
+    #[error("At least one admin is required")]
+    LastAdministrator,
     /// A client-supplied CRDT update does not decode or apply.
     #[error("Invalid document update: {0}")]
     InvalidUpdate(String),
@@ -64,6 +68,7 @@ impl RepositoryError {
             Self::UsernameTaken
                 | Self::DocumentIdTaken(_)
                 | Self::DocumentTrashed
+                | Self::LastAdministrator
                 | Self::InvalidUpdate(_)
         )
     }
@@ -108,6 +113,7 @@ mod tests {
             RepositoryError::UsernameTaken,
             RepositoryError::DocumentIdTaken(DocumentId::new()),
             RepositoryError::DocumentTrashed,
+            RepositoryError::LastAdministrator,
             RepositoryError::InvalidUpdate("truncated".to_string()),
         ] {
             assert!(error.is_caller_error());

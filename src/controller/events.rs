@@ -20,9 +20,10 @@ pub(super) enum AccessEvent {
     /// server re-evaluates subscriptions for that document.
     DocumentChanged,
     /// The subject's account was removed, or its role or password changed.
-    /// Its open connections end; a client that still has a valid session
-    /// reconnects as the principal it now is.
-    Revoked,
+    /// Its open connections end, except those opened with `keep_session`;
+    /// a client that still has a valid session reconnects as the principal
+    /// it now is.
+    Revoked { keep_session: Option<String> },
 }
 
 #[derive(Clone)]
@@ -131,13 +132,16 @@ pub(super) async fn publish_subject_relations(
 }
 
 /// Ends the open connections of a user whose account, role, or password
-/// changed. A connection keeps the principal it was opened with, so without
+/// changed, except those opened with the session `keep_session` (a token
+/// hash). A connection keeps the principal it was opened with, so without
 /// this a removed member would keep reading and writing until they left.
-pub(super) fn end_live_sessions(state: &AppState, user_id: UserId) {
+pub(super) fn end_live_sessions(state: &AppState, user_id: UserId, keep_session: Option<&str>) {
     publish_access_event(
         state,
         &access_subject_key(&SubjectId::user(user_id)),
-        AccessEvent::Revoked,
+        AccessEvent::Revoked {
+            keep_session: keep_session.map(ToString::to_string),
+        },
     );
 }
 

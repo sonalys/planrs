@@ -29,6 +29,14 @@ ports depend on no driver type. `is_caller_error` separates errors whose
 message is meant for the client from the rest. The controller logs the rest
 once, with the source chain, and answers `Internal server error`.
 
+**Account invariants live in the repository.** A rule that must hold under
+concurrent requests is enforced where the write happens, in one transaction,
+not checked by a handler before it writes: `update_user` and
+`soft_delete_user` refuse with `LastAdministrator` and serialize on one lock;
+a session is valid only for the password hash it was made with, so a password
+change ends sessions atomically; `change_password` keeps the caller's session
+in the same step.
+
 **Composition.** `src/controller/` is one module per concern, and none of them
 is a catch-all:
 
@@ -71,7 +79,8 @@ reason on the narrowest item.
   repositories directly, and the tests are one 6,000-line file. Controller
   helpers that only produce validation text for a client still return
   `String`.
-- **Invariants** — no repository port returns a `String` error; no message
+- **Invariants** — handlers do not check-then-write an account invariant;
+  no repository port returns a `String` error; no message
   outside `is_caller_error` reaches a client; password hashing never runs on
   the async runtime (`FR-AUTH-009`) and no error names a password
   (`FR-AUTH-002`).

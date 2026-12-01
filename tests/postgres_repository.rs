@@ -85,10 +85,18 @@ where
     // schema, and the repository only takes a URL.
     let separator = if url.contains('?') { '&' } else { '?' };
     let scoped = format!("{url}{separator}options=-c%20search_path%3D{schema}");
+    // The migrator waits for one lock per database, which the other tests'
+    // migrations hold in turn; that wait must not run into the short
+    // timeouts some tests configure.
+    PostgresRepository::connect(&scoped)
+        .await
+        .expect("connect the migrating repository")
+        .migrate()
+        .await
+        .expect("run the migrations");
     let repository = PostgresRepository::connect_with(&scoped, config)
         .await
         .expect("connect the repository");
-    repository.migrate().await.expect("run the migrations");
     let pool = PgPoolOptions::new()
         .max_connections(3)
         .connect(&scoped)
@@ -221,7 +229,7 @@ impl Database {
             }
             assert!(
                 Instant::now() < deadline,
-                "no statement blocked on the row lock"
+                "no statement blocked on a lock {blocker} holds"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -304,6 +312,72 @@ async fn load_does_not_materialize_past_a_concurrently_committed_update() {
         assert_eq!(
             database.loaded_properties(id).await.get("status"),
             Some(&json!("late"))
+        );
+    })
+    .await;
+}
+
+// DR-0006: a load reads a document's row and its tail from one snapshot. A
+// newer snapshot stored between the two reads, with the events it contains
+// compacted away, must not leave the load with the old snapshot and no tail.
+#[tokio::test]
+async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
+    with_database(|database| async move {
+        let actor = UserId::new();
+        let id = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let edit = edit_of(&database.state(id).await, "status", json!("tail"));
+        let event = database
+            .repository
+            .append_update(id, actor, &edit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!database.document_row(id).await.1, "the tail is in the log");
+        let current = database.state(id).await;
+
+        // A compaction that holds the log until the load has read the row.
+        let mut compaction = database.pool.begin().await.unwrap();
+        let compaction_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *compaction)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE document_updates IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *compaction)
+            .await
+            .unwrap();
+        let reader = tokio::spawn({
+            let repository = database.repository.clone();
+            async move { repository.load_document(id).await }
+        });
+        database.wait_until_blocked_by(compaction_pid).await;
+        // Meanwhile the snapshot catches up and the events it holds go.
+        sqlx::query(
+            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true \
+             WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .bind(&current)
+        .bind(event.id)
+        .execute(&mut *compaction)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM document_updates WHERE document_id = $1")
+            .bind(id.as_uuid())
+            .execute(&mut *compaction)
+            .await
+            .unwrap();
+        compaction.commit().await.unwrap();
+
+        let loaded = reader.await.unwrap().unwrap().unwrap();
+        assert_eq!(loaded.last_event_id, event.id);
+        let properties = loaded.document.get_properties().unwrap();
+        assert_eq!(properties.get("title"), Some(&json!("Seed")));
+        assert_eq!(
+            properties.get("status"),
+            Some(&json!("tail")),
+            "the load missed the compacted tail"
         );
     })
     .await;
@@ -672,6 +746,65 @@ async fn a_lock_wait_ends_at_the_lock_timeout() {
     .await;
 }
 
+// DR-0006: storing the loaded state as the snapshot is an optimization of the
+// read. A load whose snapshot write cannot take the row lock in time still
+// returns the document, and stores nothing.
+#[tokio::test]
+async fn a_load_returns_the_document_when_its_snapshot_write_times_out() {
+    let config = PoolConfig {
+        lock_timeout: Duration::from_millis(300),
+        ..PoolConfig::default()
+    };
+    with_configured_database(config, |database| async move {
+        let actor = UserId::new();
+        let id = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let (snapshot_event_id, state_current) = database.document_row(id).await;
+        assert!(!state_current, "the seed update is only in the log");
+        let mut holder = database.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM documents WHERE id = $1 FOR UPDATE")
+            .bind(id.as_uuid())
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+
+        let started = Instant::now();
+        let loaded = database
+            .repository
+            .load_document(id)
+            .await
+            .expect("a load whose snapshot write timed out")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(loaded.last_event_id > snapshot_event_id);
+        assert_eq!(
+            loaded.document.get_properties().unwrap().get("title"),
+            Some(&json!("Seed"))
+        );
+        holder.rollback().await.unwrap();
+        assert_eq!(
+            database.document_row(id).await,
+            (snapshot_event_id, false),
+            "the timed-out snapshot write stored something"
+        );
+
+        // With the row free, the next load stores the snapshot.
+        let again = database
+            .repository
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.last_event_id, loaded.last_event_id);
+        assert_eq!(
+            database.document_row(id).await,
+            (loaded.last_event_id, true)
+        );
+    })
+    .await;
+}
+
 // Requests run under the pool's statement timeout; the hourly maintenance
 // statements run under a longer one of their own.
 #[tokio::test]
@@ -776,10 +909,18 @@ async fn sessions_resolve_expire_and_are_revoked() {
             ("bob-1", &bob),
             ("bob-old", &bob),
         ] {
-            repository.create_session(token, user.id).await.unwrap();
+            repository
+                .create_session(token, user.id, &user.password_hash)
+                .await
+                .unwrap();
         }
         // A token hash names one session.
-        assert!(repository.create_session("alice-1", bob.id).await.is_err());
+        assert!(
+            repository
+                .create_session("alice-1", bob.id, &bob.password_hash)
+                .await
+                .is_err()
+        );
         sqlx::query(
             "UPDATE sessions SET expires_at = now() - interval '1 second' \
              WHERE token_hash = ANY($1)",
@@ -810,10 +951,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 alice.role.clone()
             )
         );
-        assert_eq!(
-            repository.get_user_id("alice-1").await.unwrap(),
-            Some(alice.id)
-        );
         // Unknown and expired sessions resolve to nothing.
         assert!(
             repository
@@ -829,7 +966,6 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(repository.get_user_id("alice-old").await.unwrap(), None);
 
         // Revoking one session leaves the user's other sessions alone.
         assert!(repository.delete_session("alice-1").await.unwrap());
@@ -850,7 +986,7 @@ async fn sessions_resolve_expire_and_are_revoked() {
             Some(alice.id)
         );
 
-        // Only expired sessions are purged.
+        // Expired sessions are purged; live ones stay.
         assert_eq!(repository.purge_expired_sessions().await.unwrap(), 2);
         assert_eq!(repository.purge_expired_sessions().await.unwrap(), 0);
         assert_eq!(stored().await, ["alice-2", "bob-1"]);
@@ -865,9 +1001,441 @@ async fn sessions_resolve_expire_and_are_revoked() {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(repository.get_user_id("bob-1").await.unwrap(), Some(bob.id));
+        assert_eq!(stored().await, ["alice-2", "bob-1"]);
         assert_eq!(repository.delete_user_sessions(bob.id).await.unwrap(), 1);
         assert_eq!(stored().await, ["alice-2"]);
+    })
+    .await;
+}
+
+/// The token hashes of the stored sessions, valid or not.
+async fn stored_sessions(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT token_hash FROM sessions ORDER BY token_hash")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// The id of the account a session resolves to, if it is valid.
+async fn session_user(repository: &PostgresRepository, token_hash: &str) -> Option<UserId> {
+    repository
+        .get_session_user(token_hash)
+        .await
+        .unwrap()
+        .map(|user| user.id)
+}
+
+// A session is bound to the password hash it was made with: a new hash ends
+// it, also one made from a login verified against the old password, and the
+// purge removes it.
+#[tokio::test]
+async fn a_new_password_hash_ends_the_sessions_made_before_it() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        repository.ensure_role("member", false).await.unwrap();
+        let mut alice = member("alice");
+        let bob = member("bob");
+        repository.create_user(&alice).await.unwrap();
+        repository.create_user(&bob).await.unwrap();
+        for (token, user) in [("alice-1", &alice), ("alice-2", &alice), ("bob-1", &bob)] {
+            repository
+                .create_session(token, user.id, &user.password_hash)
+                .await
+                .unwrap();
+        }
+        // A login verified against a hash the account no longer has.
+        repository
+            .create_session("alice-stale", alice.id, "an-older-hash")
+            .await
+            .unwrap();
+        assert_eq!(session_user(repository, "alice-stale").await, None);
+        assert_eq!(session_user(repository, "alice-1").await, Some(alice.id));
+
+        let old_hash = alice.password_hash.clone();
+        alice.password_hash = "another-hash".to_string();
+        assert!(
+            repository
+                .change_password(alice.id, &alice.password_hash, None)
+                .await
+                .unwrap()
+        );
+        // A login that verified the old password and finishes only now.
+        repository
+            .create_session("alice-late", alice.id, &old_hash)
+            .await
+            .unwrap();
+        for token in ["alice-1", "alice-2", "alice-stale", "alice-late"] {
+            assert_eq!(session_user(repository, token).await, None, "{token}");
+        }
+        assert_eq!(session_user(repository, "bob-1").await, Some(bob.id));
+        repository
+            .create_session("alice-3", alice.id, &alice.password_hash)
+            .await
+            .unwrap();
+        assert_eq!(session_user(repository, "alice-3").await, Some(alice.id));
+
+        // The purge removes the sessions of an old hash with the expired ones.
+        repository
+            .create_session("bob-old", bob.id, &bob.password_hash)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE sessions SET expires_at = now() - interval '1 second' \
+             WHERE token_hash = 'bob-old'",
+        )
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        // `change_password` already removed the sessions it ended.
+        assert_eq!(repository.purge_expired_sessions().await.unwrap(), 2);
+        assert_eq!(stored_sessions(&database.pool).await, ["alice-3", "bob-1"]);
+
+        // A soft-deleted account's session is refused, and kept until it
+        // expires or is revoked.
+        assert!(repository.soft_delete_user(bob.id, alice.id).await.unwrap());
+        assert_eq!(session_user(repository, "bob-1").await, None);
+        assert_eq!(repository.purge_expired_sessions().await.unwrap(), 0);
+        assert_eq!(stored_sessions(&database.pool).await, ["alice-3", "bob-1"]);
+    })
+    .await;
+}
+
+// FR-AUTH-014: a profile write based on a read from before a password change
+// neither puts the old password back nor revives the sessions it ended.
+#[tokio::test]
+async fn a_stale_profile_write_keeps_a_changed_password() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        repository.ensure_role("member", false).await.unwrap();
+        let alice = member("alice");
+        repository.create_user(&alice).await.unwrap();
+        repository
+            .create_session("alice-1", alice.id, &alice.password_hash)
+            .await
+            .unwrap();
+
+        // Read before the password changes, written after.
+        let mut stale = alice.summary();
+        assert!(
+            repository
+                .change_password(alice.id, "new-hash", None)
+                .await
+                .unwrap()
+        );
+        stale.username = "alice-renamed".to_string();
+        repository.update_user(&stale).await.unwrap();
+
+        let stored = repository.get_user_by_id(alice.id).await.unwrap().unwrap();
+        assert_eq!(
+            (stored.username.as_str(), stored.password_hash.as_str()),
+            ("alice-renamed", "new-hash")
+        );
+        assert_eq!(session_user(repository, "alice-1").await, None);
+    })
+    .await;
+}
+
+// `change_password` sets the hash and ends the account's sessions except the
+// one it keeps, which stays valid under the new hash.
+#[tokio::test]
+async fn a_password_change_keeps_only_the_session_that_made_it() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        repository.ensure_role("member", false).await.unwrap();
+        let alice = member("alice");
+        let bob = member("bob");
+        repository.create_user(&alice).await.unwrap();
+        repository.create_user(&bob).await.unwrap();
+        for (token, user) in [
+            ("alice-1", &alice),
+            ("alice-2", &alice),
+            ("alice-3", &alice),
+            ("bob-1", &bob),
+        ] {
+            repository
+                .create_session(token, user.id, &user.password_hash)
+                .await
+                .unwrap();
+        }
+
+        assert!(
+            repository
+                .change_password(alice.id, "new-hash", Some("alice-2"))
+                .await
+                .unwrap()
+        );
+        let kept = repository
+            .get_session_user("alice-2")
+            .await
+            .unwrap()
+            .expect("the kept session is valid");
+        assert_eq!(
+            (kept.id, kept.password_hash.as_str()),
+            (alice.id, "new-hash")
+        );
+        for token in ["alice-1", "alice-3"] {
+            assert_eq!(session_user(repository, token).await, None, "{token}");
+        }
+        assert_eq!(session_user(repository, "bob-1").await, Some(bob.id));
+        assert_eq!(stored_sessions(&database.pool).await, ["alice-2", "bob-1"]);
+
+        // Another account's session is neither kept for this one nor ended.
+        assert!(
+            repository
+                .change_password(alice.id, "newer-hash", Some("bob-1"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(session_user(repository, "bob-1").await, Some(bob.id));
+        assert_eq!(stored_sessions(&database.pool).await, ["bob-1"]);
+
+        // Without a session to keep, every session of the account ends.
+        repository
+            .create_session("alice-4", alice.id, "newer-hash")
+            .await
+            .unwrap();
+        assert_eq!(session_user(repository, "alice-4").await, Some(alice.id));
+        assert!(
+            repository
+                .change_password(alice.id, "newest-hash", None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(stored_sessions(&database.pool).await, ["bob-1"]);
+        assert_eq!(
+            repository
+                .get_user_by_id(alice.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .password_hash,
+            "newest-hash"
+        );
+
+        // An unknown or soft-deleted account changes nothing.
+        assert!(
+            !repository
+                .change_password(UserId::new(), "any-hash", None)
+                .await
+                .unwrap()
+        );
+        assert!(repository.soft_delete_user(bob.id, alice.id).await.unwrap());
+        assert!(
+            !repository
+                .change_password(bob.id, "any-hash", Some("bob-1"))
+                .await
+                .unwrap()
+        );
+        let bob_hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+            .bind(bob.id.as_uuid())
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(bob_hash, bob.password_hash);
+        assert_eq!(stored_sessions(&database.pool).await, ["bob-1"]);
+    })
+    .await;
+}
+
+fn account(username: &str, role: &str) -> User {
+    User {
+        role: role.to_string(),
+        ..member(username)
+    }
+}
+
+/// Seeds an administrating role, a second one, and a member role.
+async fn seed_roles(repository: &PostgresRepository) {
+    for (role, is_admin) in [("admin", true), ("steward", true), ("member", false)] {
+        repository.ensure_role(role, is_admin).await.unwrap();
+    }
+}
+
+/// `(username, role)` of a live account.
+async fn username_and_role(repository: &PostgresRepository, id: UserId) -> (String, String) {
+    let user = repository
+        .get_user_by_id(id)
+        .await
+        .unwrap()
+        .expect("a live account");
+    (user.username, user.role)
+}
+
+// The workspace keeps at least one live account whose role administers it.
+#[tokio::test]
+async fn the_last_administrator_cannot_be_demoted_or_deleted() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        seed_roles(repository).await;
+        let ada = account("ada", "admin");
+        let bob = account("bob", "member");
+        repository.create_user(&ada).await.unwrap();
+        repository.create_user(&bob).await.unwrap();
+
+        // Refused as a whole: the rename that came with it is not written.
+        let demoted = User {
+            username: "ada-renamed".to_string(),
+            role: "member".to_string(),
+            ..ada.clone()
+        };
+        assert!(matches!(
+            repository.update_user(&demoted.summary()).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert_eq!(
+            username_and_role(repository, ada.id).await,
+            ("ada".to_string(), "admin".to_string())
+        );
+        assert!(matches!(
+            repository.soft_delete_user(ada.id, ada.id).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert!(repository.get_user_by_id(ada.id).await.unwrap().is_some());
+
+        // Another administrating role, or another name, keeps them one.
+        let steward = User {
+            username: "ada-steward".to_string(),
+            role: "steward".to_string(),
+            ..ada.clone()
+        };
+        repository.update_user(&steward.summary()).await.unwrap();
+        assert_eq!(
+            username_and_role(repository, ada.id).await,
+            ("ada-steward".to_string(), "steward".to_string())
+        );
+
+        // With a second administrator, one of the two may go.
+        let promoted = User {
+            role: "admin".to_string(),
+            ..bob.clone()
+        };
+        repository.update_user(&promoted.summary()).await.unwrap();
+        repository
+            .update_user(
+                &User {
+                    role: "member".to_string(),
+                    ..steward.clone()
+                }
+                .summary(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            repository.update_user(&bob.summary()).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+
+        // A soft-deleted administrator does not count.
+        let carol = account("carol", "admin");
+        repository.create_user(&carol).await.unwrap();
+        assert!(repository.soft_delete_user(carol.id, bob.id).await.unwrap());
+        assert!(matches!(
+            repository.update_user(&bob.summary()).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert!(matches!(
+            repository.soft_delete_user(bob.id, bob.id).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert_eq!(username_and_role(repository, bob.id).await.1, "admin");
+
+        // A member goes freely, and a gone account is not found.
+        assert!(repository.soft_delete_user(ada.id, bob.id).await.unwrap());
+        assert!(!repository.soft_delete_user(ada.id, bob.id).await.unwrap());
+        assert!(!repository.soft_delete_user(carol.id, bob.id).await.unwrap());
+        assert!(
+            !repository
+                .soft_delete_user(UserId::new(), bob.id)
+                .await
+                .unwrap()
+        );
+    })
+    .await;
+}
+
+/// Begins a transaction on `pool` that holds the repository's administrators
+/// lock, and returns it with its backend pid.
+async fn hold_administrators_lock(
+    pool: &PgPool,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut holder = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(PostgresRepository::ADMINISTRATORS_LOCK_KEY)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    (holder, pid)
+}
+
+// Two administrators removing each other at the same moment: the second
+// change, checked after the first committed, is refused.
+#[tokio::test]
+async fn administrators_removing_each_other_at_once_leave_one() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        seed_roles(repository).await;
+        let ada = account("ada", "admin");
+        let grace = account("grace", "admin");
+        repository.create_user(&ada).await.unwrap();
+        repository.create_user(&grace).await.unwrap();
+
+        // Ada is demoted while Grace's demotion holds the lock.
+        let (mut other, other_pid) = hold_administrators_lock(&database.pool).await;
+        let demotion = tokio::spawn({
+            let repository = repository.clone();
+            let user = User {
+                role: "member".to_string(),
+                ..ada.clone()
+            };
+            async move { repository.update_user(&user.summary()).await }
+        });
+        database.wait_until_blocked_by(other_pid).await;
+        sqlx::query("UPDATE users SET role = 'member' WHERE id = $1")
+            .bind(grace.id.as_uuid())
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        other.commit().await.unwrap();
+        assert!(matches!(
+            demotion.await.unwrap(),
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert_eq!(username_and_role(repository, ada.id).await.1, "admin");
+
+        // Ada is deleted while Grace's deletion holds the lock.
+        repository.update_user(&grace.summary()).await.unwrap();
+        let (mut other, other_pid) = hold_administrators_lock(&database.pool).await;
+        let deletion = tokio::spawn({
+            let repository = repository.clone();
+            async move { repository.soft_delete_user(ada.id, grace.id).await }
+        });
+        database.wait_until_blocked_by(other_pid).await;
+        sqlx::query("UPDATE users SET deleted_at = now(), deleted_by = $2 WHERE id = $1")
+            .bind(grace.id.as_uuid())
+            .bind(ada.id.as_uuid())
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        other.commit().await.unwrap();
+        assert!(matches!(
+            deletion.await.unwrap(),
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert!(repository.get_user_by_id(ada.id).await.unwrap().is_some());
+
+        // A role's `is_admin` can change too, so seeding roles waits as well.
+        let (other, other_pid) = hold_administrators_lock(&database.pool).await;
+        let seeding = tokio::spawn({
+            let repository = repository.clone();
+            async move { repository.ensure_role("admin", true).await }
+        });
+        database.wait_until_blocked_by(other_pid).await;
+        other.rollback().await.unwrap();
+        seeding.await.unwrap().unwrap();
     })
     .await;
 }

@@ -108,13 +108,17 @@ members or public links.
   refused before any password is hashed or any data is written.
 - **FR-AUTH-011** When an account is removed, or its role or password
   changes, the server shall end that account's open connections. A password
-  change shall also invalidate that account's sessions, and a user who changes
-  their own password shall stay signed in on the device that made the change.
+  change shall also invalidate that account's sessions. When users change
+  their own password, the session they made the change with, and its
+  connections, shall stay valid throughout.
 - **FR-AUTH-012** A logout request shall invalidate the session it was made
   with, leave the user's other sessions valid, and clear the session cookie;
   it shall answer the same way whether or not a session was presented.
 - **FR-AUTH-013** Expired sessions shall be deleted from the store at least
   hourly.
+- **FR-AUTH-014** A session shall be refused once its account's password has
+  changed after the session was made, including a session made by a login
+  whose password check was still running when the password changed.
 
 ## Membership and roles
 
@@ -135,7 +139,7 @@ members or public links.
   remaining account shall not be deleted.
 - **FR-MEMBER-007** The last user whose role administers the workspace shall
   not be removed or moved to a role that does not, whatever those roles are
-  named.
+  named, also when several such changes are made at the same time.
 
 ## Documents and workspace structure
 
@@ -181,11 +185,14 @@ members or public links.
   placed document with neither a folder nor a parent, the server shall require
   an administrator, as creating a document there does.
 - **FR-DOC-013** Only an administrator shall change a document's content type
-  to or from `workspace-index` or `access-index`.
+  to or from `workspace-index` or `access-index`, or copy a document of either
+  type.
 - **FR-DOC-014** A paged listing shall end only when no readable document
   remains: documents the principal cannot read shall neither end the listing
   early nor be revealed by it, and no document shall be skipped or repeated
   across pages.
+- **FR-DOC-015** A property update shall not make a document its own parent
+  or place it under a document inside it.
 
 ## Trash and retention
 
@@ -280,7 +287,8 @@ members or public links.
 - **FR-COLLAB-017** A subscriber shall receive every update stored after the
   state its subscription starts from, including one stored while that state
   was being read, and shall not be sent again an update that state already
-  holds.
+  holds. The same holds after the server resends the state to a subscriber
+  that fell behind.
 
 ## Offline and synchronization
 
@@ -408,6 +416,8 @@ members or public links.
   still name the source's original author.
 - **NFR-RELIABILITY-005** Reading a document while it is being updated shall
   never cause a stored update to be skipped by later reads.
+- **NFR-RELIABILITY-006** Reading a document shall succeed whenever its
+  stored state can be read, even when storing a newer snapshot of it fails.
 - **NFR-RELIABILITY-003** The server shall keep live-subscription state only
   for documents and subjects that currently have a subscriber.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,

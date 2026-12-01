@@ -19,11 +19,16 @@ path is a small insert plus a properties projection. A snapshot is
 materialized every 32 updates (`SNAPSHOT_INTERVAL`), and loading replays only
 updates after `snapshot_event_id`.
 
-A load that finds a tail also stores the replayed state as the new snapshot.
+A load reads the row and its tail in one `REPEATABLE READ` snapshot, so a
+concurrent append and compaction cannot remove tail rows between the two
+reads. A load that finds a tail also stores the replayed state as the new
+snapshot.
 It does so in its own short transaction that takes the document's row lock
 first and only then checks, in a separate statement, that no newer update
 exists. An update never waits for a load, and a load that lost the race keeps
-its result and stores nothing.
+its result and stores nothing. Failing to store the snapshot (a lock or
+statement timeout) is logged and does not fail the read
+(`NFR-RELIABILITY-006`).
 
 A document's author and creation time live on the `documents` row
 (`author_id`, `created_at`), set with the first stored update. They are never
@@ -45,7 +50,12 @@ own 15-minute limit. The pool size defaults to 10 and is set with
 `PLANRS_DB_MAX_CONNECTIONS`.
 
 Sessions are stored as hashes and expire after 30 days; one session can be
-revoked by its token (`FR-AUTH-012`). `user_document_activity`
+revoked by its token (`FR-AUTH-012`). Each session records the password hash
+it was made with and is valid only while the account still has it, so a
+password change ends every earlier session in the same write, including one
+whose login was still verifying the old password (`FR-AUTH-014`).
+`change_password` re-stamps the session that made the change in the same
+transaction, so that session never lapses. `user_document_activity`
 projects per-user recency for activity views. A unique partial index enforces
 one live workspace index; another enforces one owner relation per object.
 

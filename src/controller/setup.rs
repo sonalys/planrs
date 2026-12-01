@@ -173,7 +173,7 @@ pub(super) async fn create_initial_admin(
         "Created workspace administrator"
     );
 
-    let cookie = match issue_session_cookie(&state, user_id).await {
+    let cookie = match issue_session_cookie(&state, &user).await {
         Ok(cookie) => cookie,
         Err(error) => {
             tracing::error!(

@@ -29,9 +29,15 @@ CREATE UNIQUE INDEX users_username_active_unique
     WHERE deleted_at IS NULL;
 
 -- Only the hash of a session token is stored.
+-- `password_hash` is the account's password hash the session was made with:
+-- the one the login verified, or the one a password change just set. A
+-- session is valid only while it equals `users.password_hash`, so changing a
+-- password ends every older session, including one whose login was still
+-- being verified against the old password when the change committed.
 CREATE TABLE sessions (
     token_hash TEXT PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL
 );

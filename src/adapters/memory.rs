@@ -47,12 +47,44 @@ impl InMemoryUserRepository {
             deleted: std::sync::Mutex::new(HashSet::new()),
         }
     }
+
+    /// What `SessionRepository::change_password` writes to the account; the
+    /// session fake calls it, as one PostgreSQL transaction does both.
+    pub fn set_password_hash(&self, id: UserId, password_hash: &str) {
+        if let Some(user) = self
+            .users
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|user| user.id == id)
+        {
+            user.password_hash = password_hash.to_string();
+        }
+    }
 }
 
 impl Default for InMemoryUserRepository {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether `role` administers the workspace; an unknown role does not.
+fn administers(roles: &BTreeMap<String, bool>, role: &str) -> bool {
+    roles.get(role).copied().unwrap_or(false)
+}
+
+/// Whether a live account other than `id` has a role that administers the
+/// workspace.
+fn another_administrator_remains(
+    users: &[User],
+    deleted: &HashSet<UserId>,
+    roles: &BTreeMap<String, bool>,
+    id: UserId,
+) -> bool {
+    users
+        .iter()
+        .any(|user| user.id != id && !deleted.contains(&user.id) && administers(roles, &user.role))
 }
 
 #[async_trait::async_trait]
@@ -123,11 +155,22 @@ impl UserRepository for InMemoryUserRepository {
         Ok(summaries)
     }
 
-    async fn update_user(&self, user: &User) -> RepositoryResult<()> {
+    async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()> {
         let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
+        let roles = self.roles.lock().unwrap();
         if deleted.contains(&user.id) {
             return Err(rejected("User not found"));
+        }
+        // The locks above are held to the end, so the check and the write
+        // are one unit, as under the advisory lock in PostgreSQL.
+        if users.iter().any(|existing| {
+            existing.id == user.id
+                && administers(&roles, &existing.role)
+                && !administers(&roles, &user.role)
+        }) && !another_administrator_remains(&users, &deleted, &roles, user.id)
+        {
+            return Err(RepositoryError::LastAdministrator);
         }
         if users.iter().any(|existing| {
             existing.id != user.id
@@ -139,15 +182,25 @@ impl UserRepository for InMemoryUserRepository {
         let Some(existing) = users.iter_mut().find(|existing| existing.id == user.id) else {
             return Err(rejected("User not found"));
         };
-        *existing = user.clone();
+        existing.username.clone_from(&user.username);
+        existing.role.clone_from(&user.role);
         Ok(())
     }
 
     async fn soft_delete_user(&self, id: UserId, _actor_id: UserId) -> RepositoryResult<bool> {
         let mut deleted = self.deleted.lock().unwrap();
         let users = self.users.lock().unwrap();
-        if !users.iter().any(|user| user.id == id) {
+        let roles = self.roles.lock().unwrap();
+        let Some(user) = users.iter().find(|user| user.id == id) else {
             return Ok(false);
+        };
+        if deleted.contains(&id) {
+            return Ok(false);
+        }
+        if administers(&roles, &user.role)
+            && !another_administrator_remains(&users, &deleted, &roles, id)
+        {
+            return Err(RepositoryError::LastAdministrator);
         }
         Ok(deleted.insert(id))
     }
@@ -472,21 +525,25 @@ impl InvitationRepository for InMemoryInvitationRepository {
 
 struct MemorySession {
     user_id: UserId,
+    /// The account's password hash the session was made with; it is valid
+    /// only while the account still has it.
+    password_hash: String,
     expires_at: DateTime<Utc>,
 }
 
 #[derive(Default)]
 pub struct InMemorySessionRepository {
     sessions: Mutex<HashMap<String, MemorySession>>,
-    /// The accounts sessions resolve to. `get_session_user` needs them; a
-    /// repository built with `default()` has none and rejects that call.
-    users: Option<std::sync::Arc<dyn UserRepository>>,
+    /// The accounts sessions resolve to. `get_session_user` and
+    /// `change_password` need them; a repository built with `default()` has
+    /// none, rejects those calls, and purges only expired sessions.
+    users: Option<std::sync::Arc<InMemoryUserRepository>>,
 }
 
 impl InMemorySessionRepository {
     /// Shares the user table used by the rest of the in-memory server, as
     /// `sessions` joins `users` in PostgreSQL.
-    pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
+    pub fn with_users(users: std::sync::Arc<InMemoryUserRepository>) -> Self {
         Self {
             sessions: Mutex::default(),
             users: Some(users),
@@ -504,11 +561,24 @@ impl InMemorySessionRepository {
             None => false,
         }
     }
+
+    /// The account table, which resolving a session or changing a password
+    /// needs.
+    fn users(&self) -> RepositoryResult<&InMemoryUserRepository> {
+        self.users.as_deref().ok_or_else(|| {
+            rejected("InMemorySessionRepository needs `with_users` to resolve a session's user")
+        })
+    }
 }
 
 #[async_trait::async_trait]
 impl SessionRepository for InMemorySessionRepository {
-    async fn create_session(&self, token_hash: &str, user_id: UserId) -> RepositoryResult<()> {
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: UserId,
+        password_hash: &str,
+    ) -> RepositoryResult<()> {
         let mut sessions = self.sessions.lock().await;
         // `token_hash` is the primary key in PostgreSQL.
         if sessions.contains_key(token_hash) {
@@ -518,34 +588,54 @@ impl SessionRepository for InMemorySessionRepository {
             token_hash.to_string(),
             MemorySession {
                 user_id,
+                password_hash: password_hash.to_string(),
                 expires_at: Utc::now() + chrono::Duration::days(30),
             },
         );
         Ok(())
     }
 
-    async fn get_user_id(&self, token_hash: &str) -> RepositoryResult<Option<UserId>> {
+    async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
+        // Held through the account lookup, so a `change_password` is seen
+        // whole or not at all.
+        let sessions = self.sessions.lock().await;
         let now = Utc::now();
-        Ok(self
-            .sessions
-            .lock()
-            .await
+        let Some(session) = sessions
             .get(token_hash)
             .filter(|session| session.expires_at > now)
-            .map(|session| session.user_id))
-    }
-
-    async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
-        let Some(user_id) = self.get_user_id(token_hash).await? else {
+        else {
             return Ok(None);
         };
-        let Some(users) = &self.users else {
-            return Err(rejected(
-                "InMemorySessionRepository needs `with_users` to resolve a session's user",
-            ));
-        };
         // Soft-deleted accounts are not found by id.
-        users.get_user_by_id(user_id).await
+        Ok(self
+            .users()?
+            .get_user_by_id(session.user_id)
+            .await?
+            .filter(|user| user.password_hash == session.password_hash))
+    }
+
+    async fn change_password(
+        &self,
+        user_id: UserId,
+        password_hash: &str,
+        keep_session: Option<&str>,
+    ) -> RepositoryResult<bool> {
+        let mut sessions = self.sessions.lock().await;
+        let users = self.users()?;
+        let Some(user) = users.get_user_by_id(user_id).await? else {
+            return Ok(false);
+        };
+        users.set_password_hash(user.id, password_hash);
+        sessions.retain(|token_hash, session| {
+            session.user_id != user_id || Some(token_hash.as_str()) == keep_session
+        });
+        if let Some(session) = keep_session
+            .and_then(|token_hash| sessions.get_mut(token_hash))
+            .filter(|session| session.user_id == user_id)
+        {
+            session.password_hash = password_hash.to_string();
+        }
+        Ok(true)
     }
 
     async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool> {
@@ -564,6 +654,25 @@ impl SessionRepository for InMemorySessionRepository {
         let mut sessions = self.sessions.lock().await;
         let before = sessions.len();
         sessions.retain(|_, session| session.expires_at > now);
+        // The current hash of every account that still has a session. A
+        // soft-deleted account is not found by id, so its sessions stay
+        // until they expire, whatever their hash; they are refused anyway.
+        if let Some(users) = &self.users {
+            let mut hashes = HashMap::new();
+            for user_id in sessions.values().map(|session| session.user_id) {
+                if hashes.contains_key(&user_id) {
+                    continue;
+                }
+                if let Some(user) = users.get_user_by_id(user_id).await? {
+                    hashes.insert(user_id, user.password_hash);
+                }
+            }
+            sessions.retain(|_, session| {
+                hashes
+                    .get(&session.user_id)
+                    .is_none_or(|hash| *hash == session.password_hash)
+            });
+        }
         Ok((before - sessions.len()) as u64)
     }
 }
@@ -1798,9 +1907,17 @@ mod tests {
             ("bob-1", &bob),
             ("bob-old", &bob),
         ] {
-            repository.create_session(token, user.id).await.unwrap();
+            repository
+                .create_session(token, user.id, &user.password_hash)
+                .await
+                .unwrap();
         }
-        assert!(repository.create_session("alice-1", bob.id).await.is_err());
+        assert!(
+            repository
+                .create_session("alice-1", bob.id, &bob.password_hash)
+                .await
+                .is_err()
+        );
         let expired = Utc::now() - chrono::Duration::seconds(1);
         assert!(repository.set_session_expiry("alice-old", expired).await);
         assert!(repository.set_session_expiry("bob-old", expired).await);
@@ -1812,14 +1929,9 @@ mod tests {
             .unwrap();
         assert_eq!(user.id, alice.id);
         assert_eq!(user.username, "alice");
-        assert_eq!(
-            repository.get_user_id("alice-1").await.unwrap(),
-            Some(alice.id)
-        );
         for token in ["nobody", "alice-old"] {
             assert!(repository.get_session_user(token).await.unwrap().is_none());
         }
-        assert_eq!(repository.get_user_id("alice-old").await.unwrap(), None);
 
         assert!(repository.delete_session("alice-1").await.unwrap());
         assert!(!repository.delete_session("alice-1").await.unwrap());
@@ -1849,14 +1961,233 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(repository.get_user_id("bob-1").await.unwrap(), Some(bob.id));
+        assert!(repository.sessions.lock().await.contains_key("bob-1"));
         assert_eq!(repository.delete_user_sessions(bob.id).await.unwrap(), 1);
         assert_eq!(repository.sessions.lock().await.len(), 1);
 
         // Without a user table the fake cannot answer, and says so.
         let alone = InMemorySessionRepository::default();
-        alone.create_session("token", alice.id).await.unwrap();
+        alone
+            .create_session("token", alice.id, &alice.password_hash)
+            .await
+            .unwrap();
         assert!(alone.get_session_user("token").await.is_err());
+        assert!(
+            alone
+                .change_password(alice.id, "another-hash", None)
+                .await
+                .is_err()
+        );
+    }
+
+    /// The token hashes of the stored sessions, valid or not.
+    async fn stored_sessions(repository: &InMemorySessionRepository) -> Vec<String> {
+        let mut tokens = repository
+            .sessions
+            .lock()
+            .await
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        tokens.sort();
+        tokens
+    }
+
+    // Same contract as `a_new_password_hash_ends_the_sessions_made_before_it`
+    // and `a_password_change_keeps_only_the_session_that_made_it` in
+    // `tests/postgres_repository.rs`.
+    #[tokio::test]
+    async fn sessions_are_bound_to_the_password_hash_they_were_made_with() {
+        let users = std::sync::Arc::new(InMemoryUserRepository::new());
+        let repository = InMemorySessionRepository::with_users(users.clone());
+        let session_user = async |token: &str| {
+            repository
+                .get_session_user(token)
+                .await
+                .unwrap()
+                .map(|user| user.id)
+        };
+        let mut alice = User::new("alice".to_string(), "first-hash".to_string());
+        let bob = User::new("bob".to_string(), "bob-hash".to_string());
+        users.create_user(&alice).await.unwrap();
+        users.create_user(&bob).await.unwrap();
+        for (token, user_id, hash) in [
+            ("alice-1", alice.id, "first-hash"),
+            ("alice-2", alice.id, "first-hash"),
+            ("alice-stale", alice.id, "an-older-hash"),
+            ("bob-1", bob.id, "bob-hash"),
+        ] {
+            repository
+                .create_session(token, user_id, hash)
+                .await
+                .unwrap();
+        }
+        assert_eq!(session_user("alice-stale").await, None);
+        assert_eq!(session_user("alice-1").await, Some(alice.id));
+
+        // A new hash ends the older sessions; the purge removes what a late
+        // login left behind.
+        assert!(
+            repository
+                .change_password(alice.id, "second-hash", None)
+                .await
+                .unwrap()
+        );
+        alice.password_hash = "second-hash".to_string();
+        // A login that verified the old password and finishes only now.
+        repository
+            .create_session("alice-late", alice.id, "first-hash")
+            .await
+            .unwrap();
+        for token in ["alice-1", "alice-2", "alice-stale", "alice-late"] {
+            assert_eq!(session_user(token).await, None, "{token}");
+        }
+        assert_eq!(session_user("bob-1").await, Some(bob.id));
+        for token in ["alice-3", "alice-4", "alice-5"] {
+            repository
+                .create_session(token, alice.id, "second-hash")
+                .await
+                .unwrap();
+        }
+        assert_eq!(repository.purge_expired_sessions().await.unwrap(), 1);
+        assert_eq!(
+            stored_sessions(&repository).await,
+            ["alice-3", "alice-4", "alice-5", "bob-1"]
+        );
+
+        // `change_password` keeps exactly the named session of the account.
+        assert!(
+            repository
+                .change_password(alice.id, "third-hash", Some("alice-4"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(session_user("alice-4").await, Some(alice.id));
+        assert_eq!(stored_sessions(&repository).await, ["alice-4", "bob-1"]);
+        assert_eq!(
+            users
+                .get_user_by_id(alice.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .password_hash,
+            "third-hash"
+        );
+        // Another account's session is neither kept for it nor ended.
+        assert!(
+            repository
+                .change_password(alice.id, "fourth-hash", Some("bob-1"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(session_user("bob-1").await, Some(bob.id));
+        assert_eq!(stored_sessions(&repository).await, ["bob-1"]);
+
+        // An unknown or soft-deleted account changes nothing.
+        assert!(
+            !repository
+                .change_password(UserId::new(), "any-hash", None)
+                .await
+                .unwrap()
+        );
+        assert!(users.soft_delete_user(bob.id, alice.id).await.unwrap());
+        assert!(
+            !repository
+                .change_password(bob.id, "any-hash", Some("bob-1"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(stored_sessions(&repository).await, ["bob-1"]);
+    }
+
+    // Same contract as `the_last_administrator_cannot_be_demoted_or_deleted`
+    // in `tests/postgres_repository.rs`.
+    #[tokio::test]
+    async fn the_last_administrator_cannot_be_demoted_or_deleted() {
+        let users = InMemoryUserRepository::new();
+        for (role, is_admin) in [("admin", true), ("steward", true), ("member", false)] {
+            users.ensure_role(role, is_admin).await.unwrap();
+        }
+        let account = |username: &str, role: &str| User {
+            role: role.to_string(),
+            ..User::new(username.to_string(), "not-a-real-hash".to_string())
+        };
+        let role_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().role;
+        let ada = account("ada", "admin");
+        let bob = account("bob", "member");
+        users.create_user(&ada).await.unwrap();
+        users.create_user(&bob).await.unwrap();
+
+        let demoted = User {
+            username: "ada-renamed".to_string(),
+            role: "member".to_string(),
+            ..ada.clone()
+        };
+        assert!(matches!(
+            users.update_user(&demoted.summary()).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        let stored = users.get_user_by_id(ada.id).await.unwrap().unwrap();
+        assert_eq!(
+            (stored.username.as_str(), stored.role.as_str()),
+            ("ada", "admin")
+        );
+        assert!(matches!(
+            users.soft_delete_user(ada.id, ada.id).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert!(users.get_user_by_id(ada.id).await.unwrap().is_some());
+
+        // Another administrating role keeps them one.
+        let steward = User {
+            role: "steward".to_string(),
+            ..ada.clone()
+        };
+        users.update_user(&steward.summary()).await.unwrap();
+        assert_eq!(role_of(ada.id).await, "steward");
+
+        // With a second administrator, one of the two may go.
+        users
+            .update_user(
+                &User {
+                    role: "admin".to_string(),
+                    ..bob.clone()
+                }
+                .summary(),
+            )
+            .await
+            .unwrap();
+        users.update_user(&ada.summary()).await.unwrap();
+        users
+            .update_user(
+                &User {
+                    role: "member".to_string(),
+                    ..ada.clone()
+                }
+                .summary(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            users.update_user(&bob.summary()).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+
+        // A soft-deleted administrator does not count.
+        let carol = account("carol", "admin");
+        users.create_user(&carol).await.unwrap();
+        assert!(users.soft_delete_user(carol.id, bob.id).await.unwrap());
+        assert!(matches!(
+            users.soft_delete_user(bob.id, bob.id).await,
+            Err(RepositoryError::LastAdministrator)
+        ));
+        assert_eq!(role_of(bob.id).await, "admin");
+
+        // A member goes freely, and a gone account is not found.
+        assert!(users.soft_delete_user(ada.id, bob.id).await.unwrap());
+        assert!(!users.soft_delete_user(ada.id, bob.id).await.unwrap());
+        assert!(!users.soft_delete_user(carol.id, bob.id).await.unwrap());
+        assert!(!users.soft_delete_user(UserId::new(), bob.id).await.unwrap());
     }
 
     // Requirement: update events are retained for recent history; rows older

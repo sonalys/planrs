@@ -4,7 +4,7 @@
 use super::error::{HandlerError, client_message};
 use super::password;
 use super::router::AppState;
-use crate::ports::repository::UserId;
+use crate::ports::repository::{User, UserId};
 use axum::{
     Json,
     extract::{Request, State},
@@ -78,6 +78,13 @@ pub(super) async fn logout(
     response
 }
 
+/// The hash of the session token a request was authenticated with. Lets a
+/// handler act on its own session, as a password change does to stay signed
+/// in, and a WebSocket connection tell its own session from the account's
+/// others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SessionHash(pub String);
+
 pub(super) async fn recover_session(
     State(state): State<Arc<AppState>>,
     mut request: Request,
@@ -86,19 +93,22 @@ pub(super) async fn recover_session(
     let session_id = session_token(request.headers());
 
     if let Some(session_id) = session_id {
-        // One query: a live session of an account that still exists.
+        let token_hash = hash_session_token(session_id);
+        // One query: a valid session of an account that still exists.
         match state
             .dependencies
             .session_repository
-            .get_session_user(&hash_session_token(session_id))
+            .get_session_user(&token_hash)
             .await
         {
             Ok(Some(user)) => {
-                request.extensions_mut().insert(AuthenticatedUser {
+                let extensions = request.extensions_mut();
+                extensions.insert(AuthenticatedUser {
                     user_id: user.id,
                     username: user.username,
                     role: user.role,
                 });
+                extensions.insert(SessionHash(token_hash));
             }
             Ok(None) => {}
             Err(error) => {
@@ -118,16 +128,22 @@ pub(super) fn hash_session_token(session_id: &str) -> String {
     crate::auth::sha256_hex(session_id.as_bytes())
 }
 
-/// Persists a new auth session and returns the cookie header that activates it.
+/// Persists a new auth session and returns the cookie header that activates
+/// it. The session is bound to the password hash `user` was read with, so it
+/// is refused if the password changed while it was being made.
 pub(super) async fn issue_session_cookie(
     state: &AppState,
-    user_id: UserId,
+    user: &User,
 ) -> Result<HeaderValue, HandlerError> {
     let session_id = Alphanumeric.sample_string(&mut rand::rng(), 32);
     state
         .dependencies
         .session_repository
-        .create_session(&hash_session_token(&session_id), user_id)
+        .create_session(
+            &hash_session_token(&session_id),
+            user.id,
+            &user.password_hash,
+        )
         .await?;
     Ok(session_cookie(&session_id, SESSION_LIFETIME_SECONDS))
 }
@@ -199,7 +215,7 @@ pub(super) async fn login(
         ));
     };
 
-    let cookie = issue_session_cookie(&state, user.id)
+    let cookie = issue_session_cookie(&state, &user)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, client_message(error)))?;
     tracing::info!(

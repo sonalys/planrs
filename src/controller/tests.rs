@@ -73,7 +73,9 @@ use super::invitations::{
 };
 use super::password;
 use super::router::{AppState, Dependencies, app_with_state, with_web_dir};
-use super::session::{AuthenticatedUser, LoginRequest, hash_session_token, login, logout};
+use super::session::{
+    AuthenticatedUser, LoginRequest, SessionHash, hash_session_token, login, logout,
+};
 use super::setup::{SetupRequest, create_initial_admin, setup_status};
 use super::users::{
     CreateUserRequest, UpdateUserRequest, create_user, delete_user, list_users, update_user,
@@ -84,8 +86,8 @@ use super::ws_protocol::{
     WsServerMessage, WsSubscriptionMode,
 };
 use super::ws_session::{
-    initial_section_values, persist_update, process_ws_message, spawn_subscription_task,
-    text_message_span, ws_event_span, ws_message_span,
+    Subscription, initial_section_values, persist_update, process_ws_message,
+    spawn_subscription_task, text_message_span, ws_event_span, ws_message_span,
 };
 use crate::{
     auth::{AccessLevel, Role},
@@ -257,6 +259,24 @@ async fn a_subscription_relays_only_updates_after_its_first_state() {
     };
     assert_eq!(event.id, 6);
     task.abort();
+}
+
+// FR-COLLAB-017
+#[tokio::test]
+async fn a_resync_moves_the_point_a_subscription_relays_from() {
+    let mut subscription = Subscription::for_test(5);
+    assert!(subscription.already_holds(5));
+    assert!(!subscription.already_holds(6));
+    // A resync sent the state through 10; updates the relay queued while it
+    // lagged are older and are skipped.
+    subscription.holds_through(10);
+    for queued in 6..=10 {
+        assert!(subscription.already_holds(queued));
+    }
+    assert!(!subscription.already_holds(11));
+    // An older resync never lowers it.
+    subscription.holds_through(8);
+    assert!(subscription.already_holds(10));
 }
 
 #[test]
@@ -547,7 +567,7 @@ impl TestServer {
         self.state
             .dependencies
             .session_repository
-            .create_session(&hash_session_token(&token), user.id)
+            .create_session(&hash_session_token(&token), user.id, &user.password_hash)
             .await
             .unwrap();
         if role == "admin" {
@@ -785,9 +805,10 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         .unwrap();
     assert_eq!(
         session_repository
-            .get_user_id(&hash_session_token(session_id))
+            .get_session_user(&hash_session_token(session_id))
             .await
-            .unwrap(),
+            .unwrap()
+            .map(|user| user.id),
         Some(user_id)
     );
 
@@ -1214,6 +1235,7 @@ async fn users_can_be_managed() {
     let response = update_user(
         State(state.clone()),
         caller.clone(),
+        None,
         Path(bob_id),
         Json(UpdateUserRequest {
             username: Some("robert".to_string()),
@@ -1311,7 +1333,7 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
     let sessions = &state.dependencies.session_repository;
     for token in ["this-device", "another-device"] {
         sessions
-            .create_session(&hash_session_token(token), user.id)
+            .create_session(&hash_session_token(token), user.id, &user.password_hash)
             .await
             .unwrap();
     }
@@ -1378,6 +1400,7 @@ async fn the_last_administrator_keeps_the_role_and_the_account() {
         update_user(
             State(state.clone()),
             carol_session(),
+            None,
             Path(target),
             Json(UpdateUserRequest {
                 username: None,
@@ -1420,6 +1443,82 @@ async fn closes(socket: &mut ClientSocket) -> bool {
 
 // FR-AUTH-011
 #[tokio::test]
+async fn changing_your_own_password_keeps_this_session_and_ends_the_others() {
+    let server = TestServer::start().await;
+    let (alice_id, this_device) = server.session("alice", "member").await;
+    let alice = server
+        .state
+        .dependencies
+        .user_repository
+        .get_user_by_id(alice_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let other_device = "alice-other-device";
+    let sessions = &server.state.dependencies.session_repository;
+    sessions
+        .create_session(
+            &hash_session_token(other_device),
+            alice_id,
+            &alice.password_hash,
+        )
+        .await
+        .unwrap();
+    let mut here = server.connect(&this_device).await;
+    consume_initial_access(&mut here).await;
+    let mut there = server.connect(other_device).await;
+    consume_initial_access(&mut there).await;
+
+    let response = update_user(
+        State(server.state.clone()),
+        Some(Extension(AuthenticatedUser {
+            user_id: alice_id,
+            username: "alice".to_string(),
+            role: "member".to_string(),
+        })),
+        Some(Extension(SessionHash(hash_session_token(&this_device)))),
+        Path(alice_id),
+        Json(UpdateUserRequest {
+            username: None,
+            password: Some("a-new-password".to_string()),
+            role: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers().get(SET_COOKIE).is_none(),
+        "the session stays; no new cookie is needed"
+    );
+
+    assert!(closes(&mut there).await, "the other device is disconnected");
+    let resolves = async |token: &str| {
+        sessions
+            .get_session_user(&hash_session_token(token))
+            .await
+            .unwrap()
+            .is_some()
+    };
+    assert!(resolves(&this_device).await);
+    assert!(!resolves(other_device).await);
+
+    // This connection was left open: it still answers.
+    let document = server
+        .document(json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }))
+        .await;
+    server
+        .grant(
+            &SubjectId::user(alice_id),
+            "document",
+            &document.id.to_string(),
+            "viewer",
+        )
+        .await;
+    assert!(!subscribe_stream(&mut here, document.id).await.is_empty());
+}
+
+// FR-AUTH-011
+#[tokio::test]
 async fn open_connections_end_when_the_account_behind_them_changes() {
     let server = TestServer::start().await;
     let (admin_id, _) = server.session("admin", "admin").await;
@@ -1438,6 +1537,7 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
     let response = update_user(
         State(server.state.clone()),
         admin(),
+        None,
         Path(bob_id),
         Json(UpdateUserRequest {
             username: None,
@@ -1458,6 +1558,7 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
     let response = update_user(
         State(server.state.clone()),
         admin(),
+        None,
         Path(carol_id),
         Json(UpdateUserRequest {
             username: None,
@@ -1476,7 +1577,7 @@ async fn open_connections_end_when_the_account_behind_them_changes() {
             .state
             .dependencies
             .session_repository
-            .get_user_id(&hash_session_token(&carol_token))
+            .get_session_user(&hash_session_token(&carol_token))
             .await
             .unwrap()
             .is_none(),
@@ -1521,7 +1622,7 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
     state
         .dependencies
         .session_repository
-        .create_session("bob-session-hash", bob_id)
+        .create_session("bob-session-hash", bob_id, &bob.password_hash)
         .await
         .unwrap();
     let document = create_document_service(
@@ -1579,7 +1680,7 @@ async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
         state
             .dependencies
             .session_repository
-            .get_user_id("bob-session-hash")
+            .get_session_user("bob-session-hash")
             .await
             .unwrap()
             .is_none()
@@ -4116,7 +4217,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
     let bob_token = "bob-session-token";
     for (token, user) in [(alice_token, &alice), (bob_token, &bob)] {
         sessions
-            .create_session(&hash_session_token(token), user.id)
+            .create_session(&hash_session_token(token), user.id, &user.password_hash)
             .await
             .unwrap();
     }
@@ -5339,6 +5440,122 @@ async fn a_property_update_cannot_widen_access_through_structure() {
     );
 }
 
+// FR-DOC-015
+#[tokio::test]
+async fn a_property_update_cannot_place_a_document_inside_itself() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let create = async |properties: Value| {
+        create_document_service(&state, &admin, properties)
+            .await
+            .unwrap()
+            .id
+    };
+    let page = create(json!({ "content_type": "page", "folder": WORKSPACE_FOLDER })).await;
+    let child = create(json!({ "content_type": "page", "parent": page.to_string() })).await;
+    let grandchild = create(json!({ "content_type": "page", "parent": child.to_string() })).await;
+    let sibling = create(json!({ "content_type": "page", "folder": WORKSPACE_FOLDER })).await;
+
+    for inside in [child, grandchild] {
+        assert!(
+            matches!(
+                update_document_properties_service(
+                    &state,
+                    &admin,
+                    page,
+                    json!({ "parent": inside.to_string() }),
+                )
+                .await,
+                Err(ServiceError::BadRequest(_))
+            ),
+            "{inside} is inside the page"
+        );
+    }
+    // Moving under a document outside its own subtree is fine.
+    assert!(
+        update_document_properties_service(
+            &state,
+            &admin,
+            page,
+            json!({ "parent": sibling.to_string() }),
+        )
+        .await
+        .is_ok()
+    );
+}
+
+// FR-DOC-013
+#[tokio::test]
+async fn a_copy_of_a_system_document_needs_an_administrator() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let member_id = UserId::new();
+    let member = member_principal(member_id);
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await
+        .unwrap();
+    let system = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "access-index", "folder": WORKSPACE_FOLDER }),
+    )
+    .await
+    .unwrap()
+    .id;
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "document",
+            &system.to_string(),
+            "viewer",
+        )
+        .await
+        .unwrap();
+
+    // The request names only a folder the member may create in; the copy
+    // would still be an access index.
+    let placement = json!({ "folder": PROJECTS_FOLDER });
+    assert!(matches!(
+        clone_document_service(&state, &member, system, placement.clone()).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert!(matches!(
+        apply_document_batch_service(
+            &state,
+            &member,
+            vec![batch_clone(DocumentId::new(), system, placement.clone())],
+        )
+        .await,
+        Err(ServiceError::Forbidden)
+    ));
+    // A copy of a page there is the member's to make.
+    let page = create_document_service(
+        &state,
+        &admin,
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+    )
+    .await
+    .unwrap()
+    .id;
+    assert!(
+        clone_document_service(&state, &member, page, placement)
+            .await
+            .is_ok()
+    );
+}
+
 #[tokio::test]
 async fn folder_editors_can_create_pages_in_root_and_subfolders() {
     let state = test_state();
@@ -6017,6 +6234,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         update_user(
             State(state.clone()),
             member_caller.clone(),
+            None,
             Path(admin.id),
             Json(UpdateUserRequest {
                 username: Some("root".to_string()),
@@ -6033,6 +6251,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         update_user(
             State(state.clone()),
             member_caller.clone(),
+            None,
             Path(member.id),
             Json(UpdateUserRequest {
                 username: None,
@@ -6048,6 +6267,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         update_user(
             State(state.clone()),
             member_caller.clone(),
+            None,
             Path(member.id),
             Json(UpdateUserRequest {
                 username: None,

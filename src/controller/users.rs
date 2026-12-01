@@ -5,7 +5,7 @@ use super::error::INTERNAL_ERROR_MESSAGE;
 use super::events::end_live_sessions;
 use super::password;
 use super::router::AppState;
-use super::session::{AuthenticatedUser, issue_session_cookie};
+use super::session::{AuthenticatedUser, SessionHash};
 use crate::{
     ports::repository::{RepositoryError, RepositoryResult, SubjectId, UserId},
     ports::{self, repository::UserSummary},
@@ -14,10 +14,10 @@ use crate::{
 use axum::{
     Json,
     extract::{Extension, Path, State},
-    http::{StatusCode, header::SET_COOKIE},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
 pub(super) struct CreateUserRequest {
@@ -193,6 +193,7 @@ pub(super) async fn create_user(
 pub(super) async fn update_user(
     State(state): State<Arc<AppState>>,
     current: Option<Extension<AuthenticatedUser>>,
+    session: Option<Extension<SessionHash>>,
     Path(user_id): Path<UserId>,
     Json(payload): Json<UpdateUserRequest>,
 ) -> Response {
@@ -240,12 +241,12 @@ pub(super) async fn update_user(
         }
         None => existing.username.clone(),
     };
-    let password_hash = match payload.password {
+    let new_password_hash = match payload.password {
         Some(password) => match hash_new_password(password).await {
-            Ok(password_hash) => password_hash,
+            Ok(password_hash) => Some(password_hash),
             Err(refusal) => return refusal.into_response(),
         },
-        None => existing.password_hash.clone(),
+        None => None,
     };
     let role = match payload.role {
         Some(role) => {
@@ -267,30 +268,17 @@ pub(super) async fn update_user(
                     return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
-            match would_leave_no_administrator(&state, &existing, Some(&role)).await {
-                Ok(false) => {}
-                Ok(true) => {
-                    return (StatusCode::BAD_REQUEST, "At least one admin is required")
-                        .into_response();
-                }
-                Err(error) => {
-                    tracing::error!(
-                        error = &error as &dyn std::error::Error,
-                        "Failed to count administrators"
-                    );
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                }
-            }
             role
         }
         None => existing.role.clone(),
     };
     let username_changed = existing.username != username;
     let role_changed = existing.role != role;
-    let updated = ports::repository::User {
+    // The password is written separately, by `change_password`, so the
+    // session making a change to its own password stays valid throughout.
+    let updated = UserSummary {
         id: existing.id,
         username: username.clone(),
-        password_hash,
         role: role.clone(),
     };
     match state
@@ -299,72 +287,63 @@ pub(super) async fn update_user(
         .update_user(&updated)
         .await
     {
-        Ok(()) => {
-            tracing::info!(
-                target: "audit",
-                event = "user.updated",
-                actor_id = %actor_id,
-                user_id = %existing.id,
-                username = %username,
-                role = %role,
-                username_changed,
-                password_changed,
-                role_changed,
-                "Updated user"
-            );
-            let mut response = Json(UserSummary {
-                id: existing.id,
-                username,
-                role,
-            })
-            .into_response();
-            if password_changed {
-                // Whoever holds an older session, on any device, signs in
-                // again with the new password. The person who just changed
-                // their own password keeps this browser signed in.
-                if let Err(error) = state
-                    .dependencies
-                    .session_repository
-                    .delete_user_sessions(existing.id)
-                    .await
-                {
-                    tracing::error!(
-                        error = &error as &dyn std::error::Error,
-                        user_id = %existing.id,
-                        "Failed to invalidate sessions after a password change"
-                    );
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                }
-                if current.user_id == existing.id {
-                    match issue_session_cookie(&state, existing.id).await {
-                        Ok(cookie) => {
-                            response.headers_mut().insert(SET_COOKIE, cookie);
-                        }
-                        Err(error) => {
-                            tracing::error!(
-                                error = &error as &dyn std::error::Error,
-                                "Failed to renew the session after a password change"
-                            );
-                        }
-                    }
-                }
-            }
-            if password_changed || role_changed {
-                end_live_sessions(&state, existing.id);
-            }
-            response
-        }
-        Err(error) if matches!(error, RepositoryError::UsernameTaken) => {
-            (StatusCode::CONFLICT, error.to_string()).into_response()
+        Ok(()) => {}
+        Err(error @ (RepositoryError::UsernameTaken | RepositoryError::LastAdministrator)) => {
+            let status = if matches!(error, RepositoryError::UsernameTaken) {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return (status, error.to_string()).into_response();
         }
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
                 "Failed to update user"
             );
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
+    // Someone changing their own password keeps the session they did it
+    // with; every other session of the account ends, on any device.
+    let keep_session = session
+        .filter(|_| current.user_id == existing.id)
+        .map(|Extension(SessionHash(hash))| hash);
+    if let Some(password_hash) = &new_password_hash
+        && let Err(error) = state
+            .dependencies
+            .session_repository
+            .change_password(existing.id, password_hash, keep_session.as_deref())
+            .await
+    {
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            user_id = %existing.id,
+            "Failed to change a password"
+        );
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    tracing::info!(
+        target: "audit",
+        event = "user.updated",
+        actor_id = %actor_id,
+        user_id = %existing.id,
+        username = %username,
+        role = %role,
+        username_changed,
+        password_changed,
+        role_changed,
+        "Updated user"
+    );
+    if password_changed || role_changed {
+        end_live_sessions(&state, existing.id, keep_session.as_deref());
+    }
+    Json(UserSummary {
+        id: existing.id,
+        username,
+        role,
+    })
+    .into_response()
 }
 
 #[tracing::instrument(name = "http.delete_user", skip_all)]
@@ -397,21 +376,6 @@ pub(super) async fn delete_user(
     };
     if users.len() <= 1 {
         return (StatusCode::BAD_REQUEST, "At least one user is required").into_response();
-    }
-    if let Some(target) = users.iter().find(|user| user.id == user_id) {
-        match would_leave_no_administrator(&state, target, None).await {
-            Ok(false) => {}
-            Ok(true) => {
-                return (StatusCode::BAD_REQUEST, "At least one admin is required").into_response();
-            }
-            Err(error) => {
-                tracing::error!(
-                    error = &error as &dyn std::error::Error,
-                    "Failed to count administrators"
-                );
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            }
-        }
     }
     let username = users
         .iter()
@@ -455,7 +419,7 @@ pub(super) async fn delete_user(
                     );
                 }
             }
-            end_live_sessions(&state, user_id);
+            end_live_sessions(&state, user_id, None);
             tracing::info!(
                 target: "audit",
                 event = "user.deleted",
@@ -467,6 +431,9 @@ pub(super) async fn delete_user(
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(error @ RepositoryError::LastAdministrator) => {
+            (StatusCode::BAD_REQUEST, error.to_string()).into_response()
+        }
         Err(error) => {
             tracing::error!(
                 error = &error as &dyn std::error::Error,
@@ -484,62 +451,6 @@ pub(super) fn valid_username(username: &str) -> bool {
         && username
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-}
-
-/// A user's id and role, whichever record it comes from.
-trait RoleHolder {
-    fn id(&self) -> UserId;
-    fn role(&self) -> &str;
-}
-
-impl RoleHolder for ports::repository::User {
-    fn id(&self) -> UserId {
-        self.id
-    }
-    fn role(&self) -> &str {
-        &self.role
-    }
-}
-
-impl RoleHolder for UserSummary {
-    fn id(&self) -> UserId {
-        self.id
-    }
-    fn role(&self) -> &str {
-        &self.role
-    }
-}
-
-/// Whether giving `user` the role `next`, or removing the account when
-/// `next` is `None`, would leave the workspace without an administrator.
-/// A role administers the workspace when its `is_admin` flag says so, not by
-/// its name.
-async fn would_leave_no_administrator(
-    state: &AppState,
-    user: &impl RoleHolder,
-    next: Option<&str>,
-) -> RepositoryResult<bool> {
-    let admin_roles: HashSet<String> = state
-        .dependencies
-        .user_repository
-        .list_roles()
-        .await?
-        .into_iter()
-        .filter(|role| role.is_admin)
-        .map(|role| role.name)
-        .collect();
-    if !admin_roles.contains(user.role()) || next.is_some_and(|next| admin_roles.contains(next)) {
-        return Ok(false);
-    }
-    let others = state
-        .dependencies
-        .user_repository
-        .list_users()
-        .await?
-        .iter()
-        .filter(|other| other.id != user.id() && admin_roles.contains(&other.role))
-        .count();
-    Ok(others == 0)
 }
 
 pub(super) async fn workspace_role_exists(state: &AppState, role: &str) -> RepositoryResult<bool> {

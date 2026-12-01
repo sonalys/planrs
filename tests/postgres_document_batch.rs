@@ -1031,7 +1031,7 @@ async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
         repository.create_user(&grace).await.unwrap();
         grace.username = "ada".to_string();
         assert!(matches!(
-            repository.update_user(&grace).await,
+            repository.update_user(&grace.summary()).await,
             Err(RepositoryError::UsernameTaken)
         ));
         // The same user id again violates the primary key, which is not

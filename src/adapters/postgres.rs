@@ -112,6 +112,52 @@ async fn allow_long_statements(
         .map(|_| ())
 }
 
+/// Takes [`PostgresRepository::ADMINISTRATORS_LOCK_KEY`] for the rest of
+/// `transaction`. Under READ COMMITTED every later statement of the
+/// transaction sees what the previous holder committed.
+async fn lock_administrators(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(PostgresRepository::ADMINISTRATORS_LOCK_KEY)
+        .execute(&mut **transaction)
+        .await
+        .map(|_| ())
+}
+
+/// Whether a live account other than `id` has a role that administers the
+/// workspace. Run with the administrators lock held.
+async fn another_administrator_remains(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: UserId,
+) -> RepositoryResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM users account \
+             JOIN roles account_role ON account_role.name = account.role \
+             WHERE account_role.is_admin AND account.deleted_at IS NULL AND account.id <> $1 \
+         )",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(RepositoryError::storage("Failed to count administrators"))
+}
+
+/// Ends a transaction that holds the administrators lock without writing,
+/// releasing the lock before the caller hears of the refusal.
+async fn refuse_last_administrator<T>(
+    transaction: sqlx::Transaction<'_, sqlx::Postgres>,
+) -> RepositoryResult<T> {
+    transaction
+        .rollback()
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to roll back a refused change",
+        ))?;
+    Err(RepositoryError::LastAdministrator)
+}
+
 /// The constraint or unique index a unique violation (SQLSTATE 23505) names.
 fn violated_unique_constraint(error: &sqlx::Error) -> Option<&str> {
     error
@@ -201,6 +247,14 @@ pub struct PostgresRepository {
 }
 
 impl PostgresRepository {
+    /// Key of the transaction-level advisory lock that serializes the
+    /// changes that can take administration away from an account:
+    /// `update_user`, `soft_delete_user`, and `ensure_role`. Holding it, the
+    /// check that another live administrator remains and the write it guards
+    /// are one unit. Onboarding (`create_initial_admin`) uses a lock of its
+    /// own.
+    pub const ADMINISTRATORS_LOCK_KEY: i64 = 0x706C_616E_7273_0001;
+
     /// `connect_with` under the default [`PoolConfig`].
     pub async fn connect(database_url: &str) -> Result<Self, sqlx::Error> {
         Self::connect_with(database_url, PoolConfig::default()).await
@@ -344,16 +398,30 @@ impl PostgresRepository {
 impl UserRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()> {
+        const CONTEXT: &str = "Failed to seed role";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        // Flipping `is_admin` changes who administers the workspace, so it
+        // must not land between another change's check and its write.
+        lock_administrators(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
         sqlx::query(
             "INSERT INTO roles (name, is_admin) VALUES ($1, $2) \
              ON CONFLICT (name) DO UPDATE SET is_admin = EXCLUDED.is_admin",
         )
         .bind(name)
         .bind(is_admin)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
-        .map(|_| ())
-        .map_err(RepositoryError::storage("Failed to seed role"))
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -433,33 +501,97 @@ impl UserRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn update_user(&self, user: &User) -> RepositoryResult<()> {
+    async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()> {
+        const CONTEXT: &str = "Failed to update user";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        lock_administrators(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        // Whether the account administers the workspace now, and whether it
+        // still will under the new role. An unknown role administers nothing
+        // (and the write below fails on its foreign key).
+        let row = sqlx::query(
+            "SELECT old_role.is_admin AS is_admin, \
+                    COALESCE(new_role.is_admin, false) AS stays_admin \
+             FROM users account \
+             JOIN roles old_role ON old_role.name = account.role \
+             LEFT JOIN roles new_role ON new_role.name = $2 \
+             WHERE account.id = $1 AND account.deleted_at IS NULL",
+        )
+        .bind(user.id.as_uuid())
+        .bind(&user.role)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if let Some(row) = row
+            && column::<bool>(&row, "is_admin")?
+            && !column::<bool>(&row, "stays_admin")?
+            && !another_administrator_remains(&mut transaction, user.id).await?
+        {
+            return refuse_last_administrator(transaction).await;
+        }
         sqlx::query(
-            "UPDATE users SET username = $2, password_hash = $3, role = $4 \
+            "UPDATE users SET username = $2, role = $3 \
              WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(user.id.as_uuid())
         .bind(&user.username)
-        .bind(&user.password_hash)
         .bind(&user.role)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
-        .map(|_| ())
-        .map_err(user_write_error("Failed to update user"))
+        .map_err(user_write_error(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn soft_delete_user(&self, id: UserId, actor_id: UserId) -> RepositoryResult<bool> {
-        sqlx::query(
+        const CONTEXT: &str = "Failed to soft-delete user";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        lock_administrators(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let is_admin: Option<bool> = sqlx::query_scalar(
+            "SELECT account_role.is_admin FROM users account \
+             JOIN roles account_role ON account_role.name = account.role \
+             WHERE account.id = $1 AND account.deleted_at IS NULL",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let Some(is_admin) = is_admin else {
+            // Unknown or already deleted; dropping the transaction ends it.
+            return Ok(false);
+        };
+        if is_admin && !another_administrator_remains(&mut transaction, id).await? {
+            return refuse_last_administrator(transaction).await;
+        }
+        let deleted = sqlx::query(
             "UPDATE users SET deleted_at = now(), deleted_by = $2 \
              WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(id.as_uuid())
         .bind(actor_id.as_uuid())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map(|result| result.rows_affected() > 0)
-        .map_err(RepositoryError::storage("Failed to soft-delete user"))
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        Ok(deleted)
     }
 }
 
@@ -850,13 +982,19 @@ fn invitation_from_row(row: &PgRow) -> RepositoryResult<Invitation> {
 #[async_trait::async_trait]
 impl SessionRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn create_session(&self, token_hash: &str, user_id: UserId) -> RepositoryResult<()> {
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: UserId,
+        password_hash: &str,
+    ) -> RepositoryResult<()> {
         sqlx::query(
-            "INSERT INTO sessions (token_hash, user_id, expires_at) \
-             VALUES ($1, $2, now() + interval '30 days')",
+            "INSERT INTO sessions (token_hash, user_id, password_hash, expires_at) \
+             VALUES ($1, $2, $3, now() + interval '30 days')",
         )
         .bind(token_hash)
         .bind(user_id.as_uuid())
+        .bind(password_hash)
         .execute(&self.pool)
         .await
         .map(|_| ())
@@ -864,15 +1002,58 @@ impl SessionRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn get_user_id(&self, token_hash: &str) -> RepositoryResult<Option<UserId>> {
-        sqlx::query_scalar::<_, Uuid>(
-            "SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()",
-        )
-        .bind(token_hash)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to recover session"))
-        .map(|value| value.map(UserId::from))
+    async fn change_password(
+        &self,
+        user_id: UserId,
+        password_hash: &str,
+        keep_session: Option<&str>,
+    ) -> RepositoryResult<bool> {
+        const CONTEXT: &str = "Failed to change password";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let changed =
+            sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1 AND deleted_at IS NULL")
+                .bind(user_id.as_uuid())
+                .bind(password_hash)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?
+                .rows_affected()
+                > 0;
+        if !changed {
+            transaction
+                .rollback()
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+            return Ok(false);
+        }
+        if let Some(token_hash) = keep_session {
+            sqlx::query(
+                "UPDATE sessions SET password_hash = $2 WHERE token_hash = $3 AND user_id = $1",
+            )
+            .bind(user_id.as_uuid())
+            .bind(password_hash)
+            .bind(token_hash)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        }
+        // The other sessions would be refused anyway; ending them here keeps
+        // the table from holding them until the purge.
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash IS DISTINCT FROM $2")
+            .bind(user_id.as_uuid())
+            .bind(keep_session)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        Ok(true)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -882,7 +1063,8 @@ impl SessionRepository for PostgresRepository {
              FROM sessions session \
              JOIN users account ON account.id = session.user_id \
              WHERE session.token_hash = $1 AND session.expires_at > now() \
-               AND account.deleted_at IS NULL",
+               AND account.deleted_at IS NULL \
+               AND session.password_hash = account.password_hash",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
@@ -916,11 +1098,18 @@ impl SessionRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_expired_sessions(&self) -> RepositoryResult<u64> {
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
-            .execute(&self.pool)
-            .await
-            .map(|result| result.rows_affected())
-            .map_err(RepositoryError::storage("Failed to purge expired sessions"))
+        // A soft-deleted account keeps a session of its current hash until it
+        // expires or is revoked; `get_session_user` refuses it meanwhile.
+        sqlx::query(
+            "DELETE FROM sessions session USING users account \
+             WHERE account.id = session.user_id \
+               AND (session.expires_at <= now() \
+                    OR session.password_hash <> account.password_hash)",
+        )
+        .execute(&self.pool)
+        .await
+        .map(|result| result.rows_affected())
+        .map_err(RepositoryError::storage("Failed to purge expired sessions"))
     }
 }
 
@@ -1094,14 +1283,24 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
+        const CONTEXT: &str = "Failed to load document";
+        // The row and its tail are read from one snapshot. Read apart, an
+        // append that materializes the row, followed by a compaction, could
+        // delete tail rows between the two reads, and the state would miss
+        // those updates.
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, state_current \
              FROM documents WHERE id = $1",
         )
         .bind(id.as_uuid())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
-        .map_err(RepositoryError::storage("Failed to load document"))?;
+        .map_err(RepositoryError::storage(CONTEXT))?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -1111,8 +1310,12 @@ impl DocumentRepository for PostgresRepository {
         let updates = if state_current {
             Vec::new()
         } else {
-            load_updates_after(&self.pool, id, snapshot_event_id).await?
+            load_updates_after(&mut *transaction, id, snapshot_event_id).await?
         };
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
         let last_event_id = updates
             .last()
             .map_or(snapshot_event_id, |(event_id, _)| *event_id);
@@ -1123,9 +1326,19 @@ impl DocumentRepository for PostgresRepository {
         let document = CrdtDocument::restore(&snapshot, &updates)
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
 
-        if !state_current {
-            self.materialize_loaded_state(id, snapshot_event_id, last_event_id, &document)
-                .await?;
+        // Storing the replayed state only spares later loads the replay. When
+        // it fails (a lock or statement timeout, no free connection), the
+        // state is still what was read, and a later load or append retries.
+        if !state_current
+            && let Err(error) = self
+                .materialize_loaded_state(id, snapshot_event_id, last_event_id, &document)
+                .await
+        {
+            tracing::warn!(
+                error = &error as &dyn std::error::Error,
+                %id,
+                "Failed to store a loaded document's state as its snapshot"
+            );
         }
 
         Ok(Some(LoadedDocument {
