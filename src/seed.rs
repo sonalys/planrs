@@ -52,6 +52,18 @@ enum ChecklistSpec {
     Linked(DocumentId, &'static str),
 }
 
+/// One seeded canvas object. `text` is a full property value so it can be a
+/// string or a reference to another document's property.
+struct CanvasObjectSpec {
+    shape: &'static str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    text: Value,
+    fill: &'static str,
+}
+
 struct PageSpec<'a> {
     folder: &'a str,
     title: &'a str,
@@ -423,27 +435,36 @@ impl Seeder<'_> {
             reference(private_notes.id, "🔐 Private notes", None),
             mention(self.actor_id, &self.owner),
         );
+        let gallery_sections = vec![
+            heading(2, "Views, tags, tables, and checklists"),
+            text(&gallery_intro),
+            heading(2, "Checklist view"),
+            text(
+                "<p>This block is a view of the read-only checklist page. Editing the source updates this block, and the block never owns a second copy.</p>",
+            ),
+            checklist_view(read_only_checklist.id),
+            heading(2, "Table view"),
+            text(
+                "<p>This block is a view of the source page's table. Its cells link to the source properties and are read-only for everyone; edit them on the source page.</p>",
+            ),
+            table_view(read_only_checklist.id),
+            heading(2, "Local table"),
+            text(
+                "<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>",
+            ),
+            table_section(feature_table.clone()),
+            heading(2, "Local checklist"),
+            text(
+                "<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>",
+            ),
+            checklist_section(),
+        ];
         let gallery = self
             .create_page(PageSpec {
                 folder: RESOURCES_FOLDER,
                 title: "All features",
                 icon: "🧪",
-                sections: vec![
-                    heading(2, "Views, tags, tables, and checklists"),
-                    text(&gallery_intro),
-                    heading(2, "Checklist view"),
-                    text("<p>This block is a view of the read-only checklist page. Editing the source updates this block, and the block never owns a second copy.</p>"),
-                    checklist_view(read_only_checklist.id),
-                    heading(2, "Table view"),
-                    text("<p>This block is a view of the source page's table. Its cells link to the source properties and are read-only for everyone; edit them on the source page.</p>"),
-                    table_view(read_only_checklist.id),
-                    heading(2, "Local table"),
-                    text("<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>"),
-                    table_section(feature_table.clone()),
-                    heading(2, "Local checklist"),
-                    text("<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>"),
-                    checklist_section(),
-                ],
+                sections: gallery_sections.clone(),
                 checklist: ChecklistSpec::Items(vec![
                     ("Open the public link as a guest", false),
                     ("Confirm the checklist is read-only", false),
@@ -469,6 +490,91 @@ impl Seeder<'_> {
                 })),
             })
             .await?;
+
+        // Canvas objects are parts of the canvas block: each one names the
+        // gallery as its parent and the block as its source, so the block id
+        // is chosen first and the block is appended once the gallery exists.
+        let canvas_id = new_id();
+        let mut canvas_objects = Vec::new();
+        for (shape, x, y, width, height, label, fill) in [
+            (
+                "rectangle",
+                40.0,
+                60.0,
+                160.0,
+                80.0,
+                canvas_string("Plan"),
+                "#a5d8ff",
+            ),
+            (
+                "diamond",
+                270.0,
+                40.0,
+                180.0,
+                120.0,
+                canvas_string("Review?"),
+                "#ffec99",
+            ),
+            (
+                "ellipse",
+                520.0,
+                60.0,
+                160.0,
+                80.0,
+                canvas_string("Ship"),
+                "#b2f2bb",
+            ),
+            (
+                "text",
+                40.0,
+                230.0,
+                280.0,
+                40.0,
+                canvas_string("Every shape is a document"),
+                "transparent",
+            ),
+            (
+                "rectangle",
+                400.0,
+                210.0,
+                280.0,
+                80.0,
+                json!({
+                    "type": "reference",
+                    "value": {
+                        "$ref": read_only_checklist.id.to_string(),
+                        "property": "title",
+                    },
+                }),
+                "#ffc9c9",
+            ),
+        ] {
+            canvas_objects.push(
+                self.create_canvas_object(
+                    gallery.id,
+                    &canvas_id,
+                    CanvasObjectSpec {
+                        shape,
+                        x,
+                        y,
+                        width,
+                        height,
+                        text: label,
+                        fill,
+                    },
+                )
+                .await?,
+            );
+        }
+        self.append_sections(
+            gallery.id,
+            vec![
+            heading(2, "Canvas"),
+            text("<p>Every shape on this canvas is its own document, owned by the block as one of its parts. The red box takes its label from the read-only checklist page's title, so renaming that page renames the box.</p>"),
+            canvas_section(&canvas_id, canvas_objects, 420),
+        ],
+        )
+        .await?;
 
         let welcome_intro = format!(
             "<p>This workspace shows the full page model: opaque page blocks, live views, typed properties, references, offline editing, and ReBAC sharing. Start with the {} or open the {}.</p><p>The {} collects views, tags, tables, checklists, read-only sharing, and redaction on one page. The Project hub is currently {} and its checklist is a live view of the {}.</p>",
@@ -632,6 +738,44 @@ impl Seeder<'_> {
         }))
     }
 
+    /// Create one canvas object as a part of the canvas block `source` on the
+    /// page `parent_id`, and return the entry the block lists it by.
+    async fn create_canvas_object(
+        &self,
+        parent_id: DocumentId,
+        source: &str,
+        spec: CanvasObjectSpec,
+    ) -> Result<Value, String> {
+        let object = self
+            .documents
+            .create_document(&json!({
+                "content_type": PAGE_CONTENT_TYPE,
+                "parent": parent_id.to_string(),
+            }))
+            .await?;
+        self.record_owner(object.id).await?;
+        let mut document = CrdtDocument::new();
+        for (key, value) in [
+            ("title", json!("")),
+            ("source", json!(source)),
+            ("shape", canvas_string(spec.shape)),
+            ("x", canvas_float(spec.x)),
+            ("y", canvas_float(spec.y)),
+            ("width", canvas_float(spec.width)),
+            ("height", canvas_float(spec.height)),
+            ("text", spec.text),
+            ("fill", canvas_string(spec.fill)),
+            ("stroke", canvas_string("#1e1e1e")),
+            ("stroke_width", json!({ "type": "integer", "value": 2 })),
+        ] {
+            document
+                .set_property(key, value)
+                .map_err(|error| error.to_string())?;
+        }
+        self.append(&object.id, document).await?;
+        Ok(json!({ "$ref": object.id.to_string() }))
+    }
+
     async fn set_properties(
         &self,
         id: DocumentId,
@@ -654,6 +798,30 @@ impl Seeder<'_> {
             .set_page_blocks(Value::Array(sections))
             .map_err(|error| error.to_string())?;
         self.append(&id, document).await
+    }
+
+    /// Add blocks after the page's existing ones. Editing the stored document
+    /// keeps the new blocks last; a fresh document's blocks would merge at an
+    /// arbitrary position among the existing ones.
+    async fn append_sections(&self, id: DocumentId, sections: Vec<Value>) -> Result<(), String> {
+        let mut document = self
+            .documents
+            .load_document(id)
+            .await?
+            .ok_or_else(|| format!("Seeded document {id} disappeared"))?
+            .document;
+        let before = document.state_vector();
+        for section in sections {
+            document
+                .insert_page_block(u32::MAX, section)
+                .map_err(|error| error.to_string())?;
+        }
+        document.validate().map_err(|error| error.to_string())?;
+        self.documents
+            .append_update(id, self.actor_id, &document.encode_state_since(&before))
+            .await?
+            .map(|_| ())
+            .ok_or_else(|| format!("Seeded document {id} disappeared"))
     }
 
     async fn create_index(&self) -> Result<DocumentSummary, String> {
@@ -808,6 +976,23 @@ fn table_section(table: Value) -> Value {
     json!({ "id": new_id(), "type": "table", "table": table })
 }
 
+/// `objects` order is the stacking order; the last object is on top.
+fn canvas_section(id: &str, objects: Vec<Value>, height: u32) -> Value {
+    json!({
+        "id": id,
+        "type": "canvas",
+        "canvas": { "objects": objects, "height": height },
+    })
+}
+
+fn canvas_string(value: &str) -> Value {
+    json!({ "type": "string", "value": value })
+}
+
+fn canvas_float(value: f64) -> Value {
+    json!({ "type": "float", "value": value })
+}
+
 fn reference(id: DocumentId, label: &str, property: Option<&str>) -> String {
     let property = property.unwrap_or("title");
     format!(
@@ -915,7 +1100,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(pages.len(), 30);
+        assert_eq!(pages.len(), 35);
 
         let public_relations = access
             .list_subject_relations(&SubjectId::public())
@@ -1006,7 +1191,10 @@ mod tests {
                 assert!(section_ids.insert(id.to_string()), "duplicate section id");
                 let kind = section["type"].as_str().unwrap();
                 assert!(
-                    matches!(kind, "heading" | "text" | "checklist" | "view" | "table"),
+                    matches!(
+                        kind,
+                        "heading" | "text" | "checklist" | "view" | "table" | "canvas"
+                    ),
                     "unexpected section type {kind}"
                 );
             }
@@ -1125,6 +1313,49 @@ mod tests {
                 { "$ref": read_only_entry },
             ])
         );
+
+        // FR-SEED-008
+        let canvases = gallery
+            .blocks
+            .iter()
+            .filter(|section| section["type"] == json!("canvas"))
+            .collect::<Vec<_>>();
+        assert_eq!(canvases.len(), 1, "gallery needs exactly one canvas block");
+        let canvas = canvases[0];
+        assert_eq!(gallery.blocks.last(), Some(canvas));
+        assert_eq!(canvas["canvas"]["height"], json!(420));
+        let objects = canvas["canvas"]["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), 5);
+        let mut shapes = BTreeSet::new();
+        let mut referenced_texts = Vec::new();
+        for object in objects {
+            let id = object["$ref"].as_str().unwrap();
+            let summary = pages
+                .iter()
+                .find(|page| page.id.to_string() == id)
+                .expect("canvas object document");
+            assert_eq!(summary.properties["parent"], json!(gallery_id));
+            assert_eq!(summary.properties["content_type"], json!(PAGE_CONTENT_TYPE));
+            let loaded = documents.load_document(summary.id).await.unwrap().unwrap();
+            let properties = loaded.document.snapshot().unwrap().properties;
+            assert_eq!(properties["source"], canvas["id"]);
+            assert_eq!(properties["title"], json!(""));
+            for key in ["x", "y", "width", "height"] {
+                assert_eq!(properties[key]["type"], json!("float"));
+            }
+            assert_eq!(properties["stroke_width"]["type"], json!("integer"));
+            shapes.insert(properties["shape"]["value"].as_str().unwrap().to_string());
+            if properties["text"]["type"] == json!("reference") {
+                referenced_texts.push(properties["text"]["value"].clone());
+            }
+        }
+        assert_eq!(
+            shapes,
+            BTreeSet::from(["rectangle", "ellipse", "diamond", "text"].map(String::from))
+        );
+        assert_eq!(referenced_texts.len(), 1);
+        assert_eq!(referenced_texts[0]["property"], json!("title"));
+        assert_eq!(referenced_texts[0]["$ref"], json!(read_only_checklist));
 
         let public_relations = access
             .list_subject_relations(&SubjectId::public())

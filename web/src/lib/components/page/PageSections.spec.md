@@ -36,10 +36,10 @@ action that changes text and blocks is recorded.
 - **Page root** — the single ProseMirror document bound to the page's
   `page-body` Yjs fragment.
 - **Block** — one entry in the page's ordered `page_blocks` summary. Text and
-  heading entries identify a fragment-backed section; checklist, table, and view
-  entries carry the opaque metadata for that widget. The page layout does not
+  heading entries identify a fragment-backed section; checklist, table, view, and
+  canvas entries carry the opaque metadata for that widget. The page layout does not
   interpret a block's authored content.
-- **Opaque widget** — a checklist, table, or view block. The page root stores
+- **Opaque widget** — a checklist, table, view, or canvas block. The page root stores
   only its identity and kind as an atom node; the widget keeps its own content,
   editors, collaboration, and access checks.
 - **Flow run** — a maximal contiguous run of text and heading blocks rendered
@@ -52,7 +52,7 @@ action that changes text and blocks is recorded.
 - **FR-SECTION-002** When a page renders its blocks, the system shall render
   them inside one rich-text root bound to the page's `page-body` fragment, in
   page order.
-- **FR-SECTION-003** When a block is a checklist, table, or view, the system
+- **FR-SECTION-003** When a block is a checklist, table, view, or canvas, the system
   shall render it as an opaque widget whose content stays in that block; the
   page document shall not store or mirror that content, and the widget shall
   stay outside the page editor's own editing and keyboard handling.

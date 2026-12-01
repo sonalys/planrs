@@ -70,11 +70,11 @@ async function insertBuiltInBlockAfter(
 }
 
 /**
- * A new checklist, table, or view block, and what the page does once it is
+ * A new checklist, table, view, or canvas block, and what the page does once it is
  * on the page: a view opens its source picker, a table and a checklist
  * take the caret (FR-SECTION-024, FR-CHECK-026).
  */
-function builtInBlock(type: 'checklist' | 'table' | 'view'): {
+function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
   block: PageSectionEntry
   settle: () => Promise<void>
 } {
@@ -87,6 +87,29 @@ function builtInBlock(type: 'checklist' | 'table' | 'view'): {
         await tick()
         // Skip the extra click: open the source picker straight away.
         openViewSourceEditor(sectionId)
+      },
+    }
+  }
+  if (type === 'canvas') {
+    return {
+      block: { id: sectionId, type, canvas: { objects: [] } },
+      settle: async () => {
+        // FR-CANVAS-002: a new canvas takes the focus, so its shortcuts
+        // work without a click and typing does not continue above it.
+        let attempts = 180
+        const focusSurface = () => {
+          const surface = document.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(sectionId)}"] .canvas-surface`,
+          )
+          if (surface) {
+            surface.focus({ preventScroll: true })
+            return
+          }
+          attempts -= 1
+          if (attempts > 0) requestAnimationFrame(focusSurface)
+        }
+        await tick()
+        focusSurface()
       },
     }
   }

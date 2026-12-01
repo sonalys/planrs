@@ -180,15 +180,26 @@ interface ViewSectionConfig {
   section: 'checklist' | 'table'
 }
 
+/**
+ * A canvas (FR-CANVAS): its objects are documents, listed bottom to top.
+ * What each one looks like and where it is are properties of the document.
+ */
+export interface CanvasSectionConfig {
+  objects: Array<{ $ref: DocumentId }>
+  /** The height of the block in CSS pixels. */
+  height?: number
+}
+
 type HeadingLevel = 1 | 2 | 3
 
 export interface PageSectionEntry {
   id: SectionId
-  type: 'text' | 'heading' | 'checklist' | 'view' | 'table'
+  type: 'text' | 'heading' | 'checklist' | 'view' | 'table' | 'canvas'
   level?: HeadingLevel
   value?: string
   table?: TableSectionConfig
   view?: ViewSectionConfig
+  canvas?: CanvasSectionConfig
   /** A view inserted from the slash menu until its source is linked. */
   draft?: boolean
 }

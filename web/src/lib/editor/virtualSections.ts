@@ -21,7 +21,13 @@ import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHo
 type FlowSectionKind = 'text' | 'heading' | 'widget'
 
 /** Opaque page section kinds rendered as atom nodes in the page document. */
-type WidgetSectionKind = 'checklist' | 'table' | 'view'
+type WidgetSectionKind = 'checklist' | 'table' | 'view' | 'canvas'
+
+function widgetKind(kind: unknown): WidgetSectionKind {
+  return kind === 'table' || kind === 'view' || kind === 'canvas'
+    ? kind
+    : 'checklist'
+}
 
 export const flowStructureUpdate = new PluginKey('flowStructureUpdate')
 
@@ -364,7 +370,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
 })
 
 /**
- * Opaque page section: checklist, table, or view.
+ * Opaque page section: checklist, table, view, or canvas.
  *
  * The node stores only the page section identity and kind. Its NodeView mounts
  * the page-owned block, which keeps its own content, CRDT documents, controls,
@@ -535,8 +541,7 @@ export function serializeFlowSections(
         id,
         type: 'widget',
         value: '',
-        widget:
-          kind === 'table' ? 'table' : kind === 'view' ? 'view' : 'checklist',
+        widget: widgetKind(kind),
       })
       return
     }
@@ -749,8 +754,7 @@ export function pageRangeSections(
       sections.push({
         id,
         html: '',
-        widget:
-          kind === 'table' ? 'table' : kind === 'view' ? 'view' : 'checklist',
+        widget: widgetKind(kind),
       })
       return
     }

@@ -299,6 +299,8 @@
     confirmRemoveSection: (key: string) => void
     dragOverPageSectionBody: (event: DragEvent, index: number) => void
     dropPageSectionBody: (event: DragEvent, index: number) => void
+    /** FR-CANVAS-001: what a canvas block renders inside its frame. */
+    canvasBlock?: Snippet<[PageSectionEntry]>
     updateRichTextReferences: (
       key: string,
       references: PageReference[],
@@ -420,6 +422,7 @@
     confirmRemoveSection,
     dragOverPageSectionBody,
     dropPageSectionBody,
+    canvasBlock,
     updateRichTextReferences,
   }: Props = $props()
 
@@ -1475,6 +1478,13 @@
         frames.push(frame)
         continue
       }
+      if (section.type === 'canvas') {
+        // FR-CANVAS-041: a canvas is copied whole or not at all.
+        if (!part.whole || !section.canvas) continue
+        blocks.push({ type: 'canvas', canvas: section.canvas })
+        frames.push(frame)
+        continue
+      }
       if (section.type !== 'checklist' && section.type !== 'view') continue
       const view = section.type === 'view' ? section.view : undefined
       const mirrors = view !== undefined && ownsChecklistView?.(section) !== true
@@ -1872,7 +1882,7 @@
   /** Step from the caret target after a block into the block's last field. */
   function focusBlockLastControl(sectionId: string): void {
     const fields = document.querySelectorAll<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell)`,
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface)`,
     )
     fields[fields.length - 1]?.focus()
   }
@@ -2160,6 +2170,32 @@
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
+  {:else if section.type === 'canvas'}
+    <section
+      class="block canvas-block page-block"
+      class:dragging={pageSectionDragKeys.includes(section.id)}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      ondragstart={pageCanWrite
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
+        {@render canvasBlock?.(section)}
+      </div>
+      {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
+    </section>
   {:else}
     <section
       class="block table-block page-block"
@@ -2395,7 +2431,7 @@
       {@render dropzone(index)}
       {#if run}
         {@render flowEditor(run.key, run.sections.map(sectionFlowInput), false)}
-      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table'}
+      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table' || section.type === 'canvas'}
         {@render sectionBlock(section, index)}
   {:else if section.type === 'heading'}
     {@const headingLevel = section.level ?? 2}

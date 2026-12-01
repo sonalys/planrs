@@ -137,6 +137,46 @@ describe('page clipboard format', () => {
   })
 })
 
+describe('a copied canvas', () => {
+  const canvas = { objects: [{ $ref: ROW }, { $ref: SOURCE }], height: 300 }
+
+  // FR-CANVAS-041
+  it('survives the clipboard and rejects objects that are not documents', () => {
+    expect(
+      parsePageClipboard(serializePageClipboard([{ type: 'canvas', canvas }])),
+    ).toEqual([{ type: 'canvas', canvas }])
+    const broken = JSON.parse(
+      serializePageClipboard([{ type: 'canvas', canvas }]),
+    )
+    broken.blocks[0].canvas.objects[0].$ref = 'not-a-document'
+    expect(parsePageClipboard(JSON.stringify(broken))).toBeNull()
+  })
+
+  // FR-CANVAS-041
+  it('pastes as a canvas of its own with the objects the page copied for it', async () => {
+    const copy = newDocumentId()
+    const asked: unknown[] = []
+    const sections = await pageSectionsFromClipboard(
+      [{ type: 'canvas', canvas }],
+      {
+        newSectionId,
+        createChecklist: async () => null,
+        cloneTable: async (source) => source,
+        cloneCanvas: async (source, sectionId) => {
+          asked.push(source, sectionId)
+          return { ...source, objects: [{ $ref: copy }, { $ref: SOURCE }] }
+        },
+      },
+    )
+    expect(sections).toHaveLength(1)
+    expect(sections[0]).toMatchObject({
+      type: 'canvas',
+      canvas: { objects: [{ $ref: copy }, { $ref: SOURCE }], height: 300 },
+    })
+    expect(asked).toEqual([canvas, sections[0]?.id])
+  })
+})
+
 describe('pasting page blocks', () => {
   // FR-SECTION-059
   it('rebuilds the blocks in order with ids of their own', async () => {

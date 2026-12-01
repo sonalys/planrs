@@ -6,6 +6,7 @@ export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   checklist: 'Checklist',
   view: 'View',
   table: 'Table',
+  canvas: 'Canvas',
 }
 
 function normalizeIcon(value: unknown): string {

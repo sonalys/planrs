@@ -1,10 +1,11 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-01)
 
 Scope: the starter documents created once for a new workspace and the access
 fixtures they expose. It covers the gallery page that demonstrates views, tags,
-tables, checklists, read-only sharing, and reference redaction together.
+tables, checklists, a canvas, read-only sharing, and reference redaction
+together.
 
 Implemented by: `src/seed.rs` (`create_starter_workspace`, `Seeder`). Related
 specs: [`product.spec.md`](../docs/specs/product.spec.md) (`FR-WORKSPACE`,
@@ -67,6 +68,11 @@ only which documents the seed creates and the access relations it installs.
   notes page as a row whose cells stay hidden from readers without access.
 - **FR-SEED-007** The gallery text shall reference the private notes page, so a
   guest sees a redacted reference while an owner sees the linked page.
+- **FR-SEED-008** The gallery shall contain one `canvas` block whose objects
+  are documents that are parts of that block (`parent` is the gallery page and
+  `source` is the block id), with at least one object of each shape kind
+  (`rectangle`, `ellipse`, `diamond`, `text`) and one object whose `text` is a
+  reference to another seeded page's `title` property.
 
 ## Non-functional requirements
 
@@ -92,6 +98,11 @@ only which documents the seed creates and the access relations it installs.
   two view blocks, local table rows and cells, `Tags` and `Related pages`
   properties, redacted private reference target, and the public read/write
   matrix.
+- `FR-SEED-008` — `src/seed.rs`
+  (`seeded_pages_render_references_and_public_view_access`) asserts the gallery's
+  single canvas block, its five object documents with their `parent` and
+  `source`, the shape kinds they cover, and the one `text` reference to a page
+  `title`.
 - `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
   including the gallery and both read-only fixtures.
 

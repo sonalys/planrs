@@ -12,6 +12,7 @@ import {
   type SectionId,
 } from '@/lib/models/ids'
 import type {
+  CanvasSectionConfig,
   PageSectionEntry,
   TableSectionConfig,
 } from '@/lib/models/types'
@@ -48,6 +49,8 @@ export type PageClipboardBlock =
   | { type: 'table'; table: TableSectionConfig }
   /** A view; a paste shows the same source again. */
   | { type: 'view'; view: ViewLink }
+  /** A canvas with the objects it lists; a paste copies the ones it owns. */
+  | { type: 'canvas'; canvas: CanvasSectionConfig }
 
 interface PageClipboardPayload {
   version: typeof PAGE_CLIPBOARD_VERSION
@@ -126,6 +129,27 @@ function parseBlock(value: unknown): PageClipboardBlock | null {
   if (value.type === 'table') {
     const table = parseTable(value.table)
     return table ? { type: 'table', table } : null
+  }
+  if (value.type === 'canvas') {
+    if (!isRecord(value.canvas) || !Array.isArray(value.canvas.objects)) {
+      return null
+    }
+    const objects: CanvasSectionConfig['objects'] = []
+    for (const object of value.canvas.objects) {
+      const ref = isRecord(object) ? tryDocumentId(object.$ref) : null
+      if (!ref) return null
+      objects.push({ $ref: ref })
+    }
+    const height = value.canvas.height
+    return {
+      type: 'canvas',
+      canvas: {
+        objects,
+        ...(typeof height === 'number' && Number.isFinite(height)
+          ? { height }
+          : {}),
+      },
+    }
   }
   if (value.type === 'view') {
     if (!isRecord(value.view)) return null
@@ -223,6 +247,15 @@ export interface PageBlockPasteTools {
     table: TableSectionConfig,
     sectionId: SectionId,
   ) => Promise<TableSectionConfig>
+  /**
+   * Give a pasted canvas its own copies of the objects made for the copied
+   * canvas. `sectionId` is the pasted canvas's block. Without it the pasted
+   * canvas lists the copied one's objects.
+   */
+  cloneCanvas?: (
+    canvas: CanvasSectionConfig,
+    sectionId: SectionId,
+  ) => Promise<CanvasSectionConfig>
 }
 
 /**
@@ -257,6 +290,17 @@ export async function pageSectionsFromClipboard(
         id,
         type: 'table',
         table: await tools.cloneTable(block.table, id),
+      })
+      continue
+    }
+    if (block.type === 'canvas') {
+      const id = tools.newSectionId()
+      sections.push({
+        id,
+        type: 'canvas',
+        canvas: tools.cloneCanvas
+          ? await tools.cloneCanvas(block.canvas, id)
+          : block.canvas,
       })
       continue
     }

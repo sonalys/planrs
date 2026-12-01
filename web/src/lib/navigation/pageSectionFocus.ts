@@ -47,7 +47,7 @@ export function focusAdjacentPageSection(
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
   const candidates = [
     ...content.querySelectorAll<HTMLElement>(
-      '.rich-text-content, .heading-input, .table-cell',
+      '.rich-text-content, .heading-input, .table-cell, .canvas-surface',
     ),
   ]
   const target =

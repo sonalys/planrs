@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
+  import PageCanvas from './PageCanvas.svelte'
   import PageChecklistEntryEditor from './PageChecklistEntryEditor.svelte'
   import PageTableAddColumn from './PageTableAddColumn.svelte'
   import PageTableCell from './PageTableCell.svelte'
@@ -10,7 +11,11 @@
   import PageViewSourceEditor from './PageViewSourceEditor.svelte'
   import PageViewTableCell from './PageViewTableCell.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
-  import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
+  import type {
+    PageSectionEntry,
+    TableRowConfig,
+    TableSectionConfig,
+  } from '@/lib/models/types'
   import {
     accessState,
     checklistItemCanWrite,
@@ -185,6 +190,8 @@
 
 {#snippet checklistEntryEditorPanel()}<PageChecklistEntryEditor />{/snippet}
 
+{#snippet canvasBlock(section: PageSectionEntry)}<PageCanvas {section} />{/snippet}
+
 {#snippet pageSectionDropzone(index: number)}
   <div
     class="page-section-dropzone"
@@ -267,6 +274,7 @@
   {dragOverPageSectionBody}
   {dropPageSectionBody}
   dropzone={pageSectionDropzone}
+  {canvasBlock}
   tableColumnEditor={tableColumnEditorPanel}
   tableCellSetup={tableCellSetupPanel}
   viewSourceEditor={viewSourceEditorPanel}
