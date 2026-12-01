@@ -60,7 +60,12 @@
     typeof CSS !== 'undefined' && CSS.supports('position-area: block-end')
 
   function close(): void {
-    if (popup?.matches(':popover-open')) popup.hidePopover()
+    if (!open || !popup || typeof popup.hidePopover !== 'function') return
+    try {
+      popup.hidePopover()
+    } catch {
+      // Light dismiss may have closed it already; there is nothing to do.
+    }
   }
 
   function handleBeforeToggle(event: ToggleEvent): void {

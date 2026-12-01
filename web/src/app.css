@@ -8647,10 +8647,12 @@ th {
   font-size: 11px;
 }
 
+/* Swatches stand for colours as the sheet draws them. The colour area and
+   hue slider are where a colour is picked, so they show it as stored, as the
+   browser's own colour dialog did. */
+.canvas-panel .color-field-swatch,
 .canvas-panel .color-picker-swatch,
 .canvas-panel .color-picker-custom,
-.canvas-panel .color-picker-area,
-.canvas-panel .color-picker-hue,
 .canvas-panel .color-picker-preview {
   filter: var(--canvas-object-filter);
 }

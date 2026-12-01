@@ -9,7 +9,7 @@
 <script lang="ts">
   import { onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import ColorPicker from '@/lib/forms/ColorPicker.svelte'
+  import ColorField from '@/lib/forms/ColorField.svelte'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
@@ -2289,7 +2289,7 @@
         {#if tab === 'style'}
           <div class="canvas-field wide">
             <span class="canvas-field-name">Stroke</span>
-            <ColorPicker
+            <ColorField
               value={panelStyle.stroke}
               ariaLabel="Stroke"
               allowTransparent={false}
@@ -2303,7 +2303,7 @@
           {#if !onlyArrows}
             <div class="canvas-field wide">
               <span class="canvas-field-name">Background</span>
-              <ColorPicker
+              <ColorField
                 value={panelStyle.fill}
                 ariaLabel="Background"
                 presets={CANVAS_FILL_COLORS}
