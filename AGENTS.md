@@ -37,7 +37,9 @@ move them into `docs/`; the index links to them.
 5. **Keep the index current.** If a spec is added, superseded, or its code
    anchors/status change, update `docs/specs/README.md` in the same commit.
 6. **Run the narrowest gate.** Use `make spec-check` for documentation, the
-   relevant Rust/web test target for behavior, and `make check` before merging.
+   relevant Rust/web test target for behavior, and `make check` once before
+   merging: in the worktree, after rebasing onto the current `main`. Do not
+   re-run it on `main` after the merge (see "Merging: verify once").
 
 ## Token-efficient questions
 
@@ -188,7 +190,8 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - Use the in-app `browser` tools for interactive checks; do not launch Chromium
   per probe. Keep Playwright for the checked-in browser suite.
 - Instrument the failing transition once before patching, then re-run only the
-  affected test file. Run the full suite and `make check` once near the end.
+  affected test file. Run the full suite and `make check` once at the end, in
+  the worktree after rebasing onto `main` (see "Merging: verify once").
 - To read state in the running app, set a breakpoint or a no-pause log point
   with `scripts/agent-debugger.mjs` instead of editing `console.log` into the
   source: no reload, nothing to strip, and the call stack comes with it. See
@@ -212,7 +215,33 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 - [ ] Touched code files report no new `lsp.get_diagnostics` errors or warnings.
 - [ ] Frontend changes were exercised in a running app and the browser console
       has no new errors or Svelte warnings.
-- [ ] Narrow behavior tests pass; `make check` passes before merge.
+- [ ] Narrow behavior tests pass.
+- [ ] The branch is rebased onto the current `main`, and `make check` passes in
+      the worktree after that rebase. It is not re-run on `main` after the merge.
+
+## Merging: verify once
+
+The gate runs once, in the worktree, on a branch that already contains the
+current `main`. The `--no-ff` merge of such a branch cannot conflict, and its
+tree equals the tree you verified. Re-running checks on `main` only repeats the
+gate.
+
+```sh
+# In the worktree, after the last commit:
+git rebase main          # resolve conflicts here, never in the main checkout
+make check               # the only full gate run
+
+# In the main checkout (clean, on main). If the first command fails, main
+# moved after your rebase: go back to the worktree and rebase again.
+git merge-base --is-ancestor main <branch> \
+  && git merge --no-ff <branch> \
+  && git diff --quiet <branch> main   # main now matches the verified tree
+```
+
+If `main` moved after the rebase, rebase again in the worktree. Re-run
+`make check` if the rebase had conflicts or the new `main` commits touch the
+same crates or `web/` modules; otherwise re-run only the narrow tests for your
+change. Never resolve conflicts or run the gate in the main checkout.
 
 ## Repository notes
 
