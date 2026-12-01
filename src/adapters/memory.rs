@@ -470,29 +470,100 @@ impl InvitationRepository for InMemoryInvitationRepository {
     }
 }
 
+struct MemorySession {
+    user_id: UserId,
+    expires_at: DateTime<Utc>,
+}
+
 #[derive(Default)]
 pub struct InMemorySessionRepository {
-    sessions: Mutex<HashMap<String, UserId>>,
+    sessions: Mutex<HashMap<String, MemorySession>>,
+    /// The accounts sessions resolve to. `get_session_user` needs them; a
+    /// repository built with `default()` has none and rejects that call.
+    users: Option<std::sync::Arc<dyn UserRepository>>,
+}
+
+impl InMemorySessionRepository {
+    /// Shares the user table used by the rest of the in-memory server, as
+    /// `sessions` joins `users` in PostgreSQL.
+    pub fn with_users(users: std::sync::Arc<dyn UserRepository>) -> Self {
+        Self {
+            sessions: Mutex::default(),
+            users: Some(users),
+        }
+    }
+
+    /// Moves a session's expiry, as time passing would. Returns whether the
+    /// session exists.
+    pub async fn set_session_expiry(&self, token_hash: &str, expires_at: DateTime<Utc>) -> bool {
+        match self.sessions.lock().await.get_mut(token_hash) {
+            Some(session) => {
+                session.expires_at = expires_at;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl SessionRepository for InMemorySessionRepository {
     async fn create_session(&self, token_hash: &str, user_id: UserId) -> RepositoryResult<()> {
-        self.sessions
-            .lock()
-            .await
-            .insert(token_hash.to_string(), user_id);
+        let mut sessions = self.sessions.lock().await;
+        // `token_hash` is the primary key in PostgreSQL.
+        if sessions.contains_key(token_hash) {
+            return Err(rejected("Failed to create session"));
+        }
+        sessions.insert(
+            token_hash.to_string(),
+            MemorySession {
+                user_id,
+                expires_at: Utc::now() + chrono::Duration::days(30),
+            },
+        );
         Ok(())
     }
 
     async fn get_user_id(&self, token_hash: &str) -> RepositoryResult<Option<UserId>> {
-        Ok(self.sessions.lock().await.get(token_hash).copied())
+        let now = Utc::now();
+        Ok(self
+            .sessions
+            .lock()
+            .await
+            .get(token_hash)
+            .filter(|session| session.expires_at > now)
+            .map(|session| session.user_id))
+    }
+
+    async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
+        let Some(user_id) = self.get_user_id(token_hash).await? else {
+            return Ok(None);
+        };
+        let Some(users) = &self.users else {
+            return Err(rejected(
+                "InMemorySessionRepository needs `with_users` to resolve a session's user",
+            ));
+        };
+        // Soft-deleted accounts are not found by id.
+        users.get_user_by_id(user_id).await
+    }
+
+    async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool> {
+        Ok(self.sessions.lock().await.remove(token_hash).is_some())
     }
 
     async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64> {
         let mut sessions = self.sessions.lock().await;
         let before = sessions.len();
-        sessions.retain(|_, id| *id != user_id);
+        sessions.retain(|_, session| session.user_id != user_id);
+        Ok((before - sessions.len()) as u64)
+    }
+
+    async fn purge_expired_sessions(&self) -> RepositoryResult<u64> {
+        let now = Utc::now();
+        let mut sessions = self.sessions.lock().await;
+        let before = sessions.len();
+        sessions.retain(|_, session| session.expires_at > now);
         Ok((before - sessions.len()) as u64)
     }
 }
@@ -506,6 +577,9 @@ struct MemoryDocument {
     deleted_at: Option<DateTime<Utc>>,
     deleted_by: Option<UserId>,
     properties: Value,
+    /// Who wrote the first update. Kept apart from `events`, which compaction
+    /// trims, like `documents.author_id` in PostgreSQL.
+    author_id: Option<UserId>,
 }
 
 #[derive(Default)]
@@ -552,6 +626,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 deleted_at: None,
                 deleted_by: None,
                 properties: properties.clone(),
+                author_id: None,
             },
         );
         Ok(DocumentSummary {
@@ -577,7 +652,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             };
             (
                 document.snapshot.clone(),
-                document.events.first().map(|event| event.actor_id),
+                document.author_id,
                 document.properties.clone(),
             )
         };
@@ -610,6 +685,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 deleted_at: None,
                 deleted_by: None,
                 properties: merged.clone(),
+                author_id: author,
             },
         );
         Ok(Some(DocumentSummary {
@@ -747,6 +823,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             section_changes,
         };
         document.events.push(event.clone());
+        document.author_id.get_or_insert(actor_id);
         document.updated_at = event.created_at;
         document.snapshot = crdt.encode_state();
         document.snapshot_event_id = event.id;
@@ -786,11 +863,10 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let Some(document) = documents.get(&id) else {
             return Ok(None);
         };
-        let author = document.events.first();
         let last_editor = document.events.last();
         Ok(Some(DocumentActivity {
-            author_id: author.map(|event| event.actor_id),
-            author_at: author.map(|event| event.created_at),
+            author_id: document.author_id,
+            author_at: document.author_id.map(|_| document.created_at),
             last_editor_id: last_editor.map(|event| event.actor_id),
             last_editor_at: last_editor.map(|event| event.created_at),
         }))
@@ -846,12 +922,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let mut results = documents
             .iter()
             .filter(|(_, document)| Self::is_workspace_page(document))
-            .filter(|(_, document)| {
-                document
-                    .events
-                    .first()
-                    .is_some_and(|event| event.actor_id == actor_id)
-            })
+            .filter(|(_, document)| document.author_id == Some(actor_id))
             .filter(|(id, document)| {
                 before.is_none_or(|(created_at, before_id)| {
                     (document.created_at, **id) < (created_at, before_id)
@@ -1015,12 +1086,20 @@ impl DocumentRepository for InMemoryDocumentRepository {
             })
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
+        // Descendants go with an expired document only while they are in the
+        // trash themselves. A live child stays, with everything below it that
+        // has not expired on its own.
         let mut purged = roots.iter().copied().collect::<HashSet<DocumentId>>();
         let mut queue = roots;
         while let Some(current) = queue.pop() {
-            for child_id in descendant_ids(&documents, current) {
-                if purged.insert(child_id) {
-                    queue.push(child_id);
+            let current_id = current.to_string();
+            for (child_id, child) in documents.iter() {
+                if child.deleted_at.is_some()
+                    && child.properties.get("parent").and_then(Value::as_str)
+                        == Some(current_id.as_str())
+                    && purged.insert(*child_id)
+                {
+                    queue.push(*child_id);
                 }
             }
         }
@@ -1075,7 +1154,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                             Some(DocumentBatchSource {
                                 state: &stored.snapshot,
                                 properties: &stored.properties,
-                                first_author: stored.events.first().map(|event| event.actor_id),
+                                first_author: stored.author_id,
                             }),
                         )?
                     } else {
@@ -1127,6 +1206,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     deleted_at: None,
                     deleted_by: None,
                     properties: plan.properties.clone(),
+                    author_id: plan.author_id,
                 },
             );
             for (subject_id, relation) in &entry.relations {
@@ -1193,12 +1273,16 @@ mod tests {
     //! - Yrs garbage-collects deleted CRDT blocks on transaction commit, so
     //!   stored snapshots are already compacted; compaction only bounds the
     //!   persisted update log.
-    //! - Login sessions are hashed and expire after 30 days.
+    //! - Login sessions are hashed and expire after 30 days. An expired
+    //!   session resolves to nobody and is deleted by the hourly maintenance.
     //! - Non-structural document properties are projected into the JSONB
     //!   `properties` column for listings, filtering, and references.
     //! - Trashed documents are hidden from ordinary reads, restorable, and
-    //!   permanently purged 30 days after `deleted_at`, including descendants
-    //!   and access relations.
+    //!   permanently purged 30 days after `deleted_at`, including their
+    //!   trashed descendants and access relations. A descendant that is not
+    //!   in the trash is never purged.
+    //! - A document's author is whoever wrote its first update and does not
+    //!   change when the update log is compacted.
 
     use super::*;
     use crate::crdt::{CrdtError, SectionType, SetSection};
@@ -1569,6 +1653,210 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    // Same contract as `purge_keeps_live_descendants_of_a_trashed_document`
+    // in `tests/postgres_repository.rs`.
+    #[tokio::test]
+    async fn purging_keeps_live_descendants_of_a_trashed_page() {
+        let repository = InMemoryDocumentRepository::default();
+        let create = async |parent: Option<DocumentId>| {
+            let mut properties = json!({"content_type": "page"});
+            if let Some(parent) = parent {
+                properties["parent"] = json!(parent.to_string());
+            }
+            repository.create_document(&properties).await.unwrap().id
+        };
+        let parent = create(None).await;
+        let trashed_child = create(Some(parent)).await;
+        let trashed_grandchild = create(Some(trashed_child)).await;
+        let restored_child = create(Some(parent)).await;
+        let restored_grandchild = create(Some(restored_child)).await;
+
+        repository
+            .delete_document(parent, actor_id())
+            .await
+            .unwrap();
+        repository
+            .restore_document(restored_child)
+            .await
+            .unwrap()
+            .unwrap();
+        let moved_in = create(Some(parent)).await;
+
+        let purged = repository
+            .purge_trashed_before(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 3);
+        for id in [parent, trashed_child, trashed_grandchild] {
+            assert!(repository.get_document_summary(id).await.unwrap().is_none());
+        }
+        for id in [restored_child, restored_grandchild, moved_in] {
+            let summary = repository.get_document_summary(id).await.unwrap().unwrap();
+            assert!(
+                summary.deleted_at.is_none(),
+                "live document {id} was purged"
+            );
+        }
+    }
+
+    // Same contract as `compaction_does_not_change_the_author` and
+    // `activity_of_a_missing_or_unwritten_document` in
+    // `tests/postgres_repository.rs` (DR-0016).
+    #[tokio::test]
+    async fn compaction_does_not_change_the_author() {
+        let repository = InMemoryDocumentRepository::default();
+        let first = actor_id();
+        let second = actor_id();
+        assert!(
+            repository
+                .get_document_activity(DocumentId::new())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let document = repository
+            .create_document(&json!({"content_type": "page", "folder": "projects"}))
+            .await
+            .unwrap();
+        let unwritten = repository
+            .get_document_activity(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unwritten.author_id, None);
+        assert_eq!(unwritten.author_at, None);
+        assert_eq!(unwritten.last_editor_id, None);
+
+        let mut client = CrdtDocument::new();
+        for index in 0..6 {
+            client
+                .set_property(&format!("p{index}"), &json!(index))
+                .unwrap();
+            let actor = if index == 0 { first } else { second };
+            repository
+                .append_update(document.id, actor, &client.encode_state())
+                .await
+                .unwrap();
+        }
+        let removed = repository
+            .compact_document_updates(Utc::now() + chrono::Duration::days(1), 2)
+            .await
+            .unwrap();
+        assert_eq!(removed, 4);
+
+        let activity = repository
+            .get_document_activity(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(first));
+        assert_eq!(activity.author_at, Some(document.created_at));
+        assert_eq!(activity.last_editor_id, Some(second));
+        let created = repository
+            .list_documents_created_by(first, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].id, document.id);
+
+        let clone = repository
+            .clone_document(document.id, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let clone_activity = repository
+            .get_document_activity(clone.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(clone_activity.author_id, Some(first));
+        assert_eq!(clone_activity.last_editor_id, Some(first));
+    }
+
+    // Same contract as `sessions_resolve_expire_and_are_revoked` in
+    // `tests/postgres_repository.rs`.
+    #[tokio::test]
+    async fn sessions_resolve_expire_and_are_revoked() {
+        let users = std::sync::Arc::new(InMemoryUserRepository::new());
+        let repository = InMemorySessionRepository::with_users(users.clone());
+        let member = |username: &str| User {
+            id: UserId::new(),
+            username: username.to_string(),
+            password_hash: "not-a-real-hash".to_string(),
+            role: "member".to_string(),
+        };
+        let alice = member("alice");
+        let bob = member("bob");
+        users.create_user(&alice).await.unwrap();
+        users.create_user(&bob).await.unwrap();
+        for (token, user) in [
+            ("alice-1", &alice),
+            ("alice-2", &alice),
+            ("alice-old", &alice),
+            ("bob-1", &bob),
+            ("bob-old", &bob),
+        ] {
+            repository.create_session(token, user.id).await.unwrap();
+        }
+        assert!(repository.create_session("alice-1", bob.id).await.is_err());
+        let expired = Utc::now() - chrono::Duration::seconds(1);
+        assert!(repository.set_session_expiry("alice-old", expired).await);
+        assert!(repository.set_session_expiry("bob-old", expired).await);
+
+        let user = repository
+            .get_session_user("alice-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(user.id, alice.id);
+        assert_eq!(user.username, "alice");
+        assert_eq!(
+            repository.get_user_id("alice-1").await.unwrap(),
+            Some(alice.id)
+        );
+        for token in ["nobody", "alice-old"] {
+            assert!(repository.get_session_user(token).await.unwrap().is_none());
+        }
+        assert_eq!(repository.get_user_id("alice-old").await.unwrap(), None);
+
+        assert!(repository.delete_session("alice-1").await.unwrap());
+        assert!(!repository.delete_session("alice-1").await.unwrap());
+        assert!(
+            repository
+                .get_session_user("alice-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repository
+                .get_session_user("alice-2")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        assert_eq!(repository.purge_expired_sessions().await.unwrap(), 2);
+        assert_eq!(repository.purge_expired_sessions().await.unwrap(), 0);
+
+        assert!(users.soft_delete_user(bob.id, alice.id).await.unwrap());
+        assert!(
+            repository
+                .get_session_user("bob-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(repository.get_user_id("bob-1").await.unwrap(), Some(bob.id));
+        assert_eq!(repository.delete_user_sessions(bob.id).await.unwrap(), 1);
+        assert_eq!(repository.sessions.lock().await.len(), 1);
+
+        // Without a user table the fake cannot answer, and says so.
+        let alone = InMemorySessionRepository::default();
+        alone.create_session("token", alice.id).await.unwrap();
+        assert!(alone.get_session_user("token").await.is_err());
     }
 
     // Requirement: update events are retained for recent history; rows older

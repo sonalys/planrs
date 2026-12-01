@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path as FsPath, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
@@ -29,6 +29,7 @@ use tokio::sync::broadcast;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::Instrument;
 
+use super::{hub::Topics, password};
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta, Role},
     crdt::{CrdtDocument, PROPERTIES_SECTION, SectionType, SetSection},
@@ -81,12 +82,7 @@ fn default_web_dir() -> PathBuf {
 /// serves it from the same origin. Static files are deliberately outside the
 /// session middleware: assets do not need a database lookup.
 pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> Router {
-    let state = Arc::new(AppState {
-        dependencies,
-        updates: Mutex::new(HashMap::new()),
-        awareness: Mutex::new(HashMap::new()),
-        access: Mutex::new(HashMap::new()),
-    });
+    let state = Arc::new(AppState::new(dependencies));
     let router = app_with_state(state);
 
     let web_dir = web_dir.as_ref();
@@ -108,6 +104,7 @@ fn app_with_state(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/setup", get(setup_status).post(create_initial_admin))
         .route("/login", post(login))
+        .route("/logout", post(logout))
         .route("/users", get(list_users).post(create_user))
         .route("/roles", get(list_roles))
         .route("/users/{user_id}", patch(update_user).delete(delete_user))
@@ -137,9 +134,20 @@ fn app_with_state(state: Arc<AppState>) -> Router {
 
 struct AppState {
     dependencies: Dependencies,
-    updates: Mutex<HashMap<DocumentId, broadcast::Sender<DocumentUpdate>>>,
-    awareness: Mutex<HashMap<DocumentId, broadcast::Sender<AwarenessEvent>>>,
-    access: Mutex<HashMap<String, broadcast::Sender<AccessEvent>>>,
+    updates: Topics<DocumentId, DocumentUpdate>,
+    awareness: Topics<DocumentId, AwarenessEvent>,
+    access: Topics<String, AccessEvent>,
+}
+
+impl AppState {
+    fn new(dependencies: Dependencies) -> Self {
+        Self {
+            dependencies,
+            updates: Topics::new(256),
+            awareness: Topics::new(256),
+            access: Topics::new(64),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -150,6 +158,10 @@ enum AccessEvent {
     /// A document's folder/parent/content type or trash state changed. The
     /// server re-evaluates subscriptions for that document.
     DocumentChanged,
+    /// The subject's account was removed, or its role or password changed.
+    /// Its open connections end; a client that still has a valid session
+    /// reconnects as the principal it now is.
+    Revoked,
 }
 
 #[derive(Clone)]
@@ -438,11 +450,11 @@ async fn create_user(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
-    let user = ports::repository::User::builder()
-        .username(username.clone())
-        .password(&payload.password)
-        .build()
-        .with_role(&role);
+    let password_hash = match hash_new_password(payload.password).await {
+        Ok(password_hash) => password_hash,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let user = ports::repository::User::new(username.clone(), password_hash).with_role(&role);
     let id = user.id;
     match state.dependencies.user_repository.create_user(&user).await {
         Ok(()) => {
@@ -557,12 +569,10 @@ async fn update_user(
         None => existing.username.clone(),
     };
     let password_hash = match payload.password {
-        Some(password) => {
-            if password.is_empty() {
-                return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
-            }
-            ports::repository::User::hash_password(&password)
-        }
+        Some(password) => match hash_new_password(password).await {
+            Ok(password_hash) => password_hash,
+            Err(refusal) => return refusal.into_response(),
+        },
         None => existing.password_hash.clone(),
     };
     let role = match payload.role {
@@ -585,20 +595,18 @@ async fn update_user(
                     return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
-            if existing.role == "admin" && role == "member" {
-                match state.dependencies.user_repository.list_users().await {
-                    Ok(users) if users.iter().filter(|user| user.role == "admin").count() <= 1 => {
-                        return (StatusCode::BAD_REQUEST, "At least one admin is required")
-                            .into_response();
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::error!(
-                            error = &error as &dyn std::error::Error,
-                            "Failed to list users"
-                        );
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    }
+            match would_leave_no_administrator(&state, &existing, Some(&role)).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    return (StatusCode::BAD_REQUEST, "At least one admin is required")
+                        .into_response();
+                }
+                Err(error) => {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to count administrators"
+                    );
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
             }
             role
@@ -632,12 +640,47 @@ async fn update_user(
                 role_changed,
                 "Updated user"
             );
-            Json(UserSummary {
+            let mut response = Json(UserSummary {
                 id: existing.id,
                 username,
                 role,
             })
-            .into_response()
+            .into_response();
+            if password_changed {
+                // Whoever holds an older session, on any device, signs in
+                // again with the new password. The person who just changed
+                // their own password keeps this browser signed in.
+                if let Err(error) = state
+                    .dependencies
+                    .session_repository
+                    .delete_user_sessions(existing.id)
+                    .await
+                {
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        user_id = %existing.id,
+                        "Failed to invalidate sessions after a password change"
+                    );
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                if current.user_id == existing.id {
+                    match issue_session_cookie(&state, existing.id).await {
+                        Ok(cookie) => {
+                            response.headers_mut().insert(SET_COOKIE, cookie);
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                error = &error as &dyn std::error::Error,
+                                "Failed to renew the session after a password change"
+                            );
+                        }
+                    }
+                }
+            }
+            if password_changed || role_changed {
+                end_live_sessions(&state, existing.id);
+            }
+            response
         }
         Err(error) if matches!(error, RepositoryError::UsernameTaken) => {
             (StatusCode::CONFLICT, error.to_string()).into_response()
@@ -683,13 +726,20 @@ async fn delete_user(
     if users.len() <= 1 {
         return (StatusCode::BAD_REQUEST, "At least one user is required").into_response();
     }
-    if users
-        .iter()
-        .find(|user| user.id == user_id)
-        .is_some_and(|user| user.role == "admin")
-        && users.iter().filter(|user| user.role == "admin").count() <= 1
-    {
-        return (StatusCode::BAD_REQUEST, "At least one admin is required").into_response();
+    if let Some(target) = users.iter().find(|user| user.id == user_id) {
+        match would_leave_no_administrator(&state, target, None).await {
+            Ok(false) => {}
+            Ok(true) => {
+                return (StatusCode::BAD_REQUEST, "At least one admin is required").into_response();
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to count administrators"
+                );
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
     }
     let username = users
         .iter()
@@ -733,6 +783,7 @@ async fn delete_user(
                     );
                 }
             }
+            end_live_sessions(&state, user_id);
             tracing::info!(
                 target: "audit",
                 event = "user.deleted",
@@ -815,6 +866,24 @@ async fn create_initial_admin(
     if payload.password.is_empty() {
         return (StatusCode::BAD_REQUEST, "Password must not be empty").into_response();
     }
+    // Setup is reachable without a session. Once it is complete, answer
+    // before doing any work: no role writes and no password hashing.
+    match state
+        .dependencies
+        .onboarding_repository
+        .is_onboarding_complete()
+        .await
+    {
+        Ok(false) => {}
+        Ok(true) => return (StatusCode::CONFLICT, "Setup is already complete").into_response(),
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to read the setup state"
+            );
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
     if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
         tracing::error!(
             error = &error as &dyn std::error::Error,
@@ -823,11 +892,11 @@ async fn create_initial_admin(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
 
-    let user = ports::repository::User::builder()
-        .username(username.clone())
-        .password(&payload.password)
-        .build()
-        .with_role("admin");
+    let password_hash = match hash_new_password(payload.password).await {
+        Ok(password_hash) => password_hash,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let user = ports::repository::User::new(username.clone(), password_hash).with_role("admin");
     let user_id = user.id;
     match state
         .dependencies
@@ -939,6 +1008,62 @@ struct CreateInvitationRequest {
 struct CreatedInvitation {
     invitation: ports::repository::Invitation,
     code: String,
+}
+
+/// A user's id and role, whichever record it comes from.
+trait RoleHolder {
+    fn id(&self) -> UserId;
+    fn role(&self) -> &str;
+}
+
+impl RoleHolder for ports::repository::User {
+    fn id(&self) -> UserId {
+        self.id
+    }
+    fn role(&self) -> &str {
+        &self.role
+    }
+}
+
+impl RoleHolder for UserSummary {
+    fn id(&self) -> UserId {
+        self.id
+    }
+    fn role(&self) -> &str {
+        &self.role
+    }
+}
+
+/// Whether giving `user` the role `next`, or removing the account when
+/// `next` is `None`, would leave the workspace without an administrator.
+/// A role administers the workspace when its `is_admin` flag says so, not by
+/// its name.
+async fn would_leave_no_administrator(
+    state: &AppState,
+    user: &impl RoleHolder,
+    next: Option<&str>,
+) -> RepositoryResult<bool> {
+    let admin_roles: HashSet<String> = state
+        .dependencies
+        .user_repository
+        .list_roles()
+        .await?
+        .into_iter()
+        .filter(|role| role.is_admin)
+        .map(|role| role.name)
+        .collect();
+    if !admin_roles.contains(user.role()) || next.is_some_and(|next| admin_roles.contains(next)) {
+        return Ok(false);
+    }
+    let others = state
+        .dependencies
+        .user_repository
+        .list_users()
+        .await?
+        .iter()
+        .filter(|other| other.id != user.id() && admin_roles.contains(&other.role))
+        .count();
+    Ok(others == 0)
 }
 
 async fn workspace_role_exists(state: &AppState, role: &str) -> RepositoryResult<bool> {
@@ -1232,11 +1357,12 @@ async fn accept_invitation(
         return (StatusCode::BAD_REQUEST, USERNAME_RULE).into_response();
     }
 
-    let user = ports::repository::User::builder()
-        .username(username.clone())
-        .password(&payload.password)
-        .build()
-        .with_role(&invitation.role);
+    let password_hash = match hash_new_password(payload.password).await {
+        Ok(password_hash) => password_hash,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let user =
+        ports::repository::User::new(username.clone(), password_hash).with_role(&invitation.role);
     let user_id = user.id;
     // The invitation's `used_by` references the new account, so create the
     // account first. If the link was redeemed concurrently, remove this
@@ -1554,7 +1680,9 @@ async fn document_access_context(
     let mut parent = documents[0].parent.clone();
     let mut depth = 0;
     while let Some(parent_id) = parent.take() {
-        if depth >= 16 {
+        // The same bound the access model resolves to, so the server and the
+        // offline client agree on where inheritance stops.
+        if depth >= crate::auth::MAX_ANCESTORS {
             break;
         }
         let Ok(parent_uuid) = DocumentId::parse(&parent_id) else {
@@ -1668,6 +1796,23 @@ async fn resolve_activity_person(state: &AppState, id: Option<UserId>) -> Option
 /// What a client is told when a request fails for a reason that is not
 /// theirs. The cause goes to the log, never to the response.
 const INTERNAL_ERROR_MESSAGE: &str = "Internal server error";
+
+/// Hashes a password a user chose, or says how to refuse the request.
+async fn hash_new_password(password: String) -> Result<String, (StatusCode, String)> {
+    password::hash(password).await.map_err(|error| {
+        if error.is_caller_error() {
+            return (StatusCode::BAD_REQUEST, error.to_string());
+        }
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            "Failed to hash a password"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            INTERNAL_ERROR_MESSAGE.to_string(),
+        )
+    })
+}
 
 /// Why a controller helper failed.
 #[derive(Debug, thiserror::Error)]
@@ -2386,6 +2531,7 @@ async fn update_document_properties_service(
             return Err(ServiceError::Forbidden);
         }
     }
+    validate_structural_update(state, principal, document_id, object).await?;
     let changed_fields = object.keys().cloned().collect::<Vec<_>>().join(",");
     let document = state
         .dependencies
@@ -2402,10 +2548,94 @@ async fn update_document_properties_service(
         changed_fields = %changed_fields,
         "Updated document properties"
     );
-    if let Err(error) = publish_document_access_change(state, document_id) {
-        tracing::error!(%error, %document_id, "Failed to publish document access change");
-    }
+    publish_document_access_change(state, document_id);
     Ok(document)
+}
+
+/// Content types whose documents every member reads, or that hold workspace
+/// structure. Only an administrator makes one or turns one into something
+/// else.
+fn is_system_content_type(content_type: &str) -> bool {
+    matches!(content_type, "workspace-index" | "access-index")
+}
+
+/// Access is derived from a document's content type, folder, and parent, so
+/// writing a document is not enough to change them: an update must not move
+/// the document to a placement the principal could not have created it at.
+/// The `folder` itself is checked by the caller.
+async fn validate_structural_update(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+    patch: &serde_json::Map<String, Value>,
+) -> Result<(), ServiceError> {
+    if !crate::crdt::STRUCTURAL_PROPERTY_KEYS
+        .iter()
+        .any(|key| patch.contains_key(*key))
+    {
+        return Ok(());
+    }
+    let current = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await
+        .map_err(service_backend)?
+        .ok_or(ServiceError::NotFound)?;
+    let text = |properties: &Value, key: &str| {
+        properties
+            .get(key)
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    // A patch value replaces the stored one, and `null` removes it.
+    let next = |key: &str| match patch.get(key) {
+        Some(value) => value.as_str().map(ToString::to_string),
+        None => text(&current.properties, key),
+    };
+    let mut needs_admin = false;
+
+    if patch.contains_key("content_type") {
+        let before = text(&current.properties, "content_type").unwrap_or_default();
+        let after = next("content_type").unwrap_or_default();
+        needs_admin |=
+            before != after && (is_system_content_type(&before) || is_system_content_type(&after));
+    }
+
+    if let Some(parent) = patch.get("parent").filter(|parent| !parent.is_null()) {
+        let parent_id = parent
+            .as_str()
+            .and_then(|parent| DocumentId::parse(parent).ok())
+            .filter(|parent_id| *parent_id != document_id)
+            .ok_or_else(|| ServiceError::BadRequest("Invalid parent".to_string()))?;
+        // A document inherits from its parent, so only someone who may
+        // write the parent may put a document under it.
+        match document_access_by_id(state, principal, parent_id).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
+            Err(error) => return Err(service_backend(error)),
+        }
+    }
+
+    // Losing both placements makes a root document, which only an
+    // administrator creates.
+    let placed =
+        |folder: Option<String>, parent: Option<String>| folder.is_some() || parent.is_some();
+    let was_placed = placed(
+        text(&current.properties, "folder"),
+        text(&current.properties, "parent"),
+    );
+    needs_admin |= was_placed && !placed(next("folder"), next("parent"));
+
+    if needs_admin
+        && !can_manage_workspace(state, principal)
+            .await
+            .map_err(service_backend)?
+    {
+        return Err(ServiceError::Forbidden);
+    }
+    Ok(())
 }
 
 #[tracing::instrument(
@@ -2444,9 +2674,7 @@ async fn delete_document_service(
         .map_err(service_backend)?;
     if deleted {
         for affected in std::iter::once(document_id).chain(descendants) {
-            if let Err(error) = publish_document_access_change(state, affected) {
-                tracing::error!(%error, %affected, "Failed to publish document access change");
-            }
+            publish_document_access_change(state, affected);
         }
         tracing::info!(
             target: "audit",
@@ -2513,9 +2741,7 @@ async fn restore_document_service(
         "Restored document"
     );
     for affected in std::iter::once(document_id).chain(descendants) {
-        if let Err(error) = publish_document_access_change(state, affected) {
-            tracing::error!(%error, %affected, "Failed to publish document access change");
-        }
+        publish_document_access_change(state, affected);
     }
     Ok(restored)
 }
@@ -2577,18 +2803,86 @@ fn workspace_invalid(message: &str) -> WorkspaceError {
     }
 }
 
-fn workspace_page<T, U>(
-    mut items: Vec<T>,
-    limit: u32,
-    cursor: impl Fn(&T) -> Option<String>,
-    map: impl Fn(T) -> U,
-) -> ApiPage<U> {
-    let has_more = items.len() > limit as usize;
-    items.truncate(limit as usize);
-    let next_cursor = has_more.then(|| items.last().and_then(cursor)).flatten();
-    ApiPage {
-        items: items.into_iter().map(map).collect(),
-        next_cursor,
+/// How many batches one listing request may scan for readable rows.
+const MAX_PAGE_SCANS: usize = 16;
+
+/// Builds one page of the rows a principal may read, and the cursor after
+/// it.
+///
+/// Access is decided after a batch is fetched, not in the query, so a batch
+/// can hold few readable rows, or none. The caller keeps fetching the batch
+/// after [`PageScan::before`] and handing it to [`PageScan::absorb`] until
+/// that says the scan is over: the page is full or the listing ended. A short
+/// page therefore never means there is nothing left unless the cursor is
+/// `None`. A scan that reaches `MAX_PAGE_SCANS` ends with what it found and a
+/// cursor to resume from, so one request cannot walk a whole table of rows
+/// the principal cannot read.
+struct PageScan<T, C> {
+    limit: usize,
+    batch: u32,
+    page: Vec<T>,
+    before: Option<C>,
+    next: Option<C>,
+    scans: usize,
+}
+
+impl<T, C: Clone> PageScan<T, C> {
+    fn new(limit: u32, before: Option<C>) -> Self {
+        Self {
+            limit: usize::try_from(limit).unwrap_or(usize::MAX),
+            batch: limit.saturating_mul(4).saturating_add(1),
+            page: Vec::new(),
+            before,
+            next: None,
+            scans: 0,
+        }
+    }
+
+    /// How many rows to fetch per batch.
+    fn batch(&self) -> i64 {
+        i64::from(self.batch)
+    }
+
+    /// The cursor the next batch starts after.
+    fn before(&self) -> Option<C> {
+        self.before.clone()
+    }
+
+    /// Takes one batch: how many rows were fetched, the cursor of the last
+    /// of them, and those the principal may read, in order. Returns whether
+    /// the scan is over.
+    fn absorb(
+        &mut self,
+        fetched: usize,
+        scanned_to: Option<C>,
+        readable: Vec<T>,
+        cursor: impl Fn(&T) -> C,
+    ) -> bool {
+        self.scans += 1;
+        let Some(scanned_to) = scanned_to else {
+            return true;
+        };
+        for row in readable {
+            if self.page.len() == self.limit {
+                // A readable row follows the page: resume after its last.
+                self.next = self.page.last().map(&cursor);
+                return true;
+            }
+            self.page.push(row);
+        }
+        if u32::try_from(fetched).is_ok_and(|fetched| fetched < self.batch) {
+            return true;
+        }
+        self.before = Some(scanned_to);
+        if self.scans >= MAX_PAGE_SCANS {
+            self.next.clone_from(&self.before);
+            return true;
+        }
+        false
+    }
+
+    fn finish(self) -> (Vec<T>, Option<C>) {
+        (self.page, self.next)
     }
 }
 
@@ -2611,28 +2905,29 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .map(DocumentId::parse)
             .transpose()
             .map_err(|_| workspace_invalid("Invalid document cursor"))?;
-        let limit = page_size(query.limit);
-        let mut documents = self
-            .state
-            .dependencies
-            .document_repository
-            .list_documents(
-                before,
-                i64::from(limit) * 4 + 1,
-                &query.filter.0,
-                query.trashed,
-            )
-            .await
-            .map_err(workspace_backend_error)?;
-        documents = filter_readable_documents(self.state, self.principal, documents)
-            .await
-            .map_err(workspace_backend_error)?;
-        Ok(workspace_page(
-            documents,
-            limit,
-            |document| Some(document.id.to_string()),
-            api_document_summary,
-        ))
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_documents(scan.before(), scan.batch(), &query.filter.0, query.trashed)
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let scanned_to = rows.last().map(|document| document.id);
+            let readable = filter_readable_documents(self.state, self.principal, rows)
+                .await
+                .map_err(workspace_backend_error)?;
+            if scan.absorb(fetched, scanned_to, readable, |document| document.id) {
+                break;
+            }
+        }
+        let (documents, next) = scan.finish();
+        Ok(ApiPage {
+            items: documents.into_iter().map(api_document_summary).collect(),
+            next_cursor: next.map(|id| id.to_string()),
+        })
     }
 
     async fn document(&self, id: DocumentId) -> Result<Option<ApiDocumentSummary>, WorkspaceError> {
@@ -2723,40 +3018,41 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
             .map(str::parse::<i64>)
             .transpose()
             .map_err(|_| workspace_invalid("Invalid activity cursor"))?;
-        let limit = page_size(query.limit);
-        let fetch_limit = i64::from(limit) * 4 + 1;
-        let mut activity = self
-            .state
-            .dependencies
-            .document_repository
-            .list_user_activity(query.user_id, before, fetch_limit)
-            .await
-            .map_err(workspace_backend_error)?;
-        let readable = filter_readable_documents(
-            self.state,
-            self.principal,
-            activity
-                .iter()
-                .map(|entry| entry.document.clone())
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let mut rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_user_activity(query.user_id, scan.before(), scan.batch())
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let scanned_to = rows.last().map(|entry| entry.last_event_id);
+            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
+            let readable = filter_readable_documents(self.state, self.principal, documents)
+                .await
+                .map_err(workspace_backend_error)?
+                .into_iter()
+                .map(|document| document.id)
+                .collect::<HashSet<_>>();
+            rows.retain(|entry| readable.contains(&entry.document.id));
+            if scan.absorb(fetched, scanned_to, rows, |entry| entry.last_event_id) {
+                break;
+            }
+        }
+        let (activity, next) = scan.finish();
+        Ok(ApiPage {
+            items: activity
+                .into_iter()
+                .map(|entry| ApiUserActivityEntry {
+                    document: api_document_summary(entry.document),
+                    last_activity_at: entry.last_activity_at.to_rfc3339(),
+                    activity_count: entry.activity_count,
+                })
                 .collect(),
-        )
-        .await
-        .map_err(workspace_backend_error)?;
-        let allowed = readable
-            .into_iter()
-            .map(|document| document.id)
-            .collect::<HashSet<_>>();
-        activity.retain(|entry| allowed.contains(&entry.document.id));
-        Ok(workspace_page(
-            activity,
-            limit,
-            |entry| Some(entry.last_event_id.to_string()),
-            |entry| ApiUserActivityEntry {
-                document: api_document_summary(entry.document),
-                last_activity_at: entry.last_activity_at.to_rfc3339(),
-                activity_count: entry.activity_count,
-            },
-        ))
+            next_cursor: next.map(|event_id| event_id.to_string()),
+        })
     }
 
     async fn user_documents(
@@ -2765,30 +3061,30 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
     ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
         let before = parse_created_document_cursor(query.before.as_deref())
             .map_err(|()| workspace_invalid("Invalid document cursor"))?;
-        let limit = page_size(query.limit);
-        let fetch_limit = i64::from(limit) * 4 + 1;
-        let mut documents = self
-            .state
-            .dependencies
-            .document_repository
-            .list_documents_created_by(query.user_id, before, fetch_limit)
-            .await
-            .map_err(workspace_backend_error)?;
-        documents = filter_readable_documents(self.state, self.principal, documents)
-            .await
-            .map_err(workspace_backend_error)?;
-        Ok(workspace_page(
-            documents,
-            limit,
-            |document| {
-                Some(format!(
-                    "{}|{}",
-                    document.created_at.to_rfc3339(),
-                    document.id
-                ))
-            },
-            api_document_summary,
-        ))
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_documents_created_by(query.user_id, scan.before(), scan.batch())
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let position = |document: &DocumentSummary| (document.created_at, document.id);
+            let scanned_to = rows.last().map(position);
+            let readable = filter_readable_documents(self.state, self.principal, rows)
+                .await
+                .map_err(workspace_backend_error)?;
+            if scan.absorb(fetched, scanned_to, readable, position) {
+                break;
+            }
+        }
+        let (documents, next) = scan.finish();
+        Ok(ApiPage {
+            items: documents.into_iter().map(api_document_summary).collect(),
+            next_cursor: next.map(|(created_at, id)| format!("{}|{id}", created_at.to_rfc3339())),
+        })
     }
 
     async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError> {
@@ -3626,8 +3922,12 @@ impl GraphqlMutation {
 
 type GraphqlSchema = RootNode<GraphqlQuery, GraphqlMutation, EmptySubscription<GraphqlContext>>;
 
-fn graphql_schema() -> GraphqlSchema {
-    GraphqlSchema::new(GraphqlQuery, GraphqlMutation, EmptySubscription::new())
+/// The schema holds no state, so one instance serves every request.
+fn graphql_schema() -> &'static GraphqlSchema {
+    static SCHEMA: LazyLock<GraphqlSchema> = LazyLock::new(|| {
+        GraphqlSchema::new(GraphqlQuery, GraphqlMutation, EmptySubscription::new())
+    });
+    &SCHEMA
 }
 
 #[derive(serde::Deserialize)]
@@ -3668,7 +3968,7 @@ async fn execute_graphql(
     match juniper::execute(
         &request.query,
         request.operation_name.as_deref(),
-        &graphql_schema(),
+        graphql_schema(),
         &variables,
         &context,
     )
@@ -3750,6 +4050,8 @@ enum HubEvent {
         document_id: Option<DocumentId>,
         relations: Option<Vec<crate::auth::AccessRelation>>,
     },
+    /// The principal behind this connection is no longer current.
+    Revoked,
 }
 
 #[tracing::instrument(name = "http.websocket_upgrade", skip_all)]
@@ -3832,14 +4134,7 @@ async fn run_websocket_session(
     // initial snapshot makes the WS the source of truth; later snapshots are
     // pushed when an admin changes a grant.
     let mut access_events =
-        match subscribe_access_events(&state, access_subject_key(&principal.subject_id)) {
-            Ok(receiver) => receiver,
-            Err(error) => {
-                return Err(HandlerError::Message(format!(
-                    "Failed to subscribe to access changes: {error}"
-                )));
-            }
-        };
+        subscribe_access_events(&state, access_subject_key(&principal.subject_id));
     let initial_relations = match effective_relations(&state, &principal).await {
         Ok(relations) => relations,
         Err(error) => return Err(error.into()),
@@ -3872,15 +4167,32 @@ async fn run_websocket_session(
                     }
                 }
                 Ok(AccessEvent::DocumentChanged) => {}
+                Ok(AccessEvent::Revoked) => {
+                    let _ = access_events_tx.send(HubEvent::Revoked).await;
+                    break;
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let relations = effective_relations_for(
+                    // The relay fell behind and dropped snapshots, so read
+                    // the current relations. When that fails, send nothing:
+                    // an empty list would tell the client it lost all access.
+                    let relations = match effective_relations_for(
                         &access_state,
                         &access_subject,
                         access_role,
                         &access_role_name,
                     )
                     .await
-                    .unwrap_or_default();
+                    {
+                        Ok(relations) => relations,
+                        Err(error) => {
+                            tracing::error!(
+                                error = &error as &dyn std::error::Error,
+                                subject_id = %access_subject,
+                                "Failed to reload relations after a lagged access relay"
+                            );
+                            continue;
+                        }
+                    };
                     if access_events_tx
                         .send(HubEvent::AccessChanged {
                             document_id: None,
@@ -4023,6 +4335,7 @@ fn ws_event_span(
         HubEvent::Update { .. } | HubEvent::Awareness { .. } => return None,
         HubEvent::Resync { document_id, .. } => ("resync", Some(*document_id)),
         HubEvent::AccessChanged { document_id, .. } => ("access_changed", *document_id),
+        HubEvent::Revoked => ("revoked", None),
     };
     Some(tracing::info_span!(
         parent: None,
@@ -4242,6 +4555,16 @@ impl WsSession<'_> {
                 true
             }
             HubEvent::AccessChanged { .. } => true,
+            HubEvent::Revoked => {
+                tracing::info!(
+                    target: "session",
+                    event = "session.closed",
+                    kind = "websocket",
+                    reason = "principal_changed",
+                    "WebSocket session closed"
+                );
+                false
+            }
             event => {
                 if let Err(error) = deliver_hub_event(self.state, socket, event).await {
                     tracing::debug!(
@@ -4291,20 +4614,29 @@ async fn activate_subscription(
     if !access.can_read() {
         return Err("Document not found".to_string().into());
     }
+    // Listen before reading the state. An update stored between the two
+    // would otherwise be in neither the state sent below nor the stream that
+    // follows it, and the client could not tell.
+    let receivers = (!already_active).then(|| {
+        (
+            subscribe_updates(state, document_id),
+            subscribe_awareness(state, document_id),
+            subscribe_access_events(state, access_document_key(document_id)),
+        )
+    });
     let loaded = state
         .dependencies
         .document_repository
         .load_document(document_id)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    if !already_active {
-        let updates = subscribe_updates(state, document_id)?;
-        let awareness = subscribe_awareness(state, document_id)?;
-        let access_events = subscribe_access_events(state, access_document_key(document_id))?;
+    if let Some((updates, awareness, access_events)) = receivers {
         let task = spawn_subscription_task(
             events_tx.clone(),
             document_id,
             mode.clone(),
+            // The state already holds every update up to this one.
+            loaded.last_event_id,
             updates,
             awareness,
             access_events,
@@ -4356,6 +4688,7 @@ fn spawn_subscription_task(
     events: tokio::sync::mpsc::Sender<HubEvent>,
     document_id: DocumentId,
     mode: WsSubscriptionMode,
+    after_event_id: i64,
     mut updates: broadcast::Receiver<DocumentUpdate>,
     mut awareness: broadcast::Receiver<AwarenessEvent>,
     mut access: broadcast::Receiver<AccessEvent>,
@@ -4364,6 +4697,10 @@ fn spawn_subscription_task(
         loop {
             tokio::select! {
                 event = updates.recv() => match event {
+                    // Part of the state the subscriber started from. Sending
+                    // it again would put an older section value after a
+                    // newer one.
+                    Ok(event) if event.id <= after_event_id => {}
                     Ok(event) => {
                         if events
                             .send(HubEvent::Update {
@@ -4423,7 +4760,7 @@ fn spawn_subscription_task(
                     }
                     // Subject-relation events are delivered by the session's
                     // own access relay, not the per-document channel.
-                    Ok(AccessEvent::Relations(_)) => {}
+                    Ok(AccessEvent::Relations(_) | AccessEvent::Revoked) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             }
@@ -4533,7 +4870,7 @@ async fn deliver_hub_event(
         }
         // Access events need the subscription map and are handled directly in
         // the session loop.
-        HubEvent::AccessChanged { .. } => Ok(()),
+        HubEvent::AccessChanged { .. } | HubEvent::Revoked => Ok(()),
     }
 }
 
@@ -4755,11 +5092,11 @@ async fn process_ws_message(
         return Err("Forbidden".to_string().into());
     }
     if let WsClientMessage::Awareness { update, .. } = &message {
-        publish_awareness(state, document_id, update.clone())?;
+        publish_awareness(state, document_id, update.clone());
         return Ok(WsReply::NoChange);
     }
     if matches!(&message, WsClientMessage::AwarenessRequest { .. }) {
-        publish_awareness_request(state, document_id)?;
+        publish_awareness_request(state, document_id);
         return Ok(WsReply::NoChange);
     }
     if matches!(
@@ -4869,9 +5206,9 @@ async fn persist_update(
             "Document metadata changed"
         );
     }
-    publish_update(state, document_id, event.clone())?;
+    publish_update(state, document_id, event.clone());
     if access_changed {
-        publish_document_access_change(state, document_id)?;
+        publish_document_access_change(state, document_id);
     }
     Ok(Some(event))
 }
@@ -4879,31 +5216,12 @@ async fn persist_update(
 fn subscribe_updates(
     state: &AppState,
     document_id: DocumentId,
-) -> Result<broadcast::Receiver<DocumentUpdate>, String> {
-    let mut channels = state
-        .updates
-        .lock()
-        .map_err(|error| format!("Update channels unavailable: {error}"))?;
-    Ok(channels
-        .entry(document_id)
-        .or_insert_with(|| broadcast::channel(256).0)
-        .subscribe())
+) -> broadcast::Receiver<DocumentUpdate> {
+    state.updates.subscribe(document_id)
 }
 
-fn publish_update(
-    state: &AppState,
-    document_id: DocumentId,
-    update: DocumentUpdate,
-) -> Result<(), String> {
-    let mut channels = state
-        .updates
-        .lock()
-        .map_err(|error| format!("Update channels unavailable: {error}"))?;
-    let sender = channels
-        .entry(document_id)
-        .or_insert_with(|| broadcast::channel(256).0);
-    let _ = sender.send(update);
-    Ok(())
+fn publish_update(state: &AppState, document_id: DocumentId, update: DocumentUpdate) {
+    state.updates.publish(&document_id, update);
 }
 
 fn access_subject_key(subject_id: &SubjectId) -> String {
@@ -4914,32 +5232,15 @@ fn access_document_key(document_id: DocumentId) -> String {
     format!("document:{document_id}")
 }
 
-fn subscribe_access_events(
-    state: &AppState,
-    key: String,
-) -> Result<broadcast::Receiver<AccessEvent>, String> {
-    let mut channels = state
-        .access
-        .lock()
-        .map_err(|error| format!("Access channels unavailable: {error}"))?;
-    Ok(channels
-        .entry(key)
-        .or_insert_with(|| broadcast::channel(64).0)
-        .subscribe())
+fn subscribe_access_events(state: &AppState, key: String) -> broadcast::Receiver<AccessEvent> {
+    state.access.subscribe(key)
 }
 
-fn publish_access_event(state: &AppState, key: String, event: AccessEvent) -> Result<(), String> {
-    let mut channels = state
-        .access
-        .lock()
-        .map_err(|error| format!("Access channels unavailable: {error}"))?;
-    // Keep the sender even when there are no receivers yet (a grant may be
-    // issued before the grantee connects). Sockets re-subscribe on connect.
-    let sender = channels
-        .entry(key)
-        .or_insert_with(|| broadcast::channel(64).0);
-    let _ = sender.send(event);
-    Ok(())
+/// Access events reach the sockets that are connected now. A socket that
+/// connects later reads the current relations when it opens, so nothing is
+/// kept for it.
+fn publish_access_event(state: &AppState, key: &str, event: AccessEvent) {
+    state.access.publish(&key.to_string(), event);
 }
 
 async fn publish_subject_relations(
@@ -4959,9 +5260,9 @@ async fn publish_subject_relations(
             let relations = effective_relations_for(state, &user_subject, role, role_name).await?;
             publish_access_event(
                 state,
-                access_subject_key(&user_subject),
+                &access_subject_key(&user_subject),
                 AccessEvent::Relations(relations),
-            )?;
+            );
         }
         return Ok(());
     }
@@ -4980,60 +5281,48 @@ async fn publish_subject_relations(
     let relations = effective_relations_for(state, subject_id, role, &role_name).await?;
     publish_access_event(
         state,
-        access_subject_key(subject_id),
+        &access_subject_key(subject_id),
         AccessEvent::Relations(relations),
-    )?;
+    );
     Ok(())
 }
 
-fn publish_document_access_change(state: &AppState, document_id: DocumentId) -> Result<(), String> {
+/// Ends the open connections of a user whose account, role, or password
+/// changed. A connection keeps the principal it was opened with, so without
+/// this a removed member would keep reading and writing until they left.
+fn end_live_sessions(state: &AppState, user_id: UserId) {
     publish_access_event(
         state,
-        access_document_key(document_id),
+        &access_subject_key(&SubjectId::user(user_id)),
+        AccessEvent::Revoked,
+    );
+}
+
+fn publish_document_access_change(state: &AppState, document_id: DocumentId) {
+    publish_access_event(
+        state,
+        &access_document_key(document_id),
         AccessEvent::DocumentChanged,
-    )
+    );
 }
 
 fn subscribe_awareness(
     state: &AppState,
     document_id: DocumentId,
-) -> Result<broadcast::Receiver<AwarenessEvent>, String> {
-    let mut channels = state
+) -> broadcast::Receiver<AwarenessEvent> {
+    state.awareness.subscribe(document_id)
+}
+
+fn publish_awareness(state: &AppState, document_id: DocumentId, update: String) {
+    state
         .awareness
-        .lock()
-        .map_err(|error| format!("Awareness channels unavailable: {error}"))?;
-    Ok(channels
-        .entry(document_id)
-        .or_insert_with(|| broadcast::channel(256).0)
-        .subscribe())
+        .publish(&document_id, AwarenessEvent::Update(update));
 }
 
-fn publish_awareness(
-    state: &AppState,
-    document_id: DocumentId,
-    update: String,
-) -> Result<(), String> {
-    broadcast_awareness(state, document_id, AwarenessEvent::Update(update))
-}
-
-fn publish_awareness_request(state: &AppState, document_id: DocumentId) -> Result<(), String> {
-    broadcast_awareness(state, document_id, AwarenessEvent::Request)
-}
-
-fn broadcast_awareness(
-    state: &AppState,
-    document_id: DocumentId,
-    event: AwarenessEvent,
-) -> Result<(), String> {
-    let mut channels = state
+fn publish_awareness_request(state: &AppState, document_id: DocumentId) {
+    state
         .awareness
-        .lock()
-        .map_err(|error| format!("Awareness channels unavailable: {error}"))?;
-    let sender = channels
-        .entry(document_id)
-        .or_insert_with(|| broadcast::channel(256).0);
-    let _ = sender.send(event);
-    Ok(())
+        .publish(&document_id, AwarenessEvent::Request);
 }
 
 async fn send_doc_update(
@@ -5146,21 +5435,24 @@ impl UpdateAssembler {
             if index != 0 {
                 return Err("Yrs transfer did not start with the first chunk".to_string());
             }
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(total_len)
-                .map_err(|error| format!("Cannot allocate Yrs update buffer: {error}"))?;
+            // The buffer grows with the chunks that arrive. Reserving the
+            // announced length here would let a first chunk claim the whole
+            // transfer limit without sending it.
             PendingUpdate {
                 id,
                 next_chunk: 0,
                 chunk_count,
                 total_len,
-                bytes,
+                bytes: Vec::new(),
             }
         };
         if pending.id != id || pending.next_chunk != index || pending.chunk_count != chunk_count {
             return Err("Yrs chunks arrived out of order".to_string());
         }
+        pending
+            .bytes
+            .try_reserve(payload.len())
+            .map_err(|error| format!("Cannot allocate Yrs update buffer: {error}"))?;
         pending.bytes.extend_from_slice(payload);
         pending.next_chunk += 1;
         if pending.next_chunk < pending.chunk_count {
@@ -5226,13 +5518,9 @@ async fn send_ws_message(socket: &mut WebSocket, message: &WsServerMessage) -> R
         .map_err(|error| error.to_string())
 }
 
-async fn recover_session(
-    State(state): State<Arc<AppState>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let session_id = request
-        .headers()
+/// The session token a request carries in its cookie, if any.
+fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
         .get(COOKIE)
         .and_then(|cookie| cookie.to_str().ok())
         .and_then(|cookie| {
@@ -5240,46 +5528,75 @@ async fn recover_session(
                 let (name, value) = part.trim().split_once('=')?;
                 (name == "session").then_some(value)
             })
-        });
+        })
+}
 
-    if let Some(session_id) = session_id {
-        let user_id = match state
+/// Ends the session the request was made with and clears its cookie. The
+/// cookie is `HttpOnly`, so only the server can end a session; without this
+/// a stored token stays valid for its whole lifetime. A request without a
+/// session is answered the same way.
+#[tracing::instrument(name = "http.logout", skip_all)]
+async fn logout(State(state): State<Arc<AppState>>, headers: axum::http::HeaderMap) -> Response {
+    if let Some(token) = session_token(&headers) {
+        match state
             .dependencies
             .session_repository
-            .get_user_id(&hash_session_token(session_id))
+            .delete_session(&hash_session_token(token))
             .await
         {
-            Ok(user_id) => user_id,
+            Ok(true) => tracing::info!(
+                target: "session",
+                event = "session.closed",
+                kind = "auth",
+                reason = "logout",
+                "Auth session closed"
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Failed to end a session"
+                );
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, session_cookie("", 0));
+    response
+}
+
+async fn recover_session(
+    State(state): State<Arc<AppState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let session_id = session_token(request.headers());
+
+    if let Some(session_id) = session_id {
+        // One query: a live session of an account that still exists.
+        match state
+            .dependencies
+            .session_repository
+            .get_session_user(&hash_session_token(session_id))
+            .await
+        {
+            Ok(Some(user)) => {
+                request.extensions_mut().insert(AuthenticatedUser {
+                    user_id: user.id,
+                    username: user.username,
+                    role: user.role,
+                });
+            }
+            Ok(None) => {}
             Err(error) => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
                     "Failed to recover session"
                 );
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-            }
-        };
-        if let Some(user_id) = user_id {
-            match state
-                .dependencies
-                .user_repository
-                .get_user_by_id(user_id)
-                .await
-            {
-                Ok(Some(user)) => {
-                    request.extensions_mut().insert(AuthenticatedUser {
-                        user_id: user.id,
-                        username: user.username,
-                        role: user.role,
-                    });
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::error!(
-                        error = &error as &dyn std::error::Error,
-                        "Failed to load session user"
-                    );
-                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                }
             }
         }
     }
@@ -5302,15 +5619,27 @@ async fn issue_session_cookie(
         .session_repository
         .create_session(&hash_session_token(&session_id), user_id)
         .await?;
+    Ok(session_cookie(&session_id, SESSION_LIFETIME_SECONDS))
+}
+
+/// How long a session lasts: 30 days, the cookie's lifetime and the stored
+/// session's.
+const SESSION_LIFETIME_SECONDS: u32 = 30 * 24 * 60 * 60;
+
+/// The `Set-Cookie` value for a session token. A `max_age` of zero removes
+/// the cookie.
+fn session_cookie(token: &str, max_age: u32) -> HeaderValue {
     let secure = if session_cookie_secure() {
         "; Secure"
     } else {
         ""
     };
-    HeaderValue::from_str(&format!(
-        "session={session_id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000{secure}"
-    ))
-    .map_err(|error| HandlerError::Message(format!("Failed to build session cookie: {error}")))
+    let cookie =
+        format!("session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure}");
+    // A token is alphanumeric and the rest is fixed text, so the value is
+    // always a valid header; the fallback clears the cookie.
+    HeaderValue::from_str(&cookie)
+        .unwrap_or_else(|_| HeaderValue::from_static("session=; Path=/; Max-Age=0"))
 }
 
 /// Browsers drop `Secure` cookies sent over plain HTTP unless the host is
@@ -5341,35 +5670,24 @@ async fn login(
         .user_repository
         .get_user_by_username(&payload.username)
         .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, client_message(error)))?
-        .ok_or_else(|| {
-            tracing::warn!(
-                target: "audit",
-                event = "auth.login_failed",
-                username = %payload.username,
-                reason = "unknown_user",
-                "Login failed"
-            );
-            (
-                StatusCode::UNAUTHORIZED,
-                "Invalid username or password".to_string(),
-            )
-        })?;
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, client_message(error)))?;
 
-    if !user.verify_password(&payload.password) {
+    // An unknown username is verified too, against a hash no password
+    // matches, so the response time does not tell the two failures apart.
+    let stored_hash = user.as_ref().map(|user| user.password_hash.clone());
+    let verified = password::verify(payload.password, stored_hash).await;
+    let Some(user) = user.filter(|_| verified) else {
         tracing::warn!(
             target: "audit",
             event = "auth.login_failed",
-            actor_id = %user.id,
-            username = %user.username,
-            reason = "invalid_password",
+            username = %payload.username,
             "Login failed"
         );
         return Err((
             StatusCode::UNAUTHORIZED,
             "Invalid username or password".to_string(),
         ));
-    }
+    };
 
     let cookie = issue_session_cookie(&state, user.id)
         .await
@@ -5441,6 +5759,11 @@ mod tests {
     //! WebSocket connection opens or closes.
 
     use super::*;
+
+    /// A member account whose password is `password`.
+    fn test_user(username: String, password: &str) -> User {
+        User::new(username, password::hash_blocking(password).unwrap())
+    }
 
     const PROJECTS_FOLDER: &str = crate::seed::PROJECTS_FOLDER;
     const RESOURCES_FOLDER: &str = crate::seed::RESOURCES_FOLDER;
@@ -5560,6 +5883,43 @@ mod tests {
             assert!(!contextual, "{name} must not be contextual");
             assert!(!has_parent, "{name} must not have a parent id");
         }
+    }
+
+    // FR-COLLAB-017
+    #[tokio::test]
+    async fn a_subscription_relays_only_updates_after_its_first_state() {
+        let state = test_state();
+        let document_id = DocumentId::new();
+        let (events_tx, mut events) = tokio::sync::mpsc::channel(8);
+        // The subscriber listens first, then reads a state that holds every
+        // update up to 5.
+        let task = spawn_subscription_task(
+            events_tx,
+            document_id,
+            WsSubscriptionMode::Stream,
+            5,
+            subscribe_updates(&state, document_id),
+            subscribe_awareness(&state, document_id),
+            subscribe_access_events(&state, access_document_key(document_id)),
+        );
+        for id in [4, 5, 6] {
+            publish_update(
+                &state,
+                document_id,
+                DocumentUpdate {
+                    id,
+                    actor_id: UserId::new(),
+                    created_at: chrono::Utc::now(),
+                    update: Vec::new(),
+                    section_changes: Vec::new(),
+                },
+            );
+        }
+        let Some(HubEvent::Update { event, .. }) = events.recv().await else {
+            panic!("an update is relayed");
+        };
+        assert_eq!(event.id, 6);
+        task.abort();
     }
 
     #[test]
@@ -5770,22 +6130,15 @@ mod tests {
         let users = Arc::new(InMemoryUserRepository::new());
         let documents = Arc::new(InMemoryDocumentRepository::default());
         let access = Arc::new(InMemoryAccessRepository::default());
-        Arc::new(AppState {
-            dependencies: Dependencies {
-                user_repository: users.clone(),
-                document_repository: documents.clone(),
-                session_repository: Arc::new(InMemorySessionRepository::default()),
-                access_repository: access.clone(),
-                onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
-                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
-                document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
-                    documents, access,
-                )),
-            },
-            updates: Mutex::new(HashMap::new()),
-            awareness: Mutex::new(HashMap::new()),
-            access: Mutex::new(HashMap::new()),
-        })
+        Arc::new(AppState::new(Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: Arc::new(InMemorySessionRepository::with_users(users.clone())),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+        }))
     }
 
     /// Grants the same relation capabilities a real admin role receives at
@@ -5825,25 +6178,18 @@ mod tests {
             let documents = Arc::new(InMemoryDocumentRepository::default());
             let access = Arc::new(InMemoryAccessRepository::default());
             let users = Arc::new(InMemoryUserRepository::new());
-            let state = Arc::new(AppState {
-                dependencies: Dependencies {
-                    user_repository: users.clone(),
-                    document_repository: documents.clone(),
-                    session_repository: Arc::new(InMemorySessionRepository::default()),
-                    access_repository: access.clone(),
-                    onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(
-                        users,
-                    )),
-                    invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
-                    document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
-                        documents.clone(),
-                        access.clone(),
-                    )),
-                },
-                updates: Mutex::new(HashMap::new()),
-                awareness: Mutex::new(HashMap::new()),
-                access: Mutex::new(HashMap::new()),
-            });
+            let state = Arc::new(AppState::new(Dependencies {
+                user_repository: users.clone(),
+                document_repository: documents.clone(),
+                session_repository: Arc::new(InMemorySessionRepository::with_users(users.clone())),
+                access_repository: access.clone(),
+                onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
+                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+                document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(
+                    documents.clone(),
+                    access.clone(),
+                )),
+            }));
             let app = app_with_state(state.clone());
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -5857,11 +6203,8 @@ mod tests {
         }
 
         async fn session(&self, username: &str, role: &str) -> (UserId, String) {
-            let user = User::builder()
-                .username(username.to_string())
-                .password(&format!("{username}-password"))
-                .build()
-                .with_role(role);
+            let user =
+                test_user(username.to_string(), &format!("{username}-password")).with_role(role);
             self.state
                 .dependencies
                 .user_repository
@@ -6070,28 +6413,22 @@ mod tests {
     #[tokio::test]
     async fn login_sets_persisted_session_only_after_password_verification() {
         let user_repository = Arc::new(InMemoryUserRepository::new());
-        let session_repository = Arc::new(InMemorySessionRepository::default());
-        let user = User::builder()
-            .username("alice".to_string())
-            .password("correct-password")
-            .build();
+        let session_repository = Arc::new(InMemorySessionRepository::with_users(
+            user_repository.clone(),
+        ));
+        let user = test_user("alice".to_string(), "correct-password");
         let user_id = user.id;
         user_repository.create_user(&user).await.unwrap();
 
-        let state = Arc::new(AppState {
-            dependencies: Dependencies {
-                user_repository,
-                document_repository: Arc::new(InMemoryDocumentRepository::default()),
-                session_repository: session_repository.clone(),
-                access_repository: Arc::new(InMemoryAccessRepository::default()),
-                onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
-                invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
-                document_batch_writer: detached_batch_writer(),
-            },
-            updates: Mutex::new(HashMap::new()),
-            awareness: Mutex::new(HashMap::new()),
-            access: Mutex::new(HashMap::new()),
-        });
+        let state = Arc::new(AppState::new(Dependencies {
+            user_repository,
+            document_repository: Arc::new(InMemoryDocumentRepository::default()),
+            session_repository: session_repository.clone(),
+            access_repository: Arc::new(InMemoryAccessRepository::default()),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: detached_batch_writer(),
+        }));
         let response = login(
             State(state.clone()),
             Json(LoginRequest {
@@ -6263,11 +6600,7 @@ mod tests {
     async fn invitations_create_members_and_can_be_cancelled() {
         let state = test_state();
         grant_admin_relations(&state).await;
-        let admin = User::builder()
-            .username("admin".to_string())
-            .password("secret")
-            .build()
-            .with_role("admin");
+        let admin = test_user("admin".to_string(), "secret").with_role("admin");
         let admin_id = admin.id;
         state
             .dependencies
@@ -6486,10 +6819,7 @@ mod tests {
         );
 
         // Members cannot create invitations.
-        let member = User::builder()
-            .username("member".to_string())
-            .password("secret")
-            .build();
+        let member = test_user("member".to_string(), "secret");
         let member_id = member.id;
         state
             .dependencies
@@ -6519,11 +6849,7 @@ mod tests {
     async fn users_can_be_managed() {
         let state = test_state();
         grant_admin_relations(&state).await;
-        let alice = User::builder()
-            .username("alice".to_string())
-            .password("secret")
-            .build()
-            .with_role("admin");
+        let alice = test_user("alice".to_string(), "secret").with_role("admin");
         let alice_id = alice.id;
         assert_eq!(alice_id.as_uuid().get_version_num(), 7);
         state
@@ -6587,20 +6913,267 @@ mod tests {
     // lookups, and login. Existing sessions are invalidated immediately. A
     // deleted username may be reused by a new account. A user cannot remove
     // itself, and the last remaining user cannot be removed.
+    /// Pages through `rows` the way the listings do, reading only even ones.
+    fn scan_page(rows: &[u32], limit: u32, before: Option<u32>) -> (Vec<u32>, Option<u32>, usize) {
+        let mut scan = PageScan::new(limit, before);
+        let mut fetches = 0;
+        loop {
+            fetches += 1;
+            let batch: Vec<u32> = rows
+                .iter()
+                .copied()
+                .filter(|row| scan.before().is_none_or(|before| *row > before))
+                .take(usize::try_from(scan.batch()).unwrap())
+                .collect();
+            let readable = batch.iter().copied().filter(|row| row % 2 == 0).collect();
+            if scan.absorb(batch.len(), batch.last().copied(), readable, |row| *row) {
+                break;
+            }
+        }
+        let (page, next) = scan.finish();
+        (page, next, fetches)
+    }
+
+    // FR-DOC-014
+    #[test]
+    fn a_listing_page_fills_past_rows_the_principal_cannot_read() {
+        // A long unreadable prefix, then readable rows: the first page used
+        // to come back empty, without a cursor.
+        let rows: Vec<u32> = (0..40)
+            .map(|row| row * 2 + 1)
+            .chain([100, 102, 104])
+            .collect();
+        let (page, next, fetches) = scan_page(&rows, 2, None);
+        assert_eq!(page, [100, 102]);
+        assert_eq!(next, Some(102));
+        assert!(fetches > 1);
+        assert_eq!(scan_page(&rows, 2, next), (vec![104], None, 1));
+
+        // An exactly full last page has no cursor, and nothing is skipped or
+        // repeated across pages.
+        let rows: Vec<u32> = (1..=20).collect();
+        let mut seen = Vec::new();
+        let mut before = None;
+        loop {
+            let (page, next, _) = scan_page(&rows, 5, before);
+            seen.extend(page);
+            before = next;
+            if before.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, (1..=10).map(|row| row * 2).collect::<Vec<_>>());
+
+        // A listing with nothing readable ends, with a cursor to resume from
+        // once the scan budget is spent.
+        let unreadable: Vec<u32> = (0..10_000).map(|row| row * 2 + 1).collect();
+        let (page, next, fetches) = scan_page(&unreadable, 1, None);
+        assert!(page.is_empty());
+        assert_eq!(fetches, MAX_PAGE_SCANS);
+        assert!(next.is_some());
+    }
+
+    // FR-AUTH-012
+    #[tokio::test]
+    async fn logout_ends_the_session_and_clears_the_cookie() {
+        let state = test_state();
+        let user = test_user("alice".to_string(), "secret");
+        state
+            .dependencies
+            .user_repository
+            .create_user(&user)
+            .await
+            .unwrap();
+        let sessions = &state.dependencies.session_repository;
+        for token in ["this-device", "another-device"] {
+            sessions
+                .create_session(&hash_session_token(token), user.id)
+                .await
+                .unwrap();
+        }
+        let signed_in = async |token: &str| {
+            sessions
+                .get_session_user(&hash_session_token(token))
+                .await
+                .unwrap()
+                .is_some()
+        };
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(COOKIE, "theme=dark; session=this-device".parse().unwrap());
+        let response = logout(State(state.clone()), headers).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with("session=;"), "{cookie}");
+        assert!(cookie.contains("Max-Age=0"), "{cookie}");
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+
+        assert!(!signed_in("this-device").await);
+        assert!(
+            signed_in("another-device").await,
+            "other devices stay signed in"
+        );
+
+        // Without a session there is nothing to end, and nothing to reveal.
+        let response = logout(State(state.clone()), axum::http::HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    // FR-MEMBER-007
+    #[tokio::test]
+    async fn the_last_administrator_keeps_the_role_and_the_account() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let users = &state.dependencies.user_repository;
+        crate::seed::seed_roles(users.as_ref()).await.unwrap();
+        // A second administering role, known only by its flag.
+        users.ensure_role("steward", true).await.unwrap();
+
+        let alice = test_user("alice".to_string(), "secret").with_role("steward");
+        let bob = test_user("bob".to_string(), "secret").with_role("admin");
+        let carol = test_user("carol".to_string(), "secret");
+        for user in [&alice, &bob, &carol] {
+            users.create_user(user).await.unwrap();
+        }
+        // Carol manages the workspace through a grant of her own, so she can
+        // act on administrators without holding an administering role.
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&SubjectId::user(carol.id), "system", "workspace", "admin")
+            .await
+            .unwrap();
+        let carol_session = || {
+            Some(Extension(AuthenticatedUser {
+                user_id: carol.id,
+                username: carol.username.clone(),
+                role: carol.role.clone(),
+            }))
+        };
+        let set_role = async |target: UserId, role: &str| {
+            update_user(
+                State(state.clone()),
+                carol_session(),
+                Path(target),
+                Json(UpdateUserRequest {
+                    username: None,
+                    password: None,
+                    role: Some(role.to_string()),
+                }),
+            )
+            .await
+            .status()
+        };
+        let role_of = async |id: UserId| users.get_user_by_id(id).await.unwrap().unwrap().role;
+
+        // While another administrator remains, one may step down.
+        assert_eq!(set_role(bob.id, "member").await, StatusCode::OK);
+
+        // Alice is the last one, in a role that is not named "admin".
+        assert_eq!(set_role(alice.id, "member").await, StatusCode::BAD_REQUEST);
+        assert_eq!(role_of(alice.id).await, "steward");
+        let response = delete_user(State(state.clone()), carol_session(), Path(alice.id)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        // Moving her to another administering role keeps an administrator.
+        assert_eq!(set_role(alice.id, "admin").await, StatusCode::OK);
+        assert_eq!(role_of(alice.id).await, "admin");
+    }
+
+    /// Whether the server ends the connection within a few seconds.
+    async fn closes(socket: &mut ClientSocket) -> bool {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    None | Some(Err(_) | Ok(ClientMessage::Close(_))) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    // FR-AUTH-011
+    #[tokio::test]
+    async fn open_connections_end_when_the_account_behind_them_changes() {
+        let server = TestServer::start().await;
+        let (admin_id, _) = server.session("admin", "admin").await;
+        let admin = || {
+            Some(Extension(AuthenticatedUser {
+                user_id: admin_id,
+                username: "admin".to_string(),
+                role: "admin".to_string(),
+            }))
+        };
+
+        // A role change: the connection was opened as a member.
+        let (bob_id, bob_token) = server.session("bob", "member").await;
+        let mut bob = server.connect(&bob_token).await;
+        consume_initial_access(&mut bob).await;
+        let response = update_user(
+            State(server.state.clone()),
+            admin(),
+            Path(bob_id),
+            Json(UpdateUserRequest {
+                username: None,
+                password: None,
+                role: Some("admin".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(closes(&mut bob).await, "a role change ends the connection");
+
+        // A removed account, and one whose password was replaced.
+        let (carol_id, carol_token) = server.session("carol", "member").await;
+        let mut carol = server.connect(&carol_token).await;
+        consume_initial_access(&mut carol).await;
+        let mut bystander = server.connect(&bob_token).await;
+        consume_initial_access(&mut bystander).await;
+        let response = update_user(
+            State(server.state.clone()),
+            admin(),
+            Path(carol_id),
+            Json(UpdateUserRequest {
+                username: None,
+                password: Some("a-new-password".to_string()),
+                role: None,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            closes(&mut carol).await,
+            "a new password ends the connection"
+        );
+        assert!(
+            server
+                .state
+                .dependencies
+                .session_repository
+                .get_user_id(&hash_session_token(&carol_token))
+                .await
+                .unwrap()
+                .is_none(),
+            "a new password ends the stored sessions too"
+        );
+
+        let response = delete_user(State(server.state.clone()), admin(), Path(bob_id)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(
+            closes(&mut bystander).await,
+            "a removed account is disconnected"
+        );
+    }
+
     #[tokio::test]
     async fn soft_deleting_a_user_keeps_their_data_and_blocks_login() {
         let state = test_state();
         grant_admin_relations(&state).await;
-        let alice = User::builder()
-            .username("alice".to_string())
-            .password("secret")
-            .build()
-            .with_role("admin");
+        let alice = test_user("alice".to_string(), "secret").with_role("admin");
         let alice_id = alice.id;
-        let bob = User::builder()
-            .username("bob".to_string())
-            .password("secret")
-            .build();
+        let bob = test_user("bob".to_string(), "secret");
         let bob_id = bob.id;
         for user in [&alice, &bob] {
             state
@@ -6712,10 +7285,7 @@ mod tests {
         );
 
         // A deleted username can be reused; the old row stays as history.
-        let replacement = User::builder()
-            .username("bob".to_string())
-            .password("secret")
-            .build();
+        let replacement = test_user("bob".to_string(), "secret");
         state
             .dependencies
             .user_repository
@@ -8940,7 +9510,7 @@ mod tests {
             .create_document(&serde_json::json!({"content_type": "page"}))
             .await
             .unwrap();
-        let mut receiver = subscribe_awareness(&state, document.id).unwrap();
+        let mut receiver = subscribe_awareness(&state, document.id);
 
         let message = serde_json::from_value(serde_json::json!({
             "type": "awareness",
@@ -9231,17 +9801,11 @@ mod tests {
     async fn two_websocket_sessions_share_inline_reference_updates() {
         let users = Arc::new(InMemoryUserRepository::new());
         let documents = Arc::new(InMemoryDocumentRepository::default());
-        let sessions = Arc::new(InMemorySessionRepository::default());
+        let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
         let access = Arc::new(InMemoryAccessRepository::default());
 
-        let alice = User::builder()
-            .username("alice".to_string())
-            .password("alice-password")
-            .build();
-        let bob = User::builder()
-            .username("bob".to_string())
-            .password("bob-password")
-            .build();
+        let alice = test_user("alice".to_string(), "alice-password");
+        let bob = test_user("bob".to_string(), "bob-password");
         for user in [&alice, &bob] {
             users.create_user(user).await.unwrap();
         }
@@ -10385,6 +10949,113 @@ mod tests {
         );
     }
 
+    // FR-DOC-012, FR-DOC-013
+    #[tokio::test]
+    async fn a_property_update_cannot_widen_access_through_structure() {
+        let state = test_state();
+        grant_admin_relations(&state).await;
+        let admin = admin_principal(UserId::new());
+        let editor_id = UserId::new();
+        let editor = member_principal(editor_id);
+        state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(editor_id),
+                "folder",
+                PROJECTS_FOLDER,
+                "editor",
+            )
+            .await
+            .unwrap();
+        let page = create_document_service(
+            &state,
+            &editor,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+        )
+        .await
+        .unwrap()
+        .id;
+        // A page the editor can neither read nor write.
+        let private = create_document_service(
+            &state,
+            &admin,
+            json!({ "content_type": "page", "folder": WORKSPACE_FOLDER }),
+        )
+        .await
+        .unwrap()
+        .id;
+
+        let update = async |principal: &AccessPrincipal, properties: Value| {
+            update_document_properties_service(&state, principal, page, properties).await
+        };
+
+        // Every member reads the index, so becoming one publishes the page.
+        assert!(matches!(
+            update(&editor, json!({ "content_type": "workspace-index" })).await,
+            Err(ServiceError::Forbidden)
+        ));
+        // A root document, and a parentless checklist every member writes.
+        assert!(matches!(
+            update(&editor, json!({ "folder": null })).await,
+            Err(ServiceError::Forbidden)
+        ));
+        assert!(matches!(
+            update(
+                &editor,
+                json!({ "folder": null, "content_type": "checklist" })
+            )
+            .await,
+            Err(ServiceError::Forbidden)
+        ));
+        // A parent the editor cannot write, or that is not a document.
+        assert!(matches!(
+            update(&editor, json!({ "parent": private.to_string() })).await,
+            Err(ServiceError::NotFound)
+        ));
+        assert!(matches!(
+            update(&editor, json!({ "parent": page.to_string() })).await,
+            Err(ServiceError::BadRequest(_))
+        ));
+        assert!(matches!(
+            update(&editor, json!({ "parent": "not-a-document" })).await,
+            Err(ServiceError::BadRequest(_))
+        ));
+
+        // What the editor could have created stays allowed.
+        let sibling = create_document_service(
+            &state,
+            &editor,
+            json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+        )
+        .await
+        .unwrap()
+        .id;
+        assert!(
+            update(&editor, json!({ "content_type": "note" }))
+                .await
+                .is_ok()
+        );
+        assert!(
+            update(&editor, json!({ "folder": PROJECTS_ARCHIVE_FOLDER }))
+                .await
+                .is_ok()
+        );
+        assert!(
+            update(
+                &editor,
+                json!({ "folder": null, "parent": sibling.to_string() })
+            )
+            .await
+            .is_ok()
+        );
+        // An administrator may do the rest.
+        assert!(
+            update(&admin, json!({ "parent": null })).await.is_ok(),
+            "an administrator makes a root document"
+        );
+    }
+
     #[tokio::test]
     async fn folder_editors_can_create_pages_in_root_and_subfolders() {
         let state = test_state();
@@ -10686,10 +11357,7 @@ mod tests {
         let author_id = UserId::new();
         let author = member_principal(author_id);
         let admin = admin_principal(UserId::new());
-        let user = User::builder()
-            .username("new-owner".to_string())
-            .password("new-owner-password")
-            .build();
+        let user = test_user("new-owner".to_string(), "new-owner-password");
         state
             .dependencies
             .user_repository
@@ -10998,16 +11666,8 @@ mod tests {
     async fn user_and_relation_endpoints_require_admin_privileges() {
         let state = test_state();
         grant_admin_relations(&state).await;
-        let admin = User::builder()
-            .username("admin".to_string())
-            .password("admin-password")
-            .build()
-            .with_role("admin");
-        let member = User::builder()
-            .username("bob".to_string())
-            .password("bob-password")
-            .build()
-            .with_role("member");
+        let admin = test_user("admin".to_string(), "admin-password").with_role("admin");
+        let member = test_user("bob".to_string(), "bob-password").with_role("member");
         for user in [&admin, &member] {
             state
                 .dependencies

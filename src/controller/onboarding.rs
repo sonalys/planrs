@@ -75,11 +75,9 @@ mod tests {
         assert!(users.list_users().await.unwrap().is_empty());
         assert_eq!(users.list_roles().await.unwrap().len(), 2);
 
-        let admin = ports::repository::User::builder()
-            .username("admin".to_string())
-            .password("secret")
-            .build()
-            .with_role("admin");
+        let admin =
+            ports::repository::User::new("admin".to_string(), "not-a-real-hash".to_string())
+                .with_role("admin");
         assert!(
             onboarding_repository
                 .create_initial_admin(&admin)

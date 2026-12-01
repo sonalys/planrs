@@ -95,6 +95,26 @@ members or public links.
   `editor` grant exists.
 - **FR-AUTH-006** The server shall enforce authorization on every request; the
   client-side gate is an affordance, not the authorization decision.
+- **FR-AUTH-007** A login for a username that has no account shall be refused
+  with the same response as a wrong password, after the same password
+  verification work.
+- **FR-AUTH-008** The server shall refuse a new password that is empty or
+  longer than 71 bytes, the most bcrypt hashes in full, instead of storing a
+  hash of its leading bytes.
+- **FR-AUTH-009** Password hashing and verification shall run off the request
+  executor, with a bound on how many run at once, so that login, setup, and
+  invitation requests cannot stall other requests.
+- **FR-AUTH-010** When setup is already complete, a setup request shall be
+  refused before any password is hashed or any data is written.
+- **FR-AUTH-011** When an account is removed, or its role or password
+  changes, the server shall end that account's open connections. A password
+  change shall also invalidate that account's sessions, and a user who changes
+  their own password shall stay signed in on the device that made the change.
+- **FR-AUTH-012** A logout request shall invalidate the session it was made
+  with, leave the user's other sessions valid, and clear the session cookie;
+  it shall answer the same way whether or not a session was presented.
+- **FR-AUTH-013** Expired sessions shall be deleted from the store at least
+  hourly.
 
 ## Membership and roles
 
@@ -113,6 +133,9 @@ members or public links.
   reusable, and the user shall disappear from listings and login.
 - **FR-MEMBER-006** A user shall not delete their own account, and the last
   remaining account shall not be deleted.
+- **FR-MEMBER-007** The last user whose role administers the workspace shall
+  not be removed or moved to a role that does not, whatever those roles are
+  named.
 
 ## Documents and workspace structure
 
@@ -153,6 +176,16 @@ members or public links.
   rows of its tables. The duplicate shall refer to those copies, and to the
   same pages the original links to. The whole duplication shall be stored or
   not at all.
+- **FR-DOC-012** When a property update gives a document a parent, the server
+  shall require write access to that parent, and when an update would leave a
+  placed document with neither a folder nor a parent, the server shall require
+  an administrator, as creating a document there does.
+- **FR-DOC-013** Only an administrator shall change a document's content type
+  to or from `workspace-index` or `access-index`.
+- **FR-DOC-014** A paged listing shall end only when no readable document
+  remains: documents the principal cannot read shall neither end the listing
+  early nor be revealed by it, and no document shall be skipped or repeated
+  across pages.
 
 ## Trash and retention
 
@@ -164,6 +197,9 @@ members or public links.
 - **FR-TRASH-003** The system shall permanently purge trashed documents,
   including descendants and access relations, 30 days after deletion through
   the background maintenance job.
+- **FR-TRASH-004** A purge shall remove only documents that are themselves in
+  the trash: a descendant that was restored, or moved under a trashed document
+  while live, shall survive the purge of its ancestor.
 
 ## Access control
 
@@ -241,6 +277,10 @@ members or public links.
   subscription to the same document, shall not become that state, the state
   a later subscriber on the same device starts from, or the copy of the
   document the device keeps for offline use.
+- **FR-COLLAB-017** A subscriber shall receive every update stored after the
+  state its subscription starts from, including one stored while that state
+  was being read, and shall not be sent again an update that state already
+  holds.
 
 ## Offline and synchronization
 
@@ -344,8 +384,15 @@ members or public links.
 - **FR-API-004** When no built frontend is present, the server shall serve the
   API routes only.
 - **FR-API-005** Configuration shall be environment-driven: `DATABASE_URL`,
-  `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`, and the standard
-  OpenTelemetry variables.
+  `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`,
+  `PLANRS_DB_MAX_CONNECTIONS`, and the standard OpenTelemetry variables.
+- **FR-API-006** Startup shall wait for a database that is still starting or
+  not yet reachable, and shall stop at once on a failure that waiting cannot
+  fix, such as rejected credentials, an invalid configuration value, or a
+  failed onboarding.
+- **FR-API-007** A database statement issued for a request shall be bounded in
+  time, as shall waiting for a lock or for a pooled connection, so one stuck
+  statement cannot hold a document or the pool indefinitely.
 
 ## Non-functional requirements
 
@@ -356,6 +403,13 @@ members or public links.
   leave the document's structure invalid, including a change made inside a
   nested value, or that depends on changes the server does not hold, and shall
   store nothing for it.
+- **NFR-RELIABILITY-004** A document's author and creation time shall not
+  change when its update log is compacted, and a clone made afterwards shall
+  still name the source's original author.
+- **NFR-RELIABILITY-005** Reading a document while it is being updated shall
+  never cause a stored update to be skipped by later reads.
+- **NFR-RELIABILITY-003** The server shall keep live-subscription state only
+  for documents and subjects that currently have a subscriber.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
@@ -372,7 +426,9 @@ evidence is concentrated in these suites:
 
 | Area | Evidence |
 | --- | --- |
-| Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests |
+| Setup, auth, membership | [`src/controller/router.rs`](../../src/controller/router.rs) tests; [`src/controller/onboarding.rs`](../../src/controller/onboarding.rs) tests; password rules (`FR-AUTH-007`–`009`) in [`src/controller/password.rs`](../../src/controller/password.rs) |
+| Storage, retention, sessions (`FR-TRASH-004`, `FR-AUTH-012`–`013`, `FR-API-006`–`007`, `NFR-RELIABILITY-004`–`005`) | [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database |
+| Live-subscription state (`NFR-RELIABILITY-003`) | [`src/controller/hub.rs`](../../src/controller/hub.rs) tests |
 | Documents, trash, properties | [`src/controller/router.rs`](../../src/controller/router.rs) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |
@@ -386,28 +442,21 @@ evidence is concentrated in these suites:
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 
-## Known drift (2026-11-28)
+## Known drift (2026-12-01)
 
 The following behavior does not yet satisfy the requirement above. Treat the
 requirement as authoritative and fix the code, not the requirement. Add a
 regression test with the requirement ID when fixing.
 
-- `FR-AUTH-002` — a bcrypt failure path can panic while including the plaintext
-  password; hashing also runs synchronously inside async handlers.
 - `FR-WORKSPACE-003` — demo-workspace seeding is best effort. Setup returns
   success even if seeding fails, which can leave the first administrator
   without the admin relations created by the seeder.
-- `NFR-RELIABILITY-001` — repository and controller tests use the in-memory
-  adapter; no CI test exercises `PostgresRepository`: the document batch suite
-  (`tests/postgres_document_batch.rs`) skips without
-  `PLANRS_TEST_DATABASE_URL`, and the Postgres authz conformance suite skips
-  without `DATABASE_URL`.
-- `FR-DOC-006` — pagination filters readability after fetching `4 * limit + 1`
-  rows, so an unreadable prefix can return an empty page even when readable
-  rows exist later.
-
-## Open questions
-
+- `NFR-RELIABILITY-001` — no CI job runs the PostgreSQL suites. The
+  repository suite (`tests/postgres_repository.rs`), the document batch suite
+  (`tests/postgres_document_batch.rs`), and the Postgres authz conformance
+  suite skip unless `PLANRS_TEST_DATABASE_URL` (or `DATABASE_URL` for authz)
+  names a database, so a regression in `PostgresRepository` is caught only
+  where someone sets it.
 - Detailed requirement-ID specs for the remaining editor content, block content,
   search, and the WebSocket protocol are still missing; see the gap register in
   [`README.md`](README.md).

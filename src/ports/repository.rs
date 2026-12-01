@@ -153,10 +153,21 @@ pub trait InvitationRepository: Sync + Send {
 #[async_trait::async_trait]
 pub trait SessionRepository: Sync + Send {
     async fn create_session(&self, token_hash: &str, user_id: UserId) -> RepositoryResult<()>;
+    /// The user id of a session that has not expired. The account may be
+    /// soft-deleted; `get_session_user` checks that too.
     async fn get_user_id(&self, token_hash: &str) -> RepositoryResult<Option<UserId>>;
+    /// The account a session belongs to, in one lookup. `None` when the
+    /// session does not exist or has expired, or the account is soft-deleted.
+    async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>>;
+    /// Revokes one session, for example on logout. Returns whether it
+    /// existed, expired or not.
+    async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool>;
     /// Invalidates every session for a user, for example when the account is
     /// soft-deleted.
     async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64>;
+    /// Deletes the sessions that have expired and returns how many. Expired
+    /// sessions are already unusable; this only bounds the table.
+    async fn purge_expired_sessions(&self) -> RepositoryResult<u64>;
 }
 
 #[async_trait::async_trait]
@@ -174,7 +185,8 @@ pub trait DocumentRepository: Sync + Send {
         properties: &Value,
     ) -> RepositoryResult<DocumentSummary>;
     /// Copy a document's CRDT state under a new id without changing who
-    /// authored it. The first stored event belongs to the source author, so
+    /// authored it. The clone's first stored event belongs to the source's
+    /// author, who stays the author after the source's log is compacted, so
     /// `created by` and `updated by` stay with the original author instead of
     /// the cloning user. `properties` override placement fields; listing
     /// fields come from the source summary.
@@ -217,6 +229,10 @@ pub trait DocumentRepository: Sync + Send {
         before: Option<i64>,
         limit: i64,
     ) -> RepositoryResult<Option<Vec<DocumentUpdate>>>;
+    /// Who created and who last edited a document; `None` when it does not
+    /// exist. The author is whoever wrote its first update, at the time the
+    /// document was created, and does not change when the update log is
+    /// compacted.
     async fn get_document_activity(
         &self,
         id: DocumentId,
@@ -249,6 +265,9 @@ pub trait DocumentRepository: Sync + Send {
         before: DateTime<Utc>,
         keep_per_document: i64,
     ) -> RepositoryResult<u64>;
+    /// Hard-deletes every document trashed before `before`, together with
+    /// its descendants that are in the trash themselves and their access
+    /// relations. A live descendant is kept.
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
 }
 
@@ -301,7 +320,9 @@ pub trait DocumentBatchWriter: Sync + Send {
 pub struct DocumentBatchSource<'a> {
     pub state: &'a [u8],
     pub properties: &'a Value,
-    /// Author of the source's first stored event, if it has one.
+    /// Who wrote the source's first event, if it ever had one. Adapters read
+    /// this from the document, not from its update log: compaction deletes
+    /// the oldest events.
     pub first_author: Option<UserId>,
 }
 
@@ -322,7 +343,7 @@ impl PlannedDocument {
         DocumentBatchSource {
             state: &self.state,
             properties: &self.properties,
-            first_author: self.events.first().map(|(actor_id, _)| *actor_id),
+            first_author: self.author_id,
         }
     }
 }
@@ -474,14 +495,14 @@ pub struct UserSummary {
     pub role: String,
 }
 
-#[bon::bon]
 impl User {
-    #[builder]
-    pub fn new(username: String, password: &str) -> Self {
+    /// A new member account. `password_hash` is the stored form of the
+    /// password; hashing is the caller's job and never happens here.
+    pub fn new(username: String, password_hash: String) -> Self {
         Self {
             id: UserId::new(),
             username,
-            password_hash: Self::compute_password_hash(password),
+            password_hash,
             role: "member".to_string(),
         }
     }
@@ -490,22 +511,6 @@ impl User {
     pub fn with_role(mut self, role: &str) -> Self {
         self.role = role.to_string();
         self
-    }
-
-    pub fn hash_password(password: &str) -> String {
-        Self::compute_password_hash(password)
-    }
-
-    // Computes a hash of the password using bcrypt.
-    fn compute_password_hash(password: &str) -> String {
-        // The default cost is valid, so this fails only if the system has no
-        // randomness for the salt. The password stays out of the message.
-        bcrypt::hash(password, bcrypt::DEFAULT_COST)
-            .unwrap_or_else(|error| panic!("Failed to hash password: {error}"))
-    }
-
-    pub fn verify_password(&self, password: &str) -> bool {
-        bcrypt::verify(password, &self.password_hash).unwrap_or(false)
     }
 }
 use chrono::{DateTime, Utc};

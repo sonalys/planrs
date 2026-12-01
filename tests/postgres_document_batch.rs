@@ -1020,12 +1020,7 @@ async fn caller_errors_are_typed_and_other_violations_stay_storage_failures() {
     with_database(|database| async move {
         let repository = &database.repository;
         repository.ensure_role("member", false).await.unwrap();
-        let user = |name: &str| {
-            User::builder()
-                .username(name.to_string())
-                .password("secret")
-                .build()
-        };
+        let user = |name: &str| User::new(name.to_string(), "not-a-real-hash".to_string());
         let ada = user("ada");
         repository.create_user(&ada).await.unwrap();
         assert!(matches!(

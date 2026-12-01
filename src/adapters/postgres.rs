@@ -1,7 +1,8 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    str::FromStr,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -9,7 +10,7 @@ use serde_json::Value;
 use sqlx::{
     PgPool, Row,
     migrate::Migrator,
-    postgres::{PgDatabaseError, PgPoolOptions, PgRow},
+    postgres::{PgConnectOptions, PgDatabaseError, PgPoolOptions, PgRow},
     types::Json,
 };
 use uuid::Uuid;
@@ -41,6 +42,75 @@ const DOCUMENT_CACHE_CAPACITY: usize = 128;
 const USERNAME_UNIQUE_INDEX: &str = "users_username_active_unique";
 /// Primary key of `documents`, as PostgreSQL names it.
 const DOCUMENTS_PRIMARY_KEY: &str = "documents_pkey";
+/// How long startup waits for a server that is not accepting connections yet.
+const CONNECT_RETRY_WINDOW: Duration = Duration::from_secs(30);
+/// Statement timeout of the hourly maintenance statements, which walk whole
+/// tables and may legitimately outlast a request's statement timeout.
+const MAINTENANCE_STATEMENT_TIMEOUT: Duration = Duration::from_mins(15);
+
+/// Size and time limits of the connection pool. The timeouts are set on
+/// every connection when it is opened, so one stuck statement, lock wait, or
+/// abandoned transaction cannot hold a connection (and the locks it owns)
+/// forever.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolConfig {
+    pub max_connections: u32,
+    /// How long a caller waits for a free connection before failing.
+    pub acquire_timeout: Duration,
+    /// `statement_timeout`: the longest one statement may run.
+    pub statement_timeout: Duration,
+    /// `lock_timeout`: the longest a statement waits for a lock.
+    pub lock_timeout: Duration,
+    /// `idle_in_transaction_session_timeout`: how long a transaction may sit
+    /// idle before the server ends its session.
+    pub idle_in_transaction_timeout: Duration,
+}
+
+impl PoolConfig {
+    pub const DEFAULT_MAX_CONNECTIONS: u32 = 10;
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: Self::DEFAULT_MAX_CONNECTIONS,
+            acquire_timeout: Duration::from_secs(5),
+            statement_timeout: Duration::from_secs(30),
+            lock_timeout: Duration::from_secs(10),
+            idle_in_transaction_timeout: Duration::from_mins(1),
+        }
+    }
+}
+
+/// A duration as a PostgreSQL setting value.
+fn setting_milliseconds(duration: Duration) -> String {
+    format!("{}ms", duration.as_millis())
+}
+
+/// Whether a failed connection attempt can succeed a moment later: the
+/// server is unreachable or still starting. Bad credentials, an unknown
+/// database, a TLS failure, or a malformed URL fail the same way every time.
+fn is_transient_connect_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
+        // Class 57P: `cannot_connect_now` while the server starts up or
+        // recovers, and the shutdown codes of a restart in progress.
+        sqlx::Error::Database(error) => error.code().is_some_and(|code| code.starts_with("57P")),
+        _ => false,
+    }
+}
+
+/// Runs the rest of `transaction` under the maintenance statement timeout.
+async fn allow_long_statements(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
+    // `SET LOCAL` takes no parameters; `set_config(..., true)` is the same.
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(setting_milliseconds(MAINTENANCE_STATEMENT_TIMEOUT))
+        .execute(&mut **transaction)
+        .await
+        .map(|_| ())
+}
 
 /// The constraint or unique index a unique violation (SQLSTATE 23505) names.
 fn violated_unique_constraint(error: &sqlx::Error) -> Option<&str> {
@@ -131,33 +201,133 @@ pub struct PostgresRepository {
 }
 
 impl PostgresRepository {
-    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    /// `connect_with` under the default [`PoolConfig`].
     pub async fn connect(database_url: &str) -> Result<Self, sqlx::Error> {
-        for attempt in 1..=30 {
-            match PgPoolOptions::new()
-                .max_connections(10)
-                .connect(database_url)
-                .await
-            {
+        Self::connect_with(database_url, PoolConfig::default()).await
+    }
+
+    /// Opens the pool, waiting up to [`CONNECT_RETRY_WINDOW`] for a server
+    /// that is unreachable or still starting. Any other failure (a malformed
+    /// URL, bad credentials, an unknown database) is returned at once.
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    pub async fn connect_with(database_url: &str, config: PoolConfig) -> Result<Self, sqlx::Error> {
+        // Sent as startup parameters, after any `options` the URL carries, so
+        // every connection of the pool has them from its first statement.
+        let options = PgConnectOptions::from_str(database_url)?.options([
+            (
+                "statement_timeout",
+                setting_milliseconds(config.statement_timeout),
+            ),
+            ("lock_timeout", setting_milliseconds(config.lock_timeout)),
+            (
+                "idle_in_transaction_session_timeout",
+                setting_milliseconds(config.idle_in_transaction_timeout),
+            ),
+        ]);
+        let pool_options = PgPoolOptions::new()
+            .max_connections(config.max_connections)
+            .acquire_timeout(config.acquire_timeout);
+        let started = Instant::now();
+        let mut attempt = 1_u32;
+        loop {
+            match pool_options.clone().connect_with(options.clone()).await {
                 Ok(pool) => {
                     return Ok(Self {
                         pool,
                         documents: Arc::new(Mutex::new(DocumentCache::default())),
                     });
                 }
-                Err(error) if attempt < 30 => {
+                Err(error)
+                    if is_transient_connect_error(&error)
+                        && started.elapsed() < CONNECT_RETRY_WINDOW =>
+                {
                     tracing::warn!(attempt, %error, "PostgreSQL connection failed; retrying");
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    attempt = attempt.saturating_add(1);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 Err(error) => return Err(error),
             }
         }
-        unreachable!()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
         MIGRATOR.run(&self.pool).await
+    }
+
+    /// Stores the state a load replayed as the document's snapshot, unless
+    /// the row or its log moved since the load read them.
+    ///
+    /// The row lock comes first and the log is checked in a statement of its
+    /// own. A single `UPDATE ... WHERE NOT EXISTS (newer event)` is not
+    /// enough under READ COMMITTED: when it waits for an `append_update` to
+    /// release the row, PostgreSQL re-checks only the `documents` row and
+    /// evaluates the subquery against the snapshot taken before the wait,
+    /// which does not contain the event that append just committed. The row
+    /// would be marked current one event short and later loads would drop
+    /// that event.
+    async fn materialize_loaded_state(
+        &self,
+        id: DocumentId,
+        snapshot_event_id: i64,
+        last_event_id: i64,
+        document: &CrdtDocument,
+    ) -> RepositoryResult<()> {
+        const CONTEXT: &str = "Failed to materialize current document state";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let row = sqlx::query(
+            "SELECT snapshot_event_id, state_current FROM documents WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        // Purged, or materialized by someone else in the meantime.
+        let unchanged = match &row {
+            Some(row) => {
+                column::<i64>(row, "snapshot_event_id")? == snapshot_event_id
+                    && !column::<bool>(row, "state_current")?
+            }
+            None => false,
+        };
+        if !unchanged {
+            return Ok(());
+        }
+        // Every writer of the log holds the row lock, so with the lock held
+        // this statement sees every committed event of the document.
+        let newer_event: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $2 \
+             )",
+        )
+        .bind(id.as_uuid())
+        .bind(last_event_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        if newer_event {
+            // The loaded state is still what the caller read; the next load
+            // or append materializes the longer tail.
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true \
+             WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .bind(document.encode_state())
+        .bind(last_event_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))
     }
 
     /// The decoded-document cache. A panic while it was held leaves entries
@@ -706,6 +876,33 @@ impl SessionRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_session_user(&self, token_hash: &str) -> RepositoryResult<Option<User>> {
+        sqlx::query(
+            "SELECT account.id, account.username, account.password_hash, account.role \
+             FROM sessions session \
+             JOIN users account ON account.id = session.user_id \
+             WHERE session.token_hash = $1 AND session.expires_at > now() \
+               AND account.deleted_at IS NULL",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to recover session"))?
+        .map(|row| user_from_row(&row))
+        .transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_session(&self, token_hash: &str) -> RepositoryResult<bool> {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await
+            .map(|result| result.rows_affected() > 0)
+            .map_err(RepositoryError::storage("Failed to delete session"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn delete_user_sessions(&self, user_id: UserId) -> RepositoryResult<u64> {
         sqlx::query("DELETE FROM sessions WHERE user_id = $1")
             .bind(user_id.as_uuid())
@@ -715,6 +912,15 @@ impl SessionRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to invalidate user sessions",
             ))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn purge_expired_sessions(&self) -> RepositoryResult<u64> {
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+            .execute(&self.pool)
+            .await
+            .map(|result| result.rows_affected())
+            .map_err(RepositoryError::storage("Failed to purge expired sessions"))
     }
 }
 
@@ -756,19 +962,17 @@ impl DocumentRepository for PostgresRepository {
             return Ok(None);
         };
         let state = loaded.document.encode_state();
-        // The first event defines `created by`; keep it on the source author
-        // instead of the cloning user.
-        let author_row = sqlx::query(
-            "SELECT actor_id FROM document_updates \
-             WHERE document_id = $1 ORDER BY id ASC LIMIT 1",
-        )
-        .bind(source.as_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(RepositoryError::storage("Failed to load the source author"))?;
+        // `created by` stays with the source author instead of the cloning
+        // user. The author is read from the row: the source's first event
+        // may have been compacted away.
+        let author_row = sqlx::query("SELECT author_id FROM documents WHERE id = $1")
+            .bind(source.as_uuid())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to load the source author"))?;
         let author = author_row
             .as_ref()
-            .map(|row| optional_user_id_from_row(row, "actor_id"))
+            .map(|row| optional_user_id_from_row(row, "author_id"))
             .transpose()?
             .flatten();
 
@@ -920,23 +1124,8 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
 
         if !state_current {
-            sqlx::query(
-                "UPDATE documents SET snapshot = $3, snapshot_event_id = $4, state_current = true \
-                 WHERE id = $1 AND snapshot_event_id = $2 AND state_current = false \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM document_updates u \
-                       WHERE u.document_id = $1 AND u.id > $4 \
-                   )",
-            )
-            .bind(id.as_uuid())
-            .bind(snapshot_event_id)
-            .bind(document.encode_state())
-            .bind(last_event_id)
-            .execute(&self.pool)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to materialize current document state",
-            ))?;
+            self.materialize_loaded_state(id, snapshot_event_id, last_event_id, &document)
+                .await?;
         }
 
         Ok(Some(LoadedDocument {
@@ -973,8 +1162,11 @@ impl DocumentRepository for PostgresRepository {
             .begin()
             .await
             .map_err(RepositoryError::storage("Failed to begin document update"))?;
+        // Lock the row through its small columns only. The snapshot is as
+        // large as the document and is needed just when the decoded document
+        // is not cached, so it is fetched below, on a miss.
         let row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, state_current, deleted_at, properties \
+            "SELECT snapshot_event_id, state_current, deleted_at \
              FROM documents WHERE id = $1 FOR UPDATE",
         )
         .bind(id.as_uuid())
@@ -985,7 +1177,6 @@ impl DocumentRepository for PostgresRepository {
             return Ok(None);
         };
 
-        let snapshot: Vec<u8> = column(&row, "snapshot")?;
         let snapshot_event_id: i64 = column(&row, "snapshot_event_id")?;
         let state_current: bool = column(&row, "state_current")?;
         let deleted_at: Option<DateTime<Utc>> = column(&row, "deleted_at")?;
@@ -1033,6 +1224,14 @@ impl DocumentRepository for PostgresRepository {
         let (mut document, since_snapshot) = if let Some(entry) = cached {
             (entry.document, entry.since_snapshot)
         } else {
+            // The row is locked, so this is the snapshot the columns above
+            // describe.
+            let snapshot: Vec<u8> =
+                sqlx::query_scalar("SELECT snapshot FROM documents WHERE id = $1")
+                    .bind(id.as_uuid())
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(RepositoryError::storage("Failed to load document"))?;
             let tail = if state_current {
                 Vec::new()
             } else {
@@ -1237,21 +1436,30 @@ impl DocumentRepository for PostgresRepository {
         &self,
         id: DocumentId,
     ) -> RepositoryResult<Option<DocumentActivity>> {
+        // The author lives on the row, set when the first event is stored:
+        // compaction deletes the oldest events, so the log cannot say who
+        // wrote first. It always keeps the newest event, which names the last
+        // editor.
         let row = sqlx::query(
-            "SELECT \
-                 (SELECT actor_id FROM document_updates \
-                  WHERE document_id = $1 ORDER BY id ASC LIMIT 1) AS author_id, \
-                 (SELECT created_at FROM document_updates \
-                  WHERE document_id = $1 ORDER BY id ASC LIMIT 1) AS author_at, \
-                 (SELECT actor_id FROM document_updates \
-                  WHERE document_id = $1 ORDER BY id DESC LIMIT 1) AS last_editor_id, \
-                 (SELECT created_at FROM document_updates \
-                  WHERE document_id = $1 ORDER BY id DESC LIMIT 1) AS last_editor_at",
+            "SELECT document.author_id, \
+                    CASE WHEN document.author_id IS NOT NULL \
+                         THEN document.created_at END AS author_at, \
+                    last_event.actor_id AS last_editor_id, \
+                    last_event.created_at AS last_editor_at \
+             FROM documents document \
+             LEFT JOIN LATERAL ( \
+                 SELECT actor_id, created_at FROM document_updates \
+                 WHERE document_id = document.id ORDER BY id DESC LIMIT 1 \
+             ) AS last_event ON true \
+             WHERE document.id = $1",
         )
         .bind(id.as_uuid())
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(RepositoryError::storage("Failed to load document activity"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
         Ok(Some(DocumentActivity {
             author_id: optional_user_id_from_row(&row, "author_id")?,
             author_at: column(&row, "author_at")?,
@@ -1498,6 +1706,14 @@ impl DocumentRepository for PostgresRepository {
         // (`skip_gc` is false by default), so `documents.snapshot` is already
         // compacted. This only bounds the app-level update log used for recent
         // history and diagnostics.
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start update compaction",
+        ))?;
+        allow_long_statements(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to start update compaction",
+            ))?;
         let result = sqlx::query(
             "WITH compactable AS ( \
                  SELECT u.id, row_number() OVER ( \
@@ -1514,20 +1730,37 @@ impl DocumentRepository for PostgresRepository {
         )
         .bind(before)
         .bind(keep_per_document.max(0))
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to compact document updates",
         ))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit update compaction",
+            ))?;
         Ok(result.rows_affected())
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
-        // Purge the complete subtree of every expired trashed document and
-        // remove the access relations that point at those documents in the
-        // same statement. Relations live in a separate table keyed by text, so
-        // there is no foreign key to cascade this for us.
+        // Purge every expired trashed document with the descendants that are
+        // in the trash themselves, and remove the access relations that point
+        // at those documents in the same statement. Relations live in a
+        // separate table keyed by text, so there is no foreign key to cascade
+        // this for us. A live descendant (restored on its own, or moved under
+        // a trashed parent) stays, and so does everything the walk would only
+        // reach through it.
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage("Failed to start trash purge"))?;
+        allow_long_statements(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to start trash purge"))?;
         let result = sqlx::query(
             "WITH RECURSIVE roots AS ( \
                      SELECT id FROM documents \
@@ -1538,6 +1771,7 @@ impl DocumentRepository for PostgresRepository {
                      UNION \
                      SELECT child.id FROM documents child \
                      JOIN subtree parent ON child.properties->>'parent' = parent.id::text \
+                     WHERE child.deleted_at IS NOT NULL \
                  ), \
                  removed_relations AS ( \
                      DELETE FROM access_relations relation \
@@ -1551,9 +1785,13 @@ impl DocumentRepository for PostgresRepository {
                  WHERE document.id = subtree.id",
         )
         .bind(before)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to purge trash"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage("Failed to commit trash purge"))?;
         Ok(result.rows_affected())
     }
 }
@@ -1575,8 +1813,8 @@ impl StoredBatchSource {
     }
 }
 
-/// Current state, properties, and first author of the stored clone sources
-/// of a batch, in three statements however many sources there are. The rows
+/// Current state, properties, and author of the stored clone sources of a
+/// batch, in two statements however many sources there are. The rows
 /// are share-locked so an update cannot land between reading a snapshot and
 /// its tail, and so a source cannot be purged before the batch commits. A
 /// missing source is absent from the result.
@@ -1588,7 +1826,7 @@ async fn load_batch_sources(
         return Ok(HashMap::new());
     }
     let rows = sqlx::query(
-        "SELECT id, snapshot, snapshot_event_id, state_current, properties \
+        "SELECT id, snapshot, snapshot_event_id, state_current, properties, author_id \
          FROM documents WHERE id = ANY($1) FOR SHARE",
     )
     .bind(ids)
@@ -1596,26 +1834,8 @@ async fn load_batch_sources(
     .await
     .map_err(RepositoryError::storage("Failed to load the clone sources"))?;
 
-    // Read after the locks are held, so no event can be added behind them.
-    let mut first_authors: HashMap<Uuid, Option<Uuid>> = sqlx::query(
-        "SELECT source.id, first_event.actor_id \
-         FROM unnest($1::uuid[]) AS source(id) \
-         CROSS JOIN LATERAL ( \
-             SELECT actor_id FROM document_updates \
-             WHERE document_id = source.id ORDER BY id ASC LIMIT 1 \
-         ) AS first_event",
-    )
-    .bind(ids)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(RepositoryError::storage(
-        "Failed to load the source authors",
-    ))?
-    .iter()
-    .map(|row| Ok((column(row, "id")?, column(row, "actor_id")?)))
-    .collect::<RepositoryResult<_>>()?;
-
-    // Updates newer than a snapshot are replayed on top of it.
+    // Updates newer than a snapshot are replayed on top of it. Read after the
+    // locks are held, so no event can be added behind them.
     let mut behind_ids: Vec<Uuid> = Vec::new();
     let mut behind_event_ids: Vec<i64> = Vec::new();
     for row in &rows {
@@ -1664,7 +1884,8 @@ async fn load_batch_sources(
             StoredBatchSource {
                 state,
                 properties: column::<Json<Value>>(&row, "properties")?.0,
-                first_author: first_authors.remove(&id).flatten().map(UserId::from),
+                // From the row, not the log: compaction deletes old events.
+                first_author: optional_user_id_from_row(&row, "author_id")?,
             },
         );
     }
@@ -2293,6 +2514,33 @@ mod tests {
         assert_eq!(
             rows.summaries[1].properties,
             json!({ "title": "a \"b\"\n" })
+        );
+    }
+
+    #[test]
+    fn only_an_unreachable_or_starting_server_is_worth_a_retry() {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(is_transient_connect_error(&sqlx::Error::Io(refused)));
+        assert!(is_transient_connect_error(&sqlx::Error::PoolTimedOut));
+        assert!(!is_transient_connect_error(&sqlx::Error::Configuration(
+            "bad url".into()
+        )));
+        assert!(!is_transient_connect_error(&sqlx::Error::Tls(
+            "handshake".into()
+        )));
+        assert!(!is_transient_connect_error(&sqlx::Error::PoolClosed));
+    }
+
+    #[test]
+    fn pool_defaults_and_setting_values() {
+        let config = PoolConfig::default();
+        assert_eq!(config.max_connections, 10);
+        assert_eq!(config.acquire_timeout, Duration::from_secs(5));
+        assert_eq!(setting_milliseconds(config.statement_timeout), "30000ms");
+        assert_eq!(setting_milliseconds(config.lock_timeout), "10000ms");
+        assert_eq!(
+            setting_milliseconds(config.idle_in_transaction_timeout),
+            "60000ms"
         );
     }
 

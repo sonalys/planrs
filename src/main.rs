@@ -1,5 +1,5 @@
 use planrs::{
-    adapters::postgres::PostgresRepository,
+    adapters::postgres::{PoolConfig, PostgresRepository},
     controller::{
         onboarding::Onboarding,
         router::{self, Dependencies},
@@ -25,7 +25,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting application");
 
     let database_url = env::var("DATABASE_URL")?;
-    let postgres = Arc::new(PostgresRepository::connect(&database_url).await?);
+    let pool_config = PoolConfig {
+        max_connections: max_connections(env::var("PLANRS_DB_MAX_CONNECTIONS").ok().as_deref())?,
+        ..PoolConfig::default()
+    };
+    let postgres = Arc::new(PostgresRepository::connect_with(&database_url, pool_config).await?);
     postgres.migrate().await?;
     let user_repository: Arc<dyn UserRepository> = postgres.clone();
     let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
@@ -36,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
     let maintenance_repository = document_repository.clone();
+    let maintenance_sessions = session_repository.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_hours(1));
         loop {
@@ -61,6 +66,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => error!(
                         error = &error as &dyn std::error::Error,
                         "Failed to compact CRDT updates"
+                    ),
+                }
+                match maintenance_sessions.purge_expired_sessions().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "Purged expired sessions"),
+                    Err(error) => error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to purge expired sessions"
                     ),
                 }
             }
@@ -107,6 +120,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The pool size from `PLANRS_DB_MAX_CONNECTIONS`, or the default when the
+/// variable is unset or blank. A value that is not a positive number stops
+/// startup instead of silently running with another size.
+fn max_connections(value: Option<&str>) -> Result<u32, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(PoolConfig::DEFAULT_MAX_CONNECTIONS),
+        Some(value) => match value.parse::<u32>() {
+            Ok(size) if size > 0 => Ok(size),
+            _ => Err(format!(
+                "PLANRS_DB_MAX_CONNECTIONS must be a positive integer, got {value:?}"
+            )),
+        },
+    }
+}
+
 /// Waits for Ctrl+C or, in containers, the SIGTERM sent by `docker stop`.
 async fn shutdown_signal() {
     // A signal that cannot be listened for never arrives: the server keeps
@@ -137,5 +165,20 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_size_comes_from_the_environment_or_the_default() {
+        assert_eq!(max_connections(None), Ok(10));
+        assert_eq!(max_connections(Some("  ")), Ok(10));
+        assert_eq!(max_connections(Some("25")), Ok(25));
+        assert!(max_connections(Some("0")).is_err());
+        assert!(max_connections(Some("-1")).is_err());
+        assert!(max_connections(Some("many")).is_err());
     }
 }

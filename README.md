@@ -30,6 +30,10 @@ directory at runtime, and `PLANRS_ADDR` overrides the listen address
 trusted network. When no built frontend is present the process only serves the
 `/api` routes.
 
+`PLANRS_DB_MAX_CONNECTIONS` sets the size of the PostgreSQL connection pool
+(10 by default). Startup waits about half a minute for a database that is not
+reachable yet, and stops at once on rejected credentials or an invalid value.
+
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for
 the pre-release data model, and later files extend it. Recreate the Postgres

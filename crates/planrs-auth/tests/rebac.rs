@@ -601,3 +601,34 @@ fn local_offline_credentials_are_salted_and_verifiable() {
         &verifier
     ));
 }
+
+/// Access of the last document in a chain of `ancestors` parents whose root
+/// carries a direct grant.
+fn access_below(ancestors: usize) -> AccessLevel {
+    let root = DocumentId::new();
+    let mut documents = vec![document(root, "page", None, None)];
+    let mut parent = root;
+    for _ in 0..ancestors {
+        let id = DocumentId::new();
+        documents.push(document(id, "page", None, Some(parent)));
+        parent = id;
+    }
+    let leaf = documents.last().unwrap().clone();
+    let control = member(
+        vec![relation("viewer", "document", &root.to_string())],
+        documents,
+    );
+    control.document_access(&leaf)
+}
+
+// The server loads `MAX_ANCESTORS` parents per check and the offline client
+// holds them all; both must stop inheriting at the same depth.
+#[test]
+fn inheritance_stops_at_the_documented_depth() {
+    assert_eq!(access_below(1), AccessLevel::Read);
+    assert_eq!(access_below(planrs_auth::MAX_ANCESTORS), AccessLevel::Read);
+    assert_eq!(
+        access_below(planrs_auth::MAX_ANCESTORS + 1),
+        AccessLevel::None
+    );
+}

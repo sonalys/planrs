@@ -99,6 +99,12 @@ type document
     define can_write: direct_write or (inherited_write but not direct)
 ";
 
+/// How many ancestors of a document take part in an access decision. It is
+/// the number of parent hops the engine resolves before it gives up, so a
+/// caller that loads the chain itself (the server, one query per ancestor)
+/// stops where a caller that holds every document (the offline client) does.
+pub const MAX_ANCESTORS: usize = 25;
+
 /// The subject used for every tuple in the per-principal snapshot.
 const PRINCIPAL_TYPE: &str = "user";
 const PRINCIPAL_ID: &str = "current";

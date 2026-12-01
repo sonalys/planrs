@@ -246,18 +246,23 @@ impl Visit for SqlxEventVisitor {
     }
 }
 
+/// What a request is recorded as. A matched route is recorded by its
+/// template: path parameters can be credentials (an invitation code is one),
+/// so their values stay out of spans and logs. Unmatched paths are static
+/// assets and client routes, and are recorded as sent.
+fn route_label(request: &Request) -> String {
+    request.extensions().get::<MatchedPath>().map_or_else(
+        || request.uri().path().to_string(),
+        |matched| matched.as_str().to_string(),
+    )
+}
+
 /// Axum middleware that starts the server span, joins an incoming W3C
 /// `traceparent`, and records the HTTP semantic-convention attributes.
 pub async fn trace_http(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let query = request.uri().query().unwrap_or("").to_string();
-    // A matched route is recorded by its template. Path parameters can be
-    // credentials (an invitation code is one), so their values stay out of
-    // spans and logs. Unmatched paths are static assets and client routes.
-    let route = request.extensions().get::<MatchedPath>().map_or_else(
-        || request.uri().path().to_string(),
-        |matched| matched.as_str().to_string(),
-    );
+    let route = route_label(&request);
     let path = route.clone();
     let user_agent = request
         .headers()
@@ -372,6 +377,41 @@ mod tests {
     //!   `websocket.session` covers the connection lifecycle).
 
     use super::*;
+
+    // NFR-OBS-002
+    #[tokio::test]
+    async fn requests_are_labelled_by_route_template_not_by_path_values() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{Router, body::Body, middleware::from_fn, routing::get};
+        use tower::ServiceExt as _;
+
+        let labels = Arc::new(Mutex::new(Vec::new()));
+        let recorded = labels.clone();
+        // The layout of the real router: routes nested under `/api`, with the
+        // tracing middleware outside the nest.
+        let app = Router::new()
+            .nest(
+                "/api",
+                Router::new().route("/invitations/code/{code}", get(|| async {})),
+            )
+            .layer(from_fn(move |request: Request, next: Next| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(route_label(&request));
+                    next.run(request).await
+                }
+            }));
+
+        for path in ["/api/invitations/code/s3cr3t-c0de", "/assets/app.js"] {
+            let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            app.clone().oneshot(request).await.unwrap();
+        }
+        assert_eq!(
+            *labels.lock().unwrap(),
+            ["/api/invitations/code/{code}", "/assets/app.js"]
+        );
+    }
 
     #[test]
     fn default_filter_enables_sql_query_timing() {
