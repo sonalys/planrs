@@ -545,6 +545,57 @@ describe('PageSections clipboard commands', () => {
     expect(structure(container)).toEqual(before)
   })
 
+  // FR-SECTION-068
+  it('removes a checklist a cut from the text above took every entry of', async () => {
+    const container = setup()
+    const before = await settled(container)
+    const paragraph = [...flowEditor(container).querySelectorAll('p')].find(
+      (entry) => entry.textContent?.includes('This checklist belongs'),
+    )
+    const labels = flowEditor(container).querySelectorAll<HTMLElement>(
+      '.checklist-block:not(.view-block) .check-row .rich-text-content',
+    )
+    const last = labels[labels.length - 1]
+    if (!paragraph || !last) throw new Error('blocks missing')
+    last.scrollIntoView({ block: 'center' })
+
+    // From inside the paragraph to the end of the last entry: the selection
+    // ends inside the checklist, yet holds all of it.
+    const end = { x: last.getBoundingClientRect().width - 4, y: 8 }
+    await userEvent.pointer([
+      { target: paragraph, coords: { x: 60, y: 8 }, keys: '[MouseLeft>]' },
+      { target: last, coords: end },
+      { target: last, coords: end, keys: '[/MouseLeft]' },
+    ])
+    await waitFor(() =>
+      expect(window.getSelection()?.toString()).toContain(
+        'Check the redacted private reference',
+      ),
+    )
+    await userEvent.keyboard('{Control>}x{/Control}')
+
+    // The checklist is gone with its entries, not left empty.
+    await waitFor(() => expect(structure(container)).toHaveLength(13))
+    const after = structure(container)
+    expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
+    expect(after[12]).toMatch(/^text: p\(This/)
+    expect(after[12]).not.toBe(before[12])
+    // What was cut still has its three entries.
+    const blocks = parsePageClipboard(
+      clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
+    )
+    expect(blocks?.at(-1)).toMatchObject({ type: 'checklist' })
+    expect(
+      blocks?.at(-1)?.type === 'checklist' ? blocks.at(-1)?.entries : [],
+    ).toHaveLength(3)
+
+    // One undo brings the block and the text back.
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(structure(container)).toEqual(before), {
+      timeout: 5000,
+    })
+  })
+
   // FR-SECTION-064
   it('copies the whole page with the shortcut without changing it', async () => {
     const container = setup()

@@ -563,4 +563,15 @@ describe('pageRangeSections', () => {
     ).toEqual([{ id: 'h', html: '<h2>Heading</h2>' }])
     expect(pageRangeSections(doc, at('one'), at('one'))).toEqual([])
   })
+
+  // FR-SECTION-057
+  it('leaves out a section the range holds no character of', () => {
+    // From the end of the heading's text to the start of the last
+    // paragraph's: neither holds anything selected.
+    expect(
+      pageRangeSections(doc, at('here', true), at('Beta')).map(
+        (section) => `${section.id}:${section.widget ?? section.html}`,
+      ),
+    ).toEqual(['e:<p></p>', 'v:view'])
+  })
 })

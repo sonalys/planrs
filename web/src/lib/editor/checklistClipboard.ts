@@ -11,6 +11,18 @@ export const CHECKLIST_CLIPBOARD_MIME = 'application/x-planrs-checklist+json'
  */
 export const PAGE_CUT_EVENT = 'planrs-cut-range'
 
+/**
+ * Dispatched on a checklist with `detail.range` before the page cuts a
+ * selection that reaches beyond that checklist; the checklist answers in
+ * `detail.covered` whether the cut would take every entry it has.
+ */
+export const PAGE_COVERS_EVENT = 'planrs-covers-range'
+
+export interface PageCoversDetail {
+  range: Range
+  covered: boolean
+}
+
 const CHECKLIST_CLIPBOARD_VERSION = 1
 
 export interface ChecklistClipboardEntry {

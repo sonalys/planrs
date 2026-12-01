@@ -171,8 +171,9 @@ action that changes text and blocks is recorded.
   than one block, the system shall put the selected blocks on the clipboard in
   page order with their boundaries: the selected part of each text or heading
   block, the selected entries of each checklist, and each table or view that
-  the selection wholly covers. It shall also provide the selection as plain
-  text.
+  the selection wholly covers. A text or heading block the selection only
+  touches at an edge, holding none of its characters, shall not be among
+  them. It shall also provide the selection as plain text.
 - **FR-SECTION-058** When a writer cuts a selection, or presses Backspace or
   Delete over it, the system shall remove every block the selection wholly
   covers, whether text, heading, checklist, table, or view. When the selection
@@ -182,6 +183,11 @@ action that changes text and blocks is recorded.
   removed block with its content at its former place, and the removal shall
   stay in the page's undo order (`FR-SECTION-051`), so the blocks can still
   be restored after the writer went on editing.
+- **FR-SECTION-068** When a writer cuts a selection that reaches from outside
+  a checklist of the page into it and holds every entry of that checklist
+  with its whole label, the system shall remove the checklist as a block the
+  selection wholly covers (`FR-SECTION-058`), and shall not leave it in place
+  without entries.
 - **FR-SECTION-059** When a writer pastes blocks copied under
   `FR-SECTION-057` into page text, the system shall rebuild them as blocks
   after the block that holds the caret, in the copied order, and shall replace
@@ -390,7 +396,9 @@ action that changes text and blocks is recorded.
   entry the other session added meanwhile.
 - `FR-SECTION-057` — `virtualSections.test.ts` asserts `pageRangeSections`
   lists the blocks of a range in order with the selected part of the text at
-  both ends and only the wholly covered widgets; `pageClipboard.test.ts`
+  both ends and only the wholly covered widgets, and leaves out a heading the
+  range starts at the end of and a paragraph it ends at the start of;
+  `pageClipboard.test.ts`
   round-trips every kind of block and rejects a payload with an unknown block,
   a bad id, or a malformed table. `PageSections.structure.browser.test.ts`
   renders the "All features" block structure, selects all, copies, and asserts
@@ -421,6 +429,16 @@ action that changes text and blocks is recorded.
   `RichTextEditor.svelte`). Firefox 161 and Chromium 158 were measured to
   send these requests for the undo and redo shortcuts when the page does not
   take the key; the menu itself was not driven.
+- `FR-SECTION-068` — `PageSections.structure.browser.test.ts` drags from
+  inside the paragraph above the page's checklist to the end of its last
+  entry, cuts, and asserts that the checklist block is gone, that the
+  clipboard holds its three entries, and that one undo restores the
+  structure (`widenOverCoveredChecklists` in `PageSections.svelte`, answered
+  by `handlePageCovers` in `ChecklistBlock.svelte`). Verified against the
+  running app on the seeded "Welcome to planrs" page: cutting everything
+  after the "Sharing model" heading leaves the heading as the last block,
+  pasting gives the paragraph and the checklist back with no other block,
+  and each undo takes back one of those steps.
 - `FR-SECTION-067` — `PageSections.structure.browser.test.ts` pastes as a
   browser without paste events does (`browserPastes` in
   `web/src/test/clipboard.ts`: the `insertFromPaste` announcement, then the

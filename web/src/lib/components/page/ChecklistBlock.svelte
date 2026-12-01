@@ -17,7 +17,9 @@
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
+    PAGE_COVERS_EVENT,
     PAGE_CUT_EVENT,
+    type PageCoversDetail,
     serializeChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
   import {
@@ -874,6 +876,24 @@
   }
 
   /**
+   * The page asks, before a cut that reaches beyond this checklist, whether
+   * the cut would take every entry: each one inside the range with its whole
+   * label (FR-SECTION-068).
+   */
+  function handlePageCovers(event: Event): void {
+    const detail = (event as CustomEvent<Partial<PageCoversDetail>>).detail
+    if (!detail?.range) return
+    const parts = selectedLabelParts(detail.range)
+    detail.covered =
+      items.length > 0 &&
+      items.every((item) =>
+        parts.some(
+          (part) => part.item?.key === item.key && part.full && part.writable,
+        ),
+      )
+  }
+
+  /**
    * The page copies or cuts a selection that reaches beyond this checklist;
    * answer with the entries inside it (FR-SECTION-057).
    */
@@ -1079,9 +1099,11 @@
     const element = checklistElement
     if (!element) return
     element.addEventListener(PAGE_CUT_EVENT, handlePageCut)
+    element.addEventListener(PAGE_COVERS_EVENT, handlePageCovers)
     element.addEventListener(PAGE_COPY_EVENT, handlePageCopy)
     return () => {
       element.removeEventListener(PAGE_CUT_EVENT, handlePageCut)
+      element.removeEventListener(PAGE_COVERS_EVENT, handlePageCovers)
       element.removeEventListener(PAGE_COPY_EVENT, handlePageCopy)
     }
   })
