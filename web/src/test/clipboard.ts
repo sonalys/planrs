@@ -1,5 +1,6 @@
 import {
   ClipboardContent,
+  PASTE_CATCHER_ATTRIBUTE,
   setClipboardAccess,
 } from '@/lib/editor/clipboardCommands'
 
@@ -9,8 +10,8 @@ export function copiedContent(data: DataTransfer): ClipboardContent {
 }
 
 /**
- * Stand in for the system clipboard while a test uses the copy, cut, and
- * paste shortcuts. Returns what was last written and the way to undo this.
+ * Stand in for the system clipboard while a test uses the copy and cut
+ * shortcuts. Returns what was last written and the way to undo this.
  */
 export function useTestClipboard(): {
   written: () => ClipboardContent | null
@@ -25,10 +26,37 @@ export function useTestClipboard(): {
       content = ClipboardContent.fromWire(plain, html)
       return Promise.resolve()
     },
-    read: () => Promise.resolve(content),
   })
   return {
     written: () => content,
     restore: () => setClipboardAccess(null),
   }
+}
+
+/**
+ * Paste as a browser does that delivers no paste event (Firefox with
+ * `dom.event.clipboardevents.enabled` off): it announces the paste with
+ * `beforeinput` and then inserts the clipboard's HTML at the selection
+ * itself. Returns the announcement, and whether the page had the paste land
+ * in its catcher instead of where the caret was.
+ */
+export function browserPastes(
+  target: Element,
+  content: ClipboardContent,
+): { announced: InputEvent; caught: boolean } {
+  const announced = new InputEvent('beforeinput', {
+    inputType: 'insertFromPaste',
+    bubbles: true,
+    cancelable: true,
+  })
+  target.dispatchEvent(announced)
+  const catcher = document.querySelector(`[${PASTE_CATCHER_ATTRIBUTE}]`)
+  if (!catcher) return { announced, caught: false }
+  const { plain, html } = content.wire()
+  if (html !== '') catcher.innerHTML = html
+  else catcher.textContent = plain
+  catcher.dispatchEvent(
+    new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }),
+  )
+  return { announced, caught: true }
 }

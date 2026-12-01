@@ -22,7 +22,8 @@ for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
 (`FR-CHECK`) for checklist editing and cross-section selection, and
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`) for
 the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
-paste; DR-0026 for how an action that changes text and blocks is recorded.
+paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
+action that changes text and blocks is recorded.
 
 ## Actors
 
@@ -201,6 +202,11 @@ paste; DR-0026 for how an action that changes text and blocks is recorded.
   events to the page, the system shall give the copy and cut keyboard
   shortcuts, and a paste into page text or a checklist entry, the same result
   as when the events are delivered.
+- **FR-SECTION-067** When the browser does not deliver a paste event, the
+  system shall paste into page text or a checklist entry without asking the
+  browser for access to the clipboard, whether the paste was started with the
+  shortcut or from the browser's menu, and shall leave the caret in the text
+  it was in.
 - **FR-SECTION-060** When a writer undoes that paste, the system shall remove
   the pasted blocks and bring back a block the paste replaced; redo shall
   paste them again.
@@ -415,6 +421,20 @@ paste; DR-0026 for how an action that changes text and blocks is recorded.
   `RichTextEditor.svelte`). Firefox 161 and Chromium 158 were measured to
   send these requests for the undo and redo shortcuts when the page does not
   take the key; the menu itself was not driven.
+- `FR-SECTION-067` — `PageSections.structure.browser.test.ts` pastes as a
+  browser without paste events does (`browserPastes` in
+  `web/src/test/clipboard.ts`: the `insertFromPaste` announcement, then the
+  browser's own insertion at the selection) and asserts that the cut blocks
+  come back with the caret in the page text, that text from another program
+  lands in the paragraph, that a paste of nothing gives the caret back, and
+  that nothing is caught once a paste event was delivered. Verified in
+  Firefox 161 with `dom.event.clipboardevents.enabled` off, against the
+  running app, with `navigator.clipboard.read` instrumented and never called:
+  the paste shortcut and the browser's paste command, each with blocks the
+  app copied and with text another program put on the clipboard; a URL into
+  a checklist entry, which becomes a link; and HTML with a script and event
+  handler attributes, which pastes as text and a link and runs nothing
+  (`catchPaste` in `clipboardCommands.ts`; DR-0027).
 - `FR-SECTION-065` — `PageSections.structure.browser.test.ts` selects all,
   presses Backspace, then undo, redo, and undo, asserting the original
   structure, the one empty paragraph, and the original structure again; and
@@ -445,9 +465,9 @@ paste; DR-0026 for how an action that changes text and blocks is recorded.
   formats and damaged payloads are ignored, and that nothing in the HTML
   runs. `PageSections.structure.browser.test.ts` selects all on the "All
   features" structure and, with no clipboard event at any point, (a) presses
-  the cut shortcut and then sends the browser's `insertFromPaste`
-  announcement, asserting one empty paragraph and then the original
-  structure, (b) presses the copy shortcut, asserting the fourteen blocks on
+  the cut shortcut and then pastes as such a browser does (`FR-SECTION-067`),
+  asserting one empty paragraph and then the original structure, (b) presses
+  the copy shortcut, asserting the fourteen blocks on
   the clipboard and an unchanged page, and (c) sends a `deleteByCut`
   announcement, asserting the page removes its blocks itself; it also asserts
   an announced paste is left alone once a paste event was delivered. Verified

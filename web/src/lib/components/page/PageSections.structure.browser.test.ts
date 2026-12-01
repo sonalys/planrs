@@ -2,11 +2,16 @@ import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
-import { copiedContent, useTestClipboard } from '@/test/clipboard'
+import {
+  browserPastes,
+  copiedContent,
+  useTestClipboard,
+} from '@/test/clipboard'
 import {
   PAGE_CLIPBOARD_MIME,
   parsePageClipboard,
 } from '@/lib/editor/pageClipboard'
+import { ClipboardContent } from '@/lib/editor/clipboardCommands'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import {
   documentId,
@@ -480,14 +485,64 @@ describe('PageSections clipboard commands', () => {
       ),
     ).toHaveLength(14)
 
-    // The browser announces its own paste; no paste event came before it.
-    const announced = announce(caretParagraph(container), 'insertFromPaste')
-    expect(announced.defaultPrevented).toBe(true)
+    // The browser pastes on its own; no paste event comes before it. The
+    // paste lands in the page's catcher, not in the text, and the page takes
+    // the blocks from there.
+    const written = clipboard.written()
+    if (!written) throw new Error('nothing was written')
+    const paragraph = caretParagraph(container)
+    await userEvent.click(paragraph)
+    const { announced, caught } = browserPastes(paragraph, written)
+    expect(caught).toBe(true)
+    // The browser's paste is not called off: it is what fills the catcher.
+    expect(announced.defaultPrevented).toBe(false)
 
     await waitFor(() => expect(structure(container)).toEqual(before), {
       timeout: 5000,
     })
     expect(flowEditor(container).querySelector('blockquote')).toBeNull()
+    expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
+    // The caret is back in the page text, ready for typing.
+    expect(document.activeElement).toBe(flowEditor(container))
+  })
+
+  // FR-SECTION-067
+  it('pastes text another program copied through the editor', async () => {
+    const container = setup()
+    await settled(container)
+    const paragraph = caretParagraph(container)
+    await userEvent.click(paragraph)
+    await userEvent.keyboard('{End}')
+
+    const foreign = new ClipboardContent()
+    foreign.setData('text/plain', ' PASTED FROM ELSEWHERE')
+    expect(browserPastes(paragraph, foreign).caught).toBe(true)
+
+    await waitFor(() =>
+      expect(paragraph.textContent).toContain('PASTED FROM ELSEWHERE'),
+    )
+    expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
+  })
+
+  // FR-SECTION-067
+  it('gives the caret back when the browser pastes nothing', async () => {
+    const container = setup()
+    const before = await settled(container)
+    const paragraph = caretParagraph(container)
+    await userEvent.click(paragraph)
+
+    paragraph.dispatchEvent(
+      new InputEvent('beforeinput', {
+        inputType: 'insertFromPaste',
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    await waitFor(() =>
+      expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull(),
+    )
+    expect(document.activeElement).toBe(flowEditor(container))
+    expect(structure(container)).toEqual(before)
   })
 
   // FR-SECTION-064
@@ -535,9 +590,10 @@ describe('PageSections clipboard commands', () => {
     await userEvent.click(paragraph)
     // An empty paste event: nothing is inserted, but the browser delivers them.
     paragraph.dispatchEvent(clipboardEvent('paste', new DataTransfer()))
-    const announced = announce(paragraph, 'insertFromPaste')
+    announce(paragraph, 'insertFromPaste')
 
-    expect(announced.defaultPrevented).toBe(false)
+    // The page does not catch it: this browser delivers paste events.
+    expect(document.querySelector('[data-planrs-paste-catcher]')).toBeNull()
     expect(structure(container)).toEqual(before)
   })
 })

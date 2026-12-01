@@ -1,6 +1,6 @@
 # DR-0025: Copy, cut, and paste are commands with one clipboard format
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); the paste trigger is amended by DR-0027
 
 Supersedes DR-0024.
 
