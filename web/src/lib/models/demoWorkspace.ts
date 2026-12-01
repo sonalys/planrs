@@ -51,17 +51,28 @@ export interface DemoWorkspacePlan {
 type Block = Record<string, unknown>
 type Properties = Record<string, unknown>
 
-type ChecklistSpec =
-  | { items: ReadonlyArray<readonly [string, boolean]> }
-  | { linked: DocumentId; section: string }
+/** A checklist's entries: label and checked state, in order. */
+type ChecklistItems = ReadonlyArray<readonly [string, boolean]>
+
+/**
+ * A checklist block before its list exists. The planner makes the block's
+ * own list with the page (FR-SEED-017, DR-0036).
+ */
+class ChecklistBlockSpec {
+  constructor(
+    readonly id: string,
+    readonly items: ChecklistItems,
+  ) {}
+}
+
+type BlockSpec = Block | ChecklistBlockSpec
 
 interface PageSpec {
   id: DocumentId
   folder: string
   title: string
   icon: string
-  blocks: Block[]
-  checklist?: ChecklistSpec
+  blocks: BlockSpec[]
   properties?: Properties
 }
 
@@ -80,6 +91,8 @@ interface CanvasObjectSpec {
 const PROJECTS_FOLDER = folderKey(PROJECTS_FOLDER_KEY)
 const RESOURCES_FOLDER = folderKey(RESOURCES_FOLDER_KEY)
 const DOCS_URL = 'https://github.com/sonalys/planrs'
+/** The title of a seeded checklist block's list document. */
+const CHECKLIST_LIST_TITLE = '📋 Checklist'
 
 function escapeHtml(value: string): string {
   return value
@@ -97,8 +110,9 @@ function mention(user: UserId, label: string): string {
   return `<span data-user-id="${user}" class="user-mention">@${escapeHtml(label)}</span>`
 }
 
-function text(value: string): Block {
-  return { id: newSectionId(), type: 'text', value }
+/** `id` is passed when a view on another page names this block. */
+function text(value: string, id = newSectionId()): Block {
+  return { id, type: 'text', value }
 }
 
 /** Headings are authored rich text; there is no separate block kind. */
@@ -106,20 +120,20 @@ function heading(level: number, value: string): Block {
   return text(`<h${level}>${value}</h${level}>`)
 }
 
-function checklistBlock(): Block {
-  return { id: newSectionId(), type: 'checklist' }
+function checklistBlock(
+  items: ChecklistItems,
+  id = newSectionId(),
+): ChecklistBlockSpec {
+  return new ChecklistBlockSpec(id, items)
 }
 
-function viewBlock(source?: DocumentId, section?: string): Block {
-  return {
-    id: newSectionId(),
-    type: 'view',
-    ...(source ? { view: { $ref: source, section } } : {}),
-  }
+/** A view of the block `block` of the page `source` (DR-0036). */
+function viewBlock(source: DocumentId, block: string): Block {
+  return { id: newSectionId(), type: 'view', view: { $ref: source, block } }
 }
 
-function tableBlock(table: unknown): Block {
-  return { id: newSectionId(), type: 'table', table }
+function tableBlock(table: unknown, id = newSectionId()): Block {
+  return { id, type: 'table', table }
 }
 
 function stringValue(value: string) {
@@ -176,21 +190,48 @@ class DemoPlanner {
     return id
   }
 
-  /** The page first, then the checklist entries that are its parts. */
+  /**
+   * A checklist block's list (FR-SEED-017): a part of `page` whose
+   * `checklist` section lists the entries, each a part of the list. The
+   * list comes first, then its entries.
+   */
+  private checklistList(page: DocumentId, items: ChecklistItems): DocumentId {
+    const list = newDocumentId()
+    const index = this.operations.length
+    const entries = items.map(([label, done]) => ({
+      $ref: this.part(list, {
+        title: label,
+        done: checklistDoneProperty(done),
+      }),
+      properties: { label: 'title', done: 'done' },
+    }))
+    const parts = this.operations.splice(index)
+    this.add(
+      list,
+      { content_type: this.options.pageContentType, parent: page },
+      (document) => {
+        document.defineShape('page', JSON.stringify(this.options.pageShape))
+        document.setProperty('title', JSON.stringify(CHECKLIST_LIST_TITLE))
+        document.setSection('checklist', JSON.stringify(entries))
+      },
+    )
+    this.operations.push(...parts)
+    return list
+  }
+
+  /** The page first, then each checklist block's list and its entries. */
   page(spec: PageSpec): void {
     const index = this.operations.length
-    const entries =
-      spec.checklist && 'items' in spec.checklist
-        ? spec.checklist.items.map(([label, done]) => ({
-            $ref: this.part(spec.id, {
-              title: label,
-              done: checklistDoneProperty(done),
-            }),
-            properties: { label: 'title', done: 'done' },
-          }))
-        : spec.checklist
-          ? [{ $ref: spec.checklist.linked, section: spec.checklist.section }]
-          : null
+    const blocks = spec.blocks.map(
+      (block): Block =>
+        block instanceof ChecklistBlockSpec
+          ? {
+              id: block.id,
+              type: 'checklist',
+              checklist: { $ref: this.checklistList(spec.id, block.items) },
+            }
+          : block,
+    )
     const parts = this.operations.splice(index)
     this.add(
       spec.id,
@@ -204,8 +245,7 @@ class DemoPlanner {
         for (const [name, value] of Object.entries(spec.properties ?? {})) {
           document.setProperty(name, JSON.stringify(value))
         }
-        document.setPageBlocks(JSON.stringify(spec.blocks))
-        if (entries) document.setSection('checklist', JSON.stringify(entries))
+        document.setPageBlocks(JSON.stringify(blocks))
       },
     )
     this.operations.push(...parts)
@@ -268,7 +308,7 @@ class DemoPlanner {
   }
 }
 
-/** Plan the whole demo workspace (FR-SEED-001–FR-SEED-008). */
+/** Plan the whole demo workspace (FR-SEED-001–FR-SEED-008, FR-SEED-017, FR-SEED-018). */
 export function planDemoWorkspace(
   options: DemoWorkspaceOptions,
 ): DemoWorkspacePlan {
@@ -288,6 +328,12 @@ export function planDemoWorkspace(
   const gallery = newDocumentId()
   const welcome = newDocumentId()
   const publicLink = `#/p/${shared}`
+  // Every block a view names is chosen first too (FR-SEED-018).
+  const launchChecklistId = newSectionId()
+  const sourceIntroId = newSectionId()
+  const sourceChecklistId = newSectionId()
+  const sourceTableId = newSectionId()
+  const canvasId = newSectionId()
 
   planner.page({
     id: launch,
@@ -298,16 +344,16 @@ export function planDemoWorkspace(
       text(
         '<p>This page owns the checklist that the <strong>Project hub</strong> renders as a live view. Toggle an item here and the hub follows; the view on the hub is read-only.</p>',
       ),
-      checklistBlock(),
+      checklistBlock(
+        [
+          ['Ship the generic page-section model', true],
+          ['Verify offline edits replay', true],
+          ['Review sharing rules', false],
+          ['Publish the demo workspace', false],
+        ],
+        launchChecklistId,
+      ),
     ],
-    checklist: {
-      items: [
-        ['Ship the generic page-section model', true],
-        ['Verify offline edits replay', true],
-        ['Review sharing rules', false],
-        ['Publish the demo workspace', false],
-      ],
-    },
     properties: {
       Status: stringValue('In progress'),
       Due: { type: 'date', value: '2026-12-15' },
@@ -326,7 +372,7 @@ export function planDemoWorkspace(
       ),
       heading(2, 'Views and checklists'),
       text(
-        '<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page, so both stay in sync. Add one with <code>/view</code> at the start of a new block and choose its source. The same page model supports other view content types.</p>',
+        "<p>The Project hub does not own its checklist. It renders a <strong>view</strong> of the Launch checklist page's checklist block, so both stay in sync. Add one with <code>/view</code> at the start of a new block, choose a page, then pick one of its blocks: text, a heading, a checklist, a table, or a canvas.</p>",
       ),
       heading(2, 'References and mentions'),
       text(
@@ -336,15 +382,18 @@ export function planDemoWorkspace(
       text(
         '<p>Disconnect the network, type an edit, then reconnect. The pending Yrs update replays over the shared WebSocket and the server acknowledges it.</p>',
       ),
-      checklistBlock(),
-    ],
-    checklist: {
-      items: [
+      checklistBlock([
         ['Read the opaque block model', true],
         ['Insert a reference with #', false],
         ['Edit an opaque block in place', false],
-      ],
-    },
+      ]),
+      // A view can show any block except another view (FR-SECTION-077).
+      heading(2, 'Views of any block'),
+      text(
+        `<p>A view can show any block of another page: text, a heading, a checklist, a table, or a canvas. The canvas below is a view of the one on the ${reference(gallery, '🧪 All features')} page; its shapes are read-only here.</p>`,
+      ),
+      viewBlock(gallery, canvasId),
+    ],
     properties: {
       'Related page': referenceValue(launch),
       Status: stringValue('Draft'),
@@ -367,9 +416,8 @@ export function planDemoWorkspace(
       text(
         `<p>This page lives in a sub-folder and links back to the ${reference(tour, '🧭 Feature tour')}. Its checklist is a live view of the Launch checklist, not a local copy.</p>`,
       ),
-      viewBlock(),
+      viewBlock(launch, launchChecklistId),
     ],
-    checklist: { linked: launch, section: 'checklist' },
     properties: {
       'Related page': referenceValue(tour),
       Status: stringValue('Active'),
@@ -428,14 +476,11 @@ export function planDemoWorkspace(
       text(
         '<p>This page lives in a folder shared with <strong>anyone who has the link</strong>.</p>',
       ),
-      checklistBlock(),
-    ],
-    checklist: {
-      items: [
+      checklistBlock([
         ['Open this page through its public link', false],
         ['Compare it with the workspace-only pages as a guest', false],
-      ],
-    },
+      ]),
+    ],
     properties: {
       Visibility: stringValue('Anyone with the link'),
       'Public link': { type: 'url', value: publicLink },
@@ -474,8 +519,7 @@ export function planDemoWorkspace(
     cells: featureCells,
   }
 
-  // The checklist page also owns the table the gallery views, so the source
-  // page carries both a checklist and a table section.
+  // The gallery views this page's introduction, checklist, and table.
   planner.page({
     id: readOnlyChecklist,
     folder: RESOURCES_FOLDER,
@@ -483,19 +527,20 @@ export function planDemoWorkspace(
     icon: '🔒',
     blocks: [
       text(
-        "<p>This page is the shared source for the gallery's checklist and table views.</p>",
+        "<p>This page is the shared source for the gallery's checklist, table, and text views.</p>",
+        sourceIntroId,
       ),
-      checklistBlock(),
+      checklistBlock(
+        [
+          ['Open this page through the public link', true],
+          ['Try to toggle this item as a guest', false],
+          ['Confirm the checkbox stays read-only', false],
+        ],
+        sourceChecklistId,
+      ),
       heading(2, 'Shared table'),
-      tableBlock(featureTable),
+      tableBlock(featureTable, sourceTableId),
     ],
-    checklist: {
-      items: [
-        ['Open this page through the public link', true],
-        ['Try to toggle this item as a guest', false],
-        ['Confirm the checkbox stays read-only', false],
-      ],
-    },
     properties: {
       Status: stringValue('Viewer access'),
       Due: { type: 'date', value: '2026-12-20' },
@@ -536,7 +581,6 @@ export function planDemoWorkspace(
   // Canvas objects are parts of the canvas block: each one names the
   // gallery as its parent and the block as its source. They are planned
   // after the gallery page, which the batch must create first.
-  const canvasId = newSectionId()
   const galleryStart = planner.operations.length
   const shapeSpecs: CanvasObjectSpec[] = [
     {
@@ -611,18 +655,23 @@ export function planDemoWorkspace(
     blocks: [
       heading(2, 'Views, tags, tables, and checklists'),
       text(
-        `<p>One page for every page feature. The checklist and table below are <strong>views</strong>: they read the ${reference(readOnlyChecklist, '🔒 Read-only checklist')} page and stay in sync with it. The local table and checklist beneath them are owned by this page. <strong>Tags</strong> are the list property in the page properties.</p><p>Open this page through its public link as a guest to try a read-only checklist, a read-only table entry, and one redacted reference. The ${reference(privateNotes, '🔐 Private notes')} is workspace-only, so guests see it redacted. Ask ${mention(ownerId, owner)} or type <code>@</code> to mention a teammate.</p>`,
+        `<p>One page for every page feature. The checklist, table, and text below are <strong>views</strong>: each one shows a block of the ${reference(readOnlyChecklist, '🔒 Read-only checklist')} page and stays in sync with it. The local table and checklist beneath them are owned by this page. <strong>Tags</strong> are the list property in the page properties.</p><p>Open this page through its public link as a guest to try a read-only checklist, a read-only table entry, and one redacted reference. The ${reference(privateNotes, '🔐 Private notes')} is workspace-only, so guests see it redacted. Ask ${mention(ownerId, owner)} or type <code>@</code> to mention a teammate.</p>`,
       ),
       heading(2, 'Checklist view'),
       text(
-        '<p>This block is a view of the read-only checklist page. Editing the source updates this block, and the block never owns a second copy.</p>',
+        "<p>This block is a view of the read-only checklist page's checklist. Editing the source updates this block, and the block never owns a second copy.</p>",
       ),
-      viewBlock(readOnlyChecklist, 'checklist'),
+      viewBlock(readOnlyChecklist, sourceChecklistId),
       heading(2, 'Table view'),
       text(
         "<p>This block is a view of the source page's table. Its cells link to the source properties and are read-only for everyone; edit them on the source page.</p>",
       ),
-      viewBlock(readOnlyChecklist, 'table'),
+      viewBlock(readOnlyChecklist, sourceTableId),
+      heading(2, 'Text view'),
+      text(
+        "<p>A view can show any block of another page, not only a checklist or a table. This one shows the source page's introduction; edit the text there and the view follows.</p>",
+      ),
+      viewBlock(readOnlyChecklist, sourceIntroId),
       heading(2, 'Local table'),
       text(
         "<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>",
@@ -632,7 +681,11 @@ export function planDemoWorkspace(
       text(
         '<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>',
       ),
-      checklistBlock(),
+      checklistBlock([
+        ['Open the public link as a guest', false],
+        ['Confirm the checklist is read-only', false],
+        ['Check the redacted private reference', false],
+      ]),
       heading(2, 'Canvas'),
       text(
         "<p>Every shape on this canvas is its own document, owned by the block as one of its parts. The red box takes its label from the read-only checklist page's title, so renaming that page renames the box.</p>",
@@ -647,13 +700,6 @@ export function planDemoWorkspace(
         },
       },
     ],
-    checklist: {
-      items: [
-        ['Open the public link as a guest', false],
-        ['Confirm the checklist is read-only', false],
-        ['Check the redacted private reference', false],
-      ],
-    },
     properties: {
       Status: stringValue('Showcase'),
       Tags: stringList(['views', 'tags', 'tables', 'checklists', 'read-only']),
@@ -686,17 +732,14 @@ export function planDemoWorkspace(
       text(
         '<p>The <strong>Resources</strong> folder is shared with anyone who has the link. Everything else is workspace-only. Authors always keep write access, and access checks run in the WASM ReBAC core offline and on the server online.</p>',
       ),
-      checklistBlock(),
-    ],
-    checklist: {
-      items: [
+      checklistBlock([
         ['Open the Feature tour from the sidebar', false],
         ['Toggle a checklist item', false],
         ['Open the Related page property', false],
         ['Insert a reference with #', false],
         ['Select text to format it', true],
-      ],
-    },
+      ]),
+    ],
     properties: {
       'Related page': referenceValue(project),
       Status: stringValue('Ready'),

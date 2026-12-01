@@ -103,7 +103,7 @@ owning spec has the exact requirement IDs.
 | --- | --- | --- |
 | `src/controller/` (one module per concern, see DR-0033; routes in `router.rs`, tests in `tests.rs`) | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006, DR-0008, DR-0033 |
 | `src/controller/onboarding.rs`, `src/controller/setup.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`) | DR-0003, DR-0035 |
-| `web/src/lib/models/demoWorkspace.ts`, `web/src/lib/app/workspaceSeed.svelte.ts`, `web/src/lib/components/page/EmptyWorkspace.svelte` | empty workspace and demo seed (`FR-SEED`, `NFR-SEED`) in [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md) | DR-0035 |
+| `web/src/lib/models/demoWorkspace.ts`, `web/src/lib/app/workspaceSeed.svelte.ts`, `web/src/lib/components/page/EmptyWorkspace.svelte` | empty workspace and demo seed (`FR-SEED`, `NFR-SEED`) in [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md) | DR-0035, DR-0036 |
 | `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/postgres_copy.rs`, `src/adapters/memory.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-SYNC`, `NFR-RELIABILITY`) | DR-0002, DR-0006, DR-0022 |
 | `src/crdt.rs`, `src/workspace_core.rs` | product (`FR-DOC`, `FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0002 |
 | `crates/authz/` | product (`FR-ACCESS`) | DR-0003 |

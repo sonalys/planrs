@@ -110,6 +110,7 @@ are recreated, as DR-0014 and DR-0019 already allow.
   — every checklist block is made with its list.
 - `web/src/lib/models/deepClone.ts` — a checklist block's list is cloned with
   the page; a view is not.
-- `src/seed.rs` — seeded checklist blocks and views use these shapes.
+- `web/src/lib/models/demoWorkspace.ts` — the demo workspace's checklist
+  blocks and views use these shapes (DR-0035 moved the seed to the client).
 - `web/src/lib/components/page/PageSections.view.browser.test.ts` — views of
   every kind and the picker.
