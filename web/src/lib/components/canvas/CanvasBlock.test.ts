@@ -137,6 +137,7 @@ function setup(props: Record<string, unknown> = {}) {
     onunlink: vi.fn(),
     onpointer: vi.fn(),
     onselection: vi.fn(),
+    onview: vi.fn(),
     onexit: vi.fn(),
     onvalue: vi.fn(),
   }
@@ -1149,13 +1150,72 @@ describe('CanvasBlock', () => {
     expect(outer?.textContent?.trim()).toBe('Cal')
   })
 
+  // FR-CANVAS-064, FR-CANVAS-065, FR-CANVAS-066
+  it('publishes its view and follows a picked person until told otherwise', async () => {
+    // jsdom lays nothing out: give the surface a size.
+    const width = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    try {
+      const bea = { clientId: 7, name: 'Bea', color: '#e03131' }
+      const { onview, container, surface, rerender } = setup({
+        people: [bea],
+        views: [{ ...bea, x: 500, y: 300, zoom: 2 }],
+      })
+      await vi.waitFor(() =>
+        expect(onview).toHaveBeenLastCalledWith({ x: 400, y: 200, zoom: 1 }),
+      )
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Expand canvas to full screen' }),
+      )
+      const world = () =>
+        container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+      const follow = () => screen.getByRole('button', { name: 'Follow Bea' })
+      const stop = () => screen.getByRole('button', { name: 'Stop following Bea' })
+      const label = () => screen.queryByRole('status')
+      await fireEvent.click(follow())
+      expect(world()).toBe('translate(-600px, -400px) scale(2)')
+      expect(label()?.textContent?.trim()).toBe('Following Bea')
+      expect(container.querySelector('.canvas-root.following')).toBeTruthy()
+      // Her view moves; this one goes with it.
+      await rerender({ views: [{ ...bea, x: 600, y: 300, zoom: 2 }] })
+      expect(world()).toBe('translate(-800px, -400px) scale(2)')
+      // A turn of the wheel here stops following.
+      await fireEvent.wheel(surface, { deltaY: 100 })
+      expect(label()).toBeNull()
+      await rerender({ views: [{ ...bea, x: 100, y: 100, zoom: 1 }] })
+      expect(world()).not.toBe('translate(300px, 100px) scale(1)')
+      // Picking her again stops; so does a zoom button, and her leaving.
+      await fireEvent.click(follow())
+      expect(world()).toBe('translate(300px, 100px) scale(1)')
+      await fireEvent.click(stop())
+      expect(label()).toBeNull()
+      await fireEvent.click(follow())
+      await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+      expect(label()).toBeNull()
+      await fireEvent.click(follow())
+      expect(label()).toBeTruthy()
+      await rerender({ views: [] })
+      expect(label()).toBeNull()
+      // Nobody to follow while their view of this canvas is unknown.
+      await fireEvent.click(follow())
+      expect(label()).toBeNull()
+    } finally {
+      width.mockRestore()
+      height.mockRestore()
+    }
+  })
+
   // FR-CANVAS-075
   it('shows the people on the page while it fills the window', async () => {
     setup({
       people: [{ clientId: 7, name: 'Bea', color: '#e03131' }],
     })
     const avatar = () =>
-      screen.queryByRole('button', { name: /Bea is viewing this page/ })
+      screen.queryByRole('button', { name: 'Follow Bea' })
     expect(avatar()).toBeNull()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Expand canvas to full screen' }),

@@ -5,6 +5,7 @@ import {
   MAX_SELECTION_PARTS,
   MAX_SELECTION_TEXT,
   CANVAS_SELECTION_FIELD,
+  CANVAS_VIEW_FIELD,
   POINTER_FIELD,
   SELECTION_FIELD,
   awarenessFocusKey,
@@ -185,6 +186,37 @@ describe('collectAwarenessPresence', () => {
     expect(result.users.map((user) => user.name)).toEqual(['Alice'])
     expect(result.selections['section-1']).toBeUndefined()
     expect(result.selections['section-2']).toHaveLength(1)
+  })
+
+  // FR-CANVAS-064
+  it('groups canvas views by block, one per person, and skips the local client', () => {
+    const look = (block: unknown, zoom: unknown) => ({
+      [CANVAS_VIEW_FIELD]: { block, x: 10, y: 20, zoom },
+    })
+    const result = collectAwarenessPresence(
+      [
+        [1, state('Alice', alice, look('canvas-1', 1))],
+        [2, state('Alice', alice, look('canvas-2', 2))],
+        [3, state('Bob', bob, look('canvas-2', 0.5))],
+        [4, state('Cara', bob, look('canvas-1', 0))],
+        [5, state('Dan', bob, look('canvas-1', 'near'))],
+        [99, state('Me', alice, look('canvas-1', 1))],
+      ],
+      99,
+      (clientId) => clientId,
+    )
+    expect(result.canvasViews['canvas-1']).toBeUndefined()
+    expect(
+      result.canvasViews['canvas-2']?.map(({ name, x, y, zoom }) => ({
+        name,
+        x,
+        y,
+        zoom,
+      })),
+    ).toEqual([
+      { name: 'Alice', x: 10, y: 20, zoom: 2 },
+      { name: 'Bob', x: 10, y: 20, zoom: 0.5 },
+    ])
   })
 
   // FR-CANVAS-062, FR-CANVAS-063
