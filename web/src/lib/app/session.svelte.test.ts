@@ -328,6 +328,21 @@ describe('signing out', () => {
     expect(isSignedOutMarked()).toBe(true)
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
+
+  // FR-SESSION-008: the server ends the session's connections before the
+  // logout response arrives; that 4401 must not turn the sign-out into an
+  // ended session.
+  it('ignores the session ending while it signs out', async () => {
+    authState.session = ada
+    vi.spyOn(api, 'logout').mockImplementation(async () => {
+      await handleSessionEnded()
+    })
+
+    expect(await signOut()).toBe(true)
+
+    expect(sessionState.ended).toBe(false)
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
+  })
 })
 
 describe('the ended-session notice', () => {

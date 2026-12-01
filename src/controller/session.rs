@@ -50,6 +50,7 @@ pub(super) async fn logout(
     Query(params): Query<LogoutParams>,
     headers: axum::http::HeaderMap,
 ) -> Response {
+    let mut ended = false;
     if let Some(token) = session_token(&headers) {
         let hash = hash_session_token(token);
         let sessions = &state.dependencies.session_repository;
@@ -63,6 +64,7 @@ pub(super) async fn logout(
             .map(|user| user.id);
         match sessions.delete_session(&hash).await {
             Ok(true) => {
+                ended = true;
                 tracing::info!(
                     target: "session",
                     event = "session.closed",
@@ -87,12 +89,21 @@ pub(super) async fn logout(
     let mut response = StatusCode::NO_CONTENT.into_response();
     let response_headers = response.headers_mut();
     response_headers.insert(SET_COOKIE, session_cookie("", 0));
-    if params.forget_device {
+    // Only the member's own sign-out may wipe the device: a cross-site form
+    // posting here carries no `SameSite=Lax` cookie, so it ends no session,
+    // and browsers that say where a request came from must say this origin.
+    let same_origin = headers
+        .get("sec-fetch-site")
+        .is_none_or(|site| site == "same-origin");
+    if params.forget_device && ended && same_origin {
         // Not "cookies": that directive reaches every site under the
-        // registrable domain, such as the identity provider (FR-AUTH-018).
+        // registrable domain, such as the identity provider. Not "cache":
+        // API responses are never stored (FR-API-008), and Chromium holds
+        // the response for seconds while it walks the whole HTTP cache
+        // (FR-AUTH-018, DR-0040).
         response_headers.insert(
             HeaderName::from_static("clear-site-data"),
-            HeaderValue::from_static("\"cache\", \"storage\""),
+            HeaderValue::from_static("\"storage\""),
         );
     }
     response
@@ -209,12 +220,17 @@ pub(super) async fn issue_session_cookie(
             &user.password_hash,
         )
         .await?;
-    Ok(session_cookie(&session_id, SESSION_LIFETIME_SECONDS))
+    Ok(session_cookie(&session_id, SESSION_COOKIE_LIFETIME_SECONDS))
 }
 
-/// How long a session lasts: 30 days, the cookie's lifetime and the stored
-/// session's.
-const SESSION_LIFETIME_SECONDS: u32 = 30 * 24 * 60 * 60;
+/// How long the session cookie lasts: 400 days, the most browsers keep a
+/// cookie, well past the stored session's 30 days (`interval '30 days'` in
+/// the PostgreSQL adapter). A browser that dropped the cookie with the
+/// session would send the next request without one and be served as the
+/// public user; kept, it presents the ended session and gets `401`, so a
+/// device with unsent changes learns to sign in again (FR-AUTH-003,
+/// FR-AUTH-016).
+const SESSION_COOKIE_LIFETIME_SECONDS: u32 = 400 * 24 * 60 * 60;
 
 /// The `Set-Cookie` value for a session token. A `max_age` of zero removes
 /// the cookie.

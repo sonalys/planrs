@@ -34,6 +34,11 @@ The requirements are in [`session.spec.md`](../../web/src/lib/app/session.spec.m
   sign-on, invitation codes). A WebSocket that presents one is accepted and
   closed at once with code `4401`, because a browser cannot read the status of
   a refused upgrade. A request without a cookie is still the public user.
+- **The cookie outlives its session.** A session lasts 30 days, but the
+  cookie is kept for 400 days, the most browsers allow. A cookie that expired
+  with its session would vanish at the same moment, and a tab left open
+  across the expiry would then send cookieless requests that are served as
+  the public user: the very replay this record prevents (`FR-AUTH-003`).
 - **The cookie stays until it is replaced.** The `401` does not clear the
   cookie. If it did, the next request of a concurrent burst would go out
   without a cookie, be served as the public user, and could replay or prune
@@ -56,14 +61,27 @@ The requirements are in [`session.spec.md`](../../web/src/lib/app/session.spec.m
 - **Signing out clears the device.** Sign out needs a connection, because only
   the server can clear the `HttpOnly` cookie. It warns when unsent changes
   would be lost, then calls logout asking to forget the device: the response
-  carries `Clear-Site-Data: "cache", "storage"` (`FR-AUTH-018`), so the browser
-  itself removes local storage, IndexedDB, the Cache API, and the service
-  worker for the origin. The client then deletes everything the app stored
-  anyway, for browsers that ignore the header, and reloads into the sign-in
-  screen. The server also ends the connections made with that session
-  (`FR-AUTH-015`). After that, a local `signedOut` mark stops single sign-on
-  from starting automatically, in every tab, until the next sign-in, and its
-  `storage` event takes the other tabs to the sign-in screen.
+  carries `Clear-Site-Data: "storage"` (`FR-AUTH-018`), so the browser itself
+  removes local storage, IndexedDB, the Cache API, and the service worker for
+  the origin. The client then deletes everything the app stored anyway, for
+  browsers that ignore the header, and reloads into the sign-in screen with
+  `?signed_out=1`. The server also ends the connections made with that
+  session (`FR-AUTH-015`); the app ignores the resulting `4401` while it signs
+  out. A local `signedOut` mark, recorded again from the address at boot
+  because browsers do not promise when they apply the header, stops single
+  sign-on from starting automatically, in every tab, until the next sign-in
+  (`FR-SESSION-008`), and its `storage` event takes the other tabs to the
+  sign-in screen.
+- **Nothing private in the HTTP cache, so no `"cache"` directive.** Every API
+  response says `Cache-Control: no-store` (`FR-API-008`). Measured in
+  Chromium, `Clear-Site-Data: "cache"` held the logout response for about
+  eight seconds while it walked the whole HTTP cache; with `"storage"` alone
+  the sign-out reloads in under 200 ms.
+- **Only the member's own sign-out wipes the device.** The header is sent
+  only when the logout ended a live session and, where the browser sends
+  `Sec-Fetch-Site`, came from the app's origin. A cross-site form posting to
+  the logout carries no `SameSite=Lax` cookie, so it can neither end the
+  session nor clear the device's unsent changes.
 - **No `"cookies"` directive.** `Clear-Site-Data: "cookies"` clears cookies of
   the whole registrable domain, which on a self-hosted `planrs.example.com`
   would sign the person out of `auth.example.com` and every other app there.

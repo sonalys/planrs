@@ -177,7 +177,8 @@ DR-0040.
   notice).
 - `FR-SESSION-020`–`FR-SESSION-022` — `session.svelte.test.ts` (another
   account never replays the owner's queue; the choice; silent clearing).
-- Running-app check: sign out from the sidebar returns to the sign-in screen
-  with nothing left in local storage or IndexedDB but the sign-in methods and
-  preferences; with an expired session and queued offline edits, signing in
-  again syncs them.
+- Running-app check: sign out from the sidebar returns, without a delay, to
+  the sign-in screen at the start route with the signed-out mark set, no
+  IndexedDB database, and no workspace data in local storage (only what the
+  signed-out sign-in screen itself writes); with an expired session and
+  queued offline edits, signing in again syncs them.

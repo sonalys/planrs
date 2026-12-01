@@ -20,8 +20,10 @@ use crate::{
 };
 use axum::{
     Router,
-    http::StatusCode,
-    middleware::{from_fn, from_fn_with_state},
+    extract::Request,
+    http::{HeaderValue, StatusCode, header::CACHE_CONTROL},
+    middleware::{Next, from_fn, from_fn_with_state},
+    response::Response,
     routing::{delete, get, patch, post},
 };
 use std::{
@@ -104,6 +106,7 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(from_fn_with_state(state.clone(), recover_session))
+        .layer(from_fn(no_store))
         .with_state(state);
 
     // Every API route lives under `/api`, leaving the rest of the origin for
@@ -111,6 +114,18 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
     Router::new()
         .nest("/api", api)
         .layer(from_fn(crate::telemetry::trace_http))
+}
+
+/// API responses carry workspace data or say who is signed in; none of it
+/// belongs in the browser's HTTP cache, so a sign-out has no cache to clear
+/// (FR-API-008, DR-0040). A handler that sets its own policy keeps it.
+async fn no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
 }
 
 pub(super) struct AppState {

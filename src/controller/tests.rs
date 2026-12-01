@@ -798,7 +798,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("SameSite=Lax"));
     assert!(cookie.contains("Path=/"));
-    assert!(cookie.contains("Max-Age=2592000"));
+    assert!(cookie.contains("Max-Age=34560000"));
     assert!(cookie.contains("Secure"));
     let session_id = cookie
         .split(';')
@@ -1424,23 +1424,82 @@ async fn logout_ends_the_session_and_clears_the_cookie() {
 #[tokio::test]
 async fn a_logout_that_forgets_the_device_clears_storage_but_not_cookies() {
     let state = test_state();
-    let response = logout(
-        State(state),
-        Query(LogoutParams {
-            forget_device: true,
-        }),
-        axum::http::HeaderMap::new(),
-    )
-    .await;
+    let user = test_user("alice".to_string(), "secret");
+    state
+        .dependencies
+        .user_repository
+        .create_user(&user)
+        .await
+        .unwrap();
+    for token in ["mine", "forged", "lax"] {
+        state
+            .dependencies
+            .session_repository
+            .create_session(&hash_session_token(token), user.id, &user.password_hash)
+            .await
+            .unwrap();
+    }
+    let forget = |token: Option<&str>, site: Option<&str>| {
+        let state = state.clone();
+        let mut headers = axum::http::HeaderMap::new();
+        if let Some(token) = token {
+            headers.insert(COOKIE, format!("session={token}").parse().unwrap());
+        }
+        if let Some(site) = site {
+            headers.insert("sec-fetch-site", site.parse().unwrap());
+        }
+        async move {
+            logout(
+                State(state),
+                Query(LogoutParams {
+                    forget_device: true,
+                }),
+                headers,
+            )
+            .await
+        }
+    };
+
+    // The member's own sign-out ends its session and clears the site's
+    // storage, never cookies of other sites under the same domain.
+    let response = forget(Some("mine"), Some("same-origin")).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let directives = response.headers()["clear-site-data"].to_str().unwrap();
-    assert!(directives.contains("\"storage\""), "{directives}");
-    assert!(directives.contains("\"cache\""), "{directives}");
-    // Cookies of other sites under the same domain are left alone.
-    assert!(!directives.contains("cookies"), "{directives}");
-    assert!(!directives.contains('*'), "{directives}");
+    assert_eq!(directives, "\"storage\"");
     let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("session=;"), "{cookie}");
+    // A browser that does not say where the request came from still gets it.
+    let response = forget(Some("lax"), None).await;
+    assert!(response.headers().get("clear-site-data").is_some());
+
+    // A request from another site, or one that ended no session (a
+    // cross-site form carries no `SameSite=Lax` cookie), wipes nothing.
+    let response = forget(Some("forged"), Some("cross-site")).await;
+    assert!(response.headers().get("clear-site-data").is_none());
+    let response = forget(None, Some("same-origin")).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(response.headers().get("clear-site-data").is_none());
+}
+
+// FR-API-008
+#[tokio::test]
+async fn api_responses_are_never_stored_by_the_browser() {
+    let app = app_with_state(test_state());
+    for (method, uri) in [("GET", "/api/setup"), ("GET", "/api/missing")] {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app.clone(), request)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()["cache-control"].to_str().unwrap(),
+            "no-store",
+            "{uri}"
+        );
+    }
 }
 
 // FR-AUTH-016

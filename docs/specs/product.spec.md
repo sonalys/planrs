@@ -88,9 +88,12 @@ members or public links.
 - **FR-AUTH-002** Login shall set a session cookie only after password
   verification; passwords shall be bcrypt-hashed, never returned, and never
   logged.
-- **FR-AUTH-003** The session cookie shall be `HttpOnly`, `SameSite=Lax`,
-  scoped to `/`, and valid for 30 days; it shall be `Secure` unless the operator
-  explicitly opts out for plain-HTTP deployment.
+- **FR-AUTH-003** A session shall last 30 days. The session cookie shall be
+  `HttpOnly`, `SameSite=Lax`, scoped to `/`, and kept by the browser for 400
+  days, well past its session, so a request after the session ended still
+  presents it and is refused (`FR-AUTH-016`) rather than served as the public
+  principal; it shall be `Secure` unless the operator explicitly opts out for
+  plain-HTTP deployment.
 - **FR-AUTH-004** Session tokens shall be stored hashed and shall be rejected
   after expiry or invalidation; deleting a user shall invalidate that user's
   sessions.
@@ -136,10 +139,11 @@ members or public links.
 - **FR-AUTH-017** A WebSocket connection whose upgrade presents a session
   cookie belonging to no live session shall be closed with code `4401` before
   the server sends any message on it.
-- **FR-AUTH-018** A logout request that asks to forget the device shall also
-  tell the browser to clear the site's storage and cache
-  (`Clear-Site-Data: "cache", "storage"`), and shall not tell it to clear
-  cookies, which would reach other sites under the same domain.
+- **FR-AUTH-018** A logout request that asks to forget the device, comes from
+  the app's own origin, and ends a live session shall also tell the browser to
+  clear the site's storage (`Clear-Site-Data: "storage"`); no other logout
+  shall, and none shall tell the browser to clear cookies, which would reach
+  other sites under the same domain.
 
 ## Membership and roles
 
@@ -446,6 +450,9 @@ members or public links.
 - **FR-API-007** A database statement issued for a request shall be bounded in
   time, as shall waiting for a lock or for a pooled connection, so one stuck
   statement cannot hold a document or the pool indefinitely.
+- **FR-API-008** Every API response shall tell the browser not to store it
+  (`Cache-Control: no-store`) unless its handler sets another policy, so no
+  workspace data stays in the browser's HTTP cache after a sign-out.
 
 ## Non-functional requirements
 

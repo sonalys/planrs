@@ -193,6 +193,24 @@ async fn run_websocket_session(
     // pushed when an admin changes a grant.
     let mut access_events =
         subscribe_access_events(&state, access_subject_key(&principal.subject_id));
+    // A logout between the upgrade and this subscription published its end
+    // before this connection listened (FR-AUTH-015): look once more.
+    if let Some(SessionHash(hash)) = &session {
+        let live = state
+            .dependencies
+            .session_repository
+            .get_session_user(hash)
+            .await?;
+        if live.is_none() {
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: ENDED_SESSION_CLOSE_CODE,
+                    reason: "session ended".into(),
+                })))
+                .await;
+            return Ok(());
+        }
+    }
     let initial_relations = match effective_relations(&state, &principal).await {
         Ok(relations) => relations,
         Err(error) => return Err(error.into()),

@@ -264,6 +264,10 @@ async function settleWithoutMember(clearCookie: boolean): Promise<void> {
  * visitor continues as the public user (FR-SESSION-016).
  */
 export function handleSessionEnded(clearCookie = true): Promise<void> {
+  // A sign-out under way ended the session itself: the server closes its
+  // connections before the response arrives (FR-AUTH-015), and the sign-out
+  // decides what the screen shows next (FR-SESSION-008).
+  if (sessionState.signingOut) return Promise.resolve()
   const member = authState.session
   if (member) {
     sessionState.ended = true
