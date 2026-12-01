@@ -110,8 +110,14 @@
     registerRichTextBubbleMenu,
     showExclusiveRichTextBubbleMenu,
   } from '@/lib/editor/richTextBubbleMenus'
-  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
-  import { selectionLineBounds } from '@/lib/editor/richTextSelection'
+  import type {
+    PlaceCaretDetail,
+    RichTextSelectionHandle,
+  } from '@/lib/editor/richTextSelection'
+  import {
+    PLACE_CARET_EVENT,
+    selectionLineBounds,
+  } from '@/lib/editor/richTextSelection'
   import {
     type FlowSectionInput,
     FlowSectionNode,
@@ -4899,6 +4905,29 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         detail.clientY,
       )
     }
+    // The page puts the caret in this editor (`PLACE_CARET_EVENT`). A point
+    // in an editor nested in this one's content, or in an opaque block of
+    // it, is not one of this editor's.
+    const placeCaret = (event: Event): void => {
+      const view = editor?.view
+      const detail = (event as CustomEvent<Partial<PlaceCaretDetail>>).detail
+      if (!view || !detail?.node || typeof detail.offset !== 'number') return
+      const element =
+        detail.node instanceof Element ? detail.node : detail.node.parentElement
+      if (element?.closest('.rich-text-content') !== view.dom) return
+      const frame = element.closest('[data-section-widget-frame]')
+      if (!view.editable || (frame && view.dom.contains(frame))) return
+      const range = document.createRange()
+      try {
+        range.setStart(detail.node, detail.offset)
+      } catch {
+        return
+      }
+      range.collapse(true)
+      if (!selectionHandle(view).focusRange(range)) return
+      event.stopPropagation()
+      detail.placed = true
+    }
     const selectAllContent = () => {
       if (!editor) return
       if (flowMode) {
@@ -5072,6 +5101,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     editorElement.addEventListener('click', openLink)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
+    editorElement.addEventListener(PLACE_CARET_EVENT, placeCaret)
     // DR-0026: this editor's history also holds the page's block list, so an
     // action that changes text and blocks is one step to undo and to redo.
     if (flowMode && collaboration) {
@@ -5131,6 +5161,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
+      editorElement?.removeEventListener(PLACE_CARET_EVENT, placeCaret)
       releaseClipboard()
       editorElement?.removeEventListener(
         'planrs-focus-section',

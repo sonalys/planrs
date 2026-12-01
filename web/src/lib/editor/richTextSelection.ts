@@ -57,6 +57,23 @@ export function selectionLineBounds(
   }
 }
 
+/**
+ * Dispatched on an editor's content element to put its caret at a point of
+ * the document inside it. The editor that owns the point takes it into its
+ * own state, focuses itself, and sets `detail.placed`.
+ *
+ * A caret written to the document alone is not enough: an editor that gains
+ * focus takes a caret at its start for the one the browser gives it, and
+ * puts back the caret it had when it last held focus.
+ */
+export const PLACE_CARET_EVENT = 'planrs-place-caret'
+
+export interface PlaceCaretDetail {
+  node: Node
+  offset: number
+  placed: boolean
+}
+
 export interface RichTextSelectionHandle {
   readonly dom: HTMLElement
   /** Serialize the part of `range` inside this editor, or null when none. */

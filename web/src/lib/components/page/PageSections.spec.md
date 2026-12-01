@@ -109,6 +109,25 @@ action that changes text and blocks is recorded.
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
   uncovered text, and that end shall not move while the pointer is still.
+- **FR-SECTION-070** When a writer presses the mouse beside the page
+  content, in the blank space left or right of it at the height of a line of
+  page text or of a checklist entry, the system shall place the caret on
+  that line: at its start from the left of its text, at its end from the
+  right. The selection shall not be left in the chrome of a block, where no
+  editor holds it.
+- **FR-SECTION-072** When a writer presses the mouse on the bare box of a
+  checklist row, between and around its checkbox, label, and buttons, the
+  system shall place the caret in that row's entry: at its start from the
+  left of the label, at its end from the right.
+- **FR-SECTION-073** The system shall leave to the browser, and shall not
+  place a caret under `FR-SECTION-070` for, a press on the page's scrollbar,
+  a press above the first block or below the last, a press beside a table or
+  a view with no line of text at its height, and a press with a finger or a
+  pen.
+- **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`
+  or `FR-SECTION-072`, the system shall select from that caret to the
+  pointer, over the content and beside it alike, and shall scroll the page
+  while the pointer is held at or past its top or bottom edge.
 - **FR-SECTION-020** A view's source control shall be a chain icon in the page
   gutter, outside the view's content, on a checklist view and on a table view.
 - **FR-SECTION-021** When a writer presses inside an opaque widget, the system
@@ -349,6 +368,41 @@ action that changes text and blocks is recorded.
   on to the top edge, the selection only grows, where its end used to
   alternate between the pointer's place and the end of the covered block
   (`caretByLayout` in `selectionStops.ts`).
+- `FR-SECTION-070` — `PageSections.selection.browser.test.ts` gives the page
+  margins and presses with a real mouse: in the left margin beside a
+  checklist entry whose editor last had its caret at its end, asserting the
+  entry has focus and a typed key lands in front of its text; in the right
+  margin beside it, asserting the key lands after its text; and in the left
+  margin beside a paragraph, asserting the key lands at the start of that
+  line. Verified in Firefox 161 against the running app on the seeded
+  "Welcome to planrs" page, pressing at every pixel row from the last line
+  of the paragraph to the first checklist entry in thirteen columns: in the
+  margins and on the strip between the checkbox and the label the caret is
+  in the entry or in the paragraph, where the selection used to rest in the
+  row's checkbox label; the checkbox and the row's buttons still take their
+  own presses (`placeCaretBesideContent` in `PageSections.svelte`,
+  `PLACE_CARET_EVENT` in `richTextSelection.ts`).
+- `FR-SECTION-072` — `PageSections.selection.browser.test.ts` presses the
+  strip between the checkbox and the label of a row whose editor last had
+  its caret at its end, and asserts the entry has focus and a typed key
+  lands in front of its text. Verified in Firefox 161 against the running
+  app in the same grid of presses as `FR-SECTION-070`.
+- `FR-SECTION-073` — `PageSections.selection.browser.test.ts` presses the
+  blank space above the first block and asserts a typed key changes none of
+  the page's text. Verified in Firefox 161 against the running app: a press
+  on the page's scrollbar arrives on the box that scrolls the page, is left
+  to the browser, keeps the standing selection, and scrolls; in Chromium and
+  Firefox a press in the margin beside the middle of a table is not taken:
+  the browser handles it as it did before, and no caret is placed in the
+  text above or below the table.
+- `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
+  left margin from beside a paragraph to beside the second checklist entry
+  and asserts the selection holds the paragraph and the first entry and
+  stops before the second, and drags from the margin into a paragraph and
+  asserts the selection ends at the pointer inside its text. Verified in the
+  running app: a drag up the margin held at the top edge scrolls the page to
+  its top with the selection reaching the first heading (Firefox 161), and
+  one held at the bottom edge scrolls it to its end (Chromium and Firefox).
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the source control is a chain icon with no label text, and
   checks its right edge stays outside the block content; it also finds the
