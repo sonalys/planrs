@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Build this checkout's server binary or WASM package without racing other
-# worktrees that share one Cargo target directory.
+# Build this checkout's server binary or WASM package and take a copy that
+# nothing else will overwrite.
 #
-# Every worktree on a machine can share one target directory (for example
-# `build.target-dir` in ~/.cargo/config.toml). There `debug/planrs` and
-# `wasm32-unknown-unknown/release/planrs.wasm` are single files that the last
-# build from any worktree wrote. Cargo also leaves them alone when this
-# checkout's crate is already fresh, so a build can "succeed" and still leave
-# another branch's file in place. This script builds and takes its output
-# under one lock, after forcing this checkout's crate to relink.
+# A linked worktree builds into a Cargo target directory of its own
+# (scripts/worktree-env.sh, DR-0041). A checkout that still shares one,
+# such as the main checkout with `build.target-dir` in ~/.cargo/config.toml,
+# is protected as well: `debug/planrs` and
+# `wasm32-unknown-unknown/release/planrs.wasm` are single files there, so the
+# build and the copy run under one lock, after forcing this checkout's crate
+# to relink. The server binary is copied to a session-owned path, so a later
+# build does not replace a binary that is running.
 
 set -euo pipefail
 
@@ -26,6 +27,10 @@ EOF
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
+
+# A linked worktree builds into a target directory of its own (DR-0041).
+# shellcheck source=scripts/worktree-env.sh
+. scripts/worktree-env.sh
 
 target_dir=$(
   cargo metadata --format-version 1 --no-deps |

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run cargo in this checkout's own target directory (DR-0041):
+#
+#   scripts/cargo test -p authz
+#
+# In a linked worktree a bare `cargo` builds into the directory every
+# worktree shares, where another branch's build can be reused for this one.
+set -euo pipefail
+# shellcheck source=scripts/worktree-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worktree-env.sh"
+exec cargo "$@"

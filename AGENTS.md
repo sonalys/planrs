@@ -220,17 +220,24 @@ Several agents work on this repository on the same machine at once, each in
 its own worktree. Anything one of them starts is invisible to the others
 unless it is kept apart.
 
-- **Builds.** Worktrees may share one Cargo target directory, where
-  `debug/planrs` and `release/planrs.wasm` are single files that the last
-  build from any worktree wrote. Build the server with
-  `bash scripts/session-build.sh server` and run the copy it prints; generate
-  `web/src/wasm` with `bun run --cwd web build:wasm`. Both build and copy
-  under one lock. Never run `cargo run`, `target/debug/planrs`, or
-  `wasm-bindgen` on the shared target directory directly.
+- **Builds.** A target directory shared by worktrees mixes their builds:
+  Cargo reuses another worktree's artifacts when yours are older, so tests
+  can run another branch's code. A linked worktree builds into its own
+  (DR-0041) through `make`, `scripts/cargo`, `scripts/session-build.sh`, and
+  the LSP bridge. Run Cargo as `scripts/cargo …` (for example
+  `scripts/cargo test -p authz`), never a bare `cargo`, in a worktree. Build
+  the server with `bash scripts/session-build.sh server` and run the copy it
+  prints; generate `web/src/wasm` with `bun run --cwd web build:wasm`. After
+  removing a worktree, run `bash scripts/worktree-target.sh --prune` from the
+  main checkout.
 - **Databases.** Start a Postgres container of your own for a preview. Never
   create a database, role, or table in a container another session started,
   even when its port answers; use a shared server only when the user names
   one.
+- **Browser origins.** Cookies are kept per host, not per port, and every
+  session's browser shares one cookie jar, so previews on `127.0.0.1` sign
+  each other in and out. Serve your preview on a loopback address of your
+  own (`127.0.x.y`, never `127.0.0.1`) and open it by that address.
 - **Ports and processes.** Pick free ports with `ss -ltn`, record every PID,
   container, and port in `/tmp/opencode/deployments/<worktree>.env`, and stop
   only those. Report a server or container that no env file claims instead
